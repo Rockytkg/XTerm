@@ -273,8 +273,10 @@ await xterm.sendLine(`sysname ${values.hostname}`);
 ### 日志
 
 ```js
-xterm.log("开始配置", values); // 写入运行日志（对象自动 JSON 序列化）
+xterm.log("开始配置", values); // 直接输出到 Web 控制台，带 [脚本名] 前缀（对象自动 JSON 序列化）
 ```
+
+`xterm.log` 与 `console.log/info/debug/warn/error` 都直接打印到 Web 控制台（DevTools）：warn/error 对应控制台警告/错误级别，每条消息带 `[脚本名]` 前缀。脚本日志不写入应用日志文件。
 
 ### 本地文件读写
 

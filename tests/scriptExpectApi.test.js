@@ -6,6 +6,7 @@ import {
   scriptRuns,
 } from "../src/services/scripting/scriptRunner.js";
 import { publishTerminalOutput, registerScriptBridge } from "../src/services/scripting/bridges.js";
+import { captureScriptConsole } from "./helpers/scriptConsoleCapture.js";
 
 const TARGET = "expect-test-session";
 
@@ -32,13 +33,17 @@ function createFakeBridge() {
 
 let bridge = null;
 let unregister = null;
+let consoleCapture = null;
 
 function setup() {
+  consoleCapture = captureScriptConsole();
   bridge = createFakeBridge();
   unregister = registerScriptBridge(TARGET, bridge);
 }
 
 function teardown() {
+  // 只恢复 console 方法；保留 capture 供 teardown 之后的断言读取（与 run 对象生命周期一致）。
+  consoleCapture?.restore();
   unregister?.();
   unregister = null;
   bridge = null;
@@ -78,7 +83,7 @@ test("expect returns matched text, capture groups and preceding output", async (
   const run = await runPromise;
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  const logged = JSON.parse(run.logs[0].text);
+  const logged = JSON.parse(consoleCapture.lines[0]);
   assert.equal(logged.text, "uptime is 25 days");
   assert.equal(logged.days, "25");
   assert.equal(logged.before, "display version\r\nSystem ");
@@ -106,7 +111,7 @@ test("expect consumes the match so the next expect only sees fresh output", asyn
   const run = await runPromise;
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  const logged = JSON.parse(run.logs[0].text);
+  const logged = JSON.parse(consoleCapture.lines[0]);
   assert.equal(logged.first, "SW1");
   assert.equal(logged.second, "vlan 100\r\n[SW1]");
 });
@@ -129,7 +134,7 @@ test("expect with a string pattern returns empty groups", async () => {
   const run = await runPromise;
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.equal(run.logs[0].text, '[SW1] 0 "system-view\\r\\n"');
+  assert.equal(consoleCapture.lines[0], '[SW1] 0 "system-view\\r\\n"');
 });
 
 test("expect timeout fails the run with the shared wait-timeout message", async () => {
@@ -180,7 +185,7 @@ test("expectAny reports which pattern matched with its groups", async () => {
   const run = await runPromise;
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  const logged = JSON.parse(run.logs[0].text);
+  const logged = JSON.parse(consoleCapture.lines[0]);
   assert.equal(logged.index, 1);
   assert.equal(logged.text, "Error: duplicate hostname");
   assert.equal(logged.reason, "duplicate hostname");
@@ -205,7 +210,7 @@ test("expectAny picks the earliest match and prefers the first pattern on ties",
   const run = await runPromise;
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.equal(run.logs[0].text, "0 beta");
+  assert.equal(consoleCapture.lines[0], "0 beta");
 });
 
 test("expectAny keeps earliest and tie ordering with many literal patterns", async () => {
@@ -228,7 +233,7 @@ test("expectAny keeps earliest and tie ordering with many literal patterns", asy
   const run = await runPromise;
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.equal(run.logs[0].text, "0 device-ready");
+  assert.equal(consoleCapture.lines[0], "0 device-ready");
 });
 
 test("expectAny rejects an empty or invalid pattern list", async () => {
@@ -265,7 +270,7 @@ test("waitForAny preserves per-pattern RegExp flags", async () => {
   const run = await runPromise;
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.equal(run.logs[0].text, "ERROR: Timeout");
+  assert.equal(consoleCapture.lines[0], "ERROR: Timeout");
 });
 
 test("waitForAny picks the earliest match among mixed string/RegExp patterns", async () => {
@@ -283,7 +288,7 @@ test("waitForAny picks the earliest match among mixed string/RegExp patterns", a
   const run = await runPromise;
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.equal(run.logs[0].text, "beta");
+  assert.equal(consoleCapture.lines[0], "beta");
 });
 
 test("waitForAny rejects an empty or invalid pattern list", async () => {
@@ -374,7 +379,7 @@ test("session exposes non-sensitive connection metadata from the run context", a
   );
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.equal(run.logs[0].text, `${TARGET}|Test|ssh|10.0.0.1|22|admin`);
+  assert.equal(consoleCapture.lines[0], `${TARGET}|Test|ssh|10.0.0.1|22|admin`);
 });
 
 test("session metadata defaults to empty values when the context omits it", async () => {
@@ -392,7 +397,7 @@ test("session metadata defaults to empty values when the context omits it", asyn
   );
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.equal(run.logs[0].text, '["","","",""]');
+  assert.equal(consoleCapture.lines[0], '["","","",""]');
 });
 
 test("expect ring-buffer truncation does not expose an orphaned low surrogate", async () => {
@@ -418,7 +423,7 @@ test("expect ring-buffer truncation does not expose an orphaned low surrogate", 
   const run = await runPromise;
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.deepEqual(JSON.parse(run.logs[0].text), {
+  assert.deepEqual(JSON.parse(consoleCapture.lines[0]), {
     length: 65535,
     wellFormed: true,
     content: true,
@@ -448,7 +453,7 @@ test("expect ring-buffer truncation retains an emoji starting at the cut point",
   const run = await runPromise;
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.deepEqual(JSON.parse(run.logs[0].text), {
+  assert.deepEqual(JSON.parse(consoleCapture.lines[0]), {
     length: 65536,
     wellFormed: true,
     content: true,
@@ -485,7 +490,7 @@ test("expectAny retries timeouts and sends the configured retry input", async ()
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE, run.error);
   assert.equal(sent.filter((value) => value === "\r").length, 3);
-  assert.equal(run.logs[0].text, "# 0");
+  assert.equal(consoleCapture.lines[0], "# 0");
 });
 
 test("expect retry exhaustion uses the custom error message", async () => {
@@ -538,7 +543,7 @@ test("sendAndExpect discards stale output before sending the command", async () 
   const run = await runPromise;
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE, run.error);
-  assert.equal(run.logs[0].text, "show version\r\nfresh");
+  assert.equal(consoleCapture.lines[0], "show version\r\nfresh");
 });
 
 test("runCommand handles pagination and returns the combined output", async () => {
@@ -573,7 +578,7 @@ test("runCommand handles pagination and returns the combined output", async () =
   );
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE, run.error);
-  const result = JSON.parse(run.logs[0].text);
+  const result = JSON.parse(consoleCapture.lines[0]);
   assert.equal(result.pages, 1);
   assert.equal(result.text, "#");
   assert.match(result.output, /first/);

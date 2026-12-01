@@ -19,6 +19,7 @@ import {
   scriptPrompt,
 } from "../src/services/scripting/scriptPromptController.js";
 import { i18n } from "../src/i18n/index.js";
+import { captureScriptConsole } from "./helpers/scriptConsoleCapture.js";
 
 const TARGET = "test-session";
 
@@ -85,13 +86,17 @@ function createFakeSessionControl() {
 
 let bridge = null;
 let unregister = null;
+let consoleCapture = null;
 
 function setup() {
+  consoleCapture = captureScriptConsole();
   bridge = createFakeBridge();
   unregister = registerScriptBridge(TARGET, bridge);
 }
 
 function teardown() {
+  // 只恢复 console 方法；保留 capture 供 teardown 之后的断言读取（与 run 对象生命周期一致）。
+  consoleCapture?.restore();
   unregister?.();
   unregister = null;
   bridge = null;
@@ -147,7 +152,7 @@ test("waitFor resolves on matching string output", async () => {
   const run = await runPromise;
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.equal(run.logs[0].text, "matched [SW1]");
+  assert.equal(consoleCapture.lines[0], "matched [SW1]");
 });
 
 test("waitFor matches ansi-wrapped prompts after stripping", async () => {
@@ -207,7 +212,7 @@ test("waitFor supports RegExp patterns", async () => {
   const run = await runPromise;
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.equal(run.logs[0].text, "vlan 100");
+  assert.equal(consoleCapture.lines[0], "vlan 100");
 });
 
 test("terminal output observer errors fail only the script run", async () => {
@@ -286,8 +291,8 @@ test("caught API timeouts expose an error code and do not fail the run", async (
   );
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.equal(run.logs[0].text, "ScriptWaitTimeoutError SCRIPT_WAIT_TIMEOUT");
-  assert.equal(run.logs[1].text, "continued true");
+  assert.equal(consoleCapture.lines[0], "ScriptWaitTimeoutError SCRIPT_WAIT_TIMEOUT");
+  assert.equal(consoleCapture.lines[1], "continued true");
 });
 
 test("an unawaited terminal promise remains managed and reports its rejection", async () => {
@@ -321,7 +326,7 @@ test("read collects output during the window", async () => {
   const run = await runPromise;
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.equal(run.logs[0].text, "line-one\r\nline-two\r\n");
+  assert.equal(consoleCapture.lines[0], "line-one\r\nline-two\r\n");
 });
 
 test("sleep and log complete the run", async () => {
@@ -336,7 +341,7 @@ test("sleep and log complete the run", async () => {
   );
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.equal(run.logs[0].text, 'done {"ok":true}');
+  assert.equal(consoleCapture.lines[0], 'done {"ok":true}');
 });
 
 test("sleep and read clamp negative durations instead of hanging forever", async () => {
@@ -351,7 +356,7 @@ test("sleep and read clamp negative durations instead of hanging forever", async
   );
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.equal(run.logs[0].text, 'ok ""');
+  assert.equal(consoleCapture.lines[0], 'ok ""');
 });
 
 test("standard JavaScript language and Promise features remain available", async () => {
@@ -371,7 +376,7 @@ test("standard JavaScript language and Promise features remain available", async
   );
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.equal(run.logs[0].text, '{"result":42}');
+  assert.equal(consoleCapture.lines[0], '{"result":42}');
 });
 
 test("crt compatibility alias is not exposed", async () => {
@@ -568,7 +573,7 @@ test("getBuffer returns the existing terminal buffer text", async () => {
   );
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.equal(run.logs[0].text, "line one\nline two\nline three");
+  assert.equal(consoleCapture.lines[0], "line one\nline two\nline three");
 });
 
 test("searchBuffer finds substring and regex matches with line numbers", async () => {
@@ -591,9 +596,9 @@ test("searchBuffer finds substring and regex matches with line numbers", async (
   );
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.equal(run.logs[0].text, "text 2 2 4");
-  assert.equal(run.logs[1].text, "regex 1 error: second");
-  assert.equal(run.logs[2].text, "none 0 0");
+  assert.equal(consoleCapture.lines[0], "text 2 2 4");
+  assert.equal(consoleCapture.lines[1], "regex 1 error: second");
+  assert.equal(consoleCapture.lines[2], "none 0 0");
 });
 
 test("searchBuffer rejects invalid pattern types", async () => {
@@ -631,8 +636,8 @@ test("startRecording/stopRecording drive the session recording bridge", async ()
   unregisterRecording();
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.equal(run.logs[0].text, "started /tmp/recording.txt true");
-  assert.equal(run.logs[1].text, "stopped /tmp/recording.txt false");
+  assert.equal(consoleCapture.lines[0], "started /tmp/recording.txt true");
+  assert.equal(consoleCapture.lines[1], "stopped /tmp/recording.txt false");
 });
 
 test("canceling the recording save dialog stops the script run", async () => {
@@ -650,7 +655,7 @@ test("canceling the recording save dialog stops the script run", async () => {
   unregisterRecording();
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.STOPPED);
-  assert.equal(run.logs.length, 0);
+  assert.equal(consoleCapture.lines.length, 0);
 });
 
 test("recording api fails fast when no recording controller is registered", async () => {
@@ -686,7 +691,7 @@ test("redetectBaudRate returns the session control bridge result", async () => {
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
   assert.deepEqual(control.calls, [["redetectBaudRate", TARGET]]);
-  assert.equal(run.logs[0].text, "redetect COM3 115200 true");
+  assert.equal(consoleCapture.lines[0], "redetect COM3 115200 true");
 });
 
 test("redetectBaudRate bridge failure fails the script run", async () => {
@@ -747,7 +752,7 @@ test("session capabilities are available to scripts without exposing credentials
   );
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.equal(run.logs[0].text, "true operator");
+  assert.equal(consoleCapture.lines[0], "true operator");
 });
 
 test("session control api fails fast when no session control bridge is registered", async () => {
@@ -812,7 +817,7 @@ test("searchBuffer scans lines without changing line numbering or global regex b
   );
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.equal(run.logs[0].text, "3 1,2,3");
+  assert.equal(consoleCapture.lines[0], "3 1,2,3");
 });
 
 test("scripts for one session execute serially in request order", async () => {

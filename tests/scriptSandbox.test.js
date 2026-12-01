@@ -7,6 +7,7 @@ import {
   stopScript,
 } from "../src/services/scripting/scriptRunner.js";
 import { publishTerminalOutput, registerScriptBridge } from "../src/services/scripting/bridges.js";
+import { captureScriptConsole } from "./helpers/scriptConsoleCapture.js";
 
 const TARGET = "sandbox-session";
 
@@ -34,12 +35,16 @@ function createFakeBridge() {
 }
 
 let unregister = null;
+let consoleCapture = null;
 
 function setup() {
+  consoleCapture = captureScriptConsole();
   unregister = registerScriptBridge(TARGET, createFakeBridge());
 }
 
 function teardown() {
+  // 只恢复 console 方法；保留 capture 供 teardown 之后的断言读取（与 run 对象生命周期一致）。
+  consoleCapture?.restore();
   unregister?.();
   unregister = null;
 }
@@ -187,7 +192,7 @@ test("safe standard globals remain available inside the sandbox", async () => {
   );
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.equal(run.logs[0].text, "1 héllo hi 1");
+  assert.equal(consoleCapture.lines[0], "1 héllo hi 1");
 });
 
 test("console/timers provided by the runtime are not shadowed by the sandbox", async () => {
@@ -206,8 +211,8 @@ test("console/timers provided by the runtime are not shadowed by the sandbox", a
   );
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.equal(run.logs[0].text, "via-console");
-  assert.equal(run.logs[1].text, "timers-ok");
+  assert.equal(consoleCapture.lines[0], "via-console");
+  assert.equal(consoleCapture.lines[1], "timers-ok");
 });
 
 test("natural async functions finish after their promise and timer continuations", async () => {
@@ -230,7 +235,7 @@ test("natural async functions finish after their promise and timer continuations
   );
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.equal(run.logs[0].text, "2,4,6");
+  assert.equal(consoleCapture.lines[0], "2,4,6");
 });
 
 test("promise chains keep unresolved continuations alive until stopped", async () => {
@@ -270,57 +275,9 @@ test("script declarations can shadow runtime names without parameter collisions"
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
   assert.deepEqual(
-    run.logs.map((entry) => entry.text),
+    consoleCapture.lines,
     ["local console", "timer-shadow"],
   );
-});
-
-test("oversized log arguments are truncated instead of stored whole", async () => {
-  setup();
-  const run = await runScript(
-    {
-      id: "log-truncation",
-      name: "log-truncation",
-      code: `xterm.log("x".repeat(64 * 1024));`,
-    },
-    testContext(),
-  );
-  teardown();
-  assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.ok(run.logs[0].text.length <= 8 * 1024 + 1);
-  assert.ok(run.logs[0].text.endsWith("…"));
-});
-
-test("log truncation keeps surrogate pairs well-formed", async () => {
-  setup();
-  const run = await runScript(
-    {
-      id: "log-grapheme-truncation",
-      name: "log-grapheme-truncation",
-      code: `xterm.log("x".repeat(8191) + "🙂" + "tail");`,
-    },
-    testContext(),
-  );
-  teardown();
-  assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.equal(run.logs[0].text.isWellFormed(), true);
-  assert.equal(run.logs[0].text, `${"x".repeat(8191)}…`);
-});
-
-test("high-frequency script logs are token-bucket limited with a summary", async () => {
-  setup();
-  const run = await runScript(
-    {
-      id: "log-rate-limit",
-      name: "log-rate-limit",
-      code: `for (let index = 0; index < 400; index += 1) xterm.log(index);`,
-    },
-    testContext(),
-  );
-  teardown();
-  assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.ok(run.logs.some((entry) => /丢弃|dropped/.test(entry.text)));
-  assert.ok(run.logs.length < 400);
 });
 
 test("terminal interaction still works under the sandbox", async () => {
@@ -342,5 +299,5 @@ test("terminal interaction still works under the sandbox", async () => {
   const run = await runPromise;
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.equal(run.logs[0].text, "matched Version 1.0");
+  assert.equal(consoleCapture.lines[0], "matched Version 1.0");
 });

@@ -6,10 +6,10 @@ const hostLogger = createLogger("frontend.scripting.host");
 
 // 直连执行宿主只用于无 Worker 的 Node 测试环境；浏览器中不回退到主线程，
 // 避免 Worker 启动失败时用户脚本阻塞界面。两条可用路径共享同一执行内核。
-function createDirectHost({ code, api, run, log, hostRuntime, formatBlockedMessage }) {
+function createDirectHost({ code, api, run, scriptConsole, hostRuntime, formatBlockedMessage }) {
   const exec = executeScript({
     code,
-    log,
+    scriptConsole,
     abortedState: run,
     formatBlockedMessage,
     createApi: () => api,
@@ -21,8 +21,9 @@ function createDirectHost({ code, api, run, log, hostRuntime, formatBlockedMessa
 
 // Worker 执行宿主：脚本主体在独立 Worker 线程运行，主线程仅通过 RPC 提供
 // xterm.* 能力。停止脚本 = worker.terminate()，可即时杀死死循环且不会波及
-// 界面；Worker 退出后其全部内存由 JS 引擎整体回收。
-function createWorkerHost({ code, api, log, formatBlockedMessage }) {
+// 界面；Worker 退出后其全部内存由 JS 引擎整体回收。脚本日志在 Worker 线程内
+// 直接打印到 Web 控制台，不经消息通道。
+function createWorkerHost({ code, api, scriptName, formatBlockedMessage }) {
   const worker = new Worker(new URL("./scriptWorker.js", import.meta.url), { type: "module" });
   let settled = false;
   let resolveFinished = null;
@@ -71,10 +72,6 @@ function createWorkerHost({ code, api, log, formatBlockedMessage }) {
         );
       return;
     }
-    if (message.type === "log") {
-      log(...(Array.isArray(message.args) ? message.args : []));
-      return;
-    }
     if (settled) return;
     if (message.type === "done") {
       settled = true;
@@ -98,6 +95,8 @@ function createWorkerHost({ code, api, log, formatBlockedMessage }) {
       // 方法清单与静态会话数据随启动消息下发；Worker 侧据此生成 RPC 版 xterm 对象。
       methods: Object.keys(api).filter((key) => key !== "session"),
       session: { ...api.session },
+      // 脚本名随启动消息下发：Worker 线程内直接打印控制台日志时使用。
+      scriptName,
       blockedTemplate: formatBlockedMessage("{api}"),
     });
   } catch (error) {

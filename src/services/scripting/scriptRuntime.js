@@ -24,7 +24,9 @@ class ScriptTaskPromise extends Promise {
 // 脚本运行时作用域：托管定时器/微任务/后台 Promise 与 console，
 // 让脚本体内的"零散异步"也被追踪——后台工作未结束不算完成，回调抛错会终止运行。
 // 纯逻辑、无框架依赖：主线程（runner/直连执行）与 Web Worker（scriptWorker）共用。
-export function createScriptRuntime(run, log) {
+// scriptConsole 为脚本日志出口（createScriptConsole）：log/info/debug、warn、error
+// 分别映射到控制台对应级别，[脚本名] 前缀由出口统一附加。
+export function createScriptRuntime(run, scriptConsole) {
   const timeouts = new Set();
   const intervals = new Set();
   const backgroundTasks = new Set();
@@ -220,10 +222,10 @@ export function createScriptRuntime(run, log) {
   const runtimeConsole = new Proxy(Object.create(null), {
     get(_, property) {
       if (property === "log" || property === "info" || property === "debug") {
-        return (...args) => log(...args);
+        return (...args) => scriptConsole.log(...args);
       }
-      if (property === "warn") return (...args) => log("[warn]", ...args);
-      if (property === "error") return (...args) => log("[error]", ...args);
+      if (property === "warn") return (...args) => scriptConsole.warn(...args);
+      if (property === "error") return (...args) => scriptConsole.error(...args);
       const native = globalThis.console?.[property];
       return typeof native === "function" ? native.bind(globalThis.console) : native;
     },
