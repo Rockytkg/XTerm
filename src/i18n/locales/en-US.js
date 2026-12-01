@@ -265,6 +265,13 @@ export default {
       privateKeyRequired: "Enter or choose an SSH private key.",
     },
   },
+  passwordSavePrompt: {
+    title: "Save connection password?",
+    description:
+      "The password is currently stored only on this connection (encrypted) and is deleted when the connection is deleted. Saving it to credentials makes it reusable across connections.",
+    save: "Save to credentials",
+    keepLocal: "Keep on this connection",
+  },
   nav: {
     terminal: "Terminal",
     sftp: "SFTP Files",

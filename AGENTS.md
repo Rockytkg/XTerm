@@ -72,6 +72,7 @@ XTerm 是一个 Tauri 2 桌面终端工作区应用：在一个本地客户端�
 
 - Tauri 权限（`capabilities/default.json`）保持最小化；新增 native 能力前确认已有命令或插件能否满足。不要无理由放宽 CSP、窗口能力、文件系统或外部打开权限。
 - 凭证列表接口不得返回密码、私钥或私钥密码；敏感内容由本地后端（keyring）加密保存。
+- 连接级密码（连接弹窗填写、不落凭证库）加密存储在连接记录上，随连接删除而销毁；`connection_update` 遵循"未携带 = 保留、显式变更 = 复位保存询问"（`merge_connection_password_update`）；首次连接成功后由前端询问是否提升到凭证管理。密文只经 `connection_get` 单次下发，连接列表仅暴露 `passwordSet` 布尔信号。
 - SSH 主机公钥需用户确认后才信任；首次连接展示指纹。
 - 涉及本地路径、注册表、keyring、数据库和日志迁移的变更，应把失败模式处理清楚。
 - FTP/SFTP 服务器密码保存在 OS keyring（service `com.liushicong.xterm`，account `file-service-password`），不出现在配置快照中（快照只暴露 `passwordSet`）；SFTP host key 保存在应用数据目录以稳定设备指纹。

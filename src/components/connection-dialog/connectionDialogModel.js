@@ -85,6 +85,7 @@ function normalizeJumpHost(hop = {}) {
     user: hop?.user?.trim?.() || "",
     authMethod: hop?.authMethod || "password",
     savedCredentialId: hop?.savedCredentialId || "",
+    password: hop?.password ?? "",
   };
 }
 
@@ -113,7 +114,7 @@ export function createProtocolDraft(protocol, profile = null) {
     return {
       ...common,
       user: profile?.user ?? "",
-      password: "",
+      password: profile?.password ?? "",
       authMethod: details.authMethod || "password",
       savedCredentialId: details.savedCredentialId || "",
       serialPort: profile?.port || profile?.host || "auto",
@@ -132,7 +133,7 @@ export function createProtocolDraft(protocol, profile = null) {
       host: profile?.host ?? "",
       port: profile?.port ?? PROTOCOL_PORT_DEFAULTS.telnet,
       user: profile?.user ?? "",
-      password: "",
+      password: profile?.password ?? "",
       authMethod: details.authMethod || "password",
       savedCredentialId: details.savedCredentialId || "",
     };
@@ -144,7 +145,7 @@ export function createProtocolDraft(protocol, profile = null) {
       host: profile?.host ?? "",
       port: profile?.port ?? PROTOCOL_PORT_DEFAULTS.vnc,
       user: profile?.user ?? "",
-      password: "",
+      password: profile?.password ?? "",
       authMethod: details.authMethod || "password",
       savedCredentialId: details.savedCredentialId || "",
       viewOnly: details.viewOnly === true,
@@ -163,7 +164,7 @@ export function createProtocolDraft(protocol, profile = null) {
       host: profile?.host ?? "",
       port: profile?.port ?? PROTOCOL_PORT_DEFAULTS.rdp,
       user: profile?.user ?? "",
-      password: "",
+      password: profile?.password ?? "",
       authMethod: details.authMethod || "password",
       savedCredentialId: details.savedCredentialId || "",
       domain: details.domain || "",
@@ -178,7 +179,7 @@ export function createProtocolDraft(protocol, profile = null) {
     host: profile?.host ?? "",
     port: profile?.port ?? PROTOCOL_PORT_DEFAULTS.ssh,
     user: profile?.user ?? "",
-    password: "",
+    password: profile?.password ?? "",
     privateKey: "",
     keyPassphrase: "",
     authMethod: details.authMethod || "password",
@@ -205,7 +206,6 @@ export function resetProtocolDrafts(drafts, profile = null) {
 }
 
 export function buildConnectionProfile({
-  baseProfile: _baseProfile = {},
   id,
   protocol,
   form,
@@ -233,6 +233,8 @@ export function buildConnectionProfile({
     protocol,
     name: form.name.trim(),
     options,
+    // 密码原样交给后端加密入库；空串表示清除连接级密码。
+    password: form.password,
   };
 
   if (isSerialProtocol(protocol)) {
@@ -315,6 +317,8 @@ export function buildConnectionProfile({
     host: form.host.trim(),
     port: String(Number(form.port)),
     user: form.user.trim(),
+    // 密钥模式下不保留连接级密码，避免 SSH 解析时密码优先于密钥。
+    password: form.authMethod === "password" ? form.password : "",
     details: {
       protocol,
       authMethod: form.authMethod,
@@ -335,6 +339,8 @@ export function buildConnectionProfile({
                 user: hop.user?.trim?.() || undefined,
                 authMethod: hop.authMethod || undefined,
                 savedCredentialId: hop.savedCredentialId || undefined,
+                // 跳板密码仅随连接保存（不进凭证库），原样透传（含空串）。
+                password: hop.password,
               };
             })
             .filter((hop) => hop.connectionId || hop.host)

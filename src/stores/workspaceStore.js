@@ -6,6 +6,7 @@ import { isConnectionNotActiveError } from "../services/ipc/errors";
 import { useAppPreferences } from "../composables/useAppPreferences";
 import { createConnectionRuntime } from "./connectionRuntime";
 import { createHostKeyPromptController } from "./hostKeyPromptController";
+import { createPasswordSavePromptController } from "./passwordSavePromptController";
 import { createSshCredentialPromptController } from "./sshCredentialPromptController";
 import { createWorkspaceRecordingController } from "./workspaceRecordingController";
 import { createWorkspaceRuntimeMetricsController } from "./workspaceRuntimeMetricsController";
@@ -66,6 +67,10 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     getConnection,
   });
   const { sshCredentialPrompt } = sshCredentialPromptController;
+  const passwordSavePromptController = createPasswordSavePromptController({
+    getConnection,
+  });
+  const { passwordSavePrompt } = passwordSavePromptController;
   const { preferences, isDark, resolvedTheme, resetPreferences, toggleTheme } = useAppPreferences();
   const sessionRegistry = createWorkspaceSessionRegistry({
     onRetireBackendSession: (backendSessionId) => {
@@ -499,6 +504,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     findSessionInstancesByConnectionId,
     removeSessionInstance,
     hostKeyPromptController,
+    passwordSavePromptController,
     sshCredentialPromptController,
     lastSerialBaudEvent,
     preferences: computed(() => preferences),
@@ -519,6 +525,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   const {
     addConnection,
     answerHostKeyPrompt,
+    answerPasswordSavePrompt,
     answerSshCredentialPrompt,
     cancelSshCredentialPrompt,
     closeSession,
@@ -608,6 +615,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     markTerminalPresentationReady: terminalPresentationGate.ready,
     sessionRecordings,
     sshCredentialPrompt,
+    passwordSavePrompt,
     toggleActiveSessionHighlight,
     toggleSessionRecording,
     toggleTheme,
@@ -624,6 +632,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     updateFileServiceUsername,
     updateFileServicePassword,
     answerHostKeyPrompt,
+    answerPasswordSavePrompt,
     answerSshCredentialPrompt,
     cancelSshCredentialPrompt,
   };

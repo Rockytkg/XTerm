@@ -4,6 +4,7 @@ import { useRouter } from "vue-router";
 import { storeToRefs } from "pinia";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import HostKeyDialog from "../components/HostKeyDialog.vue";
+import PasswordSavePromptDialog from "../components/PasswordSavePromptDialog.vue";
 import ScriptPromptDialog from "../components/ScriptPromptDialog.vue";
 import ScriptRunPickerDialog from "../components/ScriptRunPickerDialog.vue";
 import SshCredentialPromptDialog from "../components/SshCredentialPromptDialog.vue";
@@ -34,6 +35,7 @@ const {
   hostKeyPrompt,
   lastSerialBaudEvent,
   openSessions: sessionTabs,
+  passwordSavePrompt,
   preferences,
   sessionRecordings,
   sshCredentialPrompt,
@@ -170,6 +172,13 @@ onBeforeUnmount(() => {
       :prompt="sshCredentialPrompt"
       @cancel="workspace.cancelSshCredentialPrompt"
       @submit="workspace.answerSshCredentialPrompt"
+    />
+
+    <PasswordSavePromptDialog
+      v-if="passwordSavePrompt"
+      :prompt="passwordSavePrompt"
+      @save="workspace.answerPasswordSavePrompt(true)"
+      @keep-local="workspace.answerPasswordSavePrompt(false)"
     />
 
     <ScriptPromptDialog />

@@ -46,6 +46,7 @@ export function createWorkspaceSessionController({
   getConnection,
   getSessionInstance,
   hostKeyPromptController,
+  passwordSavePromptController,
   sshCredentialPromptController,
   lastSerialBaudEvent,
   patchConnection,
@@ -79,6 +80,7 @@ export function createWorkspaceSessionController({
     getSessionInstance,
     hostKeyPromptController,
     isExpectedCloseError,
+    passwordSavePromptController,
     refreshConnectionList,
     reconnectSession,
     onAuthenticatedResponse: (connectionId, response, context = {}) => {
@@ -540,6 +542,10 @@ export function createWorkspaceSessionController({
     return sshFlow.answerCredentialPrompt(input);
   }
 
+  function answerPasswordSavePrompt(save) {
+    return sshFlow.answerPasswordSavePrompt(save);
+  }
+
   function cancelSshCredentialPrompt() {
     return sshFlow.cancelCredentialPrompt();
   }
@@ -720,6 +726,7 @@ export function createWorkspaceSessionController({
   return {
     addConnection,
     answerHostKeyPrompt,
+    answerPasswordSavePrompt,
     answerSshCredentialPrompt,
     cancelSshCredentialPrompt,
     closeSession,

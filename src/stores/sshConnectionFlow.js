@@ -113,6 +113,7 @@ export function createSshConnectionFlow({
   getSessionInstance,
   hostKeyPromptController,
   isExpectedCloseError,
+  passwordSavePromptController,
   refreshConnectionList,
   reconnectSession,
   onAuthenticatedResponse,
@@ -138,6 +139,7 @@ export function createSshConnectionFlow({
   function clearConnection(connectionId, sessionId = "") {
     hostKeyPromptController.cancelPromptForConnection(connectionId, sessionId);
     sshCredentialPromptController?.cancelPromptForConnection(connectionId, sessionId);
+    passwordSavePromptController?.cancelPromptForConnection(connectionId);
     if (sessionId) pendingCredentials.delete(sessionId);
   }
 
@@ -145,6 +147,10 @@ export function createSshConnectionFlow({
     const frontendSessionId = frontendSessionIdFor(connectionId, context);
     if (response?.awaiting !== "hostKeyChallenge") {
       pendingCredentials.delete(frontendSessionId);
+    }
+    // 首次用连接级密码连接成功后再询问是否提升到凭证管理。
+    if (response?.status === "connected" && !response?.awaiting) {
+      passwordSavePromptController?.maybePromptOnConnected(connectionId);
     }
   }
 
@@ -178,6 +184,44 @@ export function createSshConnectionFlow({
         sessionId,
       }) ?? false
     );
+  }
+
+  async function answerPasswordSavePrompt(save) {
+    const prompt = passwordSavePromptController?.answerPrompt();
+    if (!prompt) return false;
+    const connectionId = prompt.connectionId;
+    try {
+      const profile = await getConnectionProfile(connectionId);
+      if (!profile) return false;
+      if (save) {
+        const password = profile.password ?? "";
+        if (!password) return false;
+        const credential = await createCredential({
+          credType: "password",
+          name: credentialNameFor(getConnection(connectionId), "password"),
+          password,
+        });
+        const patch = connectionPatchForCredential(
+          profile,
+          { username: profile.user, authMethod: "password" },
+          credential.id,
+        );
+        // 提升到凭证管理后清除连接级密码，避免两份认证材料并存。
+        patch.password = "";
+        await updateConnectionProfile(connectionId, patch);
+      } else {
+        // 仅保留在连接上：置"不再询问"，密码随连接删除而销毁。
+        await updateConnectionProfile(connectionId, {
+          ...profile,
+          options: { ...profile.options, passwordPromptDismissed: true },
+        });
+      }
+      await refreshConnectionList();
+      return true;
+    } catch (error) {
+      logger.error("password_save_prompt.answer_failed", error);
+      return false;
+    }
   }
 
   async function saveCredentialSelection(connectionId, profile) {
@@ -388,6 +432,7 @@ export function createSshConnectionFlow({
   return {
     answerCredentialPrompt,
     answerHostKeyPrompt,
+    answerPasswordSavePrompt,
     cancelCredentialPrompt,
     clearConnection,
     handleOpenError,

@@ -255,6 +255,13 @@ export default {
       privateKeyRequired: "请输入或选择 SSH 私钥。",
     },
   },
+  passwordSavePrompt: {
+    title: "保存连接密码？",
+    description:
+      "密码当前仅保存在此连接中（加密存储），删除连接时会一并删除。保存到凭证管理后可跨连接复用。",
+    save: "保存到凭证管理",
+    keepLocal: "仅保留在此连接",
+  },
   nav: {
     terminal: "终端",
     sftp: "SFTP 文件管理",

@@ -17,7 +17,7 @@ const CREDENTIALS_AAD: &[u8] = b"xterm.credentials.v1";
 /// written by `credential_key_bytes` itself.
 static KEY_CACHE: parking_lot::RwLock<Option<Vec<u8>>> = parking_lot::RwLock::new(None);
 
-pub(super) fn encrypt_secret(value: &str) -> Result<String, String> {
+pub(crate) fn encrypt_secret(value: &str) -> Result<String, String> {
     let mut plaintext = value.as_bytes().to_vec();
     let mut nonce = [0_u8; NONCE_BYTES];
     SystemRandom::new()
@@ -35,7 +35,7 @@ pub(super) fn encrypt_secret(value: &str) -> Result<String, String> {
     Ok(encode_hex(&nonce) + &encode_hex(&plaintext))
 }
 
-pub(super) fn decrypt_secret(hex: Option<&str>) -> Result<Option<String>, String> {
+pub(crate) fn decrypt_secret(hex: Option<&str>) -> Result<Option<String>, String> {
     let Some(hex) = hex else {
         return Ok(None);
     };

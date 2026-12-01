@@ -13,7 +13,7 @@ import {
   DialogTrigger,
 } from "reka-ui";
 import { CirclePlus, SquarePen, X } from "@lucide/vue";
-import { createCredential, loadCredentials } from "../services/credentials";
+import { loadCredentials } from "../services/credentials";
 import { listSerialPorts } from "../services/system";
 import { useDialogExitTeardown } from "../composables/useDialogExitTeardown";
 import { usePrivateKeyPicker } from "../composables/usePrivateKeyPicker";
@@ -442,82 +442,6 @@ async function pickPrivateKeyFile() {
   }
 }
 
-async function ensureInlineCredential() {
-  if (!activeProtocolSupportsCredentials.value || activeForm.value.savedCredentialId) {
-    return activeForm.value.savedCredentialId || undefined;
-  }
-
-  const form = activeForm.value;
-  const baseName = form.name.trim() || form.host.trim();
-  const credential =
-    isSSH.value && form.authMethod === "key"
-      ? await createCredential({
-          credType: "key",
-          name: `${baseName} key`,
-          privateKey: form.privateKey,
-          passphrase: form.keyPassphrase,
-        })
-      : await createCredential({
-          credType: "password",
-          name: `${baseName} password`,
-          password: form.password,
-        });
-
-  credentials.value = [...credentials.value, credential];
-  form.savedCredentialId = credential.id;
-  form.password = "";
-  form.privateKey = "";
-  form.keyPassphrase = "";
-  return credential.id;
-}
-
-async function ensureJumpHostInlineCredentials() {
-  if (!isSSH.value || !Array.isArray(activeForm.value.jumpHosts)) return;
-
-  const form = activeForm.value;
-  const nextJumpHosts = [];
-  const createdCredentials = [];
-
-  for (const hop of form.jumpHosts) {
-    const source = hop.source || (hop.connectionId ? "connection" : "manual");
-    if (source !== "manual" || hop.savedCredentialId) {
-      nextJumpHosts.push(hop);
-      continue;
-    }
-
-    const baseName = hop.host?.trim?.() || form.name.trim() || form.host.trim() || "jump host";
-    const authMethod = hop.authMethod || "password";
-    const credential =
-      authMethod === "key"
-        ? await createCredential({
-            credType: "key",
-            name: `${baseName} jump key`,
-            privateKey: hop.privateKey,
-            passphrase: hop.keyPassphrase,
-          })
-        : await createCredential({
-            credType: "password",
-            name: `${baseName} jump password`,
-            password: hop.password ?? "",
-          });
-
-    createdCredentials.push(credential);
-    nextJumpHosts.push({
-      ...hop,
-      authMethod: credential.credType,
-      savedCredentialId: credential.id,
-      password: "",
-      privateKey: "",
-      keyPassphrase: "",
-    });
-  }
-
-  if (createdCredentials.length) {
-    credentials.value = [...credentials.value, ...createdCredentials];
-    form.jumpHosts = nextJumpHosts;
-  }
-}
-
 async function loadSerialPorts() {
   return loadSerialPortsForProtocol("serial", dialogLoadToken);
 }
@@ -553,23 +477,12 @@ async function saveConnection() {
     mode: isEdit.value ? "edit" : "new",
   });
 
-  let savedCredentialId;
-  try {
-    savedCredentialId = await ensureInlineCredential();
-  } catch (error) {
-    activeErrors.value.savedCredentialId = String(error);
-    return;
-  }
-  try {
-    await ensureJumpHostInlineCredentials();
-  } catch (error) {
-    activeErrors.value.jumpHosts = String(error);
-    return;
-  }
+  // 密码不再此处落凭证库：随 profile 保存为连接级密码（加密入库），
+  // 首次连接成功后再询问是否提升到凭证管理。
+  const savedCredentialId = activeForm.value.savedCredentialId || undefined;
 
   const id = props.editConnection?.id ?? "";
   const profile = buildConnectionProfile({
-    baseProfile: loadedEditProfile.value ?? props.editConnection ?? {},
     id,
     protocol: activeProtocol.value,
     form: activeForm.value,

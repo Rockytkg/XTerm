@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use crate::credentials::{credential_metadata_by_id_in_store, CredentialMetadata};
+use crate::credentials::{
+    credential_metadata_by_id_in_store, decrypt_secret, encrypt_secret, CredentialMetadata,
+};
 use crate::ids;
 use crate::logging;
 use crate::state::AppState;
@@ -22,6 +24,9 @@ pub struct JumpHostHop {
     pub auth_method: Option<String>,
     #[serde(default)]
     pub saved_credential_id: Option<String>,
+    /// 连接级跳板密码（明文仅存在于内存；落盘时为加密串，随连接删除）。
+    #[serde(default)]
+    pub password: Option<String>,
 }
 
 /// Protocol-agnostic options shared by all connection kinds. Kept separate
@@ -39,8 +44,10 @@ pub struct ConnectionProfileOptions {
     pub(crate) terminal_highlight_enabled: Option<bool>,
     pub(crate) terminal_more_prompt_cleanup: Option<bool>,
     /// 运行时指标采集开关；SSH 默认开启。仅支持单通道 shell 的设备
-    ///（部分交换机）需要关闭，否则 exec 探测会触发远端断开整个会话。
+    /// （部分交换机）需要关闭，否则 exec 探测会触发远端断开整个会话。
     pub(crate) runtime_metrics: Option<bool>,
+    /// 首次连接询问"是否保存到凭证管理"被用户拒绝后置位；密码变更时复位。
+    pub(crate) password_prompt_dismissed: Option<bool>,
 }
 
 /// Protocol-specific details for a connection profile.
@@ -118,12 +125,11 @@ pub struct ConnectionProfile {
     pub(crate) user: String,
     pub(crate) options: ConnectionProfileOptions,
     pub(crate) details: ConnectionProfileDetails,
-    #[serde(default, skip_serializing)]
+    /// 连接级密码：明文仅在内存与单次 connection_get 响应中流转，落盘前
+    /// 由 StoredConnection 的 TryFrom 加密；空串也原样保存（空密码服务器免弹窗）。
+    /// connection_update 里"未携带 = 保留原值、显式变更 = 复位保存询问"。
+    #[serde(default)]
     password: Option<String>,
-    #[serde(default, skip_serializing)]
-    key_path: Option<String>,
-    #[serde(default, skip_serializing)]
-    key_passphrase: Option<String>,
 }
 
 impl ConnectionProfile {
@@ -173,6 +179,10 @@ impl ConnectionProfile {
             ConnectionProfileDetails::Vnc(details) => details.saved_credential_id.as_deref(),
             ConnectionProfileDetails::Rdp(details) => details.saved_credential_id.as_deref(),
         }
+    }
+
+    pub(crate) fn password(&self) -> Option<&str> {
+        self.password.as_deref()
     }
 
     pub(crate) fn jump_hosts(&self) -> Option<&Vec<JumpHostHop>> {
@@ -256,6 +266,10 @@ pub struct ConnectionListItem {
     pub baud_rate: Option<ConnectionBaudRate>,
     pub auth_method: Option<String>,
     pub saved_credential_id: Option<String>,
+    /// 连接级密码已设置且非空（仅布尔信号；密文不外泄到列表响应）。
+    pub password_set: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub password_prompt_dismissed: Option<bool>,
     pub realtime_encoding_detection: Option<bool>,
     pub terminal_highlight_enabled: Option<bool>,
     pub serial_quick_auto_baud: Option<bool>,
@@ -370,7 +384,7 @@ pub(crate) fn connection_create(
     if profile.id.is_empty() || store.connection_by_id(&profile.id)?.is_some() {
         profile.id = ids::new_id();
     }
-    let stored = StoredConnection::from(&profile);
+    let stored = StoredConnection::try_from(&profile)?;
     store.insert_connection(&profile.id, &stored)?;
     logging::event("workspace.commands", "connection.create.success")
         .field("connection_id", &profile.id)
@@ -400,8 +414,10 @@ pub(crate) fn connection_update(
         return Err("connection protocol cannot be changed".to_string());
     }
     profile.protocol = requested_protocol;
+    let previous = connection_profile_from_stored(profile.id.clone(), existing)?;
+    merge_connection_password_update(&mut profile, &previous);
     normalize_connection_profile(&store, &mut profile)?;
-    let stored = StoredConnection::from(&profile);
+    let stored = StoredConnection::try_from(&profile)?;
     let found = store.update_connection(&profile.id, &stored)?;
     if !found {
         return Err(format!("connection '{}' not found", profile.id));
@@ -493,7 +509,7 @@ fn connection_profile_by_id(
     let stored = store.connection_by_id(connection_id)?;
     stored
         .map(|stored| {
-            let mut profile = connection_profile_from_stored(connection_id.to_string(), stored);
+            let mut profile = connection_profile_from_stored(connection_id.to_string(), stored)?;
             normalize_connection_profile(&store, &mut profile)?;
             Ok(profile)
         })
@@ -505,10 +521,10 @@ fn update_connection_credential_in_store(
     connection_id: &str,
     credential_id: Option<&str>,
 ) -> Result<(), String> {
-    let mut profile = store
+    let stored = store
         .connection_by_id(connection_id)?
-        .map(|stored| connection_profile_from_stored(connection_id.to_string(), stored))
         .ok_or_else(|| format!("connection '{connection_id}' not found"))?;
+    let mut profile = connection_profile_from_stored(connection_id.to_string(), stored)?;
     if ProtocolKind::from_str(&profile.protocol).is_none() {
         return Err(
             "only SSH, Telnet, serial, VNC, and RDP connections can use saved credentials"
@@ -533,11 +549,26 @@ fn update_connection_credential_in_store(
         }
     }
     normalize_connection_profile(store, &mut profile)?;
-    let stored = StoredConnection::from(&profile);
+    let stored = StoredConnection::try_from(&profile)?;
     if !store.update_connection(&profile.id, &stored)? {
         return Err(format!("connection '{}' not found", profile.id));
     }
     Ok(())
+}
+
+/// 连接级密码的更新语义（与凭证更新一致："未携带 = 保留"）：更新报文未携带
+/// 密码或询问标记时沿用原值；密码被显式修改（含清除）时复位"不再询问保存
+/// 到凭证管理"，让新密码在首次连接成功后重新询问。前端无需比较新旧值。
+fn merge_connection_password_update(next: &mut ConnectionProfile, previous: &ConnectionProfile) {
+    if next.password.is_none() {
+        next.password = previous.password.clone();
+    }
+    if next.options.password_prompt_dismissed.is_none() {
+        next.options.password_prompt_dismissed = previous.options.password_prompt_dismissed;
+    }
+    if next.password != previous.password {
+        next.options.password_prompt_dismissed = None;
+    }
 }
 
 fn normalize_connection_profile(
@@ -552,6 +583,11 @@ fn normalize_connection_profile(
         connection,
         credential.as_ref().map(|value| value.cred_type()),
     );
+    // 已关联凭证的连接不再保留连接级密码：避免两份认证材料并存，
+    // 连接时inline 优先会让其中一份永远失效。
+    if connection.saved_credential_id().is_some() {
+        connection.password = None;
+    }
     if protocol == ProtocolKind::Ssh && connection.user.trim().is_empty() {
         return Err("SSH username is required".to_string());
     }
@@ -757,9 +793,8 @@ fn apply_connection_defaults(connection: &mut ConnectionProfile, credential_type
             }
         }
     }
-    connection.password = None;
-    connection.key_path = None;
-    connection.key_passphrase = None;
+    // 连接级密码由 normalize_connection_profile 按"是否已关联凭证"决定取舍，
+    // 此处不再无条件清空。
 }
 
 /// 桌面前端（VNC/RDP）共用的缩放模式归一化：fit（默认）/none/clip。
@@ -795,6 +830,8 @@ impl From<StoredConnectionRecord> for ConnectionListItem {
 }
 
 fn flatten_stored_connection(id: String, c: StoredConnection) -> ConnectionListItem {
+    let stored_password = c.password.clone();
+    let password_prompt_dismissed = c.options.password_prompt_dismissed;
     let (
         auth_method,
         saved_credential_id,
@@ -915,6 +952,10 @@ fn flatten_stored_connection(id: String, c: StoredConnection) -> ConnectionListI
         baud_rate,
         auth_method,
         saved_credential_id,
+        password_set: stored_password
+            .as_deref()
+            .is_some_and(|password| !password.is_empty()),
+        password_prompt_dismissed,
         realtime_encoding_detection: c.options.realtime_encoding_detection,
         terminal_highlight_enabled: c.options.terminal_highlight_enabled,
         serial_quick_auto_baud,
@@ -944,8 +985,19 @@ fn flatten_stored_connection(id: String, c: StoredConnection) -> ConnectionListI
     }
 }
 
-fn connection_profile_from_stored(id: String, c: StoredConnection) -> ConnectionProfile {
-    let item = flatten_stored_connection(id, c);
+fn connection_profile_from_stored(
+    id: String,
+    c: StoredConnection,
+) -> Result<ConnectionProfile, String> {
+    let item = flatten_stored_connection(id, c.clone());
+    // 密文损坏按"未设置密码"降级并告警：连接仍可用，重新编辑即可修复。
+    let password = match decrypt_secret(c.password.as_deref()) {
+        Ok(value) => value,
+        Err(error) => {
+            log::warn!(target: "workspace.connections", "failed to decrypt connection password: {error}");
+            None
+        }
+    };
     let options = ConnectionProfileOptions {
         terminal_type: item.terminal_type,
         encoding: item.encoding,
@@ -956,6 +1008,7 @@ fn connection_profile_from_stored(id: String, c: StoredConnection) -> Connection
         terminal_highlight_enabled: item.terminal_highlight_enabled,
         terminal_more_prompt_cleanup: item.terminal_more_prompt_cleanup,
         runtime_metrics: item.runtime_metrics,
+        password_prompt_dismissed: item.password_prompt_dismissed,
     };
     let details = match item.protocol.as_str() {
         "ssh" => ConnectionProfileDetails::Ssh(ConnectionProfileSshDetails {
@@ -998,7 +1051,7 @@ fn connection_profile_from_stored(id: String, c: StoredConnection) -> Connection
             saved_credential_id: item.saved_credential_id,
         }),
     };
-    ConnectionProfile {
+    Ok(ConnectionProfile {
         id: item.id,
         protocol: item.protocol,
         port: item.port,
@@ -1007,14 +1060,14 @@ fn connection_profile_from_stored(id: String, c: StoredConnection) -> Connection
         user: item.user,
         options,
         details,
-        password: None,
-        key_path: None,
-        key_passphrase: None,
-    }
+        password,
+    })
 }
 
-impl From<&ConnectionProfile> for StoredConnection {
-    fn from(c: &ConnectionProfile) -> Self {
+impl TryFrom<&ConnectionProfile> for StoredConnection {
+    type Error = String;
+
+    fn try_from(c: &ConnectionProfile) -> Result<Self, String> {
         let options = ConnectionOptions {
             terminal_type: c.options.terminal_type.clone(),
             encoding: c.options.encoding.clone(),
@@ -1025,13 +1078,14 @@ impl From<&ConnectionProfile> for StoredConnection {
             terminal_highlight_enabled: c.options.terminal_highlight_enabled,
             terminal_more_prompt_cleanup: c.options.terminal_more_prompt_cleanup,
             runtime_metrics: c.options.runtime_metrics,
+            password_prompt_dismissed: c.options.password_prompt_dismissed,
         };
 
         let details = match c.protocol.as_str() {
             "ssh" => crate::storage::ConnectionDetails::Ssh(crate::storage::SshConnectionDetails {
                 auth_method: c.auth_method().map(str::to_string),
                 saved_credential_id: c.saved_credential_id().map(str::to_string),
-                jump_hosts: serialize_jump_hosts(c.jump_hosts()),
+                jump_hosts: serialize_jump_hosts(c.jump_hosts())?,
             }),
             "telnet" => {
                 crate::storage::ConnectionDetails::Telnet(crate::storage::TelnetConnectionDetails {
@@ -1088,7 +1142,7 @@ impl From<&ConnectionProfile> for StoredConnection {
             }
         };
 
-        Self {
+        Ok(Self {
             protocol: c.protocol.clone(),
             port: c.port.clone(),
             name: c.name.clone(),
@@ -1096,7 +1150,8 @@ impl From<&ConnectionProfile> for StoredConnection {
             user: c.user.clone(),
             options,
             details,
-        }
+            password: c.password.as_deref().map(encrypt_secret).transpose()?,
+        })
     }
 }
 
@@ -1127,6 +1182,8 @@ fn parse_jump_hosts(jump_hosts: Option<String>) -> Option<Vec<JumpHostHop>> {
                         .saved_credential_id
                         .map(|v| v.trim().to_string())
                         .filter(|v| !v.is_empty()),
+                    // 密码不做任何修剪，密文损坏按未设置处理（连接仍可用）。
+                    password: decrypt_hop_password(hop.password),
                 })
                 .filter(|hop| hop.connection_id.is_some() || !hop.host.is_empty())
                 .collect::<Vec<_>>();
@@ -1138,52 +1195,72 @@ fn parse_jump_hosts(jump_hosts: Option<String>) -> Option<Vec<JumpHostHop>> {
     None
 }
 
-fn serialize_jump_hosts(jump_hosts: Option<&Vec<JumpHostHop>>) -> Option<String> {
-    let hops = jump_hosts?;
+fn serialize_jump_hosts(jump_hosts: Option<&Vec<JumpHostHop>>) -> Result<Option<String>, String> {
+    let Some(hops) = jump_hosts else {
+        return Ok(None);
+    };
     let cleaned = hops
         .iter()
-        .map(|hop| JumpHostHop {
-            connection_id: hop
-                .connection_id
-                .as_ref()
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty()),
-            host: hop.host.trim().to_string(),
-            port: hop
-                .port
-                .as_ref()
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty()),
-            user: hop
-                .user
-                .as_ref()
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty()),
-            auth_method: hop
-                .auth_method
-                .as_ref()
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty()),
-            saved_credential_id: hop
-                .saved_credential_id
-                .as_ref()
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty()),
+        .map(|hop| -> Result<JumpHostHop, String> {
+            Ok(JumpHostHop {
+                connection_id: hop
+                    .connection_id
+                    .as_ref()
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty()),
+                host: hop.host.trim().to_string(),
+                port: hop
+                    .port
+                    .as_ref()
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty()),
+                user: hop
+                    .user
+                    .as_ref()
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty()),
+                auth_method: hop
+                    .auth_method
+                    .as_ref()
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty()),
+                saved_credential_id: hop
+                    .saved_credential_id
+                    .as_ref()
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty()),
+                // 密码原样加密入库（含空串）：空密码跳板机免登。
+                password: hop.password.as_deref().map(encrypt_secret).transpose()?,
+            })
         })
+        .collect::<Result<Vec<_>, String>>()?;
+    let cleaned = cleaned
+        .into_iter()
         .filter(|hop| hop.connection_id.is_some() || !hop.host.is_empty())
         .collect::<Vec<_>>();
     if cleaned.is_empty() {
-        None
+        Ok(None)
     } else {
-        serde_json::to_string(&cleaned).ok()
+        Ok(serde_json::to_string(&cleaned).ok())
+    }
+}
+
+fn decrypt_hop_password(password: Option<String>) -> Option<String> {
+    let password = password.as_deref()?;
+    match decrypt_secret(Some(password)) {
+        Ok(value) => value,
+        Err(error) => {
+            log::warn!(target: "workspace.connections", "failed to decrypt jump host password: {error}");
+            None
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        connection_profile_from_stored, ConnectionListItem, StoredConnection,
-        StoredConnectionRecord,
+        connection_profile_from_stored, merge_connection_password_update, ConnectionListItem,
+        ConnectionProfile, StoredConnection, StoredConnectionRecord,
     };
     use crate::storage::{ConnectionDetails, ConnectionOptions, TelnetConnectionDetails};
 
@@ -1204,11 +1281,13 @@ mod tests {
                 terminal_highlight_enabled: Some(true),
                 terminal_more_prompt_cleanup: Some(true),
                 runtime_metrics: None,
+                password_prompt_dismissed: None,
             },
             details: ConnectionDetails::Telnet(TelnetConnectionDetails {
                 auth_method: Some("password".to_string()),
                 saved_credential_id: None,
             }),
+            password: None,
         }
     }
 
@@ -1224,10 +1303,65 @@ mod tests {
     }
 
     #[test]
+    fn connection_list_item_reports_password_set_only_for_non_empty_password() {
+        let mut stored = stored_connection();
+        stored.password = Some("ciphertext".to_string());
+        let item = ConnectionListItem::from(StoredConnectionRecord {
+            id: "conn-1".to_string(),
+            connection: stored,
+        });
+        assert!(item.password_set);
+
+        let mut stored = stored_connection();
+        stored.password = Some(String::new());
+        let item = ConnectionListItem::from(StoredConnectionRecord {
+            id: "conn-1".to_string(),
+            connection: stored,
+        });
+        assert!(!item.password_set);
+    }
+
+    #[test]
     fn legacy_ssh_algorithm_flag_round_trips_through_workspace_profile() {
-        let profile = connection_profile_from_stored("conn-1".to_string(), stored_connection());
+        let profile = connection_profile_from_stored("conn-1".to_string(), stored_connection())
+            .expect("profile from stored");
         assert_eq!(profile.options.ssh_allow_legacy_algorithms, Some(true));
-        let stored = StoredConnection::from(&profile);
+        let stored = StoredConnection::try_from(&profile).expect("stored from profile");
         assert_eq!(stored.options.ssh_allow_legacy_algorithms, Some(true));
+    }
+
+    fn profile_with_password(password: Option<&str>, dismissed: Option<bool>) -> ConnectionProfile {
+        let mut profile = connection_profile_from_stored("conn-1".to_string(), stored_connection())
+            .expect("profile from stored");
+        profile.password = password.map(str::to_string);
+        profile.options.password_prompt_dismissed = dismissed;
+        profile
+    }
+
+    #[test]
+    fn password_update_absent_fields_preserve_previous_state() {
+        let previous = profile_with_password(Some("old"), Some(true));
+        let mut next = profile_with_password(None, None);
+        merge_connection_password_update(&mut next, &previous);
+        assert_eq!(next.password.as_deref(), Some("old"));
+        assert_eq!(next.options.password_prompt_dismissed, Some(true));
+    }
+
+    #[test]
+    fn password_change_resets_save_prompt_dismissal() {
+        let previous = profile_with_password(Some("old"), Some(true));
+        let mut next = profile_with_password(Some("new"), None);
+        merge_connection_password_update(&mut next, &previous);
+        assert_eq!(next.password.as_deref(), Some("new"));
+        assert_eq!(next.options.password_prompt_dismissed, None);
+    }
+
+    #[test]
+    fn unchanged_password_keeps_dismissal() {
+        let previous = profile_with_password(Some("same"), Some(true));
+        let mut next = profile_with_password(Some("same"), None);
+        merge_connection_password_update(&mut next, &previous);
+        assert_eq!(next.password.as_deref(), Some("same"));
+        assert_eq!(next.options.password_prompt_dismissed, Some(true));
     }
 }

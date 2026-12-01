@@ -618,6 +618,7 @@ mod tests {
                 jump_hosts: saved_credential_id
                     .map(|id| format!("[{{\"host\":\"bastion\",\"savedCredentialId\":\"{id}\"}}]")),
             }),
+            password: None,
         }
     }
 

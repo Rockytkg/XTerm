@@ -985,7 +985,8 @@ impl ResolvedConnection {
                 .or(Some(profile.options.encoding.is_none())),
             auth_method: profile.auth_method().map(str::to_string),
             saved_credential_id: profile.saved_credential_id().map(str::to_string),
-            inline_password: None,
+            // 连接级密码按 inline 凭据语义下发：各协议解析均优先于已存凭证。
+            inline_password: profile.password().map(str::to_string),
             inline_private_key: None,
             inline_private_key_passphrase: None,
             trust_host_key: request.trust_host_key,

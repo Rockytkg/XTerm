@@ -134,6 +134,8 @@ pub struct ConnectionOptions {
     pub terminal_highlight_enabled: Option<bool>,
     pub terminal_more_prompt_cleanup: Option<bool>,
     pub runtime_metrics: Option<bool>,
+    /// 首次连接询问"是否保存到凭证管理"被用户拒绝后置位，密码变更时复位。
+    pub password_prompt_dismissed: Option<bool>,
 }
 
 /// Protocol-specific details persisted for a connection.
@@ -196,7 +198,10 @@ pub struct RdpConnectionDetails {
 }
 
 /// Persisted connection record, written and read in a nested shape with
-/// `options` and `details`.
+/// `options` and `details`. `password` holds the connection-scoped password
+/// encrypted with the credential vault key (empty string included, so
+/// empty-password servers reconnect without prompts); it is never a shared
+/// credential and dies with the connection record.
 #[derive(Clone, Debug, Serialize)]
 pub struct StoredConnection {
     pub protocol: String,
@@ -206,6 +211,8 @@ pub struct StoredConnection {
     pub user: String,
     pub options: ConnectionOptions,
     pub details: ConnectionDetails,
+    #[serde(default)]
+    pub password: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for StoredConnection {
@@ -241,6 +248,9 @@ impl<'de> Deserialize<'de> for StoredConnection {
             .ok_or_else(|| {
                 D::Error::custom(format!("unsupported connection protocol '{protocol}'"))
             })?;
+        // Records written before per-connection passwords existed simply have
+        // no field; that means "no password", same as an explicit null.
+        let password = take_string(obj, "password");
 
         Ok(StoredConnection {
             protocol,
@@ -250,6 +260,7 @@ impl<'de> Deserialize<'de> for StoredConnection {
             user,
             options,
             details,
+            password,
         })
     }
 }

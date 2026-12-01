@@ -266,6 +266,7 @@ fn resolve_profile_as_jump_chain(
         user: Some(profile.user.clone()),
         auth_method: profile.auth_method().map(str::to_string),
         saved_credential_id: profile.saved_credential_id().map(str::to_string),
+        password: profile.password().map(str::to_string),
     };
     let resolved =
         resolve_manual_jump_hop(state, &hop, allow_legacy_algorithms)?.ok_or_else(|| {
@@ -325,44 +326,48 @@ fn resolve_jump_auth(
     hop: &JumpHostHop,
     host: &str,
 ) -> Result<SshAuth, ConnectionError> {
-    let credential_id = hop
+    if let Some(credential_id) = hop
         .saved_credential_id
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
+    {
+        let secret = credential_secret_by_id(state, credential_id)
+            .map_err(|error| {
+                ConnectionError::with_args(
+                    "jump_host_credential_lookup_failed",
+                    format!("jump host credential lookup failed: {error}"),
+                    serde_json::json!({ "detail": error.to_string() }),
+                    false,
+                )
+            })?
+            .ok_or_else(|| {
+                ConnectionError::with_args(
+                    "jump_host_credential_not_found",
+                    format!("jump host credential '{credential_id}' not found"),
+                    serde_json::json!({ "credentialId": credential_id }),
+                    false,
+                )
+            })?;
+        return auth_from_secret(secret).map_err(|error| {
             ConnectionError::with_args(
-                "jump_host_missing_credential",
-                format!("jump host '{host}' is missing its saved credential"),
-                serde_json::json!({ "host": host }),
-                false,
-            )
-        })?;
-    let secret = credential_secret_by_id(state, credential_id)
-        .map_err(|error| {
-            ConnectionError::with_args(
-                "jump_host_credential_lookup_failed",
-                format!("jump host credential lookup failed: {error}"),
+                "jump_host_auth_invalid",
+                error.to_string(),
                 serde_json::json!({ "detail": error.to_string() }),
                 false,
             )
-        })?
-        .ok_or_else(|| {
-            ConnectionError::with_args(
-                "jump_host_credential_not_found",
-                format!("jump host credential '{credential_id}' not found"),
-                serde_json::json!({ "credentialId": credential_id }),
-                false,
-            )
-        })?;
-    auth_from_secret(secret).map_err(|error| {
-        ConnectionError::with_args(
-            "jump_host_auth_invalid",
-            error.to_string(),
-            serde_json::json!({ "detail": error.to_string() }),
-            false,
-        )
-    })
+        });
+    }
+    // 手动跳板的连接级密码（不落凭证库）：原样作为密码认证材料。
+    if let Some(password) = hop.password.clone() {
+        return Ok(SshAuth::Password(password));
+    }
+    Err(ConnectionError::with_args(
+        "jump_host_missing_credential",
+        format!("jump host '{host}' is missing its saved credential or password"),
+        serde_json::json!({ "host": host }),
+        false,
+    ))
 }
 
 fn store_pending_ssh_connection(connection_id: &str, pending: SshHostKeyPending) {
