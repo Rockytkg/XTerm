@@ -11,11 +11,11 @@ use crate::{
     terminal::internal::{
         codec::{analyze_serial_sample, SerialPromptKind},
         core::{
-            compare_serial_port_names, open_serial_port, ConnectionError, ConnectionOpenResult,
-            ConnectionResult, ResolvedConnection, SerialLineSettings, SerialRedetectResult,
-            SessionCommand, SessionTransportRuntime, SessionWorkerEvent, TerminalSession,
-            TerminalSessionResources, TerminalSize, TransportCommand, BAUD_CANDIDATES,
-            SERIAL_BARE_PROMPT_OBSERVATIONS, SERIAL_CONFIRMED_PROMPT_CONFIDENCE,
+            compare_serial_port_names, open_serial_port, wait_serial_port_release, ConnectionError,
+            ConnectionOpenResult, ConnectionResult, ResolvedConnection, SerialLineSettings,
+            SerialRedetectResult, SessionCommand, SessionTransportRuntime, SessionWorkerEvent,
+            TerminalSession, TerminalSessionResources, TerminalSize, TransportCommand,
+            BAUD_CANDIDATES, SERIAL_BARE_PROMPT_OBSERVATIONS, SERIAL_CONFIRMED_PROMPT_CONFIDENCE,
             SERIAL_DEEP_PASSIVE_BAUD_SAMPLE_MS, SERIAL_DEEP_SLEEP_SAMPLE_MS,
             SERIAL_EARLY_ACCEPT_BAUD_SCORE, SERIAL_FALLBACK_BAUD_RATE, SERIAL_FAST_BAUD_SAMPLE_MS,
             SERIAL_MIN_DETECT_BYTES, SERIAL_PASSIVE_BAUD_SAMPLE_MS,
@@ -50,8 +50,8 @@ struct SerialOpenSelection {
 pub(super) struct SerialSessionTransport {
     pub(super) port: tokio_serial::SerialStream,
     pub(super) port_name: String,
-    /// 传输 actor 退出并释放串口 fd 后通知;重开端口前必须等到它。
-    pub(super) close_ack: tokio::sync::oneshot::Sender<()>,
+    /// 传输 actor 退出并释放串口 fd 后置位;重开端口前必须等到它。
+    pub(super) port_release: std::sync::Arc<tokio::sync::watch::Sender<bool>>,
 }
 
 impl SessionTransportRuntime for SerialSessionTransport {
@@ -71,7 +71,7 @@ impl SessionTransportRuntime for SerialSessionTransport {
             self.port_name,
             rx,
             event_tx,
-            self.close_ack,
+            self.port_release,
         );
     }
 }
@@ -93,6 +93,29 @@ struct SerialProbeScore {
     /// Such a sample is real console text at the right baud, so it can be
     /// accepted without a confirmation round.
     passive: bool,
+}
+
+/// 探测日志条目:只保留诊断摘要渲染所需的字段。样本数据不进日志——每轮
+/// 探测最多 SERIAL_SAMPLE_MAX_BYTES 字节,而日志只有汇总输出会读。
+#[derive(Clone)]
+struct SerialProbeLogEntry {
+    port_name: String,
+    baud_rate: u32,
+    score: f32,
+    bytes_read: usize,
+    can_open: bool,
+}
+
+impl From<&SerialProbeScore> for SerialProbeLogEntry {
+    fn from(score: &SerialProbeScore) -> Self {
+        Self {
+            port_name: score.port_name.clone(),
+            baud_rate: score.baud_rate,
+            score: score.score,
+            bytes_read: score.bytes_read,
+            can_open: score.can_open,
+        }
+    }
 }
 
 struct SerialDetection {
@@ -204,7 +227,8 @@ impl SerialConnectionFactory {
         );
         ensure_open_not_cancelled(&request)?;
         ensure_open_current(state, &request)?;
-        let (close_ack_tx, close_ack_rx) = tokio::sync::oneshot::channel();
+        let (port_release_tx, _) = tokio::sync::watch::channel(false);
+        let port_release = std::sync::Arc::new(port_release_tx);
         let session_id = spawn_bound_session(
             app.clone(),
             state,
@@ -214,13 +238,13 @@ impl SerialConnectionFactory {
                 transport: Box::new(SerialSessionTransport {
                     port,
                     port_name: port_name.clone(),
-                    close_ack: close_ack_tx,
+                    port_release: port_release.clone(),
                 }),
                 capabilities: crate::terminal::domain::ConnectionCapabilities::serial(),
                 codec: open_context.codec,
                 initial_data,
                 startup_auth,
-                resources: TerminalSessionResources::serial(port_name.clone(), close_ack_rx),
+                resources: TerminalSessionResources::serial(port_name.clone(), port_release),
             },
         );
 
@@ -472,10 +496,13 @@ async fn close_serial_sessions(
         .filter_map(|(_, session)| session.resources.serial_port().map(str::to_string))
         .collect();
     // 串口 fd 由传输 actor 持有;worker 退出(会话从状态移除)不代表端口已释放。
-    // 取出每个会话的关闭确认,后面等 actor 真正 drop 端口后再放行重开。
-    let close_acks: Vec<tokio::sync::oneshot::Receiver<()>> = conflicting_sessions
+    // 取出每个会话的释放信号,后面等 actor 真正 drop 端口后再放行重开。
+    // 显式关闭命令(terminal_session_close)可能并发等待同一信号,因此这里
+    // 订阅而非独占——oneshot 先到先得会让后到的路径(典型为重开前的清理)
+    // 在 fd 仍被持有时就去重开同一端口(Windows 下表现为 Access denied)。
+    let port_releases: Vec<tokio::sync::watch::Receiver<bool>> = conflicting_sessions
         .iter()
-        .filter_map(|(_, session)| session.resources.take_serial_close_ack())
+        .filter_map(|(_, session)| session.resources.subscribe_serial_port_release())
         .collect();
 
     for (session_id, session) in &conflicting_sessions {
@@ -507,11 +534,14 @@ async fn close_serial_sessions(
 
     // 等 actor 退出:POSIX 下 fd 持有 TIOCEXCL + 独占 flock,不等到这里,
     // 紧接着重开同一端口会得到 EBUSY(表现为"串口被占用")。
-    for close_ack in close_acks {
+    for port_release in port_releases {
         let remaining = deadline.saturating_duration_since(Instant::now());
-        // 发送端随 actor 任务结束必然被 drop,因此收到 Err 同样代表端口已释放;
-        // 只有超时(actor 卡死)才算失败。
-        if remaining.is_zero() || tokio::time::timeout(remaining, close_ack).await.is_err() {
+        // 置位由 actor 在 drop 端口之后发出;迟迟不置位只可能是 actor 卡死。
+        if remaining.is_zero()
+            || tokio::time::timeout(remaining, wait_serial_port_release(port_release))
+                .await
+                .is_err()
+        {
             log::warn!(
                 target: "terminal.serial",
                 "serial transport actor still holds the port after close timeout before {reason}"
@@ -778,7 +808,7 @@ async fn detect_serial_baud(
     port_name: &str,
     baud_candidates: &[u32],
     encoding: Option<&str>,
-    scores: &mut Vec<SerialProbeScore>,
+    scores: &mut Vec<SerialProbeLogEntry>,
     phase: SerialProbePhase,
 ) -> ConnectionResult<SerialDetection> {
     let mut last_error = None;
@@ -789,11 +819,11 @@ async fn detect_serial_baud(
             Ok(probe) => probe,
             Err(error) => {
                 last_error = Some(error);
-                scores.push(failed_serial_probe_score(port_name, *baud_rate, true));
+                scores.push(SerialProbeLogEntry::failed(port_name, *baud_rate, true));
                 continue;
             }
         };
-        scores.push(probe.clone());
+        scores.push((&probe).into());
         let candidate = if probe.passive {
             Some(probe)
         } else if is_reliable_serial_probe(&probe) || probe.prompt == SerialPromptKind::Named {
@@ -803,7 +833,7 @@ async fn detect_serial_baud(
             let confirmation =
                 confirm_serial_baud(port, port_name, *baud_rate, encoding, phase).await;
             let merged = merge_serial_probe_confirmation(&probe, &confirmation);
-            scores.push(confirmation);
+            scores.push((&confirmation).into());
             merged
         } else if probe.prompt == SerialPromptKind::Bare {
             confirm_bare_serial_prompt(port, port_name, *baud_rate, encoding, phase, probe, scores)
@@ -837,7 +867,7 @@ async fn detect_serial_baud_with_escalation(
     port_name: &str,
     baud_candidates: &[u32],
     encoding: Option<&str>,
-    scores: &mut Vec<SerialProbeScore>,
+    scores: &mut Vec<SerialProbeLogEntry>,
     allow_deep_sleep: bool,
 ) -> ConnectionResult<SerialDetection> {
     let mut detection = detect_serial_baud(
@@ -955,7 +985,7 @@ fn choose_better_serial_probe(
 /// is always eligible for the full sweep: silence there can simply mean a
 /// sleeping device, not an empty port.
 fn should_expand_serial_baud_search(
-    port_scores: &[SerialProbeScore],
+    port_scores: &[SerialProbeLogEntry],
     usb: bool,
     requested_port: &str,
     has_additional_candidates: bool,
@@ -1077,22 +1107,20 @@ async fn open_serial_probe_handle(
         .map_err(|error| classify_serial_open_error(port_name, initial_baud, error))
 }
 
-fn failed_serial_probe_score(port_name: &str, baud_rate: u32, can_open: bool) -> SerialProbeScore {
-    SerialProbeScore {
-        port_name: port_name.to_string(),
-        baud_rate,
-        score: 0.0,
-        bytes_read: 0,
-        can_open,
-        sample: Vec::new(),
-        strong_evidence: false,
-        prompt: SerialPromptKind::None,
-        passive: false,
+impl SerialProbeLogEntry {
+    fn failed(port_name: &str, baud_rate: u32, can_open: bool) -> Self {
+        Self {
+            port_name: port_name.to_string(),
+            baud_rate,
+            score: 0.0,
+            bytes_read: 0,
+            can_open,
+        }
     }
 }
 
 fn record_failed_serial_probe_scores(
-    scores: &mut Vec<SerialProbeScore>,
+    scores: &mut Vec<SerialProbeLogEntry>,
     port_name: &str,
     baud_candidates: &[u32],
     can_open: bool,
@@ -1100,7 +1128,7 @@ fn record_failed_serial_probe_scores(
     scores.extend(
         baud_candidates
             .iter()
-            .map(|baud_rate| failed_serial_probe_score(port_name, *baud_rate, can_open)),
+            .map(|baud_rate| SerialProbeLogEntry::failed(port_name, *baud_rate, can_open)),
     );
 }
 
@@ -1238,14 +1266,14 @@ async fn confirm_bare_serial_prompt(
     encoding: Option<&str>,
     phase: SerialProbePhase,
     first: SerialProbeScore,
-    scores: &mut Vec<SerialProbeScore>,
+    scores: &mut Vec<SerialProbeLogEntry>,
 ) -> Option<SerialProbeScore> {
     let mut accepted = first;
     // The probe round already observed one marker; the remaining wake-up CRs
     // bring the total to SERIAL_BARE_PROMPT_OBSERVATIONS.
     for _ in 1..SERIAL_BARE_PROMPT_OBSERVATIONS {
         let confirmation = confirm_serial_baud(port, port_name, baud_rate, encoding, phase).await;
-        scores.push(confirmation.clone());
+        scores.push((&confirmation).into());
         if confirmation.prompt == SerialPromptKind::None && !is_reliable_serial_probe(&confirmation)
         {
             return None;
@@ -1323,7 +1351,7 @@ async fn read_serial_sample_into(
     }
 }
 
-fn serial_probe_score_summary(scores: &[SerialProbeScore]) -> String {
+fn serial_probe_score_summary(scores: &[SerialProbeLogEntry]) -> String {
     if scores.is_empty() {
         return "none".to_string();
     }
@@ -1462,11 +1490,21 @@ mod tests {
         merge_serial_probe_confirmation, redetect_quick_baud_candidates,
         serial_error_is_unavailable, serial_error_looks_unavailable, serial_port_error_is_busy,
         should_expand_serial_baud_search, sorted_serial_port_candidates, SerialPortCandidate,
-        SerialProbePhase, SerialProbeScore,
+        SerialProbeLogEntry, SerialProbePhase, SerialProbeScore,
     };
     use crate::terminal::internal::codec::SerialPromptKind;
     use crate::terminal::internal::core::{BAUD_CANDIDATES, SERIAL_CONFIRMED_PROMPT_CONFIDENCE};
     use std::collections::HashSet;
+
+    fn log_entry(baud_rate: u32, value: f32, bytes_read: usize) -> SerialProbeLogEntry {
+        SerialProbeLogEntry {
+            port_name: "COM1".to_string(),
+            baud_rate,
+            score: value,
+            bytes_read,
+            can_open: true,
+        }
+    }
 
     fn score(baud_rate: u32, value: f32, bytes_read: usize) -> SerialProbeScore {
         SerialProbeScore {
@@ -1599,8 +1637,14 @@ mod tests {
 
     #[test]
     fn full_baud_sweep_keeps_auto_port_fast_but_never_skips_fixed_port() {
-        let silent = [score(9_600, 0.0, 0), score(115_200, 0.0, 0)];
-        let noisy = [score(9_600, 0.10, 6), score(115_200, 0.0, 0)];
+        let silent = [
+            SerialProbeLogEntry::failed("COM1", 9_600, true),
+            SerialProbeLogEntry::failed("COM1", 115_200, true),
+        ];
+        let noisy = [
+            log_entry(9_600, 0.10, 6),
+            SerialProbeLogEntry::failed("COM1", 115_200, true),
+        ];
 
         assert!(!should_expand_serial_baud_search(
             &silent, false, "auto", true

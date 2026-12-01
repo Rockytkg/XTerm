@@ -22,15 +22,20 @@ pub(super) fn spawn_serial_transport_actor(
     port_name: String,
     mut rx: tokio::sync::mpsc::UnboundedReceiver<TransportCommand>,
     event_tx: tokio::sync::mpsc::UnboundedSender<SessionWorkerEvent>,
-    close_ack: tokio::sync::oneshot::Sender<()>,
+    port_release: std::sync::Arc<tokio::sync::watch::Sender<bool>>,
 ) {
     tauri::async_runtime::spawn(async move {
         let mut port = port;
-        run_serial_transport_actor(session_id, &mut port, &port_name, &mut rx, &event_tx).await;
-        // POSIX 下串口以 TIOCEXCL + 独占 flock 打开:必须先 drop 释放 fd,
-        // 再确认关闭,否则紧接着重开同一端口会得到 EBUSY(端口被占用)。
+        // catch_unwind 让 panic 路径也走到 drop(port) 之后的置位:POSIX 下串口
+        // 以 TIOCEXCL + 独占 flock 打开,置位早于 fd 释放会让等待方重开同一端口
+        // 得到 EBUSY(Windows 为 Access denied)。错误返回路径的事件已自行上报,
+        // 这里只需保证释放顺序。
+        let _ = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
+            run_serial_transport_actor(session_id, &mut port, &port_name, &mut rx, &event_tx),
+        ))
+        .await;
         drop(port);
-        let _ = close_ack.send(());
+        let _ = port_release.send(true);
     });
 }
 

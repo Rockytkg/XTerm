@@ -10,7 +10,9 @@ use crate::{
         app::SessionResizeRequest,
         connection_service,
         domain::TerminalApiError,
-        internal::{ConnectionOpenRequest, SshRuntimeMetricsRequest},
+        internal::{
+            core::wait_serial_port_release, ConnectionOpenRequest, SshRuntimeMetricsRequest,
+        },
         protocol::protocol_registry,
         session_service,
     },
@@ -79,19 +81,22 @@ pub(crate) async fn terminal_session_close(
     request: SessionCloseCommand,
 ) -> Result<(), String> {
     // A worker can finish its lifecycle before the serial transport actor has
-    // dropped the fd. Take the one-shot before sending Close and wait for the
-    // actor's release acknowledgement so callers can safely reopen the port.
-    let close_ack = state
+    // dropped the fd. Subscribe to the release signal before sending Close and
+    // wait for the actor's acknowledgement so callers can safely reopen the port.
+    let port_release = state
         .sessions()
         .get(&request.session_id)
-        .and_then(|session| session.resources.take_serial_close_ack());
+        .and_then(|session| session.resources.subscribe_serial_port_release());
     session_service()
         .close(state.inner(), &request.session_id)
         .map_err(api_error)?;
-    if let Some(close_ack) = close_ack {
-        if tokio::time::timeout(Duration::from_secs(3), close_ack)
-            .await
-            .is_err()
+    if let Some(port_release) = port_release {
+        if tokio::time::timeout(
+            Duration::from_secs(3),
+            wait_serial_port_release(port_release),
+        )
+        .await
+        .is_err()
         {
             log::warn!(
                 target: "terminal.serial",
