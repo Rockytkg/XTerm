@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.89"
 name = "russh"
-version = "0.64.1"
+version = "0.65.4"
 authors = ["Pierre-Étienne Meunier <pe@pijul.org>"]
 build = false
 autolib = false
@@ -35,7 +35,6 @@ all-features = true
 
 [features]
 _bench = ["dep:criterion"]
-async-trait = ["dep:async-trait"]
 aws-lc-rs = ["dep:aws-lc-rs"]
 default = [
     "flate2",
@@ -105,8 +104,16 @@ name = "auth_partial_success"
 path = "tests/auth_partial_success.rs"
 
 [[test]]
+name = "auth_signer_failure"
+path = "tests/auth_signer_failure.rs"
+
+[[test]]
 name = "auth_state_reset"
 path = "tests/auth_state_reset.rs"
+
+[[test]]
+name = "test_agent_session_bind"
+path = "tests/test_agent_session_bind.rs"
 
 [[test]]
 name = "test_backpressure"
@@ -119,6 +126,10 @@ path = "tests/test_contention.rs"
 [[test]]
 name = "test_data_stream"
 path = "tests/test_data_stream.rs"
+
+[[test]]
+name = "test_keepalive_before_auth"
+path = "tests/test_keepalive_before_auth.rs"
 
 [[test]]
 name = "test_kex_shared_secret"
@@ -140,6 +151,10 @@ path = "tests/test_rekey_strict_kex.rs"
 name = "test_server_cert"
 path = "tests/test_server_cert.rs"
 
+[[test]]
+name = "test_window_adjust"
+path = "tests/test_window_adjust.rs"
+
 [[bench]]
 name = "ciphers"
 path = "benches/ciphers.rs"
@@ -148,13 +163,14 @@ harness = false
 [dependencies.aes]
 version = "0.9"
 
-[dependencies.async-trait]
-version = "0.1.50"
-optional = true
-
 [dependencies.aws-lc-rs]
 version = "1.16.2"
+features = [
+    "alloc",
+    "aws-lc-sys",
+]
 optional = true
+default-features = false
 
 [dependencies.bitflags]
 version = "2.0"
@@ -230,10 +246,6 @@ optional = true
 [dependencies.futures]
 version = "0.3"
 
-[dependencies.generic-array]
-version = "1.3.3"
-features = ["compat-0_14"]
-
 [dependencies.getrandom]
 version = "0.4"
 features = ["wasm_js"]
@@ -285,7 +297,7 @@ features = ["ecdh"]
 version = "0.13"
 
 [dependencies.pkcs1]
-version = "=0.8.0-rc.4"
+version = "0.8"
 optional = true
 
 [dependencies.pkcs5]
@@ -313,7 +325,7 @@ version = "0.17.14"
 optional = true
 
 [dependencies.rsa]
-version = "=0.10.0-rc.18"
+version = "0.10"
 optional = true
 
 [dependencies.russh-cryptovec]
@@ -355,7 +367,7 @@ version = "0.3"
 features = ["bytes"]
 
 [dependencies.ssh-key]
-version = "=0.7.0-rc.11"
+version = "=0.7.0-rc.12"
 features = [
     "ed25519",
     "p256",

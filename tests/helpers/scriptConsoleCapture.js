@@ -18,8 +18,7 @@ export function captureScriptConsole() {
     console[method] = (...args) => {
       // createScriptConsole 把 [脚本名] 前缀作为第一个实参，捕获时剥掉，
       // 使断言直接面向脚本日志内容。
-      const scriptArgs =
-        args.length > 1 && /^\[[^\]]+\]$/.test(args[0]) ? args.slice(1) : args;
+      const scriptArgs = args.length > 1 && /^\[[^\]]+\]$/.test(args[0]) ? args.slice(1) : args;
       lines.push(scriptArgs.map(stringify).join(" "));
     };
   }

@@ -1,5 +1,5 @@
 use super::*;
-use redb::ReadableDatabase;
+use redb::{ReadableDatabase, ReadableTable};
 
 use super::schema::HOST_KEYS;
 
@@ -20,14 +20,17 @@ impl Store {
         let table = read_txn
             .open_table(HOST_KEYS)
             .map_err(|error| format!("failed to open SSH host keys table: {error}"))?;
-        table
+        // redb 5 起 get() 返回借用 table 的 guard；绑定到局部变量使其在
+        // 语句末尾释放，避免块尾临时值晚于 table 析构。
+        let value = table
             .get(key.as_str())
             .map_err(|error| format!("failed to read SSH host key: {error}"))?
             .map(|value| {
                 String::from_utf8(value.value().to_vec())
                     .map_err(|error| format!("failed to decode SSH host key: {error}"))
             })
-            .transpose()
+            .transpose()?;
+        Ok(value)
     }
 
     pub fn upsert_host_key(&self, connection_id: &str, fingerprint: &str) -> Result<(), String> {

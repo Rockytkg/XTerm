@@ -2,8 +2,8 @@
 // 名称/作者/主页/备注/版本/更新地址都从 ==XTermScript== 头块解析，
 // 新建时按模板生成，导入/编辑后重新解析同步。
 
-export const SCRIPT_HEADER_OPEN = "// ==XTermScript==";
-export const SCRIPT_HEADER_CLOSE = "// ==/XTermScript==";
+const SCRIPT_HEADER_OPEN = "// ==XTermScript==";
+const SCRIPT_HEADER_CLOSE = "// ==/XTermScript==";
 
 const HEADER_KEYS = Object.freeze({
   name: "name",
@@ -16,7 +16,7 @@ const HEADER_KEYS = Object.freeze({
 
 const HEADER_LINE_RE = /^\/\/\s*@([a-zA-Z]+)\s+(.*\S)\s*$/;
 
-export const EMPTY_SCRIPT_METADATA = Object.freeze({
+const EMPTY_SCRIPT_METADATA = Object.freeze({
   name: "",
   author: "",
   homepage: "",

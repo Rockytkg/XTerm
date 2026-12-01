@@ -80,10 +80,6 @@ export async function readRemoteSftpFile(...args) {
   return invokeMock("readRemoteSftpFile", args, () => "hello text");
 }
 
-export async function readRemoteSftpFileBase64(...args) {
-  return invokeMock("readRemoteSftpFileBase64", args, () => "aGVsbG8=");
-}
-
 export async function readRemoteSftpFileBytes(...args) {
   return invokeMock("readRemoteSftpFileBytes", args, () =>
     Uint8Array.from("hello", (char) => char.charCodeAt(0)),

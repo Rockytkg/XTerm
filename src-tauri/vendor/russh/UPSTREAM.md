@@ -1,6 +1,6 @@
 # Vendored russh
 
-- 上游：<https://github.com/Eugeny/russh>，版本 0.64.1（crates.io 副本原样复制）。
+- 上游：<https://github.com/Eugeny/russh>，版本 0.65.4（crates.io 副本原样复制）。
 - 引入方式：`src-tauri/Cargo.toml` 的 `[patch.crates-io]` 指向本目录，对所有依赖方
   （包括 russh-sftp）生效。
 
@@ -21,7 +21,8 @@ OpenSSH 的宽容策略（`match.c` 的 `match_list` 静默跳过空条目），
 - `src/client/encrypted.rs`：新增 `decode_string_lossy` 辅助函数，应用于
   `USERAUTH_BANNER` banner、keyboard-interactive 的 name/instructions/prompt、
   EXT_INFO 扩展名、CHANNEL_OPEN_FAILURE 描述、CHANNEL_REQUEST / GLOBAL_REQUEST
-  请求名、exit-signal 的信号名/错误信息/语言标签、userauth_pk_ok 算法名。
+  请求名、exit-signal 的信号名/错误信息/语言标签、userauth_pk_ok 算法名、
+  USERAUTH_GSSAPI_ERROR 消息与语言标签。
 - `src/client/mod.rs`：`process_disconnect` 的断开原因与语言标签有损解码。
 - `src/cipher/mod.rs`：`MAXIMUM_DECOMPRESSED_PACKET_LEN` 在未启用 flate2 时
   抑制上游 dead_code 警告（`#[cfg_attr(not(feature = "flate2"), allow(dead_code))]`）。
@@ -33,5 +34,10 @@ OpenSSH 的宽容策略（`match.c` 的 `match_list` 静默跳过空条目），
 - 0.63.3 → 0.64.1：0.64 新增 hostkeys-prove 支持与流量统计等改动，补丁涉及的
   helpers.rs / negotiation.rs 上游未变，encrypted.rs / client/mod.rs / cipher/mod.rs
   的补丁点仍在，直接以 diff 重贴（仅一处插入位置偏移），无语义变化。
+- 0.64.1 → 0.65.4：0.65 的安全修复重构了 CHANNEL_OPEN_FAILURE 处理
+  （仅接受 pending 状态的 channel），该处补丁 hunk 上下文变化需按新代码重贴；
+  USERAUTH_GSSAPI_ERROR 的消息/语言标签按同一原则补充有损解码；其余补丁点
+  （helpers.rs / negotiation.rs / client/mod.rs / cipher/mod.rs 及 encrypted.rs
+  其余位置）上游未动，直接套用。
 
 上游 main 分支仍为严格解码，升级 russh 版本时需同步移植上述补丁。

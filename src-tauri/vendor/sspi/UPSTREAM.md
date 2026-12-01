@@ -22,8 +22,9 @@ ed25519-dalek 3.0.0 等）无法统一。
 `rustcrypto-ff_derive`、`rustcrypto-group`。保留 `async-dnssd` 等实际使用的依赖。
 
 源码仅一处（标注 `PATCH(xterm)`）：`src/lib.rs` 的 `From<GssApiMessageError>`
-补上 `InvalidMechanismOid` 分支——picky-krb 0.12.5 新增该枚举变体（上游 semver
-失误，sspi 0.22.1 同样未适配），否则 picky-krb 升到 0.12.5 后 match 不穷尽、无法编译。
+用通配臂 `_` 统一按 token 错误处理——picky-krb 0.12.5 曾新增 `InvalidMechanismOid`
+变体但该版本已被 yank，实际解析回落到 0.12.4（无此变体）；通配臂对
+0.12.4 / 0.12.5+ 均兼容（上游 sspi 0.22.1 同样未适配该变体）。
 
 ## 升级注意
 

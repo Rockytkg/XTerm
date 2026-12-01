@@ -30,7 +30,7 @@ export function requiresPasswordCredential(protocol) {
 }
 
 export function requiresHostKeyVerification(protocol) {
-  return normalizeConnectionProtocol(protocol) === CONNECTION_PROTOCOL.SSH;
+  return isSshProtocol(protocol);
 }
 
 export function isSerialProtocol(protocol) {

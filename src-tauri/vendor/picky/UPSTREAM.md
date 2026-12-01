@@ -17,11 +17,15 @@
 ## 补丁点（相对 crates.io rc.25，全部在 Cargo.toml，未动任何源码）
 
 - 放宽：`ed25519-dalek =3.0.0-rc.1 → "3"`、`x25519-dalek =3.0.0-rc.1 → "3"`、
-  `p256/p384/p521 =0.14.0-rc.14 → "0.14"`、`aes-gcm =0.11.0-rc.4 → "0.11"`。
+  `p256/p384/p521 =0.14.0-rc.14 → "0.14"`、`aes-gcm =0.11.0-rc.4 → "0.11"`、
+  `rsa =0.10.0-rc.18 → "0.10"`、`pkcs1 =0.8.0-rc.4 → "0.8"`（russh 0.65 起
+  ssh-key 升级 rsa 0.10 / pkcs1 0.8 正式版，全图需统一为正式版）。
+- 源码一处（标注 `PATCH(xterm)`）：`src/key/mod.rs` 的 `generate_rsa` 把
+  rsa 0.10 正式版 `primes()` 返回的 `&[Odd<BoxedUint>]` 展开为 `Vec<BoxedUint>`，
+  匹配 `from_rsa_components` 的既有签名（上游全部版本仍钉 rsa rc，未跟进）。
 - 删除死依赖（rc.26 同样删除，且 rc.25 源码未引用）：
   `curve25519-dalek`、`ecdsa`、`primeorder`、`rustcrypto-ff`、`rustcrypto-ff_derive`、`rustcrypto-group`。
-- 保留不变：`rsa =0.10.0-rc.18`、`pkcs1 =0.8.0-rc.4`（本仓库锁文件本就是这些版本）、
-  `argon2`/`blake2` 的 rc pin（仅在 `putty` 可选 feature 下启用，connector 不使用）。
+- 保留不变：`argon2`/`blake2` 的 rc pin（仅在 `putty` 可选 feature 下启用，connector 不使用）。
 - 新增 `[lints.rust] unused_imports = "allow"`：上游源码在 `signature.rs` 顶层有
   一处多余的 `SignatureEncoding as _` 导入，作为 path patch 编译时告警会透传到
   本仓库构建输出；为保持 src/ 与上游逐字节一致，在清单层静默而不改源码。

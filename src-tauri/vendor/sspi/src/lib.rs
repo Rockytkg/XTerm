@@ -2355,15 +2355,10 @@ impl From<GssApiMessageError> for Error {
     fn from(err: GssApiMessageError) -> Self {
         match err {
             GssApiMessageError::IoError(err) => Self::from(err),
-            GssApiMessageError::InvalidId(_, _) => Self::new(ErrorKind::InvalidToken, err.to_string()),
-            GssApiMessageError::InvalidMicFiller(_) => Self::new(ErrorKind::InvalidToken, err.to_string()),
-            GssApiMessageError::InvalidWrapFiller(_) => Self::new(ErrorKind::InvalidToken, err.to_string()),
-            GssApiMessageError::Asn1Error(_) => Self::new(ErrorKind::InvalidToken, err.to_string()),
-            // PATCH(xterm): picky-krb 0.12.5 新增 InvalidMechanismOid 变体（上游 semver 失误，
-            // sspi 0.22.1 也未适配），按同类 token 错误处理，否则 picky-krb 升级后无法编译。
-            GssApiMessageError::InvalidMechanismOid(_, _) => {
-                Self::new(ErrorKind::InvalidToken, err.to_string())
-            }
+            // PATCH(xterm): picky-krb 0.12.5 曾新增 InvalidMechanismOid 变体但该版本已被
+            // yank，实际解析回落到 0.12.4（无此变体）；用通配臂统一按 token 错误处理，
+            // 对 0.12.4 / 0.12.5+ 两个版本都兼容。
+            _ => Self::new(ErrorKind::InvalidToken, err.to_string()),
         }
     }
 }

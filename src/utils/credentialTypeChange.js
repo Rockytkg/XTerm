@@ -6,11 +6,11 @@ export const CREDENTIAL_TYPE_CHANGE_ACTION = Object.freeze({
   CANCEL: "cancel",
 });
 
-export function credentialTypeChanged(credential, nextType) {
+function credentialTypeChanged(credential, nextType) {
   return !!credential?.id && !!nextType && credential.credType !== nextType;
 }
 
-export function passwordOnlyCredentialUsages(usages = [], connections = []) {
+function passwordOnlyCredentialUsages(usages = [], connections = []) {
   const connectionById = new Map(
     (Array.isArray(connections) ? connections : [])
       .filter((connection) => connection?.id)

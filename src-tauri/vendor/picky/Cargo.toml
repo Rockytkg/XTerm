@@ -260,7 +260,7 @@ features = [
 ]
 
 [dependencies.pkcs1]
-version = "=0.8.0-rc.4"
+version = "0.8"
 
 [dependencies.rand]
 version = "0.10"
@@ -279,7 +279,7 @@ optional = true
 default-features = false
 
 [dependencies.rsa]
-version = "=0.10.0-rc.18"
+version = "0.10"
 features = ["std"]
 
 [dependencies.serde]

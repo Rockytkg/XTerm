@@ -2,7 +2,10 @@ use std::{collections::HashMap, net::SocketAddr, path::PathBuf, sync::Arc, time:
 
 use russh::{server, Channel, ChannelId};
 use russh_sftp::{
-    protocol::{Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Status, StatusCode},
+    protocol::{
+        Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, SftpHandle, SftpString, Status,
+        StatusCode,
+    },
     server::Handler,
 };
 use tauri::AppHandle;
@@ -449,10 +452,11 @@ impl Handler for SftpSession {
     async fn open(
         &mut self,
         _id: u32,
-        filename: String,
+        filename: SftpString,
         pflags: OpenFlags,
         _attrs: FileAttributes,
     ) -> Result<Handle, Self::Error> {
+        let filename = String::from_utf8_lossy(filename.as_bytes()).into_owned();
         let writable = pflags.contains(OpenFlags::WRITE) || pflags.contains(OpenFlags::APPEND);
         let path = self.secure_path(&filename).await?;
         let metadata = fs::metadata(&path).await.ok();
@@ -496,16 +500,20 @@ impl Handler for SftpSession {
                 last_progress_emit: Instant::now(),
             },
         );
-        Ok(Handle { id: _id, handle })
+        Ok(Handle {
+            id: _id,
+            handle: handle.into(),
+        })
     }
 
     async fn read(
         &mut self,
         id: u32,
-        handle: String,
+        handle: SftpHandle,
         offset: u64,
         len: u32,
     ) -> Result<Data, Self::Error> {
+        let handle = String::from_utf8_lossy(handle.as_bytes()).into_owned();
         let file_handle = self.handles.get_mut(&handle).ok_or(StatusCode::Failure)?;
         let mut file = fs::File::open(&file_handle.path)
             .await
@@ -536,10 +544,11 @@ impl Handler for SftpSession {
     async fn write(
         &mut self,
         id: u32,
-        handle: String,
+        handle: SftpHandle,
         offset: u64,
         data: Vec<u8>,
     ) -> Result<Status, Self::Error> {
+        let handle = String::from_utf8_lossy(handle.as_bytes()).into_owned();
         let file_handle = self.handles.get_mut(&handle).ok_or(StatusCode::Failure)?;
         if !file_handle.writable {
             return Err(StatusCode::PermissionDenied);
@@ -568,7 +577,8 @@ impl Handler for SftpSession {
         Ok(Self::status(id, StatusCode::Ok, "Ok"))
     }
 
-    async fn close(&mut self, id: u32, handle: String) -> Result<Status, Self::Error> {
+    async fn close(&mut self, id: u32, handle: SftpHandle) -> Result<Status, Self::Error> {
+        let handle = String::from_utf8_lossy(handle.as_bytes()).into_owned();
         if let Some(file_handle) = self.handles.remove(&handle) {
             if let Some(event) = self.shared.finish_transfer(&file_handle.transfer_id, None) {
                 emit_file_transfer(&self.app, event);
@@ -581,7 +591,8 @@ impl Handler for SftpSession {
         Ok(Self::status(id, StatusCode::Ok, "Ok"))
     }
 
-    async fn stat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
+    async fn stat(&mut self, id: u32, path: SftpString) -> Result<Attrs, Self::Error> {
+        let path = String::from_utf8_lossy(path.as_bytes()).into_owned();
         let path = self.secure_path(&path).await?;
         let metadata = fs::metadata(path)
             .await
@@ -592,11 +603,12 @@ impl Handler for SftpSession {
         })
     }
 
-    async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
+    async fn lstat(&mut self, id: u32, path: SftpString) -> Result<Attrs, Self::Error> {
         self.stat(id, path).await
     }
 
-    async fn realpath(&mut self, id: u32, path: String) -> Result<Name, Self::Error> {
+    async fn realpath(&mut self, id: u32, path: SftpString) -> Result<Name, Self::Error> {
+        let path = String::from_utf8_lossy(path.as_bytes()).into_owned();
         let normalized = if path.trim().is_empty() {
             "/".to_string()
         } else {
@@ -608,7 +620,8 @@ impl Handler for SftpSession {
         })
     }
 
-    async fn opendir(&mut self, id: u32, path: String) -> Result<Handle, Self::Error> {
+    async fn opendir(&mut self, id: u32, path: SftpString) -> Result<Handle, Self::Error> {
+        let path = String::from_utf8_lossy(path.as_bytes()).into_owned();
         let path = self.secure_path(&path).await?;
         let metadata = fs::metadata(&path)
             .await
@@ -618,10 +631,14 @@ impl Handler for SftpSession {
         }
         let handle = self.handle("dir");
         self.dirs.insert(handle.clone(), path);
-        Ok(Handle { id, handle })
+        Ok(Handle {
+            id,
+            handle: handle.into(),
+        })
     }
 
-    async fn readdir(&mut self, id: u32, handle: String) -> Result<Name, Self::Error> {
+    async fn readdir(&mut self, id: u32, handle: SftpHandle) -> Result<Name, Self::Error> {
+        let handle = String::from_utf8_lossy(handle.as_bytes()).into_owned();
         if self.completed_dirs.contains(&handle) {
             return Err(StatusCode::Eof);
         }
@@ -635,7 +652,7 @@ impl Handler for SftpSession {
         {
             let metadata = entry.metadata().await.map_err(|_| StatusCode::Failure)?;
             files.push(File::new(
-                entry.file_name().to_string_lossy(),
+                entry.file_name().to_string_lossy().into_owned(),
                 Self::attrs(&metadata),
             ));
         }

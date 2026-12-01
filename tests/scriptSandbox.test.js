@@ -274,10 +274,7 @@ test("script declarations can shadow runtime names without parameter collisions"
   );
   teardown();
   assert.equal(run.status, SCRIPT_RUN_STATUS.DONE);
-  assert.deepEqual(
-    consoleCapture.lines,
-    ["local console", "timer-shadow"],
-  );
+  assert.deepEqual(consoleCapture.lines, ["local console", "timer-shadow"]);
 });
 
 test("terminal interaction still works under the sandbox", async () => {

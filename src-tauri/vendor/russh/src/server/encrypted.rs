@@ -96,7 +96,6 @@ impl Session {
                 debug!("request: {request:?}");
                 if request == "ssh-userauth" {
                     let auth_request = server_accept_service(
-                        handler.authentication_banner().await?,
                         self.common.config.as_ref().methods.clone(),
                         &mut enc.write,
                     )?;
@@ -229,7 +228,7 @@ mod tests {
             async fn auth_publickey_offered(
                 &mut self,
                 _user: &str,
-                _public_key: &PublicKey,
+                _public_key: PublicKeyOffer<'_>,
             ) -> Result<Auth, Self::Error> {
                 self.offers += 1;
                 Ok(Auth::Accept)
@@ -430,9 +429,9 @@ mod tests {
             async fn auth_publickey_offered(
                 &mut self,
                 _user: &str,
-                public_key: &PublicKey,
+                offer: PublicKeyOffer<'_>,
             ) -> Result<Auth, Self::Error> {
-                if public_key == &self.pk_ok_key {
+                if offer.public_key == &self.pk_ok_key {
                     return Ok(Auth::Accept);
                 }
                 Ok(Auth::reject())
@@ -441,9 +440,9 @@ mod tests {
             async fn auth_publickey(
                 &mut self,
                 _user: &str,
-                public_key: &PublicKey,
+                key: VerifiedPublicKey<'_>,
             ) -> Result<Auth, Self::Error> {
-                if public_key == &self.signed_key {
+                if key.public_key == &self.signed_key {
                     self.final_auth_reached_for_signed_key = true;
                 }
                 Ok(Auth::reject())
@@ -498,7 +497,7 @@ mod tests {
             async fn auth_publickey_offered(
                 &mut self,
                 _user: &str,
-                _public_key: &PublicKey,
+                _public_key: PublicKeyOffer<'_>,
             ) -> Result<Auth, Self::Error> {
                 Ok(Auth::Accept)
             }
@@ -506,7 +505,7 @@ mod tests {
             async fn auth_publickey(
                 &mut self,
                 _user: &str,
-                _public_key: &PublicKey,
+                _public_key: VerifiedPublicKey<'_>,
             ) -> Result<Auth, Self::Error> {
                 self.authenticated = true;
                 Ok(Auth::Accept)
@@ -537,6 +536,138 @@ mod tests {
         );
         session.process_packet(&mut handler, &packet).await.unwrap();
         assert!(handler.authenticated);
+    }
+
+    #[cfg(feature = "rsa")]
+    #[tokio::test]
+    async fn publickey_algorithm_is_passed_to_handler() {
+        use ssh_key::{Algorithm, HashAlg};
+
+        #[derive(Default)]
+        struct Recorder {
+            calls: Vec<(&'static str, Algorithm)>,
+        }
+
+        impl Handler for Recorder {
+            type Error = Error;
+
+            async fn auth_publickey_offered(
+                &mut self,
+                _user: &str,
+                offer: PublicKeyOffer<'_>,
+            ) -> Result<Auth, Self::Error> {
+                self.calls.push(("offered", offer.algorithm.clone()));
+                Ok(Auth::Accept)
+            }
+
+            async fn auth_publickey(
+                &mut self,
+                _user: &str,
+                key: VerifiedPublicKey<'_>,
+            ) -> Result<Auth, Self::Error> {
+                self.calls.push(("verified", key.algorithm.clone()));
+                Ok(Auth::Accept)
+            }
+        }
+
+        let rsa = ssh_key::private::RsaKeypair::random(&mut rand::rng(), 2048).unwrap();
+        let private = Arc::new(PrivateKey::from(rsa));
+        let public = private.public_key().clone();
+        let ssh_rsa = Algorithm::Rsa { hash: None };
+        let rsa_sha2_256 = Algorithm::Rsa {
+            hash: Some(HashAlg::Sha256),
+        };
+
+        // Same key, signed as ssh-rsa (SHA-1).
+        let mut session = test_auth_session();
+        let mut handler = Recorder::default();
+        let packet = publickey_signed_packet_as("alice", private.clone(), "ssh-rsa", None);
+        session.process_packet(&mut handler, &packet).await.unwrap();
+        assert_eq!(
+            handler.calls,
+            vec![("offered", ssh_rsa.clone()), ("verified", ssh_rsa)]
+        );
+
+        // Same key, signed as rsa-sha2-256.
+        let mut session = test_auth_session();
+        let mut handler = Recorder::default();
+        let packet = publickey_signed_packet_as(
+            "alice",
+            private,
+            "rsa-sha2-256",
+            Some(HashAlg::Sha256),
+        );
+        session.process_packet(&mut handler, &packet).await.unwrap();
+        assert_eq!(
+            handler.calls,
+            vec![
+                ("offered", rsa_sha2_256.clone()),
+                ("verified", rsa_sha2_256.clone()),
+            ]
+        );
+
+        // Query without a signature.
+        let mut session = test_auth_session();
+        let mut handler = Recorder::default();
+        let packet = publickey_probe_packet_as("alice", &public, "rsa-sha2-256");
+        session.process_packet(&mut handler, &packet).await.unwrap();
+        assert_eq!(handler.calls, vec![("offered", rsa_sha2_256)]);
+    }
+
+    #[cfg(feature = "rsa")]
+    #[tokio::test]
+    async fn handler_can_refuse_ssh_rsa_and_accept_rsa_sha2() {
+        use ssh_key::{Algorithm, HashAlg};
+
+        /// Accepts any key, except when it is used with SHA-1.
+        #[derive(Default)]
+        struct NoSha1 {
+            authenticated: bool,
+        }
+
+        impl Handler for NoSha1 {
+            type Error = Error;
+
+            async fn auth_publickey_offered(
+                &mut self,
+                _user: &str,
+                offer: PublicKeyOffer<'_>,
+            ) -> Result<Auth, Self::Error> {
+                if *offer.algorithm == (Algorithm::Rsa { hash: None }) {
+                    return Ok(Auth::reject());
+                }
+                Ok(Auth::Accept)
+            }
+
+            async fn auth_publickey(
+                &mut self,
+                _user: &str,
+                _key: VerifiedPublicKey<'_>,
+            ) -> Result<Auth, Self::Error> {
+                self.authenticated = true;
+                Ok(Auth::Accept)
+            }
+        }
+
+        let rsa = ssh_key::private::RsaKeypair::random(&mut rand::rng(), 2048).unwrap();
+        let private = Arc::new(PrivateKey::from(rsa));
+
+        let mut session = test_auth_session();
+        let mut handler = NoSha1::default();
+        let packet = publickey_signed_packet_as("alice", private.clone(), "ssh-rsa", None);
+        session.process_packet(&mut handler, &packet).await.unwrap();
+        assert!(!handler.authenticated, "ssh-rsa was accepted");
+
+        let mut session = test_auth_session();
+        let mut handler = NoSha1::default();
+        let packet = publickey_signed_packet_as(
+            "alice",
+            private,
+            "rsa-sha2-256",
+            Some(HashAlg::Sha256),
+        );
+        session.process_packet(&mut handler, &packet).await.unwrap();
+        assert!(handler.authenticated, "rsa-sha2-256 was refused");
     }
 
     #[tokio::test]
@@ -571,6 +702,78 @@ mod tests {
             !handler.window_adjusted_called,
             "window_adjusted was called before server-open channel confirmation"
         );
+    }
+
+    #[tokio::test]
+    async fn open_replies_for_established_channel_are_rejected() {
+        let mut session = test_authenticated_session();
+        let channel = insert_unconfirmed_server_open(&mut session);
+        let mut handler = ChannelCallbackProbe::default();
+
+        let mut confirmation = vec![msg::CHANNEL_OPEN_CONFIRMATION];
+        for x in [channel.0, 100, 1 << 20, 32768] {
+            x.encode(&mut confirmation).unwrap();
+        }
+        session
+            .process_packet(&mut handler, &confirmation)
+            .await
+            .unwrap();
+        assert!(session.common.is_established_channel(channel));
+
+        assert!(
+            session
+                .process_packet(&mut handler, &confirmation)
+                .await
+                .is_err(),
+            "second CHANNEL_OPEN_CONFIRMATION was accepted"
+        );
+
+        let mut failure = vec![msg::CHANNEL_OPEN_FAILURE];
+        channel.encode(&mut failure).unwrap();
+        2u32.encode(&mut failure).unwrap();
+        "".encode(&mut failure).unwrap();
+        "".encode(&mut failure).unwrap();
+        session.process_packet(&mut handler, &failure).await.unwrap();
+        assert!(
+            session.common.is_established_channel(channel),
+            "CHANNEL_OPEN_FAILURE removed an established channel"
+        );
+    }
+
+    #[tokio::test]
+    async fn peer_close_with_queued_output_ends_channel() {
+        let mut session = test_authenticated_session();
+        let channel = insert_unconfirmed_server_open(&mut session);
+        let mut handler = ChannelCallbackProbe::default();
+
+        // Peer window of 0, so anything we write stays queued.
+        let mut confirmation = vec![msg::CHANNEL_OPEN_CONFIRMATION];
+        for x in [channel.0, 100, 0, 32768] {
+            x.encode(&mut confirmation).unwrap();
+        }
+        session
+            .process_packet(&mut handler, &confirmation)
+            .await
+            .unwrap();
+        session.data(channel, Bytes::from_static(b"queued")).unwrap();
+        assert!(session.common.has_any_pending_data());
+
+        let mut close = vec![msg::CHANNEL_CLOSE];
+        channel.encode(&mut close).unwrap();
+        session.process_packet(&mut handler, &close).await.unwrap();
+        assert!(
+            !session.common.is_established_channel(channel),
+            "peer-closed channel with queued output is still established"
+        );
+        assert!(!session.common.has_any_pending_data());
+
+        let mut exec = vec![msg::CHANNEL_REQUEST];
+        channel.encode(&mut exec).unwrap();
+        "exec".encode(&mut exec).unwrap();
+        exec.push(0);
+        "true".encode(&mut exec).unwrap();
+        session.process_packet(&mut handler, &exec).await.unwrap();
+        assert!(!handler.exec_called, "exec_request fired after channel_close");
     }
 
     #[derive(Default)]
@@ -629,13 +832,18 @@ mod tests {
     }
 
     fn publickey_probe_packet(user: &str, public_key: &PublicKey) -> Vec<u8> {
+        publickey_probe_packet_as(user, public_key, public_key.algorithm().as_str())
+    }
+
+    /// A publickey query without a signature, announcing `announced`.
+    fn publickey_probe_packet_as(user: &str, public_key: &PublicKey, announced: &str) -> Vec<u8> {
         let mut packet = Vec::new();
         packet.push(msg::USERAUTH_REQUEST);
         user.encode(&mut packet).unwrap();
         "ssh-connection".encode(&mut packet).unwrap();
         "publickey".encode(&mut packet).unwrap();
         0u8.encode(&mut packet).unwrap();
-        public_key.algorithm().as_str().encode(&mut packet).unwrap();
+        announced.encode(&mut packet).unwrap();
         public_key.to_bytes().unwrap().encode(&mut packet).unwrap();
         packet
     }
@@ -754,7 +962,6 @@ mod tests {
 }
 
 fn server_accept_service(
-    banner: Option<String>,
     methods: MethodSet,
     buffer: &mut Vec<u8>,
 ) -> Result<AuthRequest, crate::Error> {
@@ -762,14 +969,6 @@ fn server_accept_service(
         buffer.push(msg::SERVICE_ACCEPT);
         "ssh-userauth".encode(buffer)?;
     });
-
-    if let Some(banner) = banner {
-        push_packet!(buffer, {
-            buffer.push(msg::USERAUTH_BANNER);
-            banner.encode(buffer)?;
-            "".encode(buffer)?;
-        })
-    }
 
     Ok(AuthRequest::server(methods))
 }
@@ -790,6 +989,21 @@ impl Encrypted {
         let service_name = map_err!(String::decode(r))?;
         let method = map_err!(String::decode(r))?;
         debug!("name: {user:?} {service_name:?} {method:?}",);
+
+        // OpenSSH's sshd sends the banner on the first auth request. Some
+        // clients ignore a banner sent earlier
+        #[allow(clippy::collapsible_if)]
+        if let EncryptedState::WaitingAuthRequest(ref mut a) = self.state {
+            if !std::mem::replace(&mut a.banner_sent, true) {
+                if let Some(banner) = handler.authentication_banner().await? {
+                    push_packet!(self.write, {
+                        self.write.push(msg::USERAUTH_BANNER);
+                        map_err!(banner.encode(&mut self.write))?;
+                        map_err!("".encode(&mut self.write))?;
+                    });
+                }
+            }
+        }
 
         if service_name == "ssh-connection" {
             {
@@ -999,6 +1213,17 @@ impl Encrypted {
                     }
                 };
 
+                // The algorithm named in the request (RFC 4252 §7). For a
+                // certificate, the signature algorithm its type maps to.
+                let requested_algo = match pk_or_cert {
+                    PublicKeyOrCertificate::PublicKey { .. } => {
+                        ssh_key::Algorithm::new(&pubkey_algo)
+                    }
+                    PublicKeyOrCertificate::Certificate(_) => {
+                        ssh_key::Algorithm::new_certificate_ext(&pubkey_algo)
+                    }
+                };
+
                 if is_real != 0 {
                     // SAFETY: both original_packet and pos0 are coming
                     // from the same allocation (pos0 is derived from
@@ -1033,27 +1258,26 @@ impl Encrypted {
                     // RFC 4252 §7 / RFC 8332 §3: the signature must use the
                     // algorithm named in the request. Otherwise a client can
                     // announce rsa-sha2-512 and sign with ssh-rsa (SHA-1).
-                    let requested_algo = match pk_or_cert {
-                        PublicKeyOrCertificate::PublicKey { .. } => {
-                            ssh_key::Algorithm::new(&pubkey_algo)
-                        }
-                        PublicKeyOrCertificate::Certificate(_) => {
-                            ssh_key::Algorithm::new_certificate_ext(&pubkey_algo)
+                    let algorithm = match requested_algo {
+                        Ok(algo) if algo == sig.algorithm() => algo,
+                        _ => {
+                            debug!("signature algorithm does not match the requested one");
+                            auth_user.clear();
+                            reject_auth_request(until, &mut self.write, auth_request).await?;
+                            return Ok(());
                         }
                     };
-                    if requested_algo.ok() != Some(sig.algorithm()) {
-                        debug!("signature algorithm does not match the requested one");
-                        auth_user.clear();
-                        reject_auth_request(until, &mut self.write, auth_request).await?;
-                        return Ok(());
-                    }
 
                     let is_valid = if accepted_probe_matches && user == auth_user {
                         true
                     } else {
                         auth_user.clear();
                         auth_user.push_str(user);
-                        let auth = handler.auth_publickey_offered(user, &pubkey).await?;
+                        let offer = PublicKeyOffer {
+                            public_key: &pubkey,
+                            algorithm: &algorithm,
+                        };
+                        let auth = handler.auth_publickey_offered(user, offer).await?;
                         auth == Auth::Accept
                     };
 
@@ -1071,6 +1295,10 @@ impl Encrypted {
                             debug!("signature verified");
                             let auth = match pk_or_cert {
                                 PublicKeyOrCertificate::PublicKey { ref key, .. } => {
+                                    let key = VerifiedPublicKey {
+                                        public_key: key,
+                                        algorithm: &algorithm,
+                                    };
                                     handler.auth_publickey(user, key).await?
                                 }
                                 PublicKeyOrCertificate::Certificate(ref cert) => {
@@ -1108,8 +1336,19 @@ impl Encrypted {
                 } else {
                     map_err!(ensure_end(r))?;
                     auth_user.clear();
+                    let Ok(algorithm) = requested_algo else {
+                        // Not reached: decoding the key already parsed this
+                        // name. A signed request would be rejected anyway.
+                        debug!("unknown public key algorithm: {pubkey_algo:?}");
+                        reject_auth_request(until, &mut self.write, auth_request).await?;
+                        return Ok(());
+                    };
                     auth_user.push_str(user);
-                    let auth = handler.auth_publickey_offered(user, &pubkey).await?;
+                    let offer = PublicKeyOffer {
+                        public_key: &pubkey,
+                        algorithm: &algorithm,
+                    };
+                    let auth = handler.auth_publickey_offered(user, offer).await?;
                     match auth {
                         Auth::Accept => {
                             let mut public_key = Vec::new();
@@ -1287,7 +1526,7 @@ impl Session {
                 }
                 if let Some(ref mut enc) = self.common.encrypted {
                     // Reply with CHANNEL_CLOSE per RFC 4254 Section 5.3.
-                    enc.close(channel_num)?;
+                    enc.close_from_peer(channel_num)?;
                 }
                 // Forward the close to the channel before removing it, so that
                 // consumers waiting on `Channel::wait()` receive an explicit
@@ -1383,10 +1622,10 @@ impl Session {
                     )? as u32;
                 }
                 if let Some(chan) = self.channels.get(&channel_num) {
-                    chan.window_size().update(new_size).await;
+                    chan.window_size().grow(amount).await;
                     // Use try_send to avoid blocking the session loop when channel buffer is full.
                     // WindowAdjusted is informational - the critical side effect (updating
-                    // WindowSizeRef and notifying ChannelTx) already happens in update().
+                    // WindowSizeRef and notifying ChannelTx) already happens in grow().
                     let _ = chan.try_send(ChannelMsg::WindowAdjusted { new_size });
                 }
                 debug!("handler.window_adjusted {channel_num:?}");
@@ -1395,10 +1634,13 @@ impl Session {
 
             msg::CHANNEL_OPEN_CONFIRMATION => {
                 debug!("channel_open_confirmation");
-                let msg = map_err!(ChannelOpenConfirmation::decode(r))?;
+                let msg = ChannelOpenConfirmation::parse(r)?;
                 map_err!(ensure_end(r))?;
                 let local_id = ChannelId(msg.recipient_channel);
 
+                if !self.common.is_pending_channel_open(local_id) {
+                    return Err(Error::Inconsistent.into());
+                }
                 if let Some(ref mut enc) = self.common.encrypted {
                     if let Some(parameters) = enc.channels.get_mut(&local_id) {
                         parameters.confirm(&msg);
@@ -1775,6 +2017,9 @@ impl Session {
                 trace!("Channel open failure description: {description}");
                 trace!("Channel open failure language tag: {language_tag}");
 
+                if !self.common.is_pending_channel_open(channel_num) {
+                    return Ok(());
+                }
                 if let Some(ref mut enc) = self.common.encrypted {
                     enc.channels.remove(&channel_num);
                 }

@@ -7,7 +7,7 @@
  * ship distinct light and dark palettes.
  */
 
-export const UI_THEME_PRESETS = ["default", "solarized", "github"];
+const UI_THEME_PRESETS = ["default", "solarized", "github"];
 
 export function normalizeUiThemePreset(value) {
   return UI_THEME_PRESETS.includes(value) ? value : "default";

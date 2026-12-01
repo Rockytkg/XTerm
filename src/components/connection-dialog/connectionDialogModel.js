@@ -205,12 +205,7 @@ export function resetProtocolDrafts(drafts, profile = null) {
   return CONNECTION_PROTOCOL.SSH;
 }
 
-export function buildConnectionProfile({
-  id,
-  protocol,
-  form,
-  savedCredentialId,
-}) {
+export function buildConnectionProfile({ id, protocol, form, savedCredentialId }) {
   const encodingValue =
     form.encoding === DEFAULT_TERMINAL_ENCODING ? undefined : form.encoding || undefined;
   const defaultBackspace = defaultBackspaceSends();

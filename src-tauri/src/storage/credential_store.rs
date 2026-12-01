@@ -283,11 +283,14 @@ impl Store {
         let table = read_txn
             .open_table(CREDENTIALS)
             .map_err(|error| format!("failed to open credentials table: {error}"))?;
-        table
+        // redb 5 起 get() 返回借用 table 的 guard；绑定到局部变量使其在
+        // 语句末尾释放，避免块尾临时值晚于 table 析构。
+        let value = table
             .get(id)
             .map_err(|error| format!("failed to read credential '{id}': {error}"))?
             .map(|value| decode_credential(id, value.value()))
-            .transpose()
+            .transpose()?;
+        Ok(value)
     }
 }
 
