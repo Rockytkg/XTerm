@@ -12,8 +12,7 @@ runs:
   steps:
     # pnpm 版本由 package.json 的 packageManager 字段固定(与本地开发一致,
     # 避免大版本间 lockfile 格式差异导致 frozen install 失败),不在此处另行指定。
-    # standalone: 直接下载 pnpm 原生可执行文件,不依赖 npm——
-    # ubuntu:22.04 裸容器里没有 Node/npm,默认的 npm 安装路径会报 spawn npm ENOENT
+    # standalone: 直接下载 pnpm 原生可执行文件,不经过 npm,安装更快且无环境依赖
     - name: Setup pnpm
       uses: pnpm/action-setup@v6
       with:

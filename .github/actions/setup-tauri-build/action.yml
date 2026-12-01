@@ -57,10 +57,7 @@ runs:
       if: inputs.linux-deps == 'true'
       shell: bash
       run: |
-        # 容器(ubuntu:22.04)内是 root 且无 sudo;VM 上是非 root 需要 sudo
-        SUDO=""
-        [ "$(id -u)" -ne 0 ] && SUDO="sudo"
-        $SUDO apt-get update
-        $SUDO apt-get install -y --no-install-recommends \
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
           libwebkit2gtk-4.1-dev librsvg2-dev patchelf zstd pkg-config \
           xdg-utils build-essential libssl-dev libudev-dev

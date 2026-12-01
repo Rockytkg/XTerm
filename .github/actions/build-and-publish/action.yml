@@ -1,7 +1,7 @@
 # 单个平台腿的完整构建发布流程:
 #   下载统一构建的前端 dist -> 准备 Rust/Tauri 环境 -> 解析产物路径 ->
 #   release(及可选 debug)打包 -> 上传 workflow artifacts -> 上传 Release 资产。
-# 调用前必须先 actions/checkout;Linux 容器腿需先在 job 里装好 git/curl(见 workflow)。
+# 调用前必须先 actions/checkout。
 name: build-and-publish
 description: 单平台腿的 Tauri 打包、artifact 上传与 Release 发布(矩阵腿共用)
 inputs:

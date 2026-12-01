@@ -34,10 +34,8 @@
 #   - 例外:dev(main 推送/手动触发)运行不打断进行中的正式版(tag)发布
 #
 # 执行器(runner)策略——全部显式 pin,不跟随 latest 漂移:
-#   - linux 构建:ubuntu-22.04 runner 2026-09 起进入退役流程(brownout 排长队,
-#     2027-04 完全下线);为保持产物 glibc 2.35 兼容(Debian 12 / Ubuntu 22.04 可装),
-#     改在 ubuntu-24.04(-arm) 宿主机上用 ubuntu:22.04 容器构建,容器内无 FUSE,
-#     appimagetool 以 APPIMAGE_EXTRACT_AND_RUN=1 模式运行
+#   - linux 构建:ubuntu-24.04 / ubuntu-24.04-arm 直接构建(ubuntu-22.04 runner
+#     2026-09 起退役;产物 glibc 基线随之升到 2.39,即 Ubuntu 24.04+ / Debian 13+)
 #   - windows-x64:windows-2025(随官方默认镜像,当前为 Server 2025+VS2027)
 #   - windows-arm64:windows-11-arm(Win11 Arm64;windows-11-vs2026-arm 标签
 #     2026-12-01 起随 VS2026 镜像退役,官方默认标签已升级 VS2027,无需锁定)
@@ -327,8 +325,9 @@ jobs:
           retention-days: 1
 
   # ---------------------------------------------------------------------------
-  # Linux 构建腿(容器化):deb / rpm / AppImage、arm64 deb
-  # ubuntu:22.04 容器保持产物 glibc 2.35 兼容;宿主 runner 用受支持的 24.04
+  # Linux 构建腿:deb / rpm / AppImage、arm64 deb
+  # 直接在 ubuntu-24.04(-arm) runner 上构建(ubuntu-22.04 runner 2026-09 起退役,
+  # 产物 glibc 基线 2.39,不再兼容 Ubuntu 22.04 / Debian 12 等旧发行版)
   # ---------------------------------------------------------------------------
   build-linux:
     name: build ${{ matrix.name }}
@@ -347,20 +346,10 @@ jobs:
             bundles: deb
             linux-deps: 'true'
     runs-on: ${{ matrix.os }}
-    container: ubuntu:22.04
     timeout-minutes: 120
     permissions:
       contents: write
-    env:
-      # 容器内无 FUSE,appimagetool 以 extract-and-run 模式运行
-      APPIMAGE_EXTRACT_AND_RUN: '1'
     steps:
-      # 容器镜像不含 git/curl,checkout 与 rustup 安装前必须先补齐
-      - name: Install git and curl
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends git ca-certificates curl
-
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
