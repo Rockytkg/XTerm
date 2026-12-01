@@ -1,31 +1,60 @@
 # XTerm 多平台构建与发布工作流
 #
+# 流水线( job 依赖即执行顺序 ):
+#   version      统一计算版本号 / tag / 是否构建 debug 包
+#   test         前端单元测试门禁(失败则阻断发布,不出未测试的包)
+#   release-init 创建 Release(正式版)或 dev prerelease(快照),带发行说明
+#   frontend     前端 dist 全平台只构建一次,经 artifact 分发给各构建腿
+#   build-linux  矩阵腿 linux-x64 / linux-arm64(deb/rpm/appimage、deb)
+#   build-desktop 矩阵腿 windows-x64 / windows-arm64 / macos-arm64 / macos-x64
+#   arch         用 linux-x64 裸二进制组装 pacman 包(仅正式版进 Release)
+#   cleanup-runs 末尾清理历史 workflow 运行记录(无论成败,保留最近 2 次)
+#
 # 版本号策略(由 version job 统一计算,经 `tauri build --config` 注入,不改仓库文件):
 #   - 推送 tag v1.2.3             -> 版本 1.2.3,打全平台 release 包并创建 GitHub Release
 #   - 推送 main / 手动触发        -> 版本 <上一tag>-dev.<commit数>+<commit数> 快照,
-#     每平台打 release + debug 两套包(debug 仅作 workflow artifacts,文件名带 -debug 后缀),
-#     并发布 tag 为 v<上一tag>-dev.<commit数> 的 prerelease,作为 dev 通道的应用更新源
+#     并发布 tag 为 v<上一tag>-dev.<commit数> 的 prerelease,作为 dev 通道的应用更新源;
+#     dev 快照默认同时打 debug 包(仅 workflow artifacts,文件名带 -debug 后缀),
+#     手动触发可用 debug_bundles 输入关闭以缩短构建时间
+#
+# 发行说明策略(release-init 统一生成,按类型分组):
+#   - 正式版:相对上一个正式 tag(排除 v*-dev.*)的全部 commit
+#   - dev 快照:只含相对上一个 dev 快照 tag 的新增 commit(增量更新内容),
+#     仓库还没有 dev tag 时退回上一个正式 tag
 #
 # 发布策略(逐平台即时发布,不等全部编译完):
-#   - release-init 在 version 确定后立即创建 Release(正式版)或 dev prerelease(快照)
-#   - 各平台 job 编译完成后马上 `gh release upload` 上传自己的 release 安装包,先完成的先上
-#   - 各 job 上传时若 Release 尚未创建则先创建空壳(幂等),避免竞态
-#   - dev prerelease 只保留最近 5 个,更旧的连同 git tag 一并清理
+#   - release-init 在 version/test 通过后立即创建 Release
+#   - 各构建腿完成后马上 `gh release upload` 上传自己的 release 安装包,先完成的先上
+#   - 各腿上传时若 Release 尚未创建则先创建空壳(幂等),避免竞态
+#   - 预发行版仅保留最新一个:新 dev 快照发布后删除全部旧 dev prerelease(连同 git tag);
+#     正式版发布时清空全部 dev prerelease(此前的快照全部作废)
+#
+# 并发策略(guard job,替代 concurrency 配置,实现跨分支取消):
+#   - 任何新运行都会取消本工作流更早的未完成运行,即使其仍在编译
+#   - 例外:dev(main 推送/手动触发)运行不打断进行中的正式版(tag)发布
+#
+# 执行器(runner)策略——全部显式 pin,不跟随 latest 漂移:
+#   - linux 构建:ubuntu-22.04 runner 2026-09 起进入退役流程(brownout 排长队,
+#     2027-04 完全下线);为保持产物 glibc 2.35 兼容(Debian 12 / Ubuntu 22.04 可装),
+#     改在 ubuntu-24.04(-arm) 宿主机上用 ubuntu:22.04 容器构建,容器内无 FUSE,
+#     appimagetool 以 APPIMAGE_EXTRACT_AND_RUN=1 模式运行
+#   - windows-x64:windows-2025(随官方默认镜像,当前为 Server 2025+VS2027)
+#   - windows-arm64:windows-11-arm(Win11 Arm64;windows-11-vs2026-arm 标签
+#     2026-12-01 起随 VS2026 镜像退役,官方默认标签已升级 VS2027,无需锁定)
+#   - macos:macos-26(macos-latest 已于 2026-07 指向 macOS 26;x64 在 arm64 上交叉,
+#     避免依赖 Intel runner 生命周期)
+#   - 杂务 job:ubuntu-24.04
+#
+# 缓存:Rust 依赖与编译产物用 Swatinem/rust-cache(按腿名分 key,避免同 OS 不同
+#   target 互相污染),前端依赖用 pnpm 缓存,WiX/NSIS/appimagetool 等 bundler 工具
+#   用 actions/cache 按 lockfile 缓存;构建失败也保存缓存,加速重试。
+#
+# 触发优化:纯文档/示例改动(docs/、examples/、*.md、LICENSE)推送 main 不触发构建,
+#   需要出包时用 workflow_dispatch 手动触发。
 #
 # 注意:dev prerelease 会在仓库留下 v*-dev.* 标签,所有 `git describe --tags`
-#   必须带 `--exclude='v*-dev.*'`,否则基版本与发行说明会被 dev tag 污染。
-#
-# 平台矩阵(全部原生编译,无交叉):
-#   - linux   x64  (ubuntu-22.04)       deb / rpm / appimage
-#   - linux   arm64(ubuntu-22.04-arm)   deb(GitHub ARM runner 仅公共仓库可用)
-#   - windows x64  (windows-latest)     nsis / msi
-#   - windows arm64(windows-11-vs2026-arm) nsis / msi
-#   - macos   arm64(macos-latest)       app / dmg
-#   - macos   x64  (macos-latest 交叉)   app / dmg
-#   - arch    x86_64(ubuntu-24.04 + archlinux:base-devel 容器) .pkg.tar.zst
-#
-# 缓存:Rust 依赖与编译产物用 Swatinem/rust-cache 缓存,前端依赖用 pnpm 缓存,
-#   避免每次构建都重新下载依赖。构建失败也保存缓存,加速重试。
+#   必须带 `--exclude='v*-dev.*'`(查找 dev 基线时则显式 `--match='v*-dev.*'`),
+#   否则基版本与发行说明会被 dev tag 污染。
 #
 # 命名说明:Linux 上 "xterm" 是 X11 终端的固定名称,Arch 包改用 xterm-workspace 避免覆盖
 #   /usr/bin/xterm;deb/rpm/AppImage 二进制名保持 productName "XTerm"(大小写不同不冲突)。
@@ -36,28 +65,89 @@ on:
   push:
     tags: ['v*']
     branches: [main]
+    # 纯文档/示例改动不触发全平台构建(paths 过滤只对分支推送生效,tag 推送不受影响)
+    paths-ignore:
+      - 'docs/**'
+      - 'examples/**'
+      - '**.md'
+      - 'LICENSE'
   workflow_dispatch:
+    inputs:
+      debug_bundles:
+        description: dev 快照同时构建 debug 包(仅 workflow artifacts,不进 Release)
+        type: boolean
+        default: true
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+# 默认最小权限;需要写 Release 的 job 自行声明 contents: write
+permissions:
+  contents: read
+
+# CI 上关闭增量编译:产物不进缓存,白占 rust-cache 空间
+env:
+  CARGO_INCREMENTAL: '0'
 
 jobs:
+  # ---------------------------------------------------------------------------
+  # 并发守卫:新运行取消本工作流更早的未完成运行(跨分支,即使仍在编译)。
+  #   - 正式版(tag)运行:取消全部其它未完成运行(dev 构建给发布让路)
+  #   - dev(main 推送/手动触发)运行:只取消同分支旧运行,不打断进行中的正式版
+  # 取消动作失败不阻断当前运行(最坏情况退化为不取消,不影响产物正确性)
+  # ---------------------------------------------------------------------------
+  guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel superseded workflow runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -uo pipefail
+          # 本工作流全部未完成运行(进行中+排队);workflow id 可直接用文件名
+          RUNS=$(gh api --paginate \
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/build-release.yml/runs?per_page=100" \
+            --jq '.workflow_runs[] | select(.status == "in_progress" or .status == "queued") | [.id, (.head_branch // "")] | @tsv' \
+            || true)
+          CANCELLED=0
+          while IFS=$'\t' read -r RID RBRANCH; do
+            [[ -n "${RID:-}" ]] || continue
+            # run id 单调递增:只取消比当前更早的运行,避免同时启动的运行互相取消
+            [[ "$RID" =~ ^[0-9]+$ ]] || continue
+            [[ "$RID" -lt "$GITHUB_RUN_ID" ]] || continue
+            if [[ "$REF_TYPE" != "tag" && "$RBRANCH" != "$REF_NAME" ]]; then
+              # dev 运行不取消正式版(tag)运行
+              continue
+            fi
+            echo "Cancelling superseded run #$RID (ref: $RBRANCH)"
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/$RID/cancel" >/dev/null || true
+            CANCELLED=$((CANCELLED + 1))
+          done <<< "$RUNS"
+          echo "Done. Cancelled $CANCELLED run(s)."
+
   # ---------------------------------------------------------------------------
   # 统一版本号计算
   # ---------------------------------------------------------------------------
   version:
+    needs: [guard]
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     outputs:
       version: ${{ steps.compute.outputs.version }}
       is_release: ${{ steps.compute.outputs.is_release }}
       tag: ${{ steps.compute.outputs.tag }}
+      build_debug: ${{ steps.compute.outputs.build_debug }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Compute version from git ref
         id: compute
+        env:
+          DEBUG_INPUT: ${{ inputs.debug_bundles }}
         run: |
           set -euo pipefail
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
@@ -77,17 +167,41 @@ jobs:
             # dev 快照也发布 prerelease(tag 不含 build metadata),作为 dev 通道更新源
             TAG="v${BASE}-dev.${N}"
           fi
+          # dev 快照是否同时构建 debug 包:push 默认构建;手动触发可用输入关闭
+          if [[ "$IS_RELEASE" == "false" && ( "$GITHUB_EVENT_NAME" != "workflow_dispatch" || "$DEBUG_INPUT" == "true" ) ]]; then
+            BUILD_DEBUG=true
+          else
+            BUILD_DEBUG=false
+          fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "is_release=${IS_RELEASE}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "Computed version: ${VERSION} (release=${IS_RELEASE})"
+          echo "build_debug=${BUILD_DEBUG}" >> "$GITHUB_OUTPUT"
+          echo "Computed version: ${VERSION} (release=${IS_RELEASE}, debug=${BUILD_DEBUG})"
 
   # ---------------------------------------------------------------------------
-  # 发布初始化:version 确定后立即创建 Release(带发行说明),不等各平台编译完
+  # 测试门禁:前端单元测试失败则阻断后续发布
+  # ---------------------------------------------------------------------------
+  test:
+    needs: [guard]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Setup frontend environment
+        uses: ./.github/actions/setup-frontend
+      - name: Run unit tests
+        run: pnpm test
+
+  # ---------------------------------------------------------------------------
+  # 发布初始化:version/test 通过后立即创建 Release(带发行说明),不等各平台编译完
   # ---------------------------------------------------------------------------
   release-init:
-    needs: [version]
+    needs: [version, test]
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write
     env:
@@ -98,12 +212,23 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Generate release notes from commits
         run: |
           set -euo pipefail
-          # 发行说明 = 从上一 tag(或首次发布的所有 commit)到当前 tag 的 commit,按类型分组
-          PREV=$(git describe --tags --abbrev=0 --exclude='v*-dev.*' HEAD^ 2>/dev/null || true)
+          # 发行说明基线:
+          #   正式版   -> 上一个正式 tag(排除 dev tag),覆盖两次正式发布间的全部变更
+          #   dev 快照 -> 上一个 dev 快照 tag,只含自上次快照以来的新增 commit(增量);
+          #               仓库还没有 dev tag 时退回上一个正式 tag
+          if [[ "$IS_RELEASE" == "true" ]]; then
+            PREV=$(git describe --tags --abbrev=0 --exclude='v*-dev.*' HEAD^ 2>/dev/null || true)
+          else
+            PREV=$(git describe --tags --abbrev=0 --match='v*-dev.*' HEAD^ 2>/dev/null || true)
+            if [[ -z "$PREV" ]]; then
+              PREV=$(git describe --tags --abbrev=0 --exclude='v*-dev.*' HEAD^ 2>/dev/null || true)
+            fi
+          fi
           if [[ -n "$PREV" ]]; then RANGE="${PREV}..HEAD"; else RANGE="HEAD"; fi
           NOTES="release-notes.md"
 
@@ -157,724 +282,163 @@ jobs:
             fi
           fi
 
-      - name: Prune old dev prereleases
-        if: needs.version.outputs.is_release == 'false'
+      - name: Ensure single dev prerelease
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # 每次 main 推送都会发布一个 dev prerelease,只保留最近 5 个,避免无限堆积
-          TAGS=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-            --jq '[.[] | select(.prerelease and (.tag_name | test("-dev\\.[0-9]+$"))) | .tag_name] | .[5:] | .[]')
+          # 预发行版仅保留一个:
+          #   dev 快照 -> 删除除本次之外的全部 dev prerelease(连同 git tag)
+          #   正式版   -> 删除全部 dev prerelease(正式版发布后,之前的快照全部作废)
+          if [[ "$IS_RELEASE" == "true" ]]; then KEEP=""; else KEEP="$TAG"; fi
+          TAGS=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '.[] | select(.prerelease and (.tag_name | test("-dev\\.[0-9]+$"))) | .tag_name')
           for OLD in $TAGS; do
+            [[ "$OLD" == "$KEEP" ]] && continue
+            echo "Deleting superseded dev prerelease: $OLD"
             gh release delete "$OLD" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
           done
 
   # ---------------------------------------------------------------------------
-  # Linux x86_64:deb / rpm / AppImage
+  # 前端 dist 统一构建:全平台共用一份,各构建腿下载后跳过重复 vite build
   # ---------------------------------------------------------------------------
-  linux-x64:
+  frontend:
     needs: [version]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Setup frontend environment
+        uses: ./.github/actions/setup-frontend
+        with:
+          version: ${{ needs.version.outputs.version }}
+      - name: Build frontend
+        run: pnpm build
+      # 仅本次运行内分发,保留 1 天即可
+      - name: Upload frontend dist
+        uses: actions/upload-artifact@v7
+        with:
+          name: frontend-dist
+          path: dist/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  # ---------------------------------------------------------------------------
+  # Linux 构建腿(容器化):deb / rpm / AppImage、arm64 deb
+  # ubuntu:22.04 容器保持产物 glibc 2.35 兼容;宿主 runner 用受支持的 24.04
+  # ---------------------------------------------------------------------------
+  build-linux:
+    name: build ${{ matrix.name }}
+    needs: [version, test, frontend]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            os: ubuntu-24.04
+            bundles: deb,rpm,appimage
+            linux-deps: 'true'
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            bundles: deb
+            linux-deps: 'true'
+    runs-on: ${{ matrix.os }}
+    container: ubuntu:22.04
+    timeout-minutes: 120
     permissions:
       contents: write
     env:
-      VERSION: ${{ needs.version.outputs.version }}
+      # 容器内无 FUSE,appimagetool 以 extract-and-run 模式运行
+      APPIMAGE_EXTRACT_AND_RUN: '1'
     steps:
+      # 容器镜像不含 git/curl,checkout 与 rustup 安装前必须先补齐
+      - name: Install git and curl
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates curl
+
       - uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
         with:
-          # Tauri 的 Cargo 工作区在 src-tauri,必须指定才能正确缓存依赖
-          workspaces: './src-tauri -> target'
-          cache-on-failure: true
+          persist-credentials: false
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+      - name: Build and publish
+        uses: ./.github/actions/build-and-publish
         with:
-          version: 10
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: pnpm
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Sync version across manifests
-        run: |
-          # 用 node 而非 sed:macOS/Windows runner 是 BSD sed,不支持 GNU 的 0,/pattern/ 语法
-          node -e '
-            const fs = require("fs");
-            const v = process.env.VERSION;
-            let cargo = fs.readFileSync("src-tauri/Cargo.toml", "utf8");
-            cargo = cargo.replace(/^version = "[^"]*"/m, `version = "${v}"`);
-            fs.writeFileSync("src-tauri/Cargo.toml", cargo);
-            const pkgPath = "package.json";
-            const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
-            pkg.version = v;
-            fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
-          '
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev librsvg2-dev patchelf zstd \
-            xdg-utils build-essential libssl-dev libudev-dev
-
-      - name: Build deb / rpm / AppImage
-        run: |
-          # 用 pnpm exec 直接调 tauri CLI:package.json 里 "tauri" 脚本是 "tauri dev",
-          # 若写 `pnpm tauri build` 会被解析成 `tauri dev build`,跑到 dev profile 且参数报错
-          pnpm exec tauri build --bundles deb,rpm,appimage \
-            --config "{\"version\":\"${VERSION}\"}"
-
-      - name: Build debug bundles (dev snapshot)
-        if: needs.version.outputs.is_release == 'false'
-        run: |
-          # dev 快照同时打 debug 包,便于排查问题;只作 workflow artifacts,不进 Release
-          pnpm exec tauri build --debug --bundles deb,rpm,appimage \
-            --config "{\"version\":\"${VERSION}\"}"
-
-      - name: Stage debug bundles (dev snapshot)
-        if: needs.version.outputs.is_release == 'false'
-        run: |
-          set -euo pipefail
-          mkdir -p debug-dist
-          for f in src-tauri/target/debug/bundle/deb/*.deb \
-                   src-tauri/target/debug/bundle/rpm/*.rpm \
-                   src-tauri/target/debug/bundle/appimage/*.AppImage; do
-            base=$(basename "$f")
-            cp "$f" "debug-dist/${base%.*}-debug.${base##*.}"
-          done
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: linux-x64
-          if-no-files-found: error
-          path: |
-            src-tauri/target/release/bundle/deb/*.deb
-            src-tauri/target/release/bundle/rpm/*.rpm
-            src-tauri/target/release/bundle/appimage/*.AppImage
-            # 裸二进制,供 arch job 组装 pacman 包
-            src-tauri/target/release/xterm
-
-      - name: Upload debug artifacts (dev snapshot)
-        if: needs.version.outputs.is_release == 'false'
-        uses: actions/upload-artifact@v7
-        with:
-          name: linux-x64-debug
-          if-no-files-found: error
-          path: debug-dist/*
-
-      - name: Publish to release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.version.outputs.tag }}
-          IS_RELEASE: ${{ needs.version.outputs.is_release }}
-        run: |
-          set -euo pipefail
-          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            if [[ "$IS_RELEASE" == "true" ]]; then
-              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --notes "XTerm $TAG"
-            else
-              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease \
-                --target "$GITHUB_SHA" --title "XTerm ${VERSION} (dev 快照)" \
-                --notes "Dev snapshot ${VERSION}"
-            fi
-          fi
-          gh release upload "$TAG" \
-            src-tauri/target/release/bundle/deb/*.deb \
-            src-tauri/target/release/bundle/rpm/*.rpm \
-            src-tauri/target/release/bundle/appimage/*.AppImage \
-            --repo "$GITHUB_REPOSITORY" --clobber
+          name: ${{ matrix.name }}
+          target: ${{ matrix.target }}
+          bundles: ${{ matrix.bundles }}
+          linux-deps: ${{ matrix.linux-deps }}
+          version: ${{ needs.version.outputs.version }}
+          tag: ${{ needs.version.outputs.tag }}
+          is-release: ${{ needs.version.outputs.is_release }}
+          build-debug: ${{ needs.version.outputs.build_debug }}
 
   # ---------------------------------------------------------------------------
-  # Linux arm64:deb(GitHub 原生 ARM runner;arm runner 仅公共仓库免费)
+  # Windows / macOS 构建腿
   # ---------------------------------------------------------------------------
-  linux-arm64:
-    needs: [version]
-    runs-on: ubuntu-22.04-arm
+  build-desktop:
+    name: build ${{ matrix.name }}
+    needs: [version, test, frontend]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-2025
+            bundles: nsis,msi
+          - name: windows-arm64
+            # windows-11-vs2026-arm 标签 2026-12-01 起退役;windows-11-arm 官方默认镜像已升 VS2027
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            bundles: nsis,msi
+          - name: macos-arm64
+            os: macos-26
+            target: aarch64-apple-darwin
+            bundles: app,dmg
+          - name: macos-x64
+            os: macos-26
+            target: x86_64-apple-darwin
+            bundles: app,dmg
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     permissions:
       contents: write
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: './src-tauri -> target'
-          cache-on-failure: true
+          persist-credentials: false
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+      - name: Build and publish
+        uses: ./.github/actions/build-and-publish
         with:
-          version: 10
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: pnpm
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Sync version across manifests
-        run: |
-          node -e '
-            const fs = require("fs");
-            const v = process.env.VERSION;
-            let cargo = fs.readFileSync("src-tauri/Cargo.toml", "utf8");
-            cargo = cargo.replace(/^version = "[^"]*"/m, `version = "${v}"`);
-            fs.writeFileSync("src-tauri/Cargo.toml", cargo);
-            const pkgPath = "package.json";
-            const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
-            pkg.version = v;
-            fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
-          '
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev librsvg2-dev patchelf zstd \
-            xdg-utils build-essential libssl-dev libudev-dev
-
-      - name: Build arm64 deb
-        run: |
-          pnpm exec tauri build --target aarch64-unknown-linux-gnu \
-            --bundles deb \
-            --config "{\"version\":\"${VERSION}\"}"
-
-      - name: Build debug bundles (dev snapshot)
-        if: needs.version.outputs.is_release == 'false'
-        run: |
-          # dev 快照同时打 debug 包,便于排查问题;只作 workflow artifacts,不进 Release
-          pnpm exec tauri build --debug --target aarch64-unknown-linux-gnu \
-            --bundles deb \
-            --config "{\"version\":\"${VERSION}\"}"
-
-      - name: Stage debug bundles (dev snapshot)
-        if: needs.version.outputs.is_release == 'false'
-        run: |
-          set -euo pipefail
-          mkdir -p debug-dist
-          for f in src-tauri/target/aarch64-unknown-linux-gnu/debug/bundle/deb/*.deb; do
-            base=$(basename "$f")
-            cp "$f" "debug-dist/${base%.*}-debug.${base##*.}"
-          done
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: linux-arm64
-          if-no-files-found: error
-          path: src-tauri/target/aarch64-unknown-linux-gnu/release/bundle/deb/*.deb
-
-      - name: Upload debug artifacts (dev snapshot)
-        if: needs.version.outputs.is_release == 'false'
-        uses: actions/upload-artifact@v7
-        with:
-          name: linux-arm64-debug
-          if-no-files-found: error
-          path: debug-dist/*
-
-      - name: Publish to release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.version.outputs.tag }}
-          IS_RELEASE: ${{ needs.version.outputs.is_release }}
-        run: |
-          set -euo pipefail
-          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            if [[ "$IS_RELEASE" == "true" ]]; then
-              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --notes "XTerm $TAG"
-            else
-              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease \
-                --target "$GITHUB_SHA" --title "XTerm ${VERSION} (dev 快照)" \
-                --notes "Dev snapshot ${VERSION}"
-            fi
-          fi
-          gh release upload "$TAG" \
-            src-tauri/target/aarch64-unknown-linux-gnu/release/bundle/deb/*.deb \
-            --repo "$GITHUB_REPOSITORY" --clobber
-
-  # ---------------------------------------------------------------------------
-  # Windows x86_64:NSIS / MSI
-  # ---------------------------------------------------------------------------
-  windows-x64:
-    needs: [version]
-    runs-on: windows-latest
-    permissions:
-      contents: write
-    defaults:
-      run:
-        shell: bash
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: './src-tauri -> target'
-          cache-on-failure: true
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          version: 10
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: pnpm
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Sync version across manifests
-        run: |
-          node -e '
-            const fs = require("fs");
-            const v = process.env.VERSION;
-            let cargo = fs.readFileSync("src-tauri/Cargo.toml", "utf8");
-            cargo = cargo.replace(/^version = "[^"]*"/m, `version = "${v}"`);
-            fs.writeFileSync("src-tauri/Cargo.toml", cargo);
-            const pkgPath = "package.json";
-            const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
-            pkg.version = v;
-            fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
-          '
-
-      - name: Build NSIS / MSI
-        run: |
-          pnpm exec tauri build --bundles nsis,msi \
-            --config "{\"version\":\"${VERSION}\"}"
-
-      - name: Build debug bundles (dev snapshot)
-        if: needs.version.outputs.is_release == 'false'
-        run: |
-          # dev 快照同时打 debug 包,便于排查问题;只作 workflow artifacts,不进 Release
-          pnpm exec tauri build --debug --bundles nsis,msi \
-            --config "{\"version\":\"${VERSION}\"}"
-
-      - name: Stage debug bundles (dev snapshot)
-        if: needs.version.outputs.is_release == 'false'
-        run: |
-          set -euo pipefail
-          mkdir -p debug-dist
-          for f in src-tauri/target/debug/bundle/nsis/*.exe \
-                   src-tauri/target/debug/bundle/msi/*.msi; do
-            base=$(basename "$f")
-            cp "$f" "debug-dist/${base%.*}-debug.${base##*.}"
-          done
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: windows-x64
-          if-no-files-found: error
-          path: |
-            src-tauri/target/release/bundle/nsis/*.exe
-            src-tauri/target/release/bundle/msi/*.msi
-
-      - name: Upload debug artifacts (dev snapshot)
-        if: needs.version.outputs.is_release == 'false'
-        uses: actions/upload-artifact@v7
-        with:
-          name: windows-x64-debug
-          if-no-files-found: error
-          path: debug-dist/*
-
-      - name: Publish to release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.version.outputs.tag }}
-          IS_RELEASE: ${{ needs.version.outputs.is_release }}
-        run: |
-          set -euo pipefail
-          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            if [[ "$IS_RELEASE" == "true" ]]; then
-              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --notes "XTerm $TAG"
-            else
-              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease \
-                --target "$GITHUB_SHA" --title "XTerm ${VERSION} (dev 快照)" \
-                --notes "Dev snapshot ${VERSION}"
-            fi
-          fi
-          gh release upload "$TAG" \
-            src-tauri/target/release/bundle/nsis/*.exe \
-            src-tauri/target/release/bundle/msi/*.msi \
-            --repo "$GITHUB_REPOSITORY" --clobber
-
-  # ---------------------------------------------------------------------------
-  # Windows arm64:NSIS / MSI(GitHub 原生 ARM runner)
-  # ---------------------------------------------------------------------------
-  windows-arm64:
-    needs: [version]
-    # windows-11-arm 将于 2026-09 迁移为默认 VS 2026,直接显式使用该镜像消除警告
-    runs-on: windows-11-vs2026-arm
-    permissions:
-      contents: write
-    defaults:
-      run:
-        shell: bash
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: './src-tauri -> target'
-          cache-on-failure: true
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          version: 10
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: pnpm
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Sync version across manifests
-        run: |
-          node -e '
-            const fs = require("fs");
-            const v = process.env.VERSION;
-            let cargo = fs.readFileSync("src-tauri/Cargo.toml", "utf8");
-            cargo = cargo.replace(/^version = "[^"]*"/m, `version = "${v}"`);
-            fs.writeFileSync("src-tauri/Cargo.toml", cargo);
-            const pkgPath = "package.json";
-            const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
-            pkg.version = v;
-            fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
-          '
-
-      - name: Build arm64 NSIS / MSI
-        run: |
-          pnpm exec tauri build --target aarch64-pc-windows-msvc \
-            --bundles nsis,msi \
-            --config "{\"version\":\"${VERSION}\"}"
-
-      - name: Build debug bundles (dev snapshot)
-        if: needs.version.outputs.is_release == 'false'
-        run: |
-          # dev 快照同时打 debug 包,便于排查问题;只作 workflow artifacts,不进 Release
-          pnpm exec tauri build --debug --target aarch64-pc-windows-msvc \
-            --bundles nsis,msi \
-            --config "{\"version\":\"${VERSION}\"}"
-
-      - name: Stage debug bundles (dev snapshot)
-        if: needs.version.outputs.is_release == 'false'
-        run: |
-          set -euo pipefail
-          mkdir -p debug-dist
-          for f in src-tauri/target/aarch64-pc-windows-msvc/debug/bundle/nsis/*.exe \
-                   src-tauri/target/aarch64-pc-windows-msvc/debug/bundle/msi/*.msi; do
-            base=$(basename "$f")
-            cp "$f" "debug-dist/${base%.*}-debug.${base##*.}"
-          done
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: windows-arm64
-          if-no-files-found: error
-          path: |
-            src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/*.exe
-            src-tauri/target/aarch64-pc-windows-msvc/release/bundle/msi/*.msi
-
-      - name: Upload debug artifacts (dev snapshot)
-        if: needs.version.outputs.is_release == 'false'
-        uses: actions/upload-artifact@v7
-        with:
-          name: windows-arm64-debug
-          if-no-files-found: error
-          path: debug-dist/*
-
-      - name: Publish to release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.version.outputs.tag }}
-          IS_RELEASE: ${{ needs.version.outputs.is_release }}
-        run: |
-          set -euo pipefail
-          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            if [[ "$IS_RELEASE" == "true" ]]; then
-              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --notes "XTerm $TAG"
-            else
-              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease \
-                --target "$GITHUB_SHA" --title "XTerm ${VERSION} (dev 快照)" \
-                --notes "Dev snapshot ${VERSION}"
-            fi
-          fi
-          gh release upload "$TAG" \
-            src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/*.exe \
-            src-tauri/target/aarch64-pc-windows-msvc/release/bundle/msi/*.msi \
-            --repo "$GITHUB_REPOSITORY" --clobber
-
-  # ---------------------------------------------------------------------------
-  # macOS arm64:app / dmg(原生)
-  # ---------------------------------------------------------------------------
-  macos-arm64:
-    needs: [version]
-    runs-on: macos-latest
-    permissions:
-      contents: write
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: './src-tauri -> target'
-          cache-on-failure: true
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          version: 10
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: pnpm
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Sync version across manifests
-        run: |
-          node -e '
-            const fs = require("fs");
-            const v = process.env.VERSION;
-            let cargo = fs.readFileSync("src-tauri/Cargo.toml", "utf8");
-            cargo = cargo.replace(/^version = "[^"]*"/m, `version = "${v}"`);
-            fs.writeFileSync("src-tauri/Cargo.toml", cargo);
-            const pkgPath = "package.json";
-            const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
-            pkg.version = v;
-            fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
-          '
-
-      - name: Build aarch64 app / dmg
-        run: |
-          pnpm exec tauri build --target aarch64-apple-darwin \
-            --bundles app,dmg \
-            --config "{\"version\":\"${VERSION}\"}"
-
-      - name: Archive .app bundle
-        run: |
-          cd src-tauri/target/aarch64-apple-darwin/release/bundle/macos
-          zip -rqy "${GITHUB_WORKSPACE}/XTerm-${VERSION}-darwin-arm64.zip" XTerm.app
-
-      - name: Build debug bundles (dev snapshot)
-        if: needs.version.outputs.is_release == 'false'
-        run: |
-          # dev 快照同时打 debug 包,便于排查问题;只作 workflow artifacts,不进 Release
-          pnpm exec tauri build --debug --target aarch64-apple-darwin \
-            --bundles app,dmg \
-            --config "{\"version\":\"${VERSION}\"}"
-
-      - name: Stage debug bundles (dev snapshot)
-        if: needs.version.outputs.is_release == 'false'
-        run: |
-          set -euo pipefail
-          mkdir -p debug-dist
-          for f in src-tauri/target/aarch64-apple-darwin/debug/bundle/dmg/*.dmg; do
-            base=$(basename "$f")
-            cp "$f" "debug-dist/${base%.*}-debug.${base##*.}"
-          done
-          cd src-tauri/target/aarch64-apple-darwin/debug/bundle/macos
-          zip -rqy "${GITHUB_WORKSPACE}/debug-dist/XTerm-${VERSION}-darwin-arm64-debug.zip" XTerm.app
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: macos-arm64
-          if-no-files-found: error
-          path: |
-            src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
-            XTerm-*.zip
-
-      - name: Upload debug artifacts (dev snapshot)
-        if: needs.version.outputs.is_release == 'false'
-        uses: actions/upload-artifact@v7
-        with:
-          name: macos-arm64-debug
-          if-no-files-found: error
-          path: debug-dist/*
-
-      - name: Publish to release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.version.outputs.tag }}
-          IS_RELEASE: ${{ needs.version.outputs.is_release }}
-        run: |
-          set -euo pipefail
-          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            if [[ "$IS_RELEASE" == "true" ]]; then
-              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --notes "XTerm $TAG"
-            else
-              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease \
-                --target "$GITHUB_SHA" --title "XTerm ${VERSION} (dev 快照)" \
-                --notes "Dev snapshot ${VERSION}"
-            fi
-          fi
-          gh release upload "$TAG" \
-            src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg \
-            XTerm-*.zip \
-            --repo "$GITHUB_REPOSITORY" --clobber
-
-  # ---------------------------------------------------------------------------
-  # macOS x86_64:app / dmg(在 arm64 runner 上交叉,避免依赖 Intel runner 生命周期)
-  # ---------------------------------------------------------------------------
-  macos-x64:
-    needs: [version]
-    runs-on: macos-latest
-    permissions:
-      contents: write
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: './src-tauri -> target'
-          cache-on-failure: true
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          version: 10
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: pnpm
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Sync version across manifests
-        run: |
-          node -e '
-            const fs = require("fs");
-            const v = process.env.VERSION;
-            let cargo = fs.readFileSync("src-tauri/Cargo.toml", "utf8");
-            cargo = cargo.replace(/^version = "[^"]*"/m, `version = "${v}"`);
-            fs.writeFileSync("src-tauri/Cargo.toml", cargo);
-            const pkgPath = "package.json";
-            const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
-            pkg.version = v;
-            fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
-          '
-
-      - name: Build x86_64 app / dmg
-        run: |
-          pnpm exec tauri build --target x86_64-apple-darwin \
-            --bundles app,dmg \
-            --config "{\"version\":\"${VERSION}\"}"
-
-      - name: Archive .app bundle
-        run: |
-          cd src-tauri/target/x86_64-apple-darwin/release/bundle/macos
-          zip -rqy "${GITHUB_WORKSPACE}/XTerm-${VERSION}-darwin-x64.zip" XTerm.app
-
-      - name: Build debug bundles (dev snapshot)
-        if: needs.version.outputs.is_release == 'false'
-        run: |
-          # dev 快照同时打 debug 包,便于排查问题;只作 workflow artifacts,不进 Release
-          pnpm exec tauri build --debug --target x86_64-apple-darwin \
-            --bundles app,dmg \
-            --config "{\"version\":\"${VERSION}\"}"
-
-      - name: Stage debug bundles (dev snapshot)
-        if: needs.version.outputs.is_release == 'false'
-        run: |
-          set -euo pipefail
-          mkdir -p debug-dist
-          for f in src-tauri/target/x86_64-apple-darwin/debug/bundle/dmg/*.dmg; do
-            base=$(basename "$f")
-            cp "$f" "debug-dist/${base%.*}-debug.${base##*.}"
-          done
-          cd src-tauri/target/x86_64-apple-darwin/debug/bundle/macos
-          zip -rqy "${GITHUB_WORKSPACE}/debug-dist/XTerm-${VERSION}-darwin-x64-debug.zip" XTerm.app
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: macos-x64
-          if-no-files-found: error
-          path: |
-            src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
-            XTerm-*.zip
-
-      - name: Upload debug artifacts (dev snapshot)
-        if: needs.version.outputs.is_release == 'false'
-        uses: actions/upload-artifact@v7
-        with:
-          name: macos-x64-debug
-          if-no-files-found: error
-          path: debug-dist/*
-
-      - name: Publish to release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.version.outputs.tag }}
-          IS_RELEASE: ${{ needs.version.outputs.is_release }}
-        run: |
-          set -euo pipefail
-          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            if [[ "$IS_RELEASE" == "true" ]]; then
-              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --notes "XTerm $TAG"
-            else
-              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease \
-                --target "$GITHUB_SHA" --title "XTerm ${VERSION} (dev 快照)" \
-                --notes "Dev snapshot ${VERSION}"
-            fi
-          fi
-          gh release upload "$TAG" \
-            src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg \
-            XTerm-*.zip \
-            --repo "$GITHUB_REPOSITORY" --clobber
+          name: ${{ matrix.name }}
+          target: ${{ matrix.target }}
+          bundles: ${{ matrix.bundles }}
+          version: ${{ needs.version.outputs.version }}
+          tag: ${{ needs.version.outputs.tag }}
+          is-release: ${{ needs.version.outputs.is_release }}
+          build-debug: ${{ needs.version.outputs.build_debug }}
 
   # ---------------------------------------------------------------------------
   # Arch Linux x86_64 pacman 包(原生二进制 PKGBUILD)
   # 在 archlinux:base-devel 容器内以非 root 用户运行 makepkg
   # ---------------------------------------------------------------------------
   arch:
-    needs: [version, linux-x64]
+    needs: [version, build-linux]
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: write
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Download linux x64 release binary
         uses: actions/download-artifact@v8
@@ -929,18 +493,37 @@ jobs:
         with:
           name: arch
           if-no-files-found: error
+          overwrite: true
           path: arch-build/*.pkg.tar.zst
 
+      # Arch 包只随正式版发布,dev 快照不上传
       - name: Publish to release
         if: needs.version.outputs.is_release == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.version.outputs.tag }}
-        run: |
-          set -euo pipefail
-          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --notes "XTerm $TAG"
-          fi
-          gh release upload "$TAG" \
-            arch-build/*.pkg.tar.zst \
-            --repo "$GITHUB_REPOSITORY" --clobber
+        uses: ./.github/actions/publish-release
+        with:
+          tag: ${{ needs.version.outputs.tag }}
+          version: ${{ needs.version.outputs.version }}
+          is-release: ${{ needs.version.outputs.is_release }}
+          files: |
+            arch-build/*.pkg.tar.zst
+
+  # ---------------------------------------------------------------------------
+  # 清理:删除历史 workflow 运行记录(含日志与 artifacts),只保留最近 2 次。
+  # 排在最后且无论前面成败都执行(if: always())
+  # ---------------------------------------------------------------------------
+  cleanup-runs:
+    if: always()
+    needs: [guard, version, test, release-init, frontend, build-linux, build-desktop, arch]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: Clean up workflow runs
+        if: always()
+        uses: Mattraks/delete-workflow-runs@v2
+        with:
+          token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          retain_days: 0
+          keep_minimum_runs: 2

@@ -1,0 +1,42 @@
+# 各平台构建 job 共用的发布步骤:
+#   若 Release 尚未创建则先创建空壳(幂等,避免与 release-init 竞态),
+#   再把当前平台的 release 安装包上传到 Release(--clobber 覆盖同名资产)。
+name: publish-release
+description: 幂等确保 Release 存在并上传当前平台的 release 安装包
+inputs:
+  tag:
+    description: 目标 Release 的 tag
+    required: true
+  version:
+    description: 当前版本号(创建 dev 空壳 Release 时用于标题)
+    required: true
+  is-release:
+    description: 是否正式版('true' 创建正式 Release,'false' 创建 dev prerelease)
+    required: true
+  files:
+    description: 换行分隔的文件 glob 列表,在调用 job 的工作目录展开(文件名不能含空格)
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Publish to release
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ inputs.tag }}
+        VERSION: ${{ inputs.version }}
+        IS_RELEASE: ${{ inputs.is-release }}
+        FILES: ${{ inputs.files }}
+      run: |
+        set -euo pipefail
+        if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if [[ "$IS_RELEASE" == "true" ]]; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --notes "XTerm $TAG"
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease \
+              --target "$GITHUB_SHA" --title "XTerm ${VERSION} (dev 快照)" \
+              --notes "Dev snapshot ${VERSION}"
+          fi
+        fi
+        # FILES 为换行分隔的 glob,依赖 bash 单词拆分与 glob 展开
+        gh release upload "$TAG" $FILES --repo "$GITHUB_REPOSITORY" --clobber

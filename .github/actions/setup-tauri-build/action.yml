@@ -1,0 +1,66 @@
+# 各平台构建共用的 Rust/Tauri 环境:
+#   前端环境(嵌套 setup-frontend)+ Rust 工具链与编译缓存 + Tauri bundler 工具缓存
+#   + Linux 打包系统依赖。调用前必须先 actions/checkout。
+name: setup-tauri-build
+description: Rust 工具链/缓存、Tauri bundler 工具缓存、Linux 系统依赖与前端环境(各平台构建共用)
+inputs:
+  version:
+    description: 注入 package.json 与 src-tauri/Cargo.toml 的版本号
+    required: true
+  rust-targets:
+    description: 额外安装的 Rust target(交叉编译时传入,如 aarch64-apple-darwin)
+    required: false
+    default: ''
+  linux-deps:
+    description: 是否安装 Linux 打包系统依赖(仅 Linux 构建传 'true')
+    required: false
+    default: 'false'
+  cache-key:
+    description: 缓存 key 前缀(传矩阵腿名,避免同 OS 不同 target 的腿互相污染 rust 缓存)
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Setup frontend environment
+      uses: ./.github/actions/setup-frontend
+      with:
+        version: ${{ inputs.version }}
+
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: ${{ inputs.rust-targets }}
+
+    - name: Cache Rust build
+      uses: Swatinem/rust-cache@v2
+      with:
+        # Tauri 的 Cargo 工作区在 src-tauri,必须指定才能正确缓存依赖
+        workspaces: './src-tauri -> target'
+        key: ${{ inputs.cache-key }}
+        cache-on-failure: true
+
+    # WiX/NSIS/appimagetool 等 bundler 工具按 lockfile(tauri CLI 版本)缓存,
+    # 避免每次构建重新下载;不存在的路径(其它 OS)会被 cache action 自动跳过
+    - name: Cache Tauri bundler tools
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cache/tauri
+          ~/Library/Caches/tauri
+          ~/AppData/Local/tauri
+        key: ${{ inputs.cache-key }}-${{ runner.os }}-tauri-tools-${{ hashFiles('pnpm-lock.yaml') }}
+        restore-keys: |
+          ${{ inputs.cache-key }}-${{ runner.os }}-tauri-tools-
+
+    - name: Install system dependencies
+      if: inputs.linux-deps == 'true'
+      shell: bash
+      run: |
+        # 容器(ubuntu:22.04)内是 root 且无 sudo;VM 上是非 root 需要 sudo
+        SUDO=""
+        [ "$(id -u)" -ne 0 ] && SUDO="sudo"
+        $SUDO apt-get update
+        $SUDO apt-get install -y --no-install-recommends \
+          libwebkit2gtk-4.1-dev librsvg2-dev patchelf zstd pkg-config \
+          xdg-utils build-essential libssl-dev libudev-dev

@@ -1,0 +1,46 @@
+# 前端环境准备:pnpm/Node、依赖安装,可选同步版本号到 package.json 与 Cargo.toml。
+# 调用前必须先 actions/checkout(本 action 操作仓库内文件)。
+name: setup-frontend
+description: pnpm/Node 环境准备与前端依赖安装(可选同步版本号)
+inputs:
+  version:
+    description: 注入 package.json 与 src-tauri/Cargo.toml 的版本号;留空则跳过同步
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    # pnpm 版本由 package.json 的 packageManager 字段固定(与本地开发一致,
+    # 避免大版本间 lockfile 格式差异导致 frozen install 失败),不在此处另行指定
+    - name: Setup pnpm
+      uses: pnpm/action-setup@v6
+
+    # setup-node 的 pnpm 缓存依赖 pnpm 已就绪,顺序不可调换
+    - name: Setup Node.js
+      uses: actions/setup-node@v7
+      with:
+        node-version: 22
+        cache: pnpm
+
+    - name: Install frontend dependencies
+      shell: bash
+      run: pnpm install --frozen-lockfile
+
+    - name: Sync version across manifests
+      if: inputs.version != ''
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        # 用 node 而非 sed:macOS/Windows runner 是 BSD sed,不支持 GNU 的 0,/pattern/ 语法
+        node -e '
+          const fs = require("fs");
+          const v = process.env.VERSION;
+          let cargo = fs.readFileSync("src-tauri/Cargo.toml", "utf8");
+          cargo = cargo.replace(/^version = "[^"]*"/m, `version = "${v}"`);
+          fs.writeFileSync("src-tauri/Cargo.toml", cargo);
+          const pkgPath = "package.json";
+          const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+          pkg.version = v;
+          fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
+        '
