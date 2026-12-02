@@ -8,6 +8,7 @@
 #   build-linux  矩阵腿 linux-x64 / linux-arm64(deb/rpm/appimage、deb)
 #   build-desktop 矩阵腿 windows-x64 / windows-arm64 / macos-arm64 / macos-x64
 #   arch         用 linux-x64 裸二进制组装 pacman 包(仅正式版进 Release)
+#   cleanup-snapshots 构建全部完成后清场过期 dev 快照(连同孤儿 git tag)
 #   cleanup-runs 末尾清理历史 workflow 运行记录(无论成败,保留最近 2 次)
 #
 # 版本号策略(由 version job 统一计算,经 `tauri build --config` 注入,不改仓库文件):
@@ -26,8 +27,10 @@
 #   - release-init 在 version/test 通过后立即创建 Release
 #   - 各构建腿完成后马上 `gh release upload` 上传自己的 release 安装包,先完成的先上
 #   - 各腿上传时若 Release 尚未创建则先创建空壳(幂等),避免竞态
-#   - 预发行版仅保留最新一个:新 dev 快照发布后删除全部旧 dev prerelease(连同 git tag);
-#     正式版发布时清空全部 dev prerelease(此前的快照全部作废)
+#   - 预发行版仅保留最新一个:全部构建腿完成后由 cleanup-snapshots 删除旧 dev
+#     prerelease(连同 git tag),正式版发布时清空全部 dev prerelease;清场放在
+#     构建后,构建失败时旧快照仍是完整可用的 dev 更新源;同时回收没有对应
+#     Release 的孤儿快照 git tag,避免快照基线被残留 tag 污染
 #
 # 并发策略(guard job,替代 concurrency 配置,实现跨分支取消):
 #   - 任何新运行都会取消本工作流更早的未完成运行,即使其仍在编译
@@ -243,10 +246,19 @@ jobs:
           # 提交规范为 `类型(范围)：说明`:全角冒号先归一为半角再分类/剥离前缀
           # (字节级精确替换,与 runner locale 无关;bash 内联正则含多字节字符
           # 在 C locale 下会失配,故正则一律放变量且只含 ASCII)。
+          #
+          # git log 必须先用命令替换落入变量、再用 herestring 循环:
+          # - pretty=format: 的最后一条记录没有换行符,进程替换 + while read 会在
+          #   EOF 处提前退出,静默丢掉最后一条提交(单提交区间会误判为"无新增提交");
+          #   tformat: 每条记录后都有换行,且命令替换会剥掉末尾换行,herestring
+          #   恰好补回一个,行数严格一致。
+          # - 命令替换的失败会被 set -e 捕获;进程替换 < <(...) 中 git log 失败
+          #   (如基线 tag 缺失)只会静默产出空的发行说明。
           MERGE_RE='^[Mm]erge([[:space:]]|$)'
           FEAT_RE='^feat(\([^)]*\))?:'
           FIX_RE='^fix(\([^)]*\))?:'
           FEAT=""; FIX=""; OTHER=""
+          COMMITS=$(git log "$RANGE" --pretty=tformat:"%H%x09%s")
           while IFS=$'\t' read -r SHA SUBJECT; do
             [[ -n "$SUBJECT" ]] || continue
             NORMALIZED=${SUBJECT//：/:}
@@ -262,7 +274,7 @@ jobs:
             else
               OTHER+="${LINE}"$'\n'
             fi
-          done < <(git log "$RANGE" --pretty=format:"%H%x09%s")
+          done <<< "$COMMITS"
 
           : > "$NOTES"
           if [[ -n "$FEAT" ]]; then printf '## ✨ 新功能\n\n%s\n' "$FEAT" >> "$NOTES"; fi
@@ -289,24 +301,6 @@ jobs:
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease \
               --target "$GITHUB_SHA" --title "XTerm ${TAG}" --notes-file release-notes.md
           fi
-
-      - name: Ensure single dev prerelease
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          # 预发行版仅保留一个:
-          #   dev 快照 -> 删除除本次之外的全部快照 prerelease(连同 git tag)
-          #   正式版   -> 删除全部快照 prerelease(正式版发布后,之前的快照全部作废)
-          # 模式同时匹配 rc 与历史遗留 dev 快照 tag,旧规则产物随下次运行自动清场
-          if [[ "$IS_RELEASE" == "true" ]]; then KEEP=""; else KEEP="$TAG"; fi
-          TAGS=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-            --jq '.[] | select(.prerelease and (.tag_name | test("-(dev|rc)\\.[0-9]+$"))) | .tag_name')
-          for OLD in $TAGS; do
-            [[ "$OLD" == "$KEEP" ]] && continue
-            echo "Deleting superseded dev prerelease: $OLD"
-            gh release delete "$OLD" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
-          done
 
   # ---------------------------------------------------------------------------
   # 前端 dist 统一构建:全平台共用一份,各构建腿下载后跳过重复 vite build
@@ -507,12 +501,54 @@ jobs:
             arch-build/*.pkg.tar.zst
 
   # ---------------------------------------------------------------------------
+  # 快照清场:本次全部构建腿完成、资产上传完毕后,再删除过期的 dev 快照——
+  #   dev 快照 -> 只保留本次,删除其余快照 prerelease(连同 git tag)
+  #   正式版   -> 清空全部快照 prerelease(正式版发布后,之前的快照全部作废)
+  # 清场特意放在构建之后而非 release-init:构建失败时旧快照仍是完整可用的
+  # dev 更新源,不会被提前销毁。末尾顺带回收孤儿快照 tag(Release 已不存在、
+  # 仅 git tag 残留的 v*-rc.*/v*-dev.*),避免 `git describe` 快照基线被污染。
+  # ---------------------------------------------------------------------------
+  cleanup-snapshots:
+    needs: [version, build-linux, build-desktop]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.version.outputs.tag }}
+      IS_RELEASE: ${{ needs.version.outputs.is_release }}
+    steps:
+      - name: Prune superseded dev snapshots
+        run: |
+          set -euo pipefail
+          if [[ "$IS_RELEASE" == "true" ]]; then KEEP=""; else KEEP="$TAG"; fi
+          # 模式同时匹配 rc 与历史遗留 dev 快照,旧规则产物随下次运行自动清场
+          RELEASES=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '.[] | select(.prerelease and (.tag_name | test("-(dev|rc)\\.[0-9]+$"))) | .tag_name')
+          for OLD in $RELEASES; do
+            [[ "$OLD" == "$KEEP" ]] && continue
+            echo "Deleting superseded dev prerelease: $OLD"
+            gh release delete "$OLD" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          done
+
+          # 孤儿 tag 回收:--cleanup-tag 失败或 Release 被手动删除后,git tag 会
+          # 脱离 Release 残留;逐个比对远端 refs,除本次快照外一律移除。
+          ORPHANS=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/git/refs/tags" \
+            --jq '.[].ref | select(test("^refs/tags/v.*-(dev|rc)\\.[0-9]+$")) | sub("^refs/tags/"; "")')
+          for OLD in $ORPHANS; do
+            [[ "$OLD" == "$KEEP" ]] && continue
+            echo "Deleting orphan snapshot tag: $OLD"
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${OLD}" || true
+          done
+
+  # ---------------------------------------------------------------------------
   # 清理:删除历史 workflow 运行记录(含日志与 artifacts),只保留最近 2 次。
   # 排在最后且无论前面成败都执行(if: always())
   # ---------------------------------------------------------------------------
   cleanup-runs:
     if: always()
-    needs: [guard, version, test, release-init, frontend, build-linux, build-desktop, arch]
+    needs: [guard, version, test, release-init, frontend, build-linux, build-desktop, arch, cleanup-snapshots]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
