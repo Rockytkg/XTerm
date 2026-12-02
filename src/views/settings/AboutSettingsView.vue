@@ -3,6 +3,7 @@ import { computed, ref, onMounted } from "vue";
 import { useI18n } from "vue-i18n";
 import { Bug, ExternalLink, GitBranch as Github, Info, RefreshCw } from "@lucide/vue";
 import { storeToRefs } from "pinia";
+import { ToggleGroupItem, ToggleGroupRoot } from "reka-ui";
 import { getAppMetadata, openExternalUrl } from "../../services/appInfo";
 import {
   runManualUpdateCheck,
@@ -11,7 +12,8 @@ import {
 } from "../../composables/useUpdateChecker";
 import { showToast } from "../../composables/useToasts";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
-import UiSelect from "../../components/UiSelect.vue";
+// Per-view import: this component renders independently from other consumers of this stylesheet.
+import "../../styles/settings-tab-switcher.scss";
 import UiSwitch from "../../components/UiSwitch.vue";
 import { createLogger } from "../../utils/logger";
 
@@ -32,10 +34,78 @@ const channelOptions = computed(() => [
   { label: t("settings.about.updateChannelDev"), value: "dev" },
 ]);
 
-onMounted(async () => {
-  metadata.value = await getAppMetadata();
-  await handleCheckUpdates(false);
+// 外链行数据驱动渲染：release 行仅在有可展示的发布时出现，其余行依赖元数据。
+const linkRows = computed(() => {
+  const rows = [];
+  const meta = metadata.value;
+  if (meta) {
+    rows.push(
+      {
+        key: "author",
+        icon: Github,
+        label: t("settings.about.author"),
+        hint: meta.author,
+        action: "GitHub",
+        url: meta.author_url,
+      },
+      {
+        key: "license",
+        icon: ExternalLink,
+        label: t("settings.about.license"),
+        hint: meta.license,
+        action: t("settings.about.open"),
+        url: meta.license_url,
+      },
+    );
+  }
+  const status = updateStatus.value;
+  if (status?.releaseUrl) {
+    rows.push({
+      key: "release",
+      icon: ExternalLink,
+      label: t("settings.about.update.release"),
+      hint: status.releaseName || `v${status.latestVersion}`,
+      action: t("settings.about.open"),
+      url: status.releaseUrl,
+    });
+  }
+  if (meta) {
+    rows.push(
+      {
+        key: "repository",
+        icon: Github,
+        label: t("settings.about.repository"),
+        hint: meta.repository_url,
+        action: t("settings.about.open"),
+        url: meta.repository_url,
+      },
+      {
+        key: "feedback",
+        icon: Bug,
+        label: t("settings.about.feedback"),
+        hint: meta.issues_url,
+        action: t("settings.about.feedbackAction"),
+        url: meta.issues_url,
+      },
+    );
+  }
+  return rows;
 });
+
+onMounted(() => {
+  // 元数据与更新检测互不依赖：并行发起，失败互不影响。
+  void loadMetadata();
+  void checkUpdates();
+});
+
+async function loadMetadata() {
+  try {
+    metadata.value = await getAppMetadata();
+  } catch (error) {
+    // 元数据是编译期常量，取不到说明 IPC 异常：记录日志，外链行不渲染即可
+    logger.error("metadata.load.failed", error);
+  }
+}
 
 const updateStatusText = computed(() => {
   if (checkingUpdates.value) return t("settings.about.update.checking");
@@ -47,27 +117,31 @@ const updateStatusText = computed(() => {
   return t("settings.about.update.current");
 });
 
-async function handleCheckUpdates(notify = true) {
+async function checkUpdates({ manual = false } = {}) {
   checkingUpdates.value = true;
   updateError.value = false;
   try {
     // 手动检测命中更新时由全局模态框承接提示，无需再弹 toast
-    const status = notify ? await runManualUpdateCheck() : await runSilentUpdateCheck();
-    if (notify && !status?.updateAvailable) {
+    const status = manual ? await runManualUpdateCheck() : await runSilentUpdateCheck();
+    if (manual && !status?.updateAvailable) {
       showToast({ type: "success", title: t("settings.about.update.current") });
     }
-  } catch (e) {
-    logger.error("updates.check.failed", e);
+  } catch (error) {
+    logger.error("updates.check.failed", error);
     updateError.value = true;
-    if (notify) showToast({ type: "error", title: t("settings.about.update.failed") });
+    if (manual) showToast({ type: "error", title: t("settings.about.update.failed") });
   } finally {
     checkingUpdates.value = false;
   }
 }
 
-// 通道切换后立即按新通道静默重检，让状态文本与后续自动检测基于同一通道
-function handleChannelChange() {
-  handleCheckUpdates(false);
+// 通道切换后立即按新通道静默重检（通道是结果缓存键的一部分，必然走网络），
+// 让状态文本与后续自动检测基于同一通道
+function handleChannelChange(value) {
+  // single 模式下重复点击已选项会发出 undefined（取消选择），通道必须始终有值
+  if (!value) return;
+  preferences.value.updateChannel = value;
+  void checkUpdates();
 }
 </script>
 
@@ -88,10 +162,7 @@ function handleChannelChange() {
         </p>
       </div>
     </div>
-    <div
-      v-if="metadata"
-      class="settings-fields"
-    >
+    <div class="settings-fields">
       <div class="settings-toggle">
         <div>
           <span class="settings-label">{{ t("settings.about.updateNotifications") }}</span>
@@ -104,17 +175,27 @@ function handleChannelChange() {
           <span class="settings-label">{{ t("settings.about.updateChannel") }}</span>
           <span class="settings-hint">{{ t("settings.about.updateChannelHint") }}</span>
         </div>
-        <UiSelect
-          v-model="preferences.updateChannel"
-          :options="channelOptions"
-          @change="handleChannelChange"
-        />
+        <ToggleGroupRoot
+          :model-value="preferences.updateChannel"
+          type="single"
+          class="settings-tab-switcher"
+          @update:model-value="handleChannelChange"
+        >
+          <ToggleGroupItem
+            v-for="o in channelOptions"
+            :key="o.value"
+            :value="o.value"
+            class="settings-tab-option"
+          >
+            {{ o.label }}
+          </ToggleGroupItem>
+        </ToggleGroupRoot>
       </div>
       <div class="settings-toggle">
         <div>
           <span class="settings-label">{{ t("settings.about.version") }}</span>
           <span class="settings-hint">
-            <span>v{{ metadata.version || "0.0.0" }}</span>
+            <span>v{{ metadata?.version || "…" }}</span>
             <span class="settings-inline-divider">/</span>
             <span>{{ updateStatusText }}</span>
           </span>
@@ -123,7 +204,7 @@ function handleChannelChange() {
           type="button"
           class="ui-button-secondary flex items-center gap-[6px] text-[0.8571em]"
           :disabled="checkingUpdates"
-          @click="handleCheckUpdates()"
+          @click="checkUpdates({ manual: true })"
         >
           <RefreshCw
             :size="13"
@@ -133,94 +214,26 @@ function handleChannelChange() {
           {{ t("settings.about.update.action") }}
         </button>
       </div>
-      <div class="settings-toggle">
-        <div>
-          <span class="settings-label">{{ t("settings.about.author") }}</span>
-          <span class="settings-hint">{{ metadata.author }}</span>
-        </div>
-        <button
-          type="button"
-          class="ui-button-secondary flex items-center gap-[6px] text-[0.8571em]"
-          @click="openExternalUrl(metadata.author_url)"
-        >
-          <Github
-            :size="13"
-            stroke-width="1.8"
-          />
-          GitHub
-        </button>
-      </div>
-      <div class="settings-toggle">
-        <div>
-          <span class="settings-label">{{ t("settings.about.license") }}</span>
-          <span class="settings-hint">{{ metadata.license }}</span>
-        </div>
-        <button
-          type="button"
-          class="ui-button-secondary flex items-center gap-[6px] text-[0.8571em]"
-          @click="openExternalUrl(metadata.license_url)"
-        >
-          <ExternalLink
-            :size="13"
-            stroke-width="1.8"
-          />
-          {{ t("settings.about.open") }}
-        </button>
-      </div>
       <div
-        v-if="updateStatus?.releaseUrl"
+        v-for="row in linkRows"
+        :key="row.key"
         class="settings-toggle"
       >
         <div>
-          <span class="settings-label">{{ t("settings.about.update.release") }}</span>
-          <span class="settings-hint">{{
-            updateStatus.releaseName || `v${updateStatus.latestVersion}`
-          }}</span>
+          <span class="settings-label">{{ row.label }}</span>
+          <span class="settings-hint">{{ row.hint }}</span>
         </div>
         <button
           type="button"
           class="ui-button-secondary flex items-center gap-[6px] text-[0.8571em]"
-          @click="openExternalUrl(updateStatus.releaseUrl)"
+          @click="openExternalUrl(row.url)"
         >
-          <ExternalLink
+          <component
+            :is="row.icon"
             :size="13"
             stroke-width="1.8"
           />
-          {{ t("settings.about.open") }}
-        </button>
-      </div>
-      <div class="settings-toggle">
-        <div>
-          <span class="settings-label">{{ t("settings.about.repository") }}</span>
-          <span class="settings-hint">{{ metadata.repository_url }}</span>
-        </div>
-        <button
-          type="button"
-          class="ui-button-secondary flex items-center gap-[6px] text-[0.8571em]"
-          @click="openExternalUrl(metadata.repository_url)"
-        >
-          <Github
-            :size="13"
-            stroke-width="1.8"
-          />
-          {{ t("settings.about.open") }}
-        </button>
-      </div>
-      <div class="settings-toggle">
-        <div>
-          <span class="settings-label">{{ t("settings.about.feedback") }}</span>
-          <span class="settings-hint">{{ metadata.issues_url }}</span>
-        </div>
-        <button
-          type="button"
-          class="ui-button-secondary flex items-center gap-[6px] text-[0.8571em]"
-          @click="openExternalUrl(metadata.issues_url)"
-        >
-          <Bug
-            :size="13"
-            stroke-width="1.8"
-          />
-          {{ t("settings.about.feedbackAction") }}
+          {{ row.action }}
         </button>
       </div>
     </div>
