@@ -14,6 +14,14 @@ function findToast(id) {
   return useToasts().toasts.value.find((toast) => toast.id === id);
 }
 
+// 各用例共享模块级 toast 列表，用例开头先清空，避免跨用例累积触发堆叠上限。
+function clearAllToasts() {
+  for (const toast of [...useToasts().toasts.value]) {
+    useToasts().dismissToast(toast.id);
+  }
+  mock.timers.tick(180); // 退场动画结束后移除
+}
+
 test("showToast defaults duration by type", () => {
   const infoId = showToast({ type: "info", title: "i" });
   assert.equal(findToast(infoId).duration, 3_200);
@@ -43,4 +51,31 @@ test("updateToast respects an explicit duration in the patch", () => {
 
   mock.timers.tick(5_000);
   assert.equal(findToast(id).open, false);
+});
+
+test("updateToast recreates a toast that was already dismissed", () => {
+  clearAllToasts();
+  const id = showToast({ type: "loading", title: "x" });
+  useToasts().dismissToast(id);
+  mock.timers.tick(180);
+  assert.equal(findToast(id), undefined);
+
+  useToasts().updateToast(id, { type: "success", title: "done" });
+  assert.equal(findToast(id).type, "success");
+  assert.equal(findToast(id).duration, 3_200);
+});
+
+test("showToast evicts the oldest non-loading toast beyond the cap", () => {
+  clearAllToasts();
+  const loadingId = showToast({ type: "loading", title: "keep" });
+  const ids = Array.from({ length: 5 }, (_, index) =>
+    showToast({ type: "info", title: `t${index}` }),
+  );
+
+  const remaining = useToasts().toasts.value.map((toast) => toast.id);
+  assert.equal(remaining.length, 5);
+  // 最旧的 info 被淘汰，loading 与最新的提示保留。
+  assert.equal(remaining.includes(ids[0]), false);
+  assert.ok(remaining.includes(loadingId));
+  assert.ok(remaining.includes(ids[4]));
 });

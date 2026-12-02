@@ -42,6 +42,7 @@ pub struct AppPreferences {
     pub show_latency: bool,
     pub update_notifications_enabled: bool,
     pub update_skipped_version: String,
+    pub update_channel: String,
     pub proxy_toolbar_enabled: bool,
     pub file_service_toolbar_enabled: bool,
     pub serial_redetect_baud_shortcut: String,

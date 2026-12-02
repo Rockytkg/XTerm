@@ -189,6 +189,5 @@ runs:
       uses: ./.github/actions/publish-release
       with:
         tag: ${{ inputs.tag }}
-        version: ${{ inputs.version }}
         is-release: ${{ inputs.is-release }}
         files: ${{ steps.paths.outputs.release-files }}

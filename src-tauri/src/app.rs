@@ -25,9 +25,9 @@ static PENDING_DEEP_LINKS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 pub(crate) fn is_supported_deeplink(url: &str) -> bool {
     // RFC 3986 §3.1: schemes are case-insensitive.
-    ["ssh://", "telnet://"].iter().any(|scheme| {
-        url.len() >= scheme.len() && url[..scheme.len()].eq_ignore_ascii_case(scheme)
-    })
+    ["ssh://", "telnet://"]
+        .iter()
+        .any(|scheme| url.len() >= scheme.len() && url[..scheme.len()].eq_ignore_ascii_case(scheme))
 }
 
 pub(crate) fn queue_deep_link<R: tauri::Runtime>(app: &tauri::AppHandle<R>, url: String) {

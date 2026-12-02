@@ -21,7 +21,12 @@
     view-transition-name: toast-viewport;
   }
 
+  /* 各类型只覆盖两个 tone 变量（与 confirm-dialog 的 --confirm-tone 同一惯例），
+     左侧色条与图标盒统一从这里取色；默认 accent 同时服务 loading 与未知类型。 */
   .toast-root {
+    --toast-tone: var(--accent);
+    --toast-tone-bg: var(--accent-light);
+
     position: relative;
     display: grid;
 
@@ -49,6 +54,9 @@
   }
 
   .toast-root[data-state="closed"] {
+    /* 退场动画播完后节点要等 useToasts 的移除定时器才真正离开列表，
+       期间不得再拦截指针事件。 */
+    pointer-events: none;
     animation: motion-toast-out var(--motion-duration-quick) var(--motion-ease-exit) both;
   }
 
@@ -59,7 +67,7 @@
     top: 0;
     bottom: 0;
     inline-size: 3px;
-    background: var(--accent);
+    background: var(--toast-tone);
   }
 
   .toast-icon {
@@ -68,34 +76,30 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    border: 1px solid color-mix(in oklch, var(--accent) 20%, transparent);
+    border: 1px solid color-mix(in oklch, var(--toast-tone) 22%, transparent);
     border-radius: 7px;
-    background: color-mix(in oklch, var(--accent-light) 76%, var(--bg-primary));
-    color: var(--accent);
+    background: color-mix(in oklch, var(--toast-tone-bg) 78%, var(--bg-primary));
+    color: var(--toast-tone);
   }
 
-  .toast-success::before {
-    background: var(--success);
+  .toast-success {
+    --toast-tone: var(--success);
+    --toast-tone-bg: var(--success-bg);
   }
 
-  .toast-success .toast-icon {
-    border-color: color-mix(in oklch, var(--success) 24%, transparent);
-    background: color-mix(in oklch, var(--success-bg) 78%, var(--bg-primary));
-    color: var(--success);
+  .toast-error {
+    --toast-tone: var(--danger);
+    --toast-tone-bg: var(--danger-bg);
   }
 
-  .toast-error::before {
-    background: var(--danger);
+  .toast-warning {
+    --toast-tone: var(--warning);
+    --toast-tone-bg: var(--warning-bg);
   }
 
-  .toast-error .toast-icon {
-    border-color: color-mix(in oklch, var(--danger) 24%, transparent);
-    background: color-mix(in oklch, var(--danger-bg) 82%, var(--bg-primary));
-    color: var(--danger);
-  }
-
-  .toast-loading::before {
-    background: var(--accent);
+  .toast-info {
+    --toast-tone: var(--info);
+    --toast-tone-bg: var(--info-bg);
   }
 
   .toast-body {

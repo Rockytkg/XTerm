@@ -4,8 +4,8 @@ export function getAppMetadata() {
   return invokeIpc("app_metadata");
 }
 
-export function checkForUpdates() {
-  return invokeIpc("check_for_updates");
+export function checkForUpdates(channel) {
+  return invokeIpc("check_for_updates", { channel });
 }
 
 export function openExternalUrl(url) {

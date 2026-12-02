@@ -3,10 +3,15 @@ import { computed, ref, onMounted } from "vue";
 import { useI18n } from "vue-i18n";
 import { Bug, ExternalLink, GitBranch as Github, Info, RefreshCw } from "@lucide/vue";
 import { storeToRefs } from "pinia";
-import { checkForUpdates, getAppMetadata, openExternalUrl } from "../../services/appInfo";
-import { runManualUpdateCheck } from "../../composables/useUpdateChecker";
+import { getAppMetadata, openExternalUrl } from "../../services/appInfo";
+import {
+  runManualUpdateCheck,
+  runSilentUpdateCheck,
+  useUpdateChecker,
+} from "../../composables/useUpdateChecker";
 import { showToast } from "../../composables/useToasts";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
+import UiSelect from "../../components/UiSelect.vue";
 import UiSwitch from "../../components/UiSwitch.vue";
 import { createLogger } from "../../utils/logger";
 
@@ -14,11 +19,18 @@ const logger = createLogger("frontend.settings.about");
 
 const { t } = useI18n();
 const { preferences } = storeToRefs(useWorkspaceStore());
+// 更新状态与 UpdateDialog 共享同一份：本页的静默/手动检测都经 useUpdateChecker，
+// 通道（preferences.updateChannel）也在那里统一读取并传给后端。
+const { status: updateStatus } = useUpdateChecker();
 
 const metadata = ref(null);
-const updateStatus = ref(null);
 const updateError = ref(false);
 const checkingUpdates = ref(false);
+
+const channelOptions = computed(() => [
+  { label: t("settings.about.updateChannelStable"), value: "stable" },
+  { label: t("settings.about.updateChannelDev"), value: "dev" },
+]);
 
 onMounted(async () => {
   metadata.value = await getAppMetadata();
@@ -40,8 +52,8 @@ async function handleCheckUpdates(notify = true) {
   updateError.value = false;
   try {
     // 手动检测命中更新时由全局模态框承接提示，无需再弹 toast
-    updateStatus.value = notify ? await runManualUpdateCheck() : await checkForUpdates();
-    if (notify && !updateStatus.value.updateAvailable) {
+    const status = notify ? await runManualUpdateCheck() : await runSilentUpdateCheck();
+    if (notify && !status?.updateAvailable) {
       showToast({ type: "success", title: t("settings.about.update.current") });
     }
   } catch (e) {
@@ -51,6 +63,11 @@ async function handleCheckUpdates(notify = true) {
   } finally {
     checkingUpdates.value = false;
   }
+}
+
+// 通道切换后立即按新通道静默重检，让状态文本与后续自动检测基于同一通道
+function handleChannelChange() {
+  handleCheckUpdates(false);
 }
 </script>
 
@@ -81,6 +98,17 @@ async function handleCheckUpdates(notify = true) {
           <span class="settings-hint">{{ t("settings.about.updateNotificationsHint") }}</span>
         </div>
         <UiSwitch v-model="preferences.updateNotificationsEnabled" />
+      </div>
+      <div class="settings-toggle">
+        <div>
+          <span class="settings-label">{{ t("settings.about.updateChannel") }}</span>
+          <span class="settings-hint">{{ t("settings.about.updateChannelHint") }}</span>
+        </div>
+        <UiSelect
+          v-model="preferences.updateChannel"
+          :options="channelOptions"
+          @change="handleChannelChange"
+        />
       </div>
       <div class="settings-toggle">
         <div>

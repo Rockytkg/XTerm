@@ -745,6 +745,10 @@ export default {
       feedback: "问题反馈",
       updateNotifications: "更新提示",
       updateNotificationsHint: "发现新版本时弹窗提醒。",
+      updateChannel: "更新通道",
+      updateChannelHint: "稳定版仅接收正式发布；开发版接收最新快照（含预发行版）。",
+      updateChannelStable: "稳定版",
+      updateChannelDev: "开发版",
       open: "打开",
       feedbackAction: "反馈",
       update: {
@@ -852,6 +856,7 @@ export default {
     fileServiceStopped: "文件服务已停止",
     fileServiceOperationFailed: "文件服务操作失败",
     workspaceInitFailed: "工作区初始化失败",
+    terminalNotification: "终端通知",
   },
   recordingDialog: {
     title: "保存会话记录",

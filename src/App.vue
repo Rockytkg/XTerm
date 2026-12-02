@@ -22,7 +22,6 @@ scheduleAutoUpdateCheck();
     <ToastProvider
       label="Notifications"
       swipe-direction="up"
-      :duration="600000"
     >
       <AppShell />
       <AppToasts />

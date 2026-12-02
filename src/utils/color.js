@@ -72,7 +72,11 @@ export function cssColorToRgb(value) {
       const numeric = alpha.endsWith("%") ? Number.parseFloat(alpha) / 100 : Number(alpha);
       if (numeric === 0) return null;
     }
-    return { r: clampChannel(rgbMatch[1]), g: clampChannel(rgbMatch[2]), b: clampChannel(rgbMatch[3]) };
+    return {
+      r: clampChannel(rgbMatch[1]),
+      g: clampChannel(rgbMatch[2]),
+      b: clampChannel(rgbMatch[3]),
+    };
   }
 
   if (text.startsWith("#")) return hexToRgb(text);

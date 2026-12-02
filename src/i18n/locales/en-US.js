@@ -784,6 +784,11 @@ export default {
       feedback: "Issue feedback",
       updateNotifications: "Update notifications",
       updateNotificationsHint: "Show a dialog when a new version is available.",
+      updateChannel: "Update channel",
+      updateChannelHint:
+        "Stable only receives official releases; Dev receives the latest snapshots (including pre-releases).",
+      updateChannelStable: "Stable",
+      updateChannelDev: "Dev",
       open: "Open",
       feedbackAction: "Feedback",
       update: {
@@ -893,6 +898,7 @@ export default {
     fileServiceStopped: "File service stopped",
     fileServiceOperationFailed: "File service operation failed",
     workspaceInitFailed: "Workspace initialization failed",
+    terminalNotification: "Terminal notification",
   },
   recordingDialog: {
     title: "Save session recording",

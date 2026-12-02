@@ -12,15 +12,15 @@
 #
 # 版本号策略(由 version job 统一计算,经 `tauri build --config` 注入,不改仓库文件):
 #   - 推送 tag v1.2.3             -> 版本 1.2.3,打全平台 release 包并创建 GitHub Release
-#   - 推送 main / 手动触发        -> 版本 <上一tag>-dev.<commit数>+<commit数> 快照,
-#     并发布 tag 为 v<上一tag>-dev.<commit数> 的 prerelease,作为 dev 通道的应用更新源;
+#   - 推送 main / 手动触发        -> 版本 <上一正式tag>-rc.<N> 快照(N = 距该 tag 的提交数),
+#     并发布同名 tag 的 prerelease,作为 dev 通道的应用更新源;
 #     dev 快照默认同时打 debug 包(仅 workflow artifacts,文件名带 -debug 后缀),
 #     手动触发可用 debug_bundles 输入关闭以缩短构建时间
 #
-# 发行说明策略(release-init 统一生成,按类型分组):
-#   - 正式版:相对上一个正式 tag(排除 v*-dev.*)的全部 commit
-#   - dev 快照:只含相对上一个 dev 快照 tag 的新增 commit(增量更新内容),
-#     仓库还没有 dev tag 时退回上一个正式 tag
+# 发行说明策略(release-init 统一生成,按类型互斥分组,每条变更附提交链接):
+#   - 正式版:相对上一个正式 tag(排除快照 tag)的全部 commit
+#   - dev 快照:只含相对上一个快照 tag 的新增 commit(增量更新内容),
+#     仓库还没有快照 tag 时退回上一个正式 tag
 #
 # 发布策略(逐平台即时发布,不等全部编译完):
 #   - release-init 在 version/test 通过后立即创建 Release
@@ -50,9 +50,9 @@
 # 触发优化:纯文档/示例改动(docs/、examples/、*.md、LICENSE)推送 main 不触发构建,
 #   需要出包时用 workflow_dispatch 手动触发。
 #
-# 注意:dev prerelease 会在仓库留下 v*-dev.* 标签,所有 `git describe --tags`
-#   必须带 `--exclude='v*-dev.*'`(查找 dev 基线时则显式 `--match='v*-dev.*'`),
-#   否则基版本与发行说明会被 dev tag 污染。
+# 注意:dev 快照会在仓库留下 v*-rc.* 标签(另有历史遗留 v*-dev.*),所有
+#   `git describe --tags` 查正式基线时必须带 `--exclude='v*-rc.*' --exclude='v*-dev.*'`
+#   (查找快照基线时则显式 `--match`),否则基版本与发行说明会被快照 tag 污染。
 #
 # 命名说明:Linux 上 "xterm" 是 X11 终端的固定名称,Arch 包改用 xterm-workspace 避免覆盖
 #   /usr/bin/xterm;deb/rpm/AppImage 二进制名保持 productName "XTerm"(大小写不同不冲突)。
@@ -153,17 +153,21 @@ jobs:
             IS_RELEASE=true
             TAG="${GITHUB_REF_NAME}"
           else
-            BASE=$(git describe --tags --abbrev=0 --exclude='v*-dev.*' 2>/dev/null | sed 's/^v//' || true)
-            if [[ -z "$BASE" ]]; then
+            BASE_TAG=$(git describe --tags --abbrev=0 \
+              --exclude='v*-rc.*' --exclude='v*-dev.*' 2>/dev/null || true)
+            if [[ -n "$BASE_TAG" ]]; then
+              BASE="${BASE_TAG#v}"
+              # N = 正式版之后的新提交数,即"第几次快照构建";随 main 前进单调递增
+              N=$(git rev-list --count "${BASE_TAG}..HEAD")
+            else
               # 仓库尚无 tag 时,退回 tauri.conf.json 中声明的版本
               BASE=$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' src-tauri/tauri.conf.json | head -n1)
+              N=$(git rev-list --count HEAD)
             fi
-            N=$(git rev-list --count HEAD)
-            # Windows MSI 要求版本号 build metadata 为纯数字且 ≤65535,短 sha 含字母会导致打包失败
-            VERSION="${BASE}-dev.${N}+${N}"
+            VERSION="${BASE}-rc.${N}"
             IS_RELEASE=false
-            # dev 快照也发布 prerelease(tag 不含 build metadata),作为 dev 通道更新源
-            TAG="v${BASE}-dev.${N}"
+            # dev 快照也发布 prerelease,作为 dev 通道更新源
+            TAG="v${VERSION}"
           fi
           # dev 快照是否同时构建 debug 包:push 默认构建;手动触发可用输入关闭
           if [[ "$IS_RELEASE" == "false" && ( "$GITHUB_EVENT_NAME" != "workflow_dispatch" || "$DEBUG_INPUT" == "true" ) ]]; then
@@ -204,7 +208,6 @@ jobs:
       contents: write
     env:
       TAG: ${{ needs.version.outputs.tag }}
-      VERSION: ${{ needs.version.outputs.version }}
       IS_RELEASE: ${{ needs.version.outputs.is_release }}
     steps:
       - uses: actions/checkout@v7
@@ -216,44 +219,58 @@ jobs:
         run: |
           set -euo pipefail
           # 发行说明基线:
-          #   正式版   -> 上一个正式 tag(排除 dev tag),覆盖两次正式发布间的全部变更
-          #   dev 快照 -> 上一个 dev 快照 tag,只含自上次快照以来的新增 commit(增量);
-          #               仓库还没有 dev tag 时退回上一个正式 tag
+          #   正式版   -> 上一个正式 tag(排除快照 tag),覆盖两次正式发布间的全部变更
+          #   dev 快照 -> 上一个快照 tag(先 rc,兼容历史 dev),只含自上次快照以来的
+          #               新增 commit(增量);仓库还没有快照 tag 时退回上一个正式 tag
           if [[ "$IS_RELEASE" == "true" ]]; then
-            PREV=$(git describe --tags --abbrev=0 --exclude='v*-dev.*' HEAD^ 2>/dev/null || true)
+            PREV=$(git describe --tags --abbrev=0 \
+              --exclude='v*-rc.*' --exclude='v*-dev.*' HEAD^ 2>/dev/null || true)
           else
-            PREV=$(git describe --tags --abbrev=0 --match='v*-dev.*' HEAD^ 2>/dev/null || true)
+            PREV=$(git describe --tags --abbrev=0 --match='v*-rc.*' HEAD^ 2>/dev/null || true)
             if [[ -z "$PREV" ]]; then
-              PREV=$(git describe --tags --abbrev=0 --exclude='v*-dev.*' HEAD^ 2>/dev/null || true)
+              PREV=$(git describe --tags --abbrev=0 --match='v*-dev.*' HEAD^ 2>/dev/null || true)
+            fi
+            if [[ -z "$PREV" ]]; then
+              PREV=$(git describe --tags --abbrev=0 \
+                --exclude='v*-rc.*' --exclude='v*-dev.*' HEAD^ 2>/dev/null || true)
             fi
           fi
           if [[ -n "$PREV" ]]; then RANGE="${PREV}..HEAD"; else RANGE="HEAD"; fi
           NOTES="release-notes.md"
 
-          if [[ "$IS_RELEASE" == "true" ]]; then
-            echo "# XTerm v${VERSION}" > "$NOTES"
-          else
-            echo "# XTerm v${VERSION} (dev 快照)" > "$NOTES"
-          fi
-          echo "" >> "$NOTES"
-          echo "> 基于合并 commit 自动生成的发行说明(${RANGE})。" >> "$NOTES"
+          # 单次遍历按类型互斥分组,每条变更前附对应提交链接;版本标题与
+          # "预发行版"徽章由 Release 本身承载,正文只保留变更清单。
+          # 提交规范为 `类型(范围)：说明`:全角冒号先归一为半角再分类/剥离前缀
+          # (字节级精确替换,与 runner locale 无关;bash 内联正则含多字节字符
+          # 在 C locale 下会失配,故正则一律放变量且只含 ASCII)。
+          MERGE_RE='^[Mm]erge([[:space:]]|$)'
+          FEAT_RE='^feat(\([^)]*\))?:'
+          FIX_RE='^fix(\([^)]*\))?:'
+          FEAT=""; FIX=""; OTHER=""
+          while IFS=$'\t' read -r SHA SUBJECT; do
+            [[ -n "$SUBJECT" ]] || continue
+            NORMALIZED=${SUBJECT//：/:}
+            [[ "$NORMALIZED" =~ $MERGE_RE ]] && continue
+            TEXT=$(printf '%s' "$NORMALIZED" | sed -E 's/^[a-z]+(\([^)]*\))?:[[:space:]]*//')
+            # 无类型前缀的提交保留原始标点展示
+            [[ "$TEXT" == "$NORMALIZED" ]] && TEXT="$SUBJECT"
+            LINE="- [\`${SHA:0:7}\`](https://github.com/${GITHUB_REPOSITORY}/commit/${SHA}) ${TEXT}"
+            if [[ "$NORMALIZED" =~ $FEAT_RE ]]; then
+              FEAT+="${LINE}"$'\n'
+            elif [[ "$NORMALIZED" =~ $FIX_RE ]]; then
+              FIX+="${LINE}"$'\n'
+            else
+              OTHER+="${LINE}"$'\n'
+            fi
+          done < <(git log "$RANGE" --pretty=format:"%H%x09%s")
 
-          FEAT=$(git log "$RANGE" --pretty=format:"%s" | grep -E '^feat' \
-            | sed -E 's/^feat(\([^)]*\))?: //' | sed 's/^/- /' || true)
-          if [[ -n "$FEAT" ]]; then printf '\n## ✨ 新功能\n%s\n' "$FEAT" >> "$NOTES"; fi
+          : > "$NOTES"
+          if [[ -n "$FEAT" ]]; then printf '## ✨ 新功能\n\n%s\n' "$FEAT" >> "$NOTES"; fi
+          if [[ -n "$FIX" ]]; then printf '## 🐛 修复\n\n%s\n' "$FIX" >> "$NOTES"; fi
+          if [[ -n "$OTHER" ]]; then printf '## 🔧 其他变更\n\n%s\n' "$OTHER" >> "$NOTES"; fi
+          if [[ ! -s "$NOTES" ]]; then echo "本次构建无新增提交。" > "$NOTES"; fi
 
-          FIX=$(git log "$RANGE" --pretty=format:"%s" | grep -E '^fix' \
-            | sed -E 's/^fix(\([^)]*\))?: //' | sed 's/^/- /' || true)
-          if [[ -n "$FIX" ]]; then printf '\n## 🐛 修复\n%s\n' "$FIX" >> "$NOTES"; fi
-
-          OTHER=$(git log "$RANGE" --pretty=format:"%s" \
-            | grep -vE '^(feat|fix)(\([^)]*\))?: ' | grep -vE '^(Merge|merge)' \
-            | grep -v '^$' \
-            | sed -E 's/^(chore|refactor|docs|build|style|perf|test|ci)(\([^)]*\))?: //' \
-            | sed 's/^/- /' || true)
-          if [[ -n "$OTHER" ]]; then printf '\n## 🔧 其他变更\n%s\n' "$OTHER" >> "$NOTES"; fi
-
-          echo "---- generated release notes ----"
+          echo "---- generated release notes (${RANGE}) ----"
           cat "$NOTES"
 
       - name: Create release
@@ -261,23 +278,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [[ "$IS_RELEASE" == "true" ]]; then
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             # 幂等:若某平台已抢先创建了空壳 Release,这里只补齐发行说明
-            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-              gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
-            else
-              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
-                --notes-file release-notes.md
-            fi
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
+          elif [[ "$IS_RELEASE" == "true" ]]; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "XTerm ${TAG}" --notes-file release-notes.md
           else
             # dev 快照:tag 尚不存在,由 gh 创建在触发 commit 上,标记为 prerelease
-            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-              gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
-            else
-              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease \
-                --target "$GITHUB_SHA" --title "XTerm ${VERSION} (dev 快照)" \
-                --notes-file release-notes.md
-            fi
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease \
+              --target "$GITHUB_SHA" --title "XTerm ${TAG}" --notes-file release-notes.md
           fi
 
       - name: Ensure single dev prerelease
@@ -286,11 +296,12 @@ jobs:
         run: |
           set -euo pipefail
           # 预发行版仅保留一个:
-          #   dev 快照 -> 删除除本次之外的全部 dev prerelease(连同 git tag)
-          #   正式版   -> 删除全部 dev prerelease(正式版发布后,之前的快照全部作废)
+          #   dev 快照 -> 删除除本次之外的全部快照 prerelease(连同 git tag)
+          #   正式版   -> 删除全部快照 prerelease(正式版发布后,之前的快照全部作废)
+          # 模式同时匹配 rc 与历史遗留 dev 快照 tag,旧规则产物随下次运行自动清场
           if [[ "$IS_RELEASE" == "true" ]]; then KEEP=""; else KEEP="$TAG"; fi
           TAGS=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-            --jq '.[] | select(.prerelease and (.tag_name | test("-dev\\.[0-9]+$"))) | .tag_name')
+            --jq '.[] | select(.prerelease and (.tag_name | test("-(dev|rc)\\.[0-9]+$"))) | .tag_name')
           for OLD in $TAGS; do
             [[ "$OLD" == "$KEEP" ]] && continue
             echo "Deleting superseded dev prerelease: $OLD"
@@ -491,7 +502,6 @@ jobs:
         uses: ./.github/actions/publish-release
         with:
           tag: ${{ needs.version.outputs.tag }}
-          version: ${{ needs.version.outputs.version }}
           is-release: ${{ needs.version.outputs.is_release }}
           files: |
             arch-build/*.pkg.tar.zst

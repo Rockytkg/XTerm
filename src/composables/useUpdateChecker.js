@@ -15,8 +15,14 @@ const state = reactive({
 
 let autoCheckScheduled = false;
 
+// 更新通道持久化在 preferences（"stable" | "dev"），后端按通道过滤候选版本；
+// 未识别值一律回落 stable，与后端 from_param 的兜底保持一致。
+function currentUpdateChannel() {
+  return preferences.updateChannel === "dev" ? "dev" : "stable";
+}
+
 async function runUpdateCheck() {
-  const status = await checkForUpdates();
+  const status = await checkForUpdates(currentUpdateChannel());
   state.status = status;
   return status;
 }
@@ -41,6 +47,11 @@ export function scheduleAutoUpdateCheck(delayMs = 4000) {
       })
       .catch((error) => logger.error("updates.auto-check.failed", error));
   }, delayMs);
+}
+
+// 静默检测：只刷新共享状态，不弹窗（关于页进入时与切换通道后使用）。
+export function runSilentUpdateCheck() {
+  return runUpdateCheck();
 }
 
 // 设置页手动检测：显式用户意图，命中更新即弹模态框，不受总开关与跳过版本限制。

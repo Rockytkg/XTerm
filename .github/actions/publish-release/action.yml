@@ -7,9 +7,6 @@ inputs:
   tag:
     description: 目标 Release 的 tag
     required: true
-  version:
-    description: 当前版本号(创建 dev 空壳 Release 时用于标题)
-    required: true
   is-release:
     description: 是否正式版('true' 创建正式 Release,'false' 创建 dev prerelease)
     required: true
@@ -24,18 +21,18 @@ runs:
       env:
         GH_TOKEN: ${{ github.token }}
         TAG: ${{ inputs.tag }}
-        VERSION: ${{ inputs.version }}
         IS_RELEASE: ${{ inputs.is-release }}
         FILES: ${{ inputs.files }}
       run: |
         set -euo pipefail
+        # 空壳标题/说明与 release-init 一致;release-init 随后会用正式发行说明覆盖
         if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
           if [[ "$IS_RELEASE" == "true" ]]; then
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --notes "XTerm $TAG"
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "XTerm $TAG" --notes "XTerm $TAG"
           else
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease \
-              --target "$GITHUB_SHA" --title "XTerm ${VERSION} (dev 快照)" \
-              --notes "Dev snapshot ${VERSION}"
+              --target "$GITHUB_SHA" --title "XTerm $TAG" --notes "XTerm $TAG"
           fi
         fi
         # FILES 为换行分隔的 glob,依赖 bash 单词拆分与 glob 展开

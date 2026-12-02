@@ -1,16 +1,18 @@
 <script setup>
 import { ToastClose, ToastDescription, ToastRoot, ToastTitle, ToastViewport } from "reka-ui";
-import { AlertTriangle, CheckCircle2, Info, LoaderCircle, X } from "@lucide/vue";
+import { AlertTriangle, CheckCircle2, CircleX, Info, LoaderCircle, X } from "@lucide/vue";
 import { useToasts } from "../composables/useToasts";
 import "../styles/toast.scss";
 
 const { dismissToast, toasts } = useToasts();
 
+// 与 ConfirmDialog 的 tone 语义对齐：三角感叹号归 warning，error 用 CircleX 区分。
 const icons = {
-  error: AlertTriangle,
+  error: CircleX,
   info: Info,
   loading: LoaderCircle,
   success: CheckCircle2,
+  warning: AlertTriangle,
 };
 </script>
 

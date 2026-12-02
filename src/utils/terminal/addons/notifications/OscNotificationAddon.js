@@ -3,6 +3,7 @@ import {
   isPermissionGranted,
   requestPermission,
 } from "@tauri-apps/plugin-notification";
+import { i18n } from "../../../../i18n/index.js";
 
 const OSC_9_PROGRESS_PREFIX = "4;";
 // 远端程序可以无限发 OSC 9/777：不限速会让一次输出风暴弹满桌面通知。
@@ -47,14 +48,15 @@ function truncateText(value, maxChars) {
 }
 
 async function notifyDesktop({ title, body }) {
-  if (!(await ensureNotificationPermission())) return false;
-  title = truncateText(normalizeNotificationText(title), MAX_TITLE_CHARS);
-  body = truncateText(normalizeNotificationText(body), MAX_BODY_CHARS);
-  if (!title && !body) return false;
+  if (!(await ensureNotificationPermission())) return;
+  const safeTitle = truncateText(normalizeNotificationText(title), MAX_TITLE_CHARS);
+  const safeBody = truncateText(normalizeNotificationText(body), MAX_BODY_CHARS);
+  if (!safeTitle && !safeBody) return;
   await sendNotification(
-    title ? { title, body: body || title } : { title: "Terminal notification", body },
+    safeTitle
+      ? { title: safeTitle, body: safeBody || safeTitle }
+      : { title: i18n.global.t("notifications.terminalNotification"), body: safeBody },
   );
-  return true;
 }
 
 export class OscNotificationAddon {
