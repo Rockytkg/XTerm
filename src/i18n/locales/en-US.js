@@ -271,6 +271,7 @@ export default {
       "The password is currently stored only on this connection (encrypted) and is deleted when the connection is deleted. Saving it to credentials makes it reusable across connections.",
     save: "Save to credentials",
     keepLocal: "Keep on this connection",
+    dontAskAgain: "Don't ask again (applies when keeping on this connection)",
   },
   nav: {
     terminal: "Terminal",

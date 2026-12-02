@@ -213,6 +213,21 @@
     box-shadow: var(--focus-ring);
   }
 
+  .password-save-dismiss {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--text-secondary);
+    font-size: var(--font-size-base);
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .password-save-dismiss input[type="checkbox"] {
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+
   .ssh-credential-methods {
     inline-size: 100%;
   }

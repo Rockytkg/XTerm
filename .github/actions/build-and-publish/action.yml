@@ -69,7 +69,6 @@ runs:
             rpm)      echo "rpm/*.rpm" ;;
             appimage) echo "appimage/*.AppImage" ;;
             nsis)     echo "nsis/*.exe" ;;
-            msi)      echo "msi/*.msi" ;;
             dmg)      echo "dmg/*.dmg" ;;
             app)      echo "" ;;
             *) echo "unknown bundle: $1" >&2; return 1 ;;

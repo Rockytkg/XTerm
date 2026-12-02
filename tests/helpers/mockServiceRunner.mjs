@@ -9,10 +9,10 @@ export function resetServiceRunnerState() {
 }
 
 export function createServiceRunner() {
-  return (command) => {
+  return (command, payload) => {
     serviceRunnerState.calls.push(command);
     return new Promise((resolve, reject) => {
-      serviceRunnerState.pending.push({ command, reject, resolve });
+      serviceRunnerState.pending.push({ command, payload, reject, resolve });
     });
   };
 }

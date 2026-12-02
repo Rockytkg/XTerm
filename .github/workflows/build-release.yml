@@ -389,12 +389,12 @@ jobs:
         include:
           - name: windows-x64
             os: windows-2025
-            bundles: nsis,msi
+            bundles: nsis
           - name: windows-arm64
             # windows-11-vs2026-arm 标签 2026-12-01 起退役;windows-11-arm 官方默认镜像已升 VS2027
             os: windows-11-arm
             target: aarch64-pc-windows-msvc
-            bundles: nsis,msi
+            bundles: nsis
           - name: macos-arm64
             os: macos-26
             target: aarch64-apple-darwin

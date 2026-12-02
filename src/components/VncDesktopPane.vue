@@ -206,6 +206,9 @@ async function mountRfb() {
   instance.addEventListener("connect", () => {
     if (disposed || rfb !== instance) return;
     rfbConnected.value = true;
+    // 透传模式下 RFB connect 才代表认证成功；回报 store 触发"保存密码"询问
+    // （store 内部会校验确为透传会话，终止模式在 open 时已询问过）。
+    workspace.notifyVncAuthenticated(props.frontendSessionId);
   });
   instance.addEventListener("desktopname", (event) => {
     if (disposed || rfb !== instance) return;

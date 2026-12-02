@@ -1,14 +1,42 @@
 <script setup>
-import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from "reka-ui";
+import { ref, watch } from "vue";
+import {
+  DialogContent,
+  DialogDescription,
+  DialogOverlay,
+  DialogPortal,
+  DialogRoot,
+  DialogTitle,
+} from "reka-ui";
 import { LockKeyhole, Save, X } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
+import { appFieldNames, NO_NATIVE_AUTOCOMPLETE } from "../utils/autocomplete";
 
-defineProps({
+const props = defineProps({
   prompt: { type: Object, required: true },
   busy: { type: Boolean, default: false },
 });
 const emit = defineEmits(["save", "keepLocal"]);
 const { t } = useI18n();
+
+// 凭证名称默认取连接名称，保存前允许修改；留空提交时由后端流程回退到该默认名。
+const credentialName = ref("");
+// "不再询问"只在选择"仅保留在此连接"时生效：不勾选则下次连接成功仍会询问。
+const dontAskAgain = ref(false);
+
+watch(
+  () => props.prompt,
+  (prompt) => {
+    credentialName.value = prompt?.name || "";
+    dontAskAgain.value = false;
+  },
+  { immediate: true },
+);
+
+function submit() {
+  if (props.busy) return;
+  emit("save", credentialName.value.trim());
+}
 </script>
 
 <template>
@@ -21,52 +49,80 @@ const { t } = useI18n();
         @pointer-down-outside.prevent
         @interact-outside.prevent
       >
-        <header class="host-key-dialog-header">
-          <div
-            class="host-key-dialog-icon ssh-credential-dialog-icon"
-            aria-hidden="true"
-          >
-            <LockKeyhole
-              :size="22"
-              stroke-width="1.8"
-            />
-          </div>
-          <div>
-            <DialogTitle class="host-key-dialog-title">
-              {{ t("passwordSavePrompt.title") }}
-            </DialogTitle>
-            <DialogDescription class="host-key-dialog-desc">
-              {{ t("passwordSavePrompt.description") }}
-            </DialogDescription>
-          </div>
-        </header>
+        <form
+          :autocomplete="NO_NATIVE_AUTOCOMPLETE"
+          @submit.prevent="submit"
+        >
+          <header class="host-key-dialog-header">
+            <div
+              class="host-key-dialog-icon ssh-credential-dialog-icon"
+              aria-hidden="true"
+            >
+              <LockKeyhole
+                :size="22"
+                stroke-width="1.8"
+              />
+            </div>
+            <div>
+              <DialogTitle class="host-key-dialog-title">
+                {{ t("passwordSavePrompt.title") }}
+              </DialogTitle>
+              <DialogDescription class="host-key-dialog-desc">
+                {{ t("passwordSavePrompt.description") }}
+              </DialogDescription>
+            </div>
+          </header>
 
-        <footer class="host-key-dialog-actions">
-          <button
-            type="button"
-            class="ui-button-secondary"
-            :disabled="busy"
-            @click="emit('keepLocal')"
-          >
-            <X
-              :size="14"
-              stroke-width="1.9"
-            />
-            {{ t("passwordSavePrompt.keepLocal") }}
-          </button>
-          <button
-            type="button"
-            class="ui-button-primary host-key-save"
-            :disabled="busy"
-            @click="emit('save')"
-          >
-            <Save
-              :size="14"
-              stroke-width="1.9"
-            />
-            {{ t("passwordSavePrompt.save") }}
-          </button>
-        </footer>
+          <div class="ssh-credential-scroll">
+            <div class="ssh-credential-form">
+              <label>
+                <span class="conn-field-label">{{ t("credentials.fields.name") }}</span>
+                <input
+                  v-model="credentialName"
+                  class="w-full"
+                  :name="appFieldNames.credentialName"
+                  :autocomplete="NO_NATIVE_AUTOCOMPLETE"
+                  :placeholder="t('credentials.fields.namePlaceholder')"
+                  :disabled="busy"
+                >
+              </label>
+              <label class="password-save-dismiss">
+                <input
+                  v-model="dontAskAgain"
+                  type="checkbox"
+                  :disabled="busy"
+                >
+                {{ t("passwordSavePrompt.dontAskAgain") }}
+              </label>
+            </div>
+          </div>
+
+          <footer class="host-key-dialog-actions">
+            <button
+              type="button"
+              class="ui-button-secondary"
+              :disabled="busy"
+              @click="emit('keepLocal', dontAskAgain)"
+            >
+              <X
+                :size="14"
+                stroke-width="1.9"
+              />
+              {{ t("passwordSavePrompt.keepLocal") }}
+            </button>
+            <button
+              type="submit"
+              class="ui-button-primary host-key-save"
+              :disabled="busy"
+            >
+              <Save
+                :size="14"
+                stroke-width="1.9"
+              />
+              {{ t("passwordSavePrompt.save") }}
+            </button>
+          </footer>
+        </form>
       </DialogContent>
     </DialogPortal>
   </DialogRoot>

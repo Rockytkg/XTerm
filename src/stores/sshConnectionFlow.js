@@ -143,15 +143,32 @@ export function createSshConnectionFlow({
     if (sessionId) pendingCredentials.delete(sessionId);
   }
 
+  // 直连成功与 host-key 认证成功两条路径都必须汇聚到这里：新建连接首连
+  // 必经 host-key 挑战，若认证成功路径不经过本函数，"是否保存到凭证管理"
+  // 会在首次连接时漏弹、要到第二次连接才出现。
   function handleOpenResponse(connectionId, response, context = {}) {
     const frontendSessionId = frontendSessionIdFor(connectionId, context);
     if (response?.awaiting !== "hostKeyChallenge") {
       pendingCredentials.delete(frontendSessionId);
     }
-    // 首次用连接级密码连接成功后再询问是否提升到凭证管理。
-    if (response?.status === "connected" && !response?.awaiting) {
+    // VNC 透传模式下 open 返回 connected 只代表回环桥就绪，RFB 认证尚未发生
+    // （凭证由 noVNC 在前端应答）；保存询问改由 VNC 面板在 RFB connect 后
+    // 经 handleVncRfbAuthenticated 触发，避免在认证成败未知时提前弹出。
+    if (response?.vncBridge?.authPassthrough) return;
+    // 用连接级密码连接成功后询问是否提升到凭证管理（未保存则每次都问）。
+    if (
+      response?.status === "connected" &&
+      !response?.awaiting &&
+      connectionRuntime.isCurrent(frontendSessionId, context.attemptToken)
+    ) {
       passwordSavePromptController?.maybePromptOnConnected(connectionId);
     }
+  }
+
+  // VNC 透传模式专属入口：RFB connect 事件（= 认证成功）由 VNC 面板回报，
+  // 此刻才等价于其它协议 open 返回 connected 的语义。
+  function handleVncRfbAuthenticated(connectionId) {
+    return passwordSavePromptController?.maybePromptOnConnected(connectionId) ?? false;
   }
 
   function handleOpenError(connectionId, error, context = {}) {
@@ -186,42 +203,59 @@ export function createSshConnectionFlow({
     );
   }
 
-  async function answerPasswordSavePrompt(save) {
+  // 弹出中的"保存到凭证管理"询问的统一作答骨架：取走弹窗 → 读连接档案 →
+  // 执行作答动作 → 刷新连接列表；任何一步失败只记日志，不影响已建立的会话。
+  async function resolvePasswordSavePrompt(action) {
     const prompt = passwordSavePromptController?.answerPrompt();
     if (!prompt) return false;
-    const connectionId = prompt.connectionId;
     try {
-      const profile = await getConnectionProfile(connectionId);
+      const profile = await getConnectionProfile(prompt.connectionId);
       if (!profile) return false;
-      if (save) {
-        const password = profile.password ?? "";
-        if (!password) return false;
-        const credential = await createCredential({
-          credType: "password",
-          name: credentialNameFor(getConnection(connectionId), "password"),
-          password,
-        });
-        const patch = connectionPatchForCredential(
-          profile,
-          { username: profile.user, authMethod: "password" },
-          credential.id,
-        );
-        // 提升到凭证管理后清除连接级密码，避免两份认证材料并存。
-        patch.password = "";
-        await updateConnectionProfile(connectionId, patch);
-      } else {
-        // 仅保留在连接上：置"不再询问"，密码随连接删除而销毁。
-        await updateConnectionProfile(connectionId, {
-          ...profile,
-          options: { ...profile.options, passwordPromptDismissed: true },
-        });
-      }
+      if ((await action(prompt, profile)) === false) return false;
       await refreshConnectionList();
       return true;
     } catch (error) {
       logger.error("password_save_prompt.answer_failed", error);
       return false;
     }
+  }
+
+  function saveConnectionPassword(credentialName = "") {
+    return resolvePasswordSavePrompt(async (prompt, profile) => {
+      const password = profile.password ?? "";
+      if (!password) return false;
+      const credential = await createCredential({
+        credType: "password",
+        // 弹窗允许改名；留空时回退到弹窗打开时的连接名称。
+        name: String(credentialName || "").trim() || prompt.name,
+        password,
+      });
+      // 提升到凭证管理后清除连接级密码，避免两份认证材料并存。
+      const patch = connectionPatchForCredential(
+        profile,
+        { username: profile.user, authMethod: "password" },
+        credential.id,
+      );
+      patch.password = "";
+      await updateConnectionProfile(prompt.connectionId, patch);
+      return true;
+    });
+  }
+
+  // "仅保留在此连接"：默认只关闭本次弹窗，下次连接成功仍会询问；
+  // 只有勾选"不再询问"才把 dismissed 持久化到连接选项（零 IPC 的快速路径
+  // 不发任何后端请求）。
+  function keepConnectionPasswordLocal(dontAskAgain = false) {
+    if (!dontAskAgain) {
+      return passwordSavePromptController?.answerPrompt() != null;
+    }
+    return resolvePasswordSavePrompt(async (prompt, profile) => {
+      await updateConnectionProfile(prompt.connectionId, {
+        ...profile,
+        options: { ...profile.options, passwordPromptDismissed: true },
+      });
+      return true;
+    });
   }
 
   async function saveCredentialSelection(connectionId, profile) {
@@ -406,7 +440,12 @@ export function createSshConnectionFlow({
           attemptToken: prompt.attemptToken,
           sessionId: prompt.sessionId || "",
         });
-        pendingCredentials.delete(prompt.sessionId || prompt.connectionId);
+        // 认证成功与直连成功走同一入口：触发"保存到凭证管理"询问并统一
+        // 清理待发送凭证（响应仍在等待下一次 host-key 挑战时保留凭证）。
+        handleOpenResponse(prompt.connectionId, response, {
+          attemptToken: prompt.attemptToken,
+          sessionId: prompt.sessionId || "",
+        });
       })
       .catch((error) => {
         logger.error("Failed to answer host key prompt", error);
@@ -432,13 +471,15 @@ export function createSshConnectionFlow({
   return {
     answerCredentialPrompt,
     answerHostKeyPrompt,
-    answerPasswordSavePrompt,
     cancelCredentialPrompt,
     clearConnection,
     handleOpenError,
     handleOpenResponse,
+    handleVncRfbAuthenticated,
+    keepConnectionPasswordLocal,
     prepareOpenOptions,
     requestCredentialPrompt,
+    saveConnectionPassword,
   };
 }
 function eventTargetForPrompt(prompt) {

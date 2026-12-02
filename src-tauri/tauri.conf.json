@@ -40,7 +40,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis", "deb", "rpm", "appimage", "app", "dmg"],
     "category": "DeveloperTool",
     "linux": {
       "deb": {
@@ -53,10 +53,6 @@
     "windows": {
       "webviewInstallMode": {
         "type": "embedBootstrapper"
-      },
-      "wix": {
-        "language": ["en-US", "zh-CN"],
-        "fragmentPaths": ["windows/remove-data.wxs"]
       },
       "nsis": {
         "installerIcon": "icons/icon.ico",

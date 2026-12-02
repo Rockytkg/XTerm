@@ -381,6 +381,15 @@ export function createWorkspaceSessionController({
     return closePromise;
   }
 
+  // VNC 透传模式的 RFB 认证在前端完成（open 返回 connected 不代表认证成功）；
+  // VNC 面板在 RFB connect 事件后回报，这里确认为透传会话才触发保存询问。
+  function notifyVncAuthenticated(sessionId) {
+    if (!sessionRegistry.getVncBridge(sessionId)?.authPassthrough) return false;
+    const connectionId = connectionIdForSession(sessionId);
+    if (!connectionId) return false;
+    return sshFlow.handleVncRfbAuthenticated(connectionId);
+  }
+
   function handleBackendSessionEnded(frontendSessionId) {
     // 后端会话已终结但本次打开仍停在 opening（典型场景：host-key 等待期间
     // 对端断开/超时）。沿用 closeSession 的清理口径收尾，否则 opening 残留会让
@@ -532,26 +541,6 @@ export function createWorkspaceSessionController({
       preserveActiveTab: true,
       sessionId,
     });
-  }
-
-  function answerHostKeyPrompt(mode) {
-    return sshFlow.answerHostKeyPrompt(mode);
-  }
-
-  function answerSshCredentialPrompt(input) {
-    return sshFlow.answerCredentialPrompt(input);
-  }
-
-  function answerPasswordSavePrompt(save) {
-    return sshFlow.answerPasswordSavePrompt(save);
-  }
-
-  function cancelSshCredentialPrompt() {
-    return sshFlow.cancelCredentialPrompt();
-  }
-
-  function requestCredentialPrompt(sessionId, error, context = {}) {
-    return sshFlow.requestCredentialPrompt(sessionId, error, context);
   }
 
   function reconnectSerialAutoBaud(
@@ -725,17 +714,19 @@ export function createWorkspaceSessionController({
 
   return {
     addConnection,
-    answerHostKeyPrompt,
-    answerPasswordSavePrompt,
-    answerSshCredentialPrompt,
-    cancelSshCredentialPrompt,
+    answerHostKeyPrompt: sshFlow.answerHostKeyPrompt,
+    answerSshCredentialPrompt: sshFlow.answerCredentialPrompt,
+    cancelSshCredentialPrompt: sshFlow.cancelCredentialPrompt,
     closeSession,
     connectTo,
     handleBackendSessionEnded,
+    keepConnectionPasswordLocal: sshFlow.keepConnectionPasswordLocal,
+    notifyVncAuthenticated,
     reconnectSerialAutoBaud,
     reconnectSession,
     removeConnection,
-    requestCredentialPrompt,
+    requestCredentialPrompt: sshFlow.requestCredentialPrompt,
+    saveConnectionPassword: sshFlow.saveConnectionPassword,
     selectConnection,
     toggleActiveSessionHighlight,
     updateConnection,
