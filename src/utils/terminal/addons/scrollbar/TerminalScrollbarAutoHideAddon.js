@@ -1,6 +1,5 @@
 const DEFAULT_IDLE_TIMEOUT_MS = 1200;
 const HIDDEN_CLASS = "xterm-addon-scrollbar-idle-hidden";
-const ACTIVITY_EVENTS = ["pointermove", "mousemove", "wheel", "mousedown", "click"];
 
 function normalizeIdleTimeout(value) {
   const timeout = Number(value);
@@ -31,6 +30,7 @@ export class TerminalScrollbarAutoHideAddon {
     this._lastActivityAt = 0;
     this._isHidden = false;
     this._pressedPointers = new Set();
+    this._activityEvents = [];
     this._pressStartEvents = [];
     this._pressEndEvents = [];
     this._activityHandler = null;
@@ -65,16 +65,24 @@ export class TerminalScrollbarAutoHideAddon {
       this._scheduleHide();
     };
 
-    for (const eventName of ACTIVITY_EVENTS) {
+    // Pointer Events unify mouse/pen/touch; the mouse fallbacks only matter
+    // for WebViews old enough to lack them. Activity and press listeners both
+    // pick one family — registering pointermove alongside mousemove would
+    // double-fire on every pointer movement in modern WebViews.
+    const supportsPointerEvents = typeof PointerEvent !== "undefined";
+    this._activityEvents = [
+      supportsPointerEvents ? "pointermove" : "mousemove",
+      "wheel",
+      "mousedown",
+      "click",
+    ];
+    for (const eventName of this._activityEvents) {
       this._terminalElement.addEventListener(eventName, this._activityHandler, {
         capture: true,
         passive: true,
       });
     }
 
-    // Pointer Events unify mouse/pen/touch; the mouse fallback only matters
-    // for WebViews old enough to lack them.
-    const supportsPointerEvents = typeof PointerEvent !== "undefined";
     this._pressStartEvents = supportsPointerEvents ? ["pointerdown"] : ["mousedown"];
     this._pressEndEvents = supportsPointerEvents ? ["pointerup", "pointercancel"] : ["mouseup"];
     for (const eventName of this._pressStartEvents) {
@@ -105,7 +113,7 @@ export class TerminalScrollbarAutoHideAddon {
   dispose() {
     this._clearHideTimer();
     if (this._terminalElement && this._activityHandler) {
-      for (const eventName of ACTIVITY_EVENTS) {
+      for (const eventName of this._activityEvents) {
         this._terminalElement.removeEventListener(eventName, this._activityHandler, true);
       }
       for (const eventName of this._pressStartEvents) {
@@ -129,6 +137,7 @@ export class TerminalScrollbarAutoHideAddon {
     this._pressStartHandler = null;
     this._pressEndHandler = null;
     this._windowBlurHandler = null;
+    this._activityEvents = [];
     this._pressStartEvents = [];
     this._pressEndEvents = [];
     this._releaseTarget = null;

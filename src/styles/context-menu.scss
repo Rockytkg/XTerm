@@ -36,7 +36,7 @@
     color: var(--context-menu-text);
   }
 
-  .context-menu-surface[data-theme="dark"] {
+  @mixin context-menu-dark-tokens {
     --context-menu-surface: oklch(20% 0.014 260deg / 97%);
     --context-menu-surface-soft: oklch(25% 0.017 260deg / 95%);
     --context-menu-border: oklch(96% 0.005 260deg / 13%);
@@ -53,6 +53,16 @@
     --context-menu-shadow:
       0 18px 46px oklch(0% 0 0deg / 32%), 0 5px 16px oklch(0% 0 0deg / 22%),
       0 1px 0 oklch(100% 0 0deg / 4.5%) inset;
+  }
+
+  :root[data-theme="dark"] .context-menu-surface {
+    @include context-menu-dark-tokens;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .context-menu-surface {
+      @include context-menu-dark-tokens;
+    }
   }
 
   /* 菜单面板直接定位在视口内（无遮罩层），菜单外点击穿透到下层元素并

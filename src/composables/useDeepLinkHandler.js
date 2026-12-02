@@ -1,4 +1,5 @@
 import { getCurrent, onOpenUrl } from "@tauri-apps/plugin-deep-link";
+import { listen } from "@tauri-apps/api/event";
 import { invokeDetailedIpc } from "../services/ipc/core";
 import { createLogger } from "../utils/logger";
 
@@ -13,10 +14,32 @@ export async function startDeepLinkHandler(handleUrl) {
     processUrls(urls, handleUrl);
   });
 
+  // 第二实例（Windows WM_COPYDATA 子类 / 非 Windows 单实例回调）转发的
+  // URL 经 Rust pending 队列下发：listener 注册前到达的 emit 会丢失，
+  // 队列不会。启动时先 drain 一次，之后靠 "deep-link://pending" 通知。
+  const unlistenPending = await listen("deep-link://pending", () => {
+    void drainPendingUrls(handleUrl);
+  });
+  await drainPendingUrls(handleUrl);
+
   processUrls(await readStartupUrls(), handleUrl, true);
 
   logger.debug("deeplink.listener.ready");
-  return () => unlisten?.();
+  return () => {
+    unlisten?.();
+    unlistenPending?.();
+  };
+}
+
+async function drainPendingUrls(handleUrl) {
+  try {
+    const urls = await invokeDetailedIpc("deep_link_pending_drain", undefined, {
+      level: "debug",
+    });
+    processUrls(urls, handleUrl);
+  } catch (error) {
+    logger.error("deeplink.pending_drain.failed", error);
+  }
 }
 
 async function readStartupUrls() {

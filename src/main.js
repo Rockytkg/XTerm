@@ -3,7 +3,7 @@ import { createPinia } from "pinia";
 import App from "./App.vue";
 import { i18n } from "./i18n";
 import { router } from "./router";
-import { initializePreferences } from "./composables/useAppPreferences";
+import { initializePreferences, syncWindowBackgroundColor } from "./composables/useAppPreferences";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { createLogger } from "./utils/logger";
@@ -175,6 +175,9 @@ async function mountMainWindow() {
   await nextTick();
   await waitForDocumentFonts();
   await waitForGlobalStyles();
+  // 样式门控后 body 背景已是主题值，补一次窗口背景同步（hydrate 阶段的
+  // 同步因样式未就绪被跳过）。
+  syncWindowBackgroundColor();
   await nextAnimationFrame();
   await showMainWindow();
 }

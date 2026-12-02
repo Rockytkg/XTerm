@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 use log::LevelFilter;
-use tauri::{Manager, WindowEvent};
+use tauri::{Emitter, Manager, WindowEvent};
 use tauri_plugin_log::{Target, TargetKind, TimezoneStrategy};
 
 use crate::{
@@ -15,6 +16,37 @@ const MAIN_WINDOW_LABEL: &str = "main";
 
 static APP_SHUTDOWN_STARTED: AtomicBool = AtomicBool::new(false);
 
+// ── Deep-link pending queue ─────────────────────────────────────────────
+// 第二实例（Windows WM_COPYDATA 子类 / 非 Windows 单实例回调）转发的
+// deep-link URL 一律先入队，由前端 drain 消费：直接 emit 事件在 listener
+// 注册前到达会丢失，队列不会。emit 的 "deep-link://pending" 只是催 drain
+// 的通知，负载以队列为准。
+static PENDING_DEEP_LINKS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub(crate) fn is_supported_deeplink(url: &str) -> bool {
+    // RFC 3986 §3.1: schemes are case-insensitive.
+    ["ssh://", "telnet://"].iter().any(|scheme| {
+        url.len() >= scheme.len() && url[..scheme.len()].eq_ignore_ascii_case(scheme)
+    })
+}
+
+pub(crate) fn queue_deep_link<R: tauri::Runtime>(app: &tauri::AppHandle<R>, url: String) {
+    PENDING_DEEP_LINKS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(url);
+    let _ = app.emit("deep-link://pending", ());
+}
+
+#[tauri::command]
+pub(crate) fn deep_link_pending_drain() -> Vec<String> {
+    std::mem::take(
+        &mut *PENDING_DEEP_LINKS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+    )
+}
+
 // ── Windows single-instance with WM_COPYDATA deep-link forwarding ────────
 #[cfg(windows)]
 mod single_instance {
@@ -25,8 +57,8 @@ mod single_instance {
     use std::thread;
     use std::time::Duration;
 
-    use crate::app::MAIN_WINDOW_LABEL;
-    use tauri::{Emitter, Manager};
+    use crate::app::{is_supported_deeplink, MAIN_WINDOW_LABEL};
+    use tauri::Manager;
 
     use windows_sys::Win32::{
         Foundation::{
@@ -35,8 +67,8 @@ mod single_instance {
         System::Threading::CreateMutexW,
         UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         UI::WindowsAndMessaging::{
-            EnumWindows, GetPropW, IsWindow, RemovePropW, SendMessageW, SetForegroundWindow,
-            SetPropW, ShowWindow, SW_RESTORE, SW_SHOW, WM_COPYDATA, WM_NCDESTROY,
+            EnumWindows, GetPropW, IsWindow, RemovePropW, SendMessageTimeoutW, SetForegroundWindow,
+            SetPropW, ShowWindow, SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOW, WM_COPYDATA, WM_NCDESTROY,
         },
     };
 
@@ -91,13 +123,6 @@ mod single_instance {
         String::from_utf16(&words).ok()
     }
 
-    fn is_supported_deeplink(url: &str) -> bool {
-        // RFC 3986 §3.1: schemes are case-insensitive.
-        ["ssh://", "telnet://"].iter().any(|scheme| {
-            url.len() >= scheme.len() && url[..scheme.len()].eq_ignore_ascii_case(scheme)
-        })
-    }
-
     // ── Second-instance guard ────────────────────────────────────────────
 
     /// Returns `true` if another instance is already running.
@@ -144,16 +169,26 @@ mod single_instance {
             return;
         };
 
-        unsafe {
-            // Focus first for immediate visual feedback. SendMessageW with
-            // WM_COPYDATA is synchronous so the user would otherwise see a delay.
+        // 主实例仍在启动门控中时窗口刻意保持隐藏，ShowWindow 会提前暴露
+        // 未就绪界面；启动完成后窗口经正常 reveal 显示。URL 转发不受
+        // 影响（入 pending 队列，前端就绪后 drain）。
+        if crate::window_state::main_window_revealed() {
+            unsafe {
+                // Focus first for immediate visual feedback. The WM_COPYDATA
+                // hand-off is synchronous so the user would otherwise see a delay.
+                log::info!(
+                    target: "app.single_instance",
+                    "found existing XTerm window (hwnd={hwnd:?}), focusing"
+                );
+                ShowWindow(hwnd, SW_SHOW);
+                ShowWindow(hwnd, SW_RESTORE);
+                SetForegroundWindow(hwnd);
+            }
+        } else {
             log::info!(
                 target: "app.single_instance",
-                "found existing XTerm window (hwnd={hwnd:?}), focusing"
+                "existing instance is still starting; leaving reveal to the startup gate"
             );
-            ShowWindow(hwnd, SW_SHOW);
-            ShowWindow(hwnd, SW_RESTORE);
-            SetForegroundWindow(hwnd);
         }
 
         forward_urls(hwnd);
@@ -216,10 +251,22 @@ mod single_instance {
             lp_data: wide.as_ptr() as *const u8,
         };
 
-        let result =
-            unsafe { SendMessageW(hwnd, WM_COPYDATA, 0, &cds as *const CopyData as isize) };
+        // SendMessageW 会在主实例 UI 线程无响应时把第二实例一并卡死；
+        // 超时 + ABORTIFHUNG 保证第二实例总能走完退出流程。
+        let mut result: usize = 0;
+        let sent = unsafe {
+            SendMessageTimeoutW(
+                hwnd,
+                WM_COPYDATA,
+                0,
+                &cds as *const CopyData as isize,
+                SMTO_ABORTIFHUNG,
+                5000,
+                &mut result,
+            )
+        };
 
-        if result != 0 {
+        if sent != 0 && result != 0 {
             log::info!(
                 target: "app.deep_link",
                 "deep-link forward: WM_COPYDATA accepted ({url})"
@@ -277,7 +324,7 @@ mod single_instance {
         std::thread::spawn(move || {
             for url in rx {
                 log::info!(target: "app.deep_link", "deep-link: received forwarded URL: {url}");
-                let _ = app_handle.emit("deep-link://new-url", vec![url]);
+                crate::app::queue_deep_link(&app_handle, url);
             }
             log::debug!(target: "app.deep_link", "deep-link forwarder thread exiting");
         });
@@ -364,6 +411,13 @@ pub(crate) fn open_devtools(window: tauri::WebviewWindow) -> Result<(), String> 
     Ok(())
 }
 
+/// webview 默认背景在 resize 重绘间隙与页面绘制前可见；前端在主题/preset
+/// 变化时把 --bg-primary 的计算值同步过来，避免暗色主题下闪浅色。
+#[tauri::command]
+pub(crate) fn window_background_color_set(window: tauri::WebviewWindow, r: u8, g: u8, b: u8) {
+    let _ = window.set_background_color(Some(tauri::window::Color(r, g, b, 255)));
+}
+
 pub fn run() {
     #[cfg(windows)]
     {
@@ -445,6 +499,11 @@ pub fn run() {
             "second launch detected with {} argument(s)",
             args.len()
         );
+        // Linux 上 deep link 经第二实例命令行传入（deep-link 插件的
+        // handle_cli_arguments 只覆盖首实例），转发进 pending 队列。
+        for url in args.iter().filter(|arg| is_supported_deeplink(arg)) {
+            queue_deep_link(app, url.clone());
+        }
         restore_main_window(app);
     }));
 
@@ -608,9 +667,44 @@ fn configure_builder<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
                 configure_webview_permissions(&window);
                 let _ = window.set_background_color(Some(tauri::window::Color(247, 248, 250, 255)));
             }
+            spawn_reveal_watchdog(app.handle().clone());
             log::info!(target: "app.lifecycle", "XTerm application started");
             Ok(())
         })
+}
+
+/// 前端在启动门控完成后经 `reveal_main_window` 显示窗口；若前端在到达门控
+/// 前崩溃（dist 损坏、模块加载失败、CSP 拦截），窗口会永远隐藏，进程成为
+/// 不可见僵尸。看门狗超时后强制走正常 reveal 路径，把致命错误浮层（或至少
+/// 一个可用窗口）呈现给用户。时长覆盖前端门控最坏预算（8s 门控 + 字体/样式
+/// 探测约 6s）并留有裕量；窗口已可见时看门狗不动作。
+const REVEAL_WATCHDOG_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn spawn_reveal_watchdog<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(REVEAL_WATCHDOG_TIMEOUT).await;
+        // 关机流程进行中不再 reveal：清理最长 15s，看门狗若在清理期间触发，
+        // 把正在退出的应用重新显示出来。
+        if APP_SHUTDOWN_STARTED.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
+            return;
+        };
+        // 可见性查询失败时按已可见处理：对已可见窗口重复 reveal 可能错误
+        // 应用缓存的最大化状态。
+        if window.is_visible().unwrap_or(true) {
+            return;
+        }
+        log::warn!(
+            target: "app.lifecycle",
+            "frontend reveal watchdog fired after {}s; showing window",
+            REVEAL_WATCHDOG_TIMEOUT.as_secs()
+        );
+        if let Err(error) = crate::window_state::reveal_main_window(app).await {
+            log::warn!(target: "app.lifecycle", "watchdog reveal failed: {error}");
+        }
+    });
 }
 
 /// 单个关停环节的超时：防火墙规则删除的提权路径会同步等待 UAC/pkexec
@@ -673,6 +767,16 @@ fn restore_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         log::warn!(target: "app.single_instance", "single-instance: main window not found");
         return;
     };
+
+    // 主实例仍在启动门控中时窗口刻意保持隐藏，提前 show 会把未就绪的界面
+    // 暴露给用户；启动完成后窗口会经正常 reveal 路径显示。
+    if !crate::window_state::main_window_revealed() {
+        log::info!(
+            target: "app.single_instance",
+            "second launch during startup; leaving window reveal to the startup gate"
+        );
+        return;
+    }
 
     let mut errors: Vec<String> = Vec::new();
 

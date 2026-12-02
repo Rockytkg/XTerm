@@ -32,6 +32,7 @@ import {
   supportsSavedCredential,
 } from "../utils/connectionProtocols";
 import { isPrimaryModifier } from "../utils/platform";
+import { oklchToHex } from "../utils/color";
 import { sliceGraphemePrefix } from "../utils/grapheme";
 import { createLogger } from "../utils/logger";
 
@@ -42,7 +43,7 @@ const emit = defineEmits(["state-changed"]);
 const { t } = useI18n();
 const router = useRouter();
 const { showToast } = useToasts();
-const { resolvedTheme } = useAppPreferences();
+const { preferences, resolvedTheme } = useAppPreferences();
 const workspace = useWorkspaceStore();
 
 const graphEl = ref(null);
@@ -64,7 +65,6 @@ let renderFrame = 0;
 let themeRefreshFrame = 0;
 let themeRefreshTimer = 0;
 let layoutFitTimer = 0;
-let themeObserver = null;
 let renderNeedsFit = false;
 let activeDraftRelation = null;
 let selectionMenuTimer = 0;
@@ -142,7 +142,6 @@ onMounted(async () => {
   await nextTick();
   if (unmounted) return;
   initGraph();
-  startThemeObserver();
 });
 
 onBeforeUnmount(() => {
@@ -155,8 +154,6 @@ onUnmounted(() => {
   if (themeRefreshFrame) window.cancelAnimationFrame(themeRefreshFrame);
   window.clearTimeout(themeRefreshTimer);
   cancelSelectionMenuTimer();
-  themeObserver?.disconnect();
-  themeObserver = null;
   destroyGraph();
 });
 
@@ -533,15 +530,6 @@ function themeTransitionDurationMs() {
   return match[2] === "s" ? value * 1000 : value;
 }
 
-function startThemeObserver() {
-  if (themeObserver || typeof MutationObserver === "undefined") return;
-  themeObserver = new MutationObserver(scheduleGraphThemeRefresh);
-  themeObserver.observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ["class", "data-theme", "style"],
-  });
-}
-
 function scheduleRenderGraph({ fit = false } = {}) {
   renderNeedsFit = renderNeedsFit || fit;
   if (renderFrame) window.cancelAnimationFrame(renderFrame);
@@ -780,8 +768,8 @@ function selectResolvedColor(value) {
   if (!value.startsWith("light-dark(")) return value;
   const body = value.slice("light-dark(".length, -1);
   const options = splitColorArguments(body);
-  const explicitTheme = document.documentElement.dataset.theme;
-  const useDark = explicitTheme ? explicitTheme === "dark" : resolvedTheme.value === "dark";
+  // resolvedTheme 已覆盖显式 light/dark 与 auto 跟随系统，无需再读 data-theme。
+  const useDark = resolvedTheme.value === "dark";
   return options[useDark ? 1 : 0]?.trim() || options[0]?.trim() || value;
 }
 
@@ -800,40 +788,6 @@ function splitColorArguments(value) {
   }
   parts.push(value.slice(start));
   return parts;
-}
-
-function oklchToHex(value) {
-  const match = value.match(
-    /oklch\(\s*([\d.]+)%?\s+([\d.]+)\s+([\d.]+)(?:deg)?(?:\s*\/\s*([\d.]+)%?)?\s*\)/i,
-  );
-  if (!match) return value;
-  const lightness = Number(match[1]) > 1 ? Number(match[1]) / 100 : Number(match[1]);
-  const chroma = Number(match[2]);
-  const hue = (Number(match[3]) * Math.PI) / 180;
-  const a = chroma * Math.cos(hue);
-  const b = chroma * Math.sin(hue);
-  const lPrime = lightness + 0.3963377774 * a + 0.2158037573 * b;
-  const mPrime = lightness - 0.1055613458 * a - 0.0638541728 * b;
-  const sPrime = lightness - 0.0894841775 * a - 1.291485548 * b;
-  const l = lPrime ** 3;
-  const m = mPrime ** 3;
-  const s = sPrime ** 3;
-  return rgbToHex(
-    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
-    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
-    -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
-  );
-}
-
-function rgbToHex(red, green, blue) {
-  return `#${[red, green, blue]
-    .map((channel) => {
-      const linear = channel <= 0.0031308 ? 12.92 * channel : 1.055 * channel ** (1 / 2.4) - 0.055;
-      return Math.round(Math.min(1, Math.max(0, linear)) * 255)
-        .toString(16)
-        .padStart(2, "0");
-    })
-    .join("")}`;
 }
 
 function buildCredentialTopology() {
@@ -1556,7 +1510,9 @@ watch(topology, async () => {
   scheduleRenderGraph();
 });
 
-watch(resolvedTheme, async () => {
+// 主题刷新统一走响应式监听：resolvedTheme 覆盖显式切换与 auto 跟随系统，
+// UI preset（data-ui-theme）同样改变解析后的 CSS 变量，一并监听。
+watch([resolvedTheme, () => preferences.uiThemeLight, () => preferences.uiThemeDark], async () => {
   await nextTick();
   scheduleGraphThemeRefresh();
 });

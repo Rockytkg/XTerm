@@ -1,6 +1,8 @@
 import { computed, nextTick, reactive, ref, watch } from "vue";
 import { commitLocale, loadLocaleMessages, resolveLocale } from "../i18n";
 import { getPreferences, resetPreferencesStore, setPreference } from "../services/preferences";
+import { setWindowBackgroundColor } from "../services/system";
+import { cssColorToRgb } from "../utils/color";
 import { createLogger } from "../utils/logger";
 import { noop } from "../utils/noop";
 import { motionEnabled, runViewTransition, setMotionPreferenceEnabled } from "../utils/motion";
@@ -93,13 +95,13 @@ function resolveEffectiveTheme(theme, prefersDark) {
 
 function applyTheme(theme) {
   const resolvedTheme = resolveTheme(theme);
+  // color-scheme 由 tokens.scss 的 :root 规则全权处理（含显式亮/暗与 auto
+  // 媒体查询），这里只维护 data-theme 属性，不再写内联 style。
   if (resolvedTheme === "auto") {
     delete document.documentElement.dataset.theme;
-    document.documentElement.style.colorScheme = "light dark";
     return;
   }
   document.documentElement.dataset.theme = resolvedTheme;
-  document.documentElement.style.colorScheme = resolvedTheme;
 }
 
 async function applyLocale(locale) {
@@ -127,6 +129,20 @@ function applyUiThemePreference(source) {
   applyUiTheme(mode, {
     presetLight: source.uiThemeLight,
     presetDark: source.uiThemeDark,
+  });
+  syncWindowBackgroundColor();
+}
+
+/**
+ * webview 默认背景在 resize 重绘间隙与页面绘制前可见，与 --bg-primary
+ * 保持同步避免暗色/preset 主题下闪浅色。全局样式就绪前 body 背景还是
+ * transparent，cssColorToRgb 返回 null 跳过；main.js 在样式门控后补一次。
+ */
+export function syncWindowBackgroundColor() {
+  const rgb = cssColorToRgb(getComputedStyle(document.body).backgroundColor);
+  if (!rgb) return;
+  setWindowBackgroundColor(rgb).catch((error) => {
+    logger.warn("window.background_color.sync.failed", error);
   });
 }
 

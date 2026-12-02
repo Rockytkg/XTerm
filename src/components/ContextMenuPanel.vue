@@ -17,7 +17,6 @@ import "../styles/context-menu.scss";
  */
 const props = defineProps({
   items: { type: Array, required: true },
-  theme: { type: String, default: "light" },
 });
 
 const emit = defineEmits(["activate"]);
@@ -108,7 +107,6 @@ defineExpose({ focus, containsFocusedElement });
   <main
     ref="menuRef"
     class="context-menu-surface"
-    :data-theme="theme"
     aria-label="Context menu"
     role="menu"
     tabindex="-1"

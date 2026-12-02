@@ -135,52 +135,7 @@
     line-height: 1.6;
   }
 
-  /* --- Dark Theme via System Preference (auto mode) ---
-     Old webviews don't support `light-dark()`, so the base :root block above
-     only carries the light values. When the app theme is "auto" (no
-     data-theme attribute) and the OS is dark, mirror the dark overrides here.
-     Keep this block in sync with `:root[data-theme="dark"]` below; the
-     attribute block stays after it so explicit dark wins on equal
-     specificity. */
-  @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) {
-      color-scheme: dark;
-
-      --bg-primary: oklch(16% 0.012 260deg);
-      --bg-secondary: oklch(20.5% 0.014 260deg);
-      --bg-tertiary: oklch(25.5% 0.017 260deg);
-      --overlay-bg: oklch(8% 0.01 260deg / 62%);
-      --text-primary: oklch(93% 0.008 260deg);
-      --text-secondary: oklch(73% 0.018 260deg);
-      --text-tertiary: oklch(53% 0.018 260deg);
-      --accent: oklch(72% 0.145 254deg);
-      --accent-hover: oklch(78% 0.13 254deg);
-      --accent-active: oklch(65% 0.15 254deg);
-      --accent-light: oklch(28% 0.055 254deg);
-      --accent-glow: oklch(72% 0.145 254deg / 22%);
-      --accent-shadow: oklch(72% 0.145 254deg / 24%);
-      --success: oklch(82% 0.135 160deg);
-      --success-bg: oklch(27% 0.045 160deg);
-      --success-glow: oklch(82% 0.135 160deg / 40%);
-      --warning: oklch(86% 0.14 82deg);
-      --warning-bg: oklch(29% 0.048 82deg);
-      --warning-glow: oklch(86% 0.14 82deg / 34%);
-      --danger: oklch(82% 0.12 25deg);
-      --danger-bg: oklch(29% 0.04 25deg);
-      --info: oklch(82% 0.11 245deg);
-      --info-bg: oklch(29% 0.04 245deg);
-      --border: oklch(34% 0.014 260deg);
-      --border-light: oklch(29% 0.012 260deg);
-      --bg-terminal: oklch(25% 0.017 260deg);
-      --terminal-border: oklch(96% 0.005 260deg / 8%);
-      --terminal-chip-bg: oklch(96% 0.005 260deg / 6%);
-      --text-terminal: oklch(86% 0.01 260deg);
-      --text-terminal-dim: oklch(68% 0.018 260deg);
-    }
-  }
-
-  /* --- Dark Theme Overrides --- */
-  :root[data-theme="dark"] {
+  @mixin dark-scheme-tokens {
     color-scheme: dark;
 
     --bg-primary: oklch(16% 0.012 260deg);
@@ -213,6 +168,24 @@
     --terminal-chip-bg: oklch(96% 0.005 260deg / 6%);
     --text-terminal: oklch(86% 0.01 260deg);
     --text-terminal-dim: oklch(68% 0.018 260deg);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      @include dark-scheme-tokens;
+    }
+  }
+
+  /* --- Dark Theme Overrides --- */
+  :root[data-theme="dark"] {
+    @include dark-scheme-tokens;
+  }
+
+  /* Explicit light must pin color-scheme back to light: the base :root value
+     (`light dark`) lets the UA follow a dark OS, which would paint scrollbars
+     and form controls dark under an explicitly light app theme. */
+  :root[data-theme="light"] {
+    color-scheme: light;
   }
 
   /* --- UI Theme Presets ---

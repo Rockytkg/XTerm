@@ -7,6 +7,22 @@
 //! every restart. `WINDOWPLACEMENT` keeps the native frame, shadow and corner
 //! calculations entirely in the platform window manager.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Set once the frontend startup gate has revealed the main window. Paths
+/// that surface the window out of band (single-instance restore, the reveal
+/// watchdog) consult it so a second launch during startup cannot expose the
+/// window before the frontend is ready.
+pub(crate) static MAIN_WINDOW_REVEALED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn mark_main_window_revealed() {
+    MAIN_WINDOW_REVEALED.store(true, Ordering::SeqCst);
+}
+
+pub(crate) fn main_window_revealed() -> bool {
+    MAIN_WINDOW_REVEALED.load(Ordering::SeqCst)
+}
+
 #[cfg(not(windows))]
 pub fn plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
     use tauri_plugin_window_state::StateFlags;
@@ -168,13 +184,15 @@ mod windows_impl {
     }
 
     fn save_state_file<R: Runtime>(app: &AppHandle<R>) {
-        let Some(webview) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
-            return;
-        };
-        let window = webview.as_ref().window();
-
-        let cache = app.state::<Arc<Mutex<Cache>>>();
-        update_cached_state(&window, cache.inner());
+        // 窗口仍存活时（本应用的关机拦截路径）抓取最终状态；窗口已销毁的
+        // 退出路径（未来的 window.destroy() 调用方）则沿用 CloseRequested
+        // 时更新的缓存——写盘不得以窗口存活为前提，否则那些路径会静默丢
+        // 弃整个会话的位置状态。
+        if let Some(webview) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+            let window = webview.as_ref().window();
+            let cache = app.state::<Arc<Mutex<Cache>>>();
+            update_cached_state(&window, cache.inner());
+        }
 
         let path = match app.path().app_config_dir() {
             Ok(dir) => dir.join(STATE_FILENAME),
@@ -184,6 +202,7 @@ mod windows_impl {
             }
         };
 
+        let cache = app.state::<Arc<Mutex<Cache>>>().inner().clone();
         let state = {
             let cache = cache
                 .lock()
@@ -380,18 +399,24 @@ pub fn plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
 
 #[tauri::command]
 pub async fn reveal_main_window<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        return windows_impl::reveal_main_window(&app).await;
-    }
+    let result = {
+        #[cfg(windows)]
+        {
+            windows_impl::reveal_main_window(&app).await
+        }
 
-    #[cfg(not(windows))]
-    {
-        use tauri::Manager;
+        #[cfg(not(windows))]
+        {
+            use tauri::Manager;
 
-        let window = app
-            .get_webview_window("main")
-            .ok_or_else(|| "main window not found".to_string())?;
-        window.show().map_err(|error| error.to_string())
+            let window = app
+                .get_webview_window("main")
+                .ok_or_else(|| "main window not found".to_string())?;
+            window.show().map_err(|error| error.to_string())
+        }
+    };
+    if result.is_ok() {
+        mark_main_window_revealed();
     }
+    result
 }

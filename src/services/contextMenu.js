@@ -38,7 +38,6 @@ export const contextMenuState = reactive({
   items: [],
   x: 0,
   y: 0,
-  theme: "light",
   width: MENU_WIDTH,
   maxHeight: MENU_MAX_HEIGHT,
 });
@@ -403,7 +402,6 @@ function openMenu(items, context, nativeEvent, preserveFocus) {
     viewHeight,
   });
   contextMenuState.items = items.map(menuItemView);
-  contextMenuState.theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
   contextMenuState.width = width;
   contextMenuState.maxHeight = height;
   contextMenuState.x = x;

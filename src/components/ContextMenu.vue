@@ -48,7 +48,6 @@ watch(
       class="context-menu-panel"
       data-context-menu-root
       :items="contextMenuState.items"
-      :theme="contextMenuState.theme"
       :style="panelStyle"
       @contextmenu.stop.prevent
       @keydown.escape.stop.prevent="dismissContextMenu()"

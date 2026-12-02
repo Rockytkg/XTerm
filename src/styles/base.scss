@@ -1,4 +1,6 @@
 @layer base {
+  /* html/body/#app 始终 stretch 到视口（OS 层已强制 960×600 最小窗口），
+     不再声明 min-* 尺寸：stretch 下 min(960px, 100dvi) 这类钳制永不生效。 */
   html,
   body,
   #app {
@@ -6,8 +8,6 @@
     inline-size: stretch;
     block-size: -webkit-fill-available;
     block-size: stretch;
-    min-inline-size: var(--viewport-min-inline);
-    min-block-size: var(--viewport-min-block);
     margin: 0;
     background: var(--bg-primary);
   }
@@ -16,21 +16,6 @@
     overflow: hidden;
     background: var(--bg-primary);
     color: var(--text-primary);
-  }
-
-  :root:not([data-theme]) body,
-  :root:not([data-theme]) #app {
-    color-scheme: light dark;
-  }
-
-  :root[data-theme="light"] body,
-  :root[data-theme="light"] #app {
-    color-scheme: light;
-  }
-
-  :root[data-theme="dark"] body,
-  :root[data-theme="dark"] #app {
-    color-scheme: dark;
   }
 
   button,

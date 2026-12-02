@@ -9,7 +9,6 @@
     inline-size: stretch;
     block-size: -webkit-fill-available;
     block-size: stretch;
-    min-block-size: var(--viewport-min-block);
     overflow: hidden;
     background: var(--bg-primary);
     view-transition-name: app-shell;
