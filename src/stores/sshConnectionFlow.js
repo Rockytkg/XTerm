@@ -222,13 +222,15 @@ export function createSshConnectionFlow({
 
   function saveConnectionPassword(credentialName = "") {
     return resolvePasswordSavePrompt(async (prompt, profile) => {
-      const password = profile.password ?? "";
-      if (!password) return false;
+      // null/undefined 才是"无密码"（密文损坏降级等）；空串是合法认证材料
+      // （SSH PermitEmptyPasswords、VNC 空口令映射 security=None、RDP 空口令
+      // 策略），询问既已弹出就必须允许保存，否则用户点击后静默失败。
+      if (profile.password === null || profile.password === undefined) return false;
       const credential = await createCredential({
         credType: "password",
         // 弹窗允许改名；留空时回退到弹窗打开时的连接名称。
         name: String(credentialName || "").trim() || prompt.name,
-        password,
+        password: profile.password,
       });
       // 提升到凭证管理后清除连接级密码，避免两份认证材料并存。
       const patch = connectionPatchForCredential(

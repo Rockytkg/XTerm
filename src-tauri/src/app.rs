@@ -12,7 +12,7 @@ use crate::{
     storage::{Store, StoreOpenError},
 };
 
-const MAIN_WINDOW_LABEL: &str = "main";
+pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
 
 static APP_SHUTDOWN_STARTED: AtomicBool = AtomicBool::new(false);
 
@@ -47,364 +47,6 @@ pub(crate) fn deep_link_pending_drain() -> Vec<String> {
     )
 }
 
-// ── Windows single-instance with WM_COPYDATA deep-link forwarding ────────
-#[cfg(windows)]
-mod single_instance {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
-    use std::ptr;
-    use std::sync::mpsc;
-    use std::thread;
-    use std::time::Duration;
-
-    use crate::app::{is_supported_deeplink, MAIN_WINDOW_LABEL};
-    use tauri::Manager;
-
-    use windows_sys::Win32::{
-        Foundation::{
-            CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
-        },
-        System::Threading::CreateMutexW,
-        UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
-        UI::WindowsAndMessaging::{
-            EnumWindows, GetPropW, IsWindow, RemovePropW, SendMessageTimeoutW, SetForegroundWindow,
-            SetPropW, ShowWindow, SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOW, WM_COPYDATA, WM_NCDESTROY,
-        },
-    };
-
-    const MUTEX_NAME: &str = "Global\\com.liushicong.xterm.single_instance";
-    const WINDOW_PROP_NAME: &str = "com.liushicong.xterm.single_instance.main_hwnd";
-    const WINDOW_PROP_VALUE: usize = 1;
-    const WINDOW_LOOKUP_ATTEMPTS: usize = 60;
-    const WINDOW_LOOKUP_RETRY_DELAY: Duration = Duration::from_millis(50);
-    const DEEPLINK_SUBCLASS_ID: usize = 1;
-    /// Magic value placed in `COPYDATASTRUCT.dwData` so the receiver can
-    /// distinguish our payloads from unrelated WM_COPYDATA messages.
-    const DEEPLINK_COPYDATA_MAGIC: usize = 0x4465_6570_4C69_6E6B; // "DeepLink"
-
-    /// Minimal `COPYDATASTRUCT` — avoids per-crate binding differences.
-    /// Layout matches the Win32 definition exactly.
-    #[repr(C)]
-    struct CopyData {
-        dw_data: usize,
-        cb_data: u32,
-        lp_data: *const u8,
-    }
-
-    struct SubclassState {
-        tx: mpsc::Sender<String>,
-        prop_name: Vec<u16>,
-    }
-
-    struct WindowSearch {
-        prop_name: *const u16,
-        hwnd: HWND,
-    }
-
-    // ── Helpers ──────────────────────────────────────────────────────────
-
-    /// Encode `s` as a null-terminated UTF-16 vector.
-    fn wide_nullterm(s: &str) -> Vec<u16> {
-        OsStr::new(s)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect()
-    }
-
-    /// Decode null-terminated UTF-16LE bytes. Returns `None` when the
-    /// content is not valid UTF-16.
-    fn decode_utf16le_nullterm(bytes: &[u8]) -> Option<String> {
-        let (pairs, _) = bytes.as_chunks::<2>();
-        let words: Vec<u16> = pairs
-            .iter()
-            .map(|&pair| u16::from_le_bytes(pair))
-            .take_while(|&w| w != 0)
-            .collect();
-        String::from_utf16(&words).ok()
-    }
-
-    // ── Second-instance guard ────────────────────────────────────────────
-
-    /// Returns `true` if another instance is already running.
-    ///
-    /// When a duplicate launch carries deep-link URLs they are forwarded
-    /// via `WM_COPYDATA`, the existing window is focused, and the caller
-    /// should exit.
-    pub fn ensure_single_instance() -> bool {
-        let name = wide_nullterm(MUTEX_NAME);
-
-        unsafe {
-            let hmutex: HANDLE = CreateMutexW(ptr::null(), 1, name.as_ptr());
-
-            if hmutex.is_null() {
-                log::error!(
-                    target: "app.single_instance",
-                    "CreateMutexW returned NULL (error={}). \
-                     Single-instance guard is inactive.",
-                    GetLastError()
-                );
-                return false;
-            }
-
-            if GetLastError() == ERROR_ALREADY_EXISTS {
-                CloseHandle(hmutex);
-                handle_second_instance();
-                return true;
-            }
-
-            // First instance — leak handle to keep mutex alive.
-            let _ = Box::leak(Box::new(hmutex));
-            false
-        }
-    }
-
-    /// Locate the existing window, focus it, then forward any deep-link
-    /// URLs extracted from our command line.
-    fn handle_second_instance() {
-        let Some(hwnd) = find_existing_main_window() else {
-            log::warn!(
-                target: "app.single_instance",
-                "single-instance mutex existed but no marked main window was found"
-            );
-            return;
-        };
-
-        // 主实例仍在启动门控中时窗口刻意保持隐藏，ShowWindow 会提前暴露
-        // 未就绪界面；启动完成后窗口经正常 reveal 显示。URL 转发不受
-        // 影响（入 pending 队列，前端就绪后 drain）。
-        if crate::window_state::main_window_revealed() {
-            unsafe {
-                // Focus first for immediate visual feedback. The WM_COPYDATA
-                // hand-off is synchronous so the user would otherwise see a delay.
-                log::info!(
-                    target: "app.single_instance",
-                    "found existing XTerm window (hwnd={hwnd:?}), focusing"
-                );
-                ShowWindow(hwnd, SW_SHOW);
-                ShowWindow(hwnd, SW_RESTORE);
-                SetForegroundWindow(hwnd);
-            }
-        } else {
-            log::info!(
-                target: "app.single_instance",
-                "existing instance is still starting; leaving reveal to the startup gate"
-            );
-        }
-
-        forward_urls(hwnd);
-    }
-
-    fn find_existing_main_window() -> Option<HWND> {
-        let prop_name = wide_nullterm(WINDOW_PROP_NAME);
-
-        for _ in 0..WINDOW_LOOKUP_ATTEMPTS {
-            let mut search = WindowSearch {
-                prop_name: prop_name.as_ptr(),
-                hwnd: ptr::null_mut(),
-            };
-
-            unsafe {
-                EnumWindows(
-                    Some(enum_windows_for_instance),
-                    &mut search as *mut _ as LPARAM,
-                );
-            }
-
-            if !search.hwnd.is_null() {
-                return Some(search.hwnd);
-            }
-
-            thread::sleep(WINDOW_LOOKUP_RETRY_DELAY);
-        }
-
-        None
-    }
-
-    unsafe extern "system" fn enum_windows_for_instance(hwnd: HWND, lparam: LPARAM) -> i32 {
-        let search = unsafe { &mut *(lparam as *mut WindowSearch) };
-        let prop = unsafe { GetPropW(hwnd, search.prop_name) };
-
-        if prop == WINDOW_PROP_VALUE as HANDLE && unsafe { IsWindow(hwnd) } != 0 {
-            search.hwnd = hwnd;
-            return 0;
-        }
-
-        1
-    }
-
-    fn forward_urls(hwnd: HWND) {
-        for arg in std::env::args().skip(1) {
-            for url in arg
-                .split_whitespace()
-                .filter(|url| is_supported_deeplink(url))
-            {
-                send_url(hwnd, url);
-            }
-        }
-    }
-
-    fn send_url(hwnd: HWND, url: &str) {
-        let wide = wide_nullterm(url);
-        let cds = CopyData {
-            dw_data: DEEPLINK_COPYDATA_MAGIC,
-            cb_data: (wide.len() * 2) as u32,
-            lp_data: wide.as_ptr() as *const u8,
-        };
-
-        // SendMessageW 会在主实例 UI 线程无响应时把第二实例一并卡死；
-        // 超时 + ABORTIFHUNG 保证第二实例总能走完退出流程。
-        let mut result: usize = 0;
-        let sent = unsafe {
-            SendMessageTimeoutW(
-                hwnd,
-                WM_COPYDATA,
-                0,
-                &cds as *const CopyData as isize,
-                SMTO_ABORTIFHUNG,
-                5000,
-                &mut result,
-            )
-        };
-
-        if sent != 0 && result != 0 {
-            log::info!(
-                target: "app.deep_link",
-                "deep-link forward: WM_COPYDATA accepted ({url})"
-            );
-        } else {
-            log::warn!(
-                target: "app.deep_link",
-                "deep-link forward: WM_COPYDATA not processed ({url})"
-            );
-        }
-    }
-
-    fn install_window_marker(hwnd: HWND) -> Option<Vec<u16>> {
-        let prop_name = wide_nullterm(WINDOW_PROP_NAME);
-
-        if unsafe { SetPropW(hwnd, prop_name.as_ptr(), WINDOW_PROP_VALUE as HANDLE) } == 0 {
-            log::error!(target: "app.single_instance", "single-instance marker: SetPropW failed");
-            return None;
-        }
-
-        Some(prop_name)
-    }
-
-    fn remove_window_marker(hwnd: HWND, prop_name: &[u16]) {
-        unsafe {
-            RemovePropW(hwnd, prop_name.as_ptr());
-        }
-    }
-
-    fn install_subclass(hwnd: HWND, state_ptr: *mut SubclassState) -> bool {
-        let ok = unsafe {
-            SetWindowSubclass(
-                hwnd,
-                Some(subclass_proc),
-                DEEPLINK_SUBCLASS_ID,
-                state_ptr as usize,
-            )
-        };
-
-        if ok == 0 {
-            log::error!(
-                target: "app.deep_link",
-                "deep-link subclass: SetWindowSubclass failed"
-            );
-            return false;
-        }
-
-        true
-    }
-
-    fn spawn_deeplink_forwarder<R: tauri::Runtime>(
-        app_handle: tauri::AppHandle<R>,
-        rx: mpsc::Receiver<String>,
-    ) {
-        std::thread::spawn(move || {
-            for url in rx {
-                log::info!(target: "app.deep_link", "deep-link: received forwarded URL: {url}");
-                crate::app::queue_deep_link(&app_handle, url);
-            }
-            log::debug!(target: "app.deep_link", "deep-link forwarder thread exiting");
-        });
-    }
-
-    // ── First-instance subclass (WM_COPYDATA receiver) ───────────────────
-
-    /// Install a `WM_COPYDATA` handler on the main window via
-    /// [`SetWindowSubclass`].  Forwarded URLs are relayed to the Tauri
-    /// deep-link plugin through the `deep-link://new-url` event.
-    pub fn install_deeplink_subclass<R: tauri::Runtime>(app_handle: tauri::AppHandle<R>) {
-        let Some(window) = app_handle.get_webview_window(MAIN_WINDOW_LABEL) else {
-            log::error!(target: "app.deep_link", "deep-link subclass: main window not found");
-            return;
-        };
-
-        let Ok(h) = window.hwnd() else {
-            log::error!(target: "app.deep_link", "deep-link subclass: failed to get HWND");
-            return;
-        };
-        let hwnd = h.0 as HWND;
-
-        let Some(prop_name) = install_window_marker(hwnd) else {
-            return;
-        };
-
-        let (tx, rx) = mpsc::channel::<String>();
-        let state_ptr = Box::into_raw(Box::new(SubclassState { tx, prop_name }));
-
-        if !install_subclass(hwnd, state_ptr) {
-            unsafe {
-                let state = Box::from_raw(state_ptr);
-                remove_window_marker(hwnd, &state.prop_name);
-            }
-            return;
-        }
-
-        log::info!(target: "app.deep_link", "deep-link subclass installed");
-        spawn_deeplink_forwarder(app_handle, rx);
-    }
-
-    /// Subclass window procedure — runs on the UI thread.
-    unsafe extern "system" fn subclass_proc(
-        hwnd: HWND,
-        msg: u32,
-        _wparam: WPARAM,
-        lparam: LPARAM,
-        _uid_subclass: usize,
-        dw_ref_data: usize,
-    ) -> LRESULT {
-        if msg == WM_COPYDATA {
-            let state = unsafe { &*(dw_ref_data as *const SubclassState) };
-            let cds = unsafe { &*(lparam as *const CopyData) };
-
-            // Validate magic so we don't process unrelated WM_COPYDATA.
-            if cds.dw_data == DEEPLINK_COPYDATA_MAGIC && cds.cb_data > 0 && !cds.lp_data.is_null() {
-                let bytes =
-                    unsafe { std::slice::from_raw_parts(cds.lp_data, cds.cb_data as usize) };
-                if let Some(url) = decode_utf16le_nullterm(bytes) {
-                    if is_supported_deeplink(&url) {
-                        let _ = state.tx.send(url);
-                        return 1; // processed — non-zero = success
-                    }
-                }
-            }
-        } else if msg == WM_NCDESTROY {
-            // WM_NCDESTROY — window is being destroyed.  Recover and drop
-            // the sender (which signals the background thread to exit),
-            // remove our window marker, then remove the subclass.
-            unsafe {
-                let state = Box::from_raw(dw_ref_data as *mut SubclassState);
-                remove_window_marker(hwnd, &state.prop_name);
-                let _ = RemoveWindowSubclass(hwnd, Some(subclass_proc), DEEPLINK_SUBCLASS_ID);
-            }
-        }
-
-        DefSubclassProc(hwnd, msg, _wparam, lparam)
-    }
-}
-
 #[tauri::command]
 pub(crate) fn open_devtools(window: tauri::WebviewWindow) -> Result<(), String> {
     window.open_devtools();
@@ -420,10 +62,8 @@ pub(crate) fn window_background_color_set(window: tauri::WebviewWindow, r: u8, g
 
 pub fn run() {
     #[cfg(windows)]
-    {
-        if single_instance::ensure_single_instance() {
-            std::process::exit(0);
-        }
+    if crate::single_instance::ensure_single_instance() {
+        std::process::exit(0);
     }
 
     // Force the Tauri async runtime to exist before the log plugin installs
@@ -447,14 +87,20 @@ pub fn run() {
     let store = match Store::open(paths.data_dir()) {
         Ok(store) => store,
         // The redb file lock is released when a process exits, so this error
-        // means another instance is alive and owns the window. The single-
-        // instance plugin would only detect it after the store opens, so exit
-        // quietly here instead of showing a fatal startup dialog.
+        // means another instance is alive and owns the main window. Act as a
+        // second instance — restore/focus the existing window and forward any
+        // deep-link arguments — then exit instead of showing a fatal dialog.
+        // 非 Windows 上单实例插件的 setup 晚于 Store::open，其自带的第二实例
+        // 检测不可达，转发由 crate::single_instance 按插件协议完成。
         Err(StoreOpenError::AlreadyOpen) => {
             log::info!(
                 target: "app.lifecycle",
-                "another XTerm instance is already running; exiting"
+                "another XTerm instance is already running; acting as second instance"
             );
+            #[cfg(windows)]
+            crate::single_instance::handle_second_instance();
+            #[cfg(not(windows))]
+            crate::single_instance::forward_to_running_instance();
             std::process::exit(0);
         }
         Err(StoreOpenError::Failed(error)) => startup_fatal(
@@ -661,7 +307,7 @@ fn configure_builder<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
             log::set_max_level(crate::logging::active_level());
 
             #[cfg(windows)]
-            single_instance::install_deeplink_subclass(app.handle().clone());
+            crate::single_instance::install_deeplink_subclass(app.handle().clone());
 
             if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
                 configure_webview_permissions(&window);

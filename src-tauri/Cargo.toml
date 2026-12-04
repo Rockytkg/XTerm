@@ -97,11 +97,16 @@ windows_firewall = "0.8.3"
 # 仅非 Windows 目标使用：Windows 走本仓库自研的 WINDOWPLACEMENT 持久化
 #（src/window_state.rs），插件只在 cfg(not(windows)) 分支引用。
 tauri-plugin-window-state = "2"
-tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+# 不提供 deep-link feature：第二实例参数统一经我们的回调入 pending 队列
+#（可靠送达），插件转发会经 deep-link 插件事件重复投递同一 URL。
+tauri-plugin-single-instance = "2"
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 iptables = "0.6.0"
+# 第二实例在 Store 文件锁分支按插件协议做 D-Bus 客户端转发
+#（src/single_instance.rs），与 tauri-plugin-single-instance 同版本。
+zbus = "5.9"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 pfctl = "0.7.0"

@@ -10,6 +10,7 @@ import {
 } from "reka-ui";
 import { LockKeyhole, Save, X } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
+import UiSwitch from "./UiSwitch.vue";
 import { appFieldNames, NO_NATIVE_AUTOCOMPLETE } from "../utils/autocomplete";
 
 const props = defineProps({
@@ -86,14 +87,16 @@ function submit() {
                   :disabled="busy"
                 >
               </label>
-              <label class="password-save-dismiss">
-                <input
+              <div class="conn-toggle-row">
+                <div>
+                  <span class="conn-field-label">{{ t("passwordSavePrompt.dontAskAgain") }}</span>
+                  <span class="conn-field-hint">{{ t("passwordSavePrompt.dontAskAgainHint") }}</span>
+                </div>
+                <UiSwitch
                   v-model="dontAskAgain"
-                  type="checkbox"
                   :disabled="busy"
-                >
-                {{ t("passwordSavePrompt.dontAskAgain") }}
-              </label>
+                />
+              </div>
             </div>
           </div>
 

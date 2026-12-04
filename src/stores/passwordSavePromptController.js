@@ -1,4 +1,5 @@
 import { ref } from "vue";
+import { isSerialProtocol, isSshProtocol, isTelnetProtocol } from "../utils/connectionProtocols.js";
 
 /**
  * 连接级密码的"保存到凭证管理"询问。
@@ -14,6 +15,16 @@ export function createPasswordSavePromptController({ getConnection }) {
     if (!connection || connection.source === "transient" || connection.external) return false;
     if (!connection.passwordSet || connection.savedCredentialId) return false;
     if (connection.passwordPromptDismissed) return false;
+    // 只有连接成功能证明密码有效，"保存到凭证管理"才有意义：
+    // 串口无认证、Telnet 为带内交互登录，open 成功与密码无关，永不询问；
+    // 空密码对 SSH/VNC/RDP 是合法认证材料（如 PermitEmptyPasswords、
+    // VNC 空口令映射 security=None），passwordSet 命中即照常询问。
+    if (isSerialProtocol(connection.protocol) || isTelnetProtocol(connection.protocol)) {
+      return false;
+    }
+    // SSH 密钥认证的有效材料是密钥（密钥模式下连接级密码被清空）；
+    // 此时询问并保存会把 authMethod 翻转成空密码认证，直接弄坏连接。
+    if (isSshProtocol(connection.protocol) && connection.authMethod === "key") return false;
     passwordSavePrompt.value = {
       connectionId,
       name: connection.name || connection.host || connection.id,

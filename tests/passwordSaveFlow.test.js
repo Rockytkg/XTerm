@@ -63,6 +63,24 @@ test("skips transient, external, credential-linked and dismissed connections", (
   assert.equal(controller.maybePromptOnConnected("unknown"), false);
 });
 
+test("never prompts for serial/telnet or ssh key-auth connections", () => {
+  // 串口/Telnet 的 open 成功与密码无关（无认证/带内登录），永不询问；
+  // SSH 密钥认证的有效材料是密钥，询问会把 authMethod 翻转成空密码认证。
+  for (const overrides of [
+    { protocol: "serial" },
+    { protocol: "telnet" },
+    { protocol: "ssh", authMethod: "key" },
+  ]) {
+    const controller = controllerFor(connectionRecord(overrides));
+    assert.equal(controller.maybePromptOnConnected("conn-1"), false, JSON.stringify(overrides));
+  }
+  // 空密码对 SSH/VNC/RDP 是合法认证材料，passwordSet 命中时照常询问。
+  for (const protocol of ["ssh", "vnc", "rdp"]) {
+    const controller = controllerFor(connectionRecord({ protocol }));
+    assert.equal(controller.maybePromptOnConnected("conn-1"), true, protocol);
+  }
+});
+
 test("answerPrompt clears the pending prompt", () => {
   const controller = controllerFor(connectionRecord());
   controller.maybePromptOnConnected("conn-1");
@@ -279,6 +297,34 @@ test("an empty credential name falls back to the connection name", async () => {
   resolveNext("connection_update", null);
 
   assert.equal(await answering, true);
+});
+
+test("an empty protocol-auth password is saved as an empty credential password", async () => {
+  const { controller, flow } = flowFor(connectionRecord());
+  controller.maybePromptOnConnected("conn-1");
+
+  // 空串是合法认证材料（PermitEmptyPasswords、VNC 空口令等），必须照常保存。
+  const answering = flow.saveConnectionPassword("空口令主机");
+  resolveNext("connection_get", storedProfile({ password: "" }));
+  const create = await nextPending("credentials_create");
+  assert.equal(create.payload.credential.password, "");
+  resolveNext("credentials_create", { id: "cred-1" });
+  const update = await nextPending("connection_update");
+  assert.equal(update.payload.profile.details.savedCredentialId, "cred-1");
+  resolveNext("connection_update", null);
+
+  assert.equal(await answering, true);
+});
+
+test("a profile carrying no password at all is not saved", async () => {
+  const { controller, flow } = flowFor(connectionRecord());
+  controller.maybePromptOnConnected("conn-1");
+
+  // null/undefined 才是"无密码"（密文损坏降级等）：静默放弃，不建空凭证。
+  const answering = flow.saveConnectionPassword("x");
+  resolveNext("connection_get", storedProfile({ password: null }));
+  assert.equal(await answering, false);
+  assert.equal(serviceRunnerState.calls.includes("credentials_create"), false);
 });
 
 test("keeping the password local without opt-out asks again on the next connect", async () => {

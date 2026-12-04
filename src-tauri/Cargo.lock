@@ -7033,7 +7033,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tauri",
- "tauri-plugin-deep-link",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -8908,6 +8907,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.61.2",
  "windows_firewall",
+ "zbus 5.19.0",
 ]
 
 [[package]]

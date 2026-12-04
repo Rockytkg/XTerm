@@ -7,18 +7,25 @@
 //! every restart. `WINDOWPLACEMENT` keeps the native frame, shadow and corner
 //! calculations entirely in the platform window manager.
 
+#[cfg(not(windows))]
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Set once the frontend startup gate has revealed the main window. Paths
-/// that surface the window out of band (single-instance restore, the reveal
-/// watchdog) consult it so a second launch during startup cannot expose the
-/// window before the frontend is ready.
+/// that surface the window out of band from within this process (non-Windows
+/// single-instance restore, the reveal watchdog) consult it so a second
+/// launch during startup cannot expose the window before the frontend is
+/// ready. The Windows second instance runs in its own process and cannot
+/// read this flag; it keys off the target window's visibility instead, so
+/// the flag is compiled for non-Windows targets only.
+#[cfg(not(windows))]
 pub(crate) static MAIN_WINDOW_REVEALED: AtomicBool = AtomicBool::new(false);
 
+#[cfg(not(windows))]
 pub(crate) fn mark_main_window_revealed() {
     MAIN_WINDOW_REVEALED.store(true, Ordering::SeqCst);
 }
 
+#[cfg(not(windows))]
 pub(crate) fn main_window_revealed() -> bool {
     MAIN_WINDOW_REVEALED.load(Ordering::SeqCst)
 }
@@ -416,6 +423,7 @@ pub async fn reveal_main_window<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> 
         }
     };
     if result.is_ok() {
+        #[cfg(not(windows))]
         mark_main_window_revealed();
     }
     result

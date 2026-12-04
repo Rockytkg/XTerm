@@ -261,7 +261,8 @@ export default {
       "密码当前仅保存在此连接中（加密存储），删除连接时会一并删除。保存到凭证管理后可跨连接复用。",
     save: "保存到凭证管理",
     keepLocal: "仅保留在此连接",
-    dontAskAgain: "不再询问（仅保留在此连接时生效）",
+    dontAskAgain: "不再询问",
+    dontAskAgainHint: "选择「仅保留在此连接」后，今后连接成功时不再弹出本询问。",
   },
   nav: {
     terminal: "终端",
