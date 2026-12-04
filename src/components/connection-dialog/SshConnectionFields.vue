@@ -62,7 +62,7 @@ const jumpHostCount = computed(
       :value="props.form.name"
       class="ui-input ui-fill-inline"
       :class="errors.name ? 'conn-input-error' : ''"
-      placeholder="server"
+      :placeholder="t('connectionDialog.fields.namePlaceholder')"
       @input="
         updateField('name', $event.target.value);
         emit('clear-field', 'name');
@@ -132,7 +132,7 @@ const jumpHostCount = computed(
         :name="appFieldNames.user"
         class="ui-input ui-fill-inline"
         :class="errors.user ? 'conn-input-error' : ''"
-        placeholder="root"
+        :placeholder="t('credentials.fields.usernamePlaceholder')"
         :autocomplete="NO_NATIVE_AUTOCOMPLETE"
         @input="
           updateField('user', $event.target.value);

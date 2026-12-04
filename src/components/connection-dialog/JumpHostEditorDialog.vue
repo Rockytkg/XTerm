@@ -534,7 +534,7 @@ async function pickPrivateKeyFile(index) {
                       :value="selectedHop.user"
                       class="ui-input ui-fill-inline"
                       :name="appFieldNames.user"
-                      placeholder="root"
+                      :placeholder="t('credentials.fields.usernamePlaceholder')"
                       :autocomplete="NO_NATIVE_AUTOCOMPLETE"
                       @input="updateHop(selectedIndex, { user: $event.target.value })"
                     >

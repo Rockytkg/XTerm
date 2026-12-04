@@ -577,13 +577,6 @@ onBeforeUnmount(() => {
                       {{ t("credentials.card.noReferences") }}
                     </span>
                   </div>
-                  <div
-                    v-if="cred.comment"
-                    class="cred-card-comment-line"
-                    :title="cred.comment"
-                  >
-                    {{ cred.comment }}
-                  </div>
                 </div>
               </div>
               <div class="cred-card-actions">
@@ -736,15 +729,6 @@ onBeforeUnmount(() => {
                   :name="appFieldNames.keyPassphrase"
                   :autocomplete="NO_NATIVE_AUTOCOMPLETE"
                   :placeholder="t('credentials.fields.passphrasePlaceholder')"
-                >
-              </label>
-              <label class="conn-field-group">
-                <span class="conn-field-label">{{ t("credentials.fields.comment") }}</span>
-                <input
-                  v-model="keyForm.comment"
-                  class="ui-input"
-                  autocomplete="off"
-                  :placeholder="t('credentials.fields.commentPlaceholder')"
                 >
               </label>
               <div class="conn-field-group">

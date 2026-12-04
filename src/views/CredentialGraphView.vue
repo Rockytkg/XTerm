@@ -660,7 +660,6 @@ function nodePalette(properties) {
     border: cssVar("--border-light"),
     title: cssVar("--text-primary"),
     subtle: cssVar("--text-secondary"),
-    comment: cssVar("--text-tertiary"),
   };
   if (properties.kind === "connection") {
     const protocol = properties.protocol;

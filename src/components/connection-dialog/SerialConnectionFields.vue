@@ -39,7 +39,7 @@ function updateField(field, value) {
       :value="props.form.name"
       class="ui-input ui-fill-inline"
       :class="errors.name ? 'conn-input-error' : ''"
-      placeholder="console"
+      :placeholder="t('connectionDialog.fields.namePlaceholder')"
       @input="
         updateField('name', $event.target.value);
         emit('clear-field', 'name');

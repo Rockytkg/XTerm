@@ -73,7 +73,7 @@ function selectCredentialMode(mode) {
         :name="appFieldNames.user"
         class="ui-input ui-fill-inline"
         :class="errors.user ? 'conn-input-error' : ''"
-        placeholder="root"
+        :placeholder="t('credentials.fields.usernamePlaceholder')"
         :autocomplete="NO_NATIVE_AUTOCOMPLETE"
         @input="
           updateField('user', $event.target.value);

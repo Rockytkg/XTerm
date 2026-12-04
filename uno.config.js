@@ -221,7 +221,7 @@ export default defineConfig({
     "conn-field-hint": "mt-[2px] block text-[0.7857em] leading-[1.4] text-text-tertiary",
     "conn-field-error": "text-[0.7857em] leading-[1.35] text-danger",
     "conn-input-error": "border-danger! shadow-[0_0_0_3px_var(--danger-bg)]!",
-    "conn-textarea": "min-h-[70px] resize-y text-[0.7857em]",
+    "conn-textarea": "min-h-[70px] resize-y !px-[10px] py-[8px] text-[0.7857em] leading-[1.6]",
     "conn-inline-control": "grid grid-cols-[minmax(0,1fr)_34px] gap-[8px]",
     "conn-auth-line-grid": "grid grid-cols-[repeat(2,minmax(0,1fr))] gap-[10px]",
     "conn-serial-line-grid": "grid grid-cols-[repeat(2,minmax(0,1fr))] gap-[10px]",

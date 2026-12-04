@@ -93,16 +93,6 @@
     white-space: nowrap;
   }
 
-  .cred-card-comment-line {
-    min-width: 0;
-    overflow: hidden;
-    color: var(--text-tertiary);
-    font-size: var(--font-size-sm);
-    line-height: 1.35;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
   .cred-card-actions {
     display: grid;
     grid-auto-columns: 28px;

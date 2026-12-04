@@ -14,7 +14,6 @@ function defaultKeyForm() {
     name: "",
     privateKey: "",
     passphrase: "",
-    comment: "",
   };
 }
 
@@ -32,7 +31,6 @@ function credentialPayload(type, passwordForm, keyForm) {
     name: keyForm.name.trim(),
     privateKey: keyForm.privateKey,
     passphrase: keyForm.passphrase,
-    comment: keyForm.comment.trim(),
   };
 }
 
@@ -100,7 +98,6 @@ export function useCredentialEditor({ t, showToast }) {
       name: credential.name || "",
       privateKey: "",
       passphrase: "",
-      comment: credential.comment || "",
     };
   }
 

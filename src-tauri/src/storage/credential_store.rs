@@ -635,7 +635,6 @@ mod tests {
             password: Some("secret".to_string()),
             private_key: None,
             passphrase: None,
-            comment: None,
         }
     }
 
