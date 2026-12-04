@@ -174,15 +174,16 @@ async function addCredential() {
 }
 
 async function persistCredentialSave(request) {
-  const previousEditingId = request.mode === "updateExisting" ? request.credential?.id : "";
   const saved = await persistCredentialRequest(request);
   if (!saved) return;
 
-  credentials.value = previousEditingId
-    ? credentials.value.map((credential) =>
-        credential.id === previousEditingId ? saved : credential,
-      )
-    : [...credentials.value, saved];
+  // 按返回 id upsert：编辑保持 id 稳定；新建若命中内容去重则返回既有
+  // 凭证，本地列表不能因此出现重复条目。
+  const index = credentials.value.findIndex((credential) => credential.id === saved.id);
+  credentials.value =
+    index >= 0
+      ? credentials.value.map((credential, position) => (position === index ? saved : credential))
+      : [...credentials.value, saved];
   await refreshCredentialUsages();
   await graphView.value?.refreshGraph?.(credentialGraphSnapshot());
   closeEditor();

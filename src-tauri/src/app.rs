@@ -306,6 +306,27 @@ fn configure_builder<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
             // the persisted level as the real call-site gate.
             log::set_max_level(crate::logging::active_level());
 
+            // 把存量"内容 MD5"凭证 ID 重钥为随机 ID（引用随同事务重写）。
+            // 失败不阻断启动：旧 ID 仍可正常工作，下次启动会继续迁移。
+            match app
+                .state::<AppState>()
+                .store()
+                .migrate_legacy_credential_ids()
+            {
+                Ok(0) => {}
+                Ok(count) => {
+                    crate::logging::event("app.lifecycle", "credentials.legacy_ids.migrated")
+                        .field("count", count)
+                        .warn()
+                }
+                Err(error) => crate::logging::event(
+                    "app.lifecycle",
+                    "credentials.legacy_ids.migration_failed",
+                )
+                .field("error", &error)
+                .warn(),
+            }
+
             #[cfg(windows)]
             crate::single_instance::install_deeplink_subclass(app.handle().clone());
 

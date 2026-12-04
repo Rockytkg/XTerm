@@ -12,6 +12,8 @@ pub struct CredentialRecord {
     pub(super) private_key: Option<String>,
     #[serde(default)]
     pub(super) passphrase: Option<String>,
+    #[serde(default)]
+    pub(super) comment: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -20,6 +22,8 @@ pub struct CredentialMetadata {
     pub(super) id: String,
     pub(super) cred_type: String,
     pub(super) name: String,
+    #[serde(default)]
+    pub(super) comment: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -79,6 +83,7 @@ pub struct CredentialCreateInput {
     pub(super) password: Option<String>,
     pub(super) private_key: Option<String>,
     pub(super) passphrase: Option<String>,
+    pub(super) comment: Option<String>,
 }
 
 #[derive(Deserialize)]

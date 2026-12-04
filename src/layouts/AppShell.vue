@@ -174,12 +174,12 @@ onBeforeUnmount(() => {
       @submit="workspace.answerSshCredentialPrompt"
     />
 
-    <!-- 保存密码询问永远最后弹出：host-key / 凭证输入弹窗打开时让位，待其关闭后自动浮现。 -->
+    <!-- 保存凭证询问永远最后弹出：host-key / 凭证输入弹窗打开时让位，待其关闭后自动浮现。 -->
     <PasswordSavePromptDialog
       v-if="passwordSavePrompt && !hostKeyPrompt && !sshCredentialPrompt"
       :prompt="passwordSavePrompt"
-      @save="workspace.saveConnectionPassword"
-      @keep-local="workspace.keepConnectionPasswordLocal"
+      @save="workspace.saveConnectionCredential"
+      @keep-local="workspace.keepConnectionCredentialLocal"
     />
 
     <ScriptPromptDialog />

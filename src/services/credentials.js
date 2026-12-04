@@ -48,12 +48,12 @@ export function createCredential(credential) {
       context: {
         credentialId: credential?.id,
         credentialName: credential?.name,
-        credentialType: credential?.type,
+        credentialType: credential?.credType,
       },
       summarizePayload: () => ({
         id: credential?.id,
         name: credential?.name,
-        type: credential?.type,
+        type: credential?.credType,
       }),
     },
   );
@@ -79,12 +79,12 @@ export function updateCredential(credential) {
       context: {
         credentialId: credential?.id,
         credentialName: credential?.name,
-        credentialType: credential?.type,
+        credentialType: credential?.credType,
       },
       summarizePayload: () => ({
         id: credential?.id,
         name: credential?.name,
-        type: credential?.type,
+        type: credential?.credType,
       }),
     },
   );

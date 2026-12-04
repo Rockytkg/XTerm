@@ -6,6 +6,7 @@ import {
   createProtocolDraft,
 } from "../src/components/connection-dialog/connectionDialogModel.js";
 import { createPasswordSavePromptController } from "../src/stores/passwordSavePromptController.js";
+import { createSshCredentialPromptController } from "../src/stores/sshCredentialPromptController.js";
 
 register("./helpers/mockServiceRunnerLoader.mjs", import.meta.url);
 
@@ -63,9 +64,10 @@ test("skips transient, external, credential-linked and dismissed connections", (
   assert.equal(controller.maybePromptOnConnected("unknown"), false);
 });
 
-test("never prompts for serial/telnet or ssh key-auth connections", () => {
-  // 串口/Telnet 的 open 成功与密码无关（无认证/带内登录），永不询问；
-  // SSH 密钥认证的有效材料是密钥，询问会把 authMethod 翻转成空密码认证。
+test("never prompts for serial/telnet or unproven ssh key-auth connections", () => {
+  // 串口/Telnet 的 open 成功与密码无关（带内登录代填），永不询问；
+  // SSH 密钥模式没有刚验证的临时材料时，连接记录里只有加密空串占位，
+  // 此时询问并保存会把 authMethod 翻转成空密码认证。
   for (const overrides of [
     { protocol: "serial" },
     { protocol: "telnet" },
@@ -79,6 +81,42 @@ test("never prompts for serial/telnet or ssh key-auth connections", () => {
     const controller = controllerFor(connectionRecord({ protocol }));
     assert.equal(controller.maybePromptOnConnected("conn-1"), true, protocol);
   }
+});
+
+test("ssh key-auth connections prompt once key material has been proven", () => {
+  const controller = controllerFor(connectionRecord({ authMethod: "key" }));
+  const keyMaterial = { authMethod: "key", username: "root", privateKey: "KEY", passphrase: "p" };
+  controller.noteProvenCredential("conn-1", keyMaterial);
+  assert.equal(controller.maybePromptOnConnected("conn-1"), true);
+  const prompt = controller.passwordSavePrompt.value;
+  assert.equal(prompt.credType, "key");
+  assert.deepEqual(prompt.proven, keyMaterial);
+});
+
+test("a proven temporary password prompts even without a connection password", () => {
+  const controller = controllerFor(connectionRecord({ passwordSet: false }));
+  // 连接未存密码时，纯临时输入的成功同样值得询问。
+  assert.equal(controller.maybePromptOnConnected("conn-1"), false);
+  controller.noteProvenCredential("conn-1", {
+    authMethod: "password",
+    username: "root",
+    password: "pw",
+  });
+  assert.equal(controller.maybePromptOnConnected("conn-1"), true);
+  assert.equal(controller.passwordSavePrompt.value?.credType, "password");
+});
+
+test("answering the prompt consumes the proven material", () => {
+  const controller = controllerFor(connectionRecord({ passwordSet: false }));
+  controller.noteProvenCredential("conn-1", {
+    authMethod: "password",
+    username: "root",
+    password: "pw",
+  });
+  controller.maybePromptOnConnected("conn-1");
+  // 作答即消费：无论保存还是放弃，材料都不跨弹窗残留。
+  assert.equal(controller.answerPrompt()?.proven?.password, "pw");
+  assert.equal(controller.maybePromptOnConnected("conn-1"), false);
 });
 
 test("answerPrompt clears the pending prompt", () => {
@@ -172,20 +210,39 @@ test("manual jump hops carry their password on the hop", () => {
 // ── 首连"保存到凭证管理"询问：打开与 host-key 认证两条成功路径的统一入口 ──
 
 function flowFor(connection, { attemptCurrent = true } = {}) {
-  const controller = createPasswordSavePromptController({
-    getConnection: (id) => (id === connection.id ? connection : null),
-  });
+  const getConnection = (id) => (id === connection.id ? connection : null);
+  const controller = createPasswordSavePromptController({ getConnection });
+  const credentialPrompts = createSshCredentialPromptController({ getConnection });
   const flow = createSshConnectionFlow({
     connectionRuntime: { isCurrent: () => attemptCurrent },
     dispatchConnectionEvent: () => {},
-    getConnection: (id) => (id === connection.id ? connection : null),
-    getSessionInstance: () => null,
+    getConnection,
+    getSessionInstance: (id) => (id === "front-1" ? { connectionId: connection.id } : null),
     hostKeyPromptController: { cancelPromptForConnection: () => {} },
     passwordSavePromptController: controller,
     refreshConnectionList: async () => {},
     reconnectSession: () => {},
+    sshCredentialPromptController: credentialPrompts,
   });
-  return { controller, flow };
+  return { controller, credentialPrompts, flow };
+}
+
+// 凭证弹窗"临时使用"作答（默认 persistence=temporary）→ 触发带覆盖的重连。
+async function answerTemporaryCredential(credentialPrompts, flow, input, context = {}) {
+  credentialPrompts.setPromptForError(
+    "conn-1",
+    { code: "ssh_auth_rejected" },
+    { attemptToken: 1, sessionId: "front-1", ...context },
+  );
+  assert.equal(await flow.answerCredentialPrompt(input), true);
+}
+
+function connectSucceeded(flow) {
+  flow.handleOpenResponse(
+    "conn-1",
+    { status: "connected", sessionId: "backend-1" },
+    { attemptToken: 1, sessionId: "front-1" },
+  );
 }
 
 async function nextPending(command) {
@@ -271,7 +328,7 @@ test("saving uses the credential name typed in the dialog", async () => {
   const { controller, flow } = flowFor(connectionRecord());
   controller.maybePromptOnConnected("conn-1");
 
-  const answering = flow.saveConnectionPassword("  机房交换机  ");
+  const answering = flow.saveConnectionCredential("  机房交换机  ");
   resolveNext("connection_get", storedProfile());
   const create = await nextPending("credentials_create");
   assert.equal(create.payload.credential.name, "机房交换机");
@@ -288,7 +345,7 @@ test("an empty credential name falls back to the connection name", async () => {
   const { controller, flow } = flowFor(connectionRecord());
   controller.maybePromptOnConnected("conn-1");
 
-  const answering = flow.saveConnectionPassword("   ");
+  const answering = flow.saveConnectionCredential("   ");
   resolveNext("connection_get", storedProfile());
   const create = await nextPending("credentials_create");
   assert.equal(create.payload.credential.name, "lab");
@@ -304,7 +361,7 @@ test("an empty protocol-auth password is saved as an empty credential password",
   controller.maybePromptOnConnected("conn-1");
 
   // 空串是合法认证材料（PermitEmptyPasswords、VNC 空口令等），必须照常保存。
-  const answering = flow.saveConnectionPassword("空口令主机");
+  const answering = flow.saveConnectionCredential("空口令主机");
   resolveNext("connection_get", storedProfile({ password: "" }));
   const create = await nextPending("credentials_create");
   assert.equal(create.payload.credential.password, "");
@@ -321,7 +378,7 @@ test("a profile carrying no password at all is not saved", async () => {
   controller.maybePromptOnConnected("conn-1");
 
   // null/undefined 才是"无密码"（密文损坏降级等）：静默放弃，不建空凭证。
-  const answering = flow.saveConnectionPassword("x");
+  const answering = flow.saveConnectionCredential("x");
   resolveNext("connection_get", storedProfile({ password: null }));
   assert.equal(await answering, false);
   assert.equal(serviceRunnerState.calls.includes("credentials_create"), false);
@@ -332,7 +389,7 @@ test("keeping the password local without opt-out asks again on the next connect"
   controller.maybePromptOnConnected("conn-1");
 
   // 未勾选"不再询问"：只关闭本次弹窗，不发任何后端请求。
-  assert.equal(flow.keepConnectionPasswordLocal(false), true);
+  assert.equal(flow.keepConnectionCredentialLocal(false), true);
   assert.equal(controller.passwordSavePrompt.value, null);
   assert.deepEqual(serviceRunnerState.calls, []);
 
@@ -344,7 +401,7 @@ test("opting out persists the dismissed flag on the connection", async () => {
   const { controller, flow } = flowFor(connectionRecord());
   controller.maybePromptOnConnected("conn-1");
 
-  const answering = flow.keepConnectionPasswordLocal(true);
+  const answering = flow.keepConnectionCredentialLocal(true);
   resolveNext("connection_get", storedProfile());
   const update = await nextPending("connection_update");
   assert.equal(update.payload.profile.options.passwordPromptDismissed, true);
@@ -353,4 +410,135 @@ test("opting out persists the dismissed flag on the connection", async () => {
   assert.equal(await answering, true);
   assert.equal(controller.passwordSavePrompt.value, null);
   assert.equal(serviceRunnerState.calls.includes("credentials_create"), false);
+});
+
+// ── 临时凭证材料：成功验证后可提升为密码/密钥凭证 ──
+
+test("a temporarily retried key is offered and saved as a key credential", async () => {
+  // 密钥模式无凭证的连接只有"临时输入"这一条成功路径：材料来自弹窗输入。
+  const { controller, credentialPrompts, flow } = flowFor(connectionRecord({ authMethod: "key" }));
+  await answerTemporaryCredential(credentialPrompts, flow, {
+    username: "root",
+    authMethod: "key",
+    privateKey: "KEY-DATA",
+    passphrase: "pp",
+  });
+  // 重连成功前材料未验证，不弹。
+  assert.equal(controller.passwordSavePrompt.value, null);
+  connectSucceeded(flow);
+  assert.equal(controller.passwordSavePrompt.value?.credType, "key");
+
+  const answering = flow.saveConnectionCredential("机房密钥");
+  resolveNext(
+    "connection_get",
+    storedProfile({ password: "", details: { protocol: "ssh", authMethod: "key" } }),
+  );
+  const create = await nextPending("credentials_create");
+  assert.equal(create.payload.credential.credType, "key");
+  assert.equal(create.payload.credential.privateKey, "KEY-DATA");
+  assert.equal(create.payload.credential.passphrase, "pp");
+  assert.equal(create.payload.credential.password, undefined);
+  assert.equal(create.payload.credential.name, "机房密钥");
+  resolveNext("credentials_create", { id: "cred-1" });
+  const update = await nextPending("connection_update");
+  assert.equal(update.payload.profile.details.authMethod, "key");
+  assert.equal(update.payload.profile.details.savedCredentialId, "cred-1");
+  assert.equal(update.payload.profile.password, "");
+  resolveNext("connection_update", null);
+
+  assert.equal(await answering, true);
+  assert.equal(controller.passwordSavePrompt.value, null);
+});
+
+test("a proven temporary password replaces the stale stored password on save", async () => {
+  const { credentialPrompts, flow } = flowFor(connectionRecord());
+  await answerTemporaryCredential(credentialPrompts, flow, {
+    username: "root",
+    authMethod: "password",
+    password: "new-secret",
+  });
+  connectSucceeded(flow);
+
+  const answering = flow.saveConnectionCredential("");
+  // 连接记录上还是认证失败的旧密码：入库的必须是刚验证的新密码。
+  resolveNext("connection_get", storedProfile({ password: "old-secret" }));
+  const create = await nextPending("credentials_create");
+  assert.equal(create.payload.credential.credType, "password");
+  assert.equal(create.payload.credential.password, "new-secret");
+  resolveNext("credentials_create", { id: "cred-1" });
+  const update = await nextPending("connection_update");
+  assert.equal(update.payload.profile.password, "");
+  resolveNext("connection_update", null);
+
+  assert.equal(await answering, true);
+});
+
+test("a direct open without credential override discards the unproven candidate", async () => {
+  const connection = connectionRecord({ passwordSet: false });
+  const { controller, credentialPrompts, flow } = flowFor(connection);
+  await answerTemporaryCredential(credentialPrompts, flow, {
+    username: "root",
+    authMethod: "password",
+    password: "maybe-wrong",
+  });
+  // 材料尚未被验证就发起了不带覆盖的新尝试：候选作废，之后成功也不弹。
+  flow.prepareOpenOptions("conn-1", { attemptToken: 2, sessionId: "front-1" });
+  connectSucceeded(flow);
+  assert.equal(controller.passwordSavePrompt.value, null);
+});
+
+test("a credential retry keeps its candidate through the retry open", async () => {
+  const connection = connectionRecord({ passwordSet: false });
+  const { controller, credentialPrompts, flow } = flowFor(connection);
+  await answerTemporaryCredential(credentialPrompts, flow, {
+    username: "root",
+    authMethod: "password",
+    password: "pw",
+  });
+  // 带凭证覆盖的重连保留候选到成功转正。
+  flow.prepareOpenOptions("conn-1", {
+    attemptToken: 1,
+    sessionId: "front-1",
+    sshCredential: { authMethod: "password", username: "root", password: "pw" },
+  });
+  connectSucceeded(flow);
+  assert.equal(controller.passwordSavePrompt.value?.connectionId, "conn-1");
+});
+
+test("VNC passthrough offers the password typed into the RFB session", async () => {
+  const connection = connectionRecord({ protocol: "vnc", passwordSet: false });
+  const { controller, credentialPrompts, flow } = flowFor(connection);
+  // 透传模式的凭证弹窗经 onAnswer 把密码回喂给 noVNC，而不是重连。
+  credentialPrompts.setPromptForError(
+    "conn-1",
+    { code: "vnc_auth_failed" },
+    { attemptToken: 1, sessionId: "front-1", usernameRequired: false, onAnswer: async () => {} },
+  );
+  assert.equal(
+    await flow.answerCredentialPrompt({ authMethod: "password", password: "view-pass" }),
+    true,
+  );
+  // RFB connect（认证成功）后才弹，材料就是面板里验证过的密码。
+  assert.equal(flow.handleVncRfbAuthenticated("conn-1"), true);
+  assert.equal(controller.passwordSavePrompt.value?.credType, "password");
+
+  const answering = flow.saveConnectionCredential("");
+  resolveNext(
+    "connection_get",
+    storedProfile({
+      protocol: "vnc",
+      user: "",
+      password: null,
+      details: { protocol: "vnc", authMethod: "password" },
+    }),
+  );
+  const create = await nextPending("credentials_create");
+  assert.equal(create.payload.credential.password, "view-pass");
+  resolveNext("credentials_create", { id: "cred-1" });
+  const update = await nextPending("connection_update");
+  assert.equal(update.payload.profile.details.savedCredentialId, "cred-1");
+  assert.equal(update.payload.profile.password, "");
+  resolveNext("connection_update", null);
+
+  assert.equal(await answering, true);
 });

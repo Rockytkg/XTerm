@@ -121,6 +121,17 @@ export function createSshConnectionFlow({
   sshCredentialPromptController,
 }) {
   const pendingCredentials = new Map();
+  // 凭证弹窗"临时使用"输入的候选材料（connectionId → 归一化凭证）。
+  // 只有它参与的连接成功后才算被验证（转正为保存询问的对象），
+  // 失败或会话销毁时随本次尝试一并丢弃，绝不把未验证的材料递给用户。
+  const pendingProvenCredentials = new Map();
+
+  function promoteProvenCredential(connectionId) {
+    const candidate = pendingProvenCredentials.get(connectionId);
+    if (!candidate) return;
+    pendingProvenCredentials.delete(connectionId);
+    passwordSavePromptController?.noteProvenCredential(connectionId, candidate);
+  }
 
   function frontendSessionIdFor(connectionId, context = {}) {
     return context.sessionId || connectionId;
@@ -133,6 +144,12 @@ export function createSshConnectionFlow({
       return { ...options, sshCredential: options.sshCredential };
     }
     pendingCredentials.delete(frontendSessionId);
+    // 凭证覆盖的重连（sshCredential/vncPassword/rdpPassword）保留候选材料
+    // 到成功转正；不带覆盖的新尝试说明它没被用上，作废，避免把从未验证
+    // 成功的材料递给之后的保存询问。
+    if (options.vncPassword === undefined && options.rdpPassword === undefined) {
+      pendingProvenCredentials.delete(connectionId);
+    }
     return { ...options };
   }
 
@@ -140,6 +157,7 @@ export function createSshConnectionFlow({
     hostKeyPromptController.cancelPromptForConnection(connectionId, sessionId);
     sshCredentialPromptController?.cancelPromptForConnection(connectionId, sessionId);
     passwordSavePromptController?.cancelPromptForConnection(connectionId);
+    pendingProvenCredentials.delete(connectionId);
     if (sessionId) pendingCredentials.delete(sessionId);
   }
 
@@ -155,12 +173,13 @@ export function createSshConnectionFlow({
     // （凭证由 noVNC 在前端应答）；保存询问改由 VNC 面板在 RFB connect 后
     // 经 handleVncRfbAuthenticated 触发，避免在认证成败未知时提前弹出。
     if (response?.vncBridge?.authPassthrough) return;
-    // 用连接级密码连接成功后询问是否提升到凭证管理（未保存则每次都问）。
+    // 连接成功后询问是否把材料提升到凭证管理（未保存则每次都问）。
     if (
       response?.status === "connected" &&
       !response?.awaiting &&
       connectionRuntime.isCurrent(frontendSessionId, context.attemptToken)
     ) {
+      promoteProvenCredential(connectionId);
       passwordSavePromptController?.maybePromptOnConnected(connectionId);
     }
   }
@@ -168,6 +187,7 @@ export function createSshConnectionFlow({
   // VNC 透传模式专属入口：RFB connect 事件（= 认证成功）由 VNC 面板回报，
   // 此刻才等价于其它协议 open 返回 connected 的语义。
   function handleVncRfbAuthenticated(connectionId) {
+    promoteProvenCredential(connectionId);
     return passwordSavePromptController?.maybePromptOnConnected(connectionId) ?? false;
   }
 
@@ -220,22 +240,31 @@ export function createSshConnectionFlow({
     }
   }
 
-  function saveConnectionPassword(credentialName = "") {
+  function saveConnectionCredential(credentialName = "") {
     return resolvePasswordSavePrompt(async (prompt, profile) => {
-      // null/undefined 才是"无密码"（密文损坏降级等）；空串是合法认证材料
-      // （SSH PermitEmptyPasswords、VNC 空口令映射 security=None、RDP 空口令
-      // 策略），询问既已弹出就必须允许保存，否则用户点击后静默失败。
-      if (profile.password === null || profile.password === undefined) return false;
-      const credential = await createCredential({
-        credType: "password",
-        // 弹窗允许改名；留空时回退到弹窗打开时的连接名称。
-        name: String(credentialName || "").trim() || prompt.name,
+      // 优先保存刚验证的临时材料（覆盖连接上可能陈旧的连接级密码，
+      // 也是密钥材料唯一的来源）；没有临时材料时保存连接级密码。
+      const input = prompt.proven ?? {
+        authMethod: "password",
+        username: profile.user,
         password: profile.password,
-      });
+      };
+      if (input.authMethod === "key") {
+        if (!input.privateKey) return false;
+      } else if (input.password === null || input.password === undefined) {
+        // null/undefined 才是"无密码"（密文损坏降级等）；空串是合法认证材料
+        // （SSH PermitEmptyPasswords、VNC 空口令映射 security=None、RDP 空口令
+        // 策略），询问既已弹出就必须允许保存，否则用户点击后静默失败。
+        return false;
+      }
+      const credential = await createCredential(
+        // 弹窗允许改名；留空时回退到弹窗打开时的连接名称。
+        credentialPayload(input, String(credentialName || "").trim() || prompt.name),
+      );
       // 提升到凭证管理后清除连接级密码，避免两份认证材料并存。
       const patch = connectionPatchForCredential(
         profile,
-        { username: profile.user, authMethod: "password" },
+        { username: input.username || profile.user, authMethod: input.authMethod },
         credential.id,
       );
       patch.password = "";
@@ -244,10 +273,10 @@ export function createSshConnectionFlow({
     });
   }
 
-  // "仅保留在此连接"：默认只关闭本次弹窗，下次连接成功仍会询问；
-  // 只有勾选"不再询问"才把 dismissed 持久化到连接选项（零 IPC 的快速路径
-  // 不发任何后端请求）。
-  function keepConnectionPasswordLocal(dontAskAgain = false) {
+  // "仅保留在此连接"（密钥材料为"不保存"）：默认只关闭本次弹窗，下次连接
+  // 成功仍会询问；只有勾选"不再询问"才把 dismissed 持久化到连接选项
+  // （零 IPC 的快速路径不发任何后端请求）。
+  function keepConnectionCredentialLocal(dontAskAgain = false) {
     if (!dontAskAgain) {
       return passwordSavePromptController?.answerPrompt() != null;
     }
@@ -305,6 +334,11 @@ export function createSshConnectionFlow({
       );
     }
 
+    // "临时使用"的输入先记为候选材料：它参与的连接一旦成功，就是
+    // "保存到凭证管理"询问的对象（密钥模式无凭证的连接只有这条成功路径）。
+    if (persistence === "temporary") {
+      pendingProvenCredentials.set(connectionId, sshCredentialOverride(input));
+    }
     if (prompt.onAnswer) {
       await prompt.onAnswer(input);
     } else if (persistence === "temporary") {
@@ -478,10 +512,10 @@ export function createSshConnectionFlow({
     handleOpenError,
     handleOpenResponse,
     handleVncRfbAuthenticated,
-    keepConnectionPasswordLocal,
+    keepConnectionCredentialLocal,
     prepareOpenOptions,
     requestCredentialPrompt,
-    saveConnectionPassword,
+    saveConnectionCredential,
   };
 }
 function eventTargetForPrompt(prompt) {

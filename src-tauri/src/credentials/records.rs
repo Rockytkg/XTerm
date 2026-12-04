@@ -79,35 +79,74 @@ pub(super) fn normalize_new_record(
             let password = input
                 .password
                 .ok_or_else(|| "credential password is required".to_string())?;
-            let mut record = CredentialRecord {
-                id: String::new(),
+            Ok(CredentialRecord {
+                id: crate::ids::new_id(),
                 cred_type: "password".to_string(),
                 name: name.to_string(),
                 password: Some(password),
                 private_key: None,
                 passphrase: None,
-            };
-            refresh_record_id(&mut record);
-            Ok(record)
+                comment: normalize_comment(input.comment),
+            })
         }
         "key" => {
             let private_key = input.private_key.unwrap_or_default();
             if private_key.trim().is_empty() {
                 return Err("credential private key is required".to_string());
             }
-            let mut record = CredentialRecord {
-                id: String::new(),
+            Ok(CredentialRecord {
+                id: crate::ids::new_id(),
                 cred_type: "key".to_string(),
                 name: name.to_string(),
                 password: None,
                 private_key: Some(private_key),
                 passphrase: input.passphrase.filter(|v| !v.trim().is_empty()),
-            };
-            refresh_record_id(&mut record);
-            Ok(record)
+                comment: normalize_comment(input.comment),
+            })
         }
         _ => Err("unsupported credential type".to_string()),
     }
+}
+
+/// Locates a stored credential whose content is field-by-field identical to
+/// `candidate`, ignoring `exclude_id` (the record being updated). Random ids
+/// no longer deduplicate identical content naturally, so create/update call
+/// this to keep the one-record-per-content invariant. Undecodable rows cannot
+/// be compared and are skipped, mirroring the store's own decode tolerance.
+pub(super) fn find_identical_credential(
+    store: &Store,
+    candidate: &CredentialRecord,
+    exclude_id: Option<&str>,
+) -> Result<Option<CredentialMetadata>, String> {
+    for stored_record in store.credentials()? {
+        if exclude_id == Some(stored_record.id.as_str()) {
+            continue;
+        }
+        let record =
+            match CredentialRecord::try_from_stored(&stored_record.id, stored_record.credential) {
+                Ok(record) => record,
+                Err(error) => {
+                    crate::logging::event("credentials.records", "credentials.record.skipped")
+                        .field("credential_id", &stored_record.id)
+                        .field("error", &error)
+                        .warn();
+                    continue;
+                }
+            };
+        if credentials_content_equal(&record, candidate) {
+            return Ok(Some(metadata_for(&record)));
+        }
+    }
+    Ok(None)
+}
+
+fn credentials_content_equal(left: &CredentialRecord, right: &CredentialRecord) -> bool {
+    left.cred_type == right.cred_type
+        && left.name == right.name
+        && left.password == right.password
+        && left.private_key == right.private_key
+        && left.passphrase == right.passphrase
+        && left.comment == right.comment
 }
 
 pub(super) fn update_record(
@@ -116,6 +155,7 @@ pub(super) fn update_record(
 ) -> Result<(), String> {
     let input = input.base;
     let name = input.name.trim();
+    let comment = normalize_comment(input.comment);
     let previous_type = record.cred_type.clone();
     let previous_password = record.password.clone();
     let previous_private_key = record.private_key.clone();
@@ -140,6 +180,7 @@ pub(super) fn update_record(
             record.password = Some(password);
             record.private_key = None;
             record.passphrase = None;
+            record.comment = comment;
         }
         "key" => {
             let private_key = input
@@ -163,6 +204,7 @@ pub(super) fn update_record(
                         .then_some(previous_passphrase)
                         .flatten()
                 });
+            record.comment = comment;
         }
         _ => return Err("unsupported credential type".to_string()),
     }
@@ -175,6 +217,7 @@ pub(super) fn metadata_for(record: &CredentialRecord) -> CredentialMetadata {
         id: record.id.clone(),
         cred_type: record.cred_type.clone(),
         name: record.name.clone(),
+        comment: record.comment.clone(),
     }
 }
 
@@ -187,23 +230,14 @@ fn metadata_from_stored(id: &str, stored: StoredCredential) -> CredentialMetadat
         id: id.to_string(),
         cred_type: stored.cred_type,
         name: stored.name,
+        comment: stored.comment,
     }
 }
 
-pub(super) fn refresh_record_id(record: &mut CredentialRecord) {
-    record.id = credential_id(record);
-}
-
-fn credential_id(record: &CredentialRecord) -> String {
-    let raw = [
-        record.cred_type.as_str(),
-        record.name.as_str(),
-        record.password.as_deref().unwrap_or(""),
-        record.private_key.as_deref().unwrap_or(""),
-        record.passphrase.as_deref().unwrap_or(""),
-    ]
-    .join("\0");
-    format!("{:x}", md5::compute(raw.as_bytes()))
+fn normalize_comment(comment: Option<String>) -> Option<String> {
+    comment
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 impl StoredCredential {
@@ -223,6 +257,7 @@ impl StoredCredential {
                 .as_deref()
                 .map(encrypt_secret)
                 .transpose()?,
+            comment: record.comment.clone(),
         })
     }
 }
@@ -236,6 +271,7 @@ impl CredentialRecord {
             password: decrypt_secret(stored.password.as_deref())?,
             private_key: decrypt_secret(stored.private_key.as_deref())?,
             passphrase: decrypt_secret(stored.passphrase.as_deref())?,
+            comment: stored.comment,
         })
     }
 }

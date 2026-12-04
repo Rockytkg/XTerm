@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import {
   DialogContent,
   DialogDescription,
@@ -8,7 +8,7 @@ import {
   DialogRoot,
   DialogTitle,
 } from "reka-ui";
-import { LockKeyhole, Save, X } from "@lucide/vue";
+import { FileKey, LockKeyhole, Save, X } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import UiSwitch from "./UiSwitch.vue";
 import { appFieldNames, NO_NATIVE_AUTOCOMPLETE } from "../utils/autocomplete";
@@ -19,6 +19,10 @@ const props = defineProps({
 });
 const emit = defineEmits(["save", "keepLocal"]);
 const { t } = useI18n();
+
+// 密钥变体：材料来自刚验证的临时输入（连接上没有可保留的密钥），
+// 标题、描述与次要按钮都按"不保存即丢弃"的语义呈现。
+const isKeyPrompt = computed(() => props.prompt?.credType === "key");
 
 // 凭证名称默认取连接名称，保存前允许修改；留空提交时由后端流程回退到该默认名。
 const credentialName = ref("");
@@ -59,17 +63,20 @@ function submit() {
               class="host-key-dialog-icon ssh-credential-dialog-icon"
               aria-hidden="true"
             >
-              <LockKeyhole
+              <component
+                :is="isKeyPrompt ? FileKey : LockKeyhole"
                 :size="22"
                 stroke-width="1.8"
               />
             </div>
             <div>
               <DialogTitle class="host-key-dialog-title">
-                {{ t("passwordSavePrompt.title") }}
+                {{ t(isKeyPrompt ? "passwordSavePrompt.titleKey" : "passwordSavePrompt.title") }}
               </DialogTitle>
               <DialogDescription class="host-key-dialog-desc">
-                {{ t("passwordSavePrompt.description") }}
+                {{
+                  t(isKeyPrompt ? "passwordSavePrompt.descriptionKey" : "passwordSavePrompt.description")
+                }}
               </DialogDescription>
             </div>
           </header>
@@ -111,7 +118,7 @@ function submit() {
                 :size="14"
                 stroke-width="1.9"
               />
-              {{ t("passwordSavePrompt.keepLocal") }}
+              {{ t(isKeyPrompt ? "passwordSavePrompt.keepLocalKey" : "passwordSavePrompt.keepLocal") }}
             </button>
             <button
               type="submit"

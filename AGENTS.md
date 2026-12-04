@@ -72,7 +72,7 @@ XTerm 是一个 Tauri 2 桌面终端工作区应用：在一个本地客户端�
 
 - Tauri 权限（`capabilities/default.json`）保持最小化；新增 native 能力前确认已有命令或插件能否满足。不要无理由放宽 CSP、窗口能力、文件系统或外部打开权限。
 - 凭证列表接口不得返回密码、私钥或私钥密码；敏感内容由本地后端（keyring）加密保存。
-- 连接级密码（连接弹窗填写、不落凭证库）加密存储在连接记录上，随连接删除而销毁；`connection_update` 遵循"未携带 = 保留、显式变更 = 复位保存询问"（`merge_connection_password_update`）；连接成功后由前端询问是否提升到凭证管理——只要未保存且未勾选"不再询问"（持久化为 `passwordPromptDismissed`）则每次连接成功都询问，弹窗在 host-key/凭证输入等其它弹窗关闭后最后显示；VNC 透传模式（`authPassthrough`）下 open 的 connected 不代表认证成功，改由 VNC 面板在 RFB connect 后经 `notifyVncAuthenticated` 触发。密文只经 `connection_get` 单次下发，连接列表仅暴露 `passwordSet` 布尔信号。
+- 连接级密码（连接弹窗填写、不落凭证库）加密存储在连接记录上，随连接删除而销毁；`connection_update` 遵循"未携带 = 保留、显式变更 = 复位保存询问"（`merge_connection_password_update`）；连接成功后由前端询问是否提升到凭证管理——可提升的材料除连接级密码（`passwordSet`）外，还包括凭证弹窗"临时使用"且刚被本次连接成功验证的密码/密钥（内存候选经成功转正，`prepareOpenOptions` 对无凭证覆盖的新尝试作废旧候选），密钥模式无凭证的 SSH 连接只有这条临时输入成功路径；串口/Telnet 的连接级密码仅用于带内登录代填（startup auth），open 成功不验证它，永不询问。只要未保存且未勾选"不再询问"（持久化为 `passwordPromptDismissed`）则每次连接成功都询问，弹窗在 host-key/凭证输入等其它弹窗关闭后最后显示；VNC 透传模式（`authPassthrough`）下 open 的 connected 不代表认证成功，改由 VNC 面板在 RFB connect 后经 `notifyVncAuthenticated` 触发。密文只经 `connection_get` 单次下发，连接列表仅暴露 `passwordSet` 布尔信号。
 - SSH 主机公钥需用户确认后才信任；首次连接展示指纹。
 - 涉及本地路径、注册表、keyring、数据库和日志迁移的变更，应把失败模式处理清楚。
 - FTP/SFTP 服务器密码保存在 OS keyring（service `com.liushicong.xterm`，account `file-service-password`），不出现在配置快照中（快照只暴露 `passwordSet`）；SFTP host key 保存在应用数据目录以稳定设备指纹。

@@ -181,9 +181,9 @@ impl Store {
             .map_err(|error| format!("failed to commit credential reorder: {error}"))
     }
 
-    /// Inserts a new credential, appending it at the end of the list.
-    /// Re-saving an identical credential (same content-derived id) keeps its
-    /// current position.
+    /// Inserts a new credential, appending it at the end of the list. A row
+    /// already stored under the same id keeps its position (callers use
+    /// random ids, so this only happens on retries).
     pub fn insert_credential(&self, id: &str, c: &StoredCredential) -> Result<(), String> {
         let write_txn = self
             .database
@@ -215,10 +215,10 @@ impl Store {
     }
 
     /// Atomically replaces the credential stored under `previous_id` with the
-    /// given record. When the content-derived id changed, connection and jump
-    /// host references are rewritten and the old record removed inside the
-    /// same transaction, so a failure cannot leave duplicate or dangling
-    /// credentials behind.
+    /// given record. When the id changed (the legacy-id migration is the only
+    /// rename path left), connection and jump host references are rewritten
+    /// and the old record removed inside the same transaction, so a failure
+    /// cannot leave duplicate or dangling credentials behind.
     pub fn update_credential(
         &self,
         previous_id: &str,
@@ -233,9 +233,8 @@ impl Store {
             let mut table = write_txn
                 .open_table(CREDENTIALS)
                 .map_err(|error| format!("failed to open credentials table: {error}"))?;
-            // The id is derived from the credential content: editing A into an
-            // exact copy of B would insert over B's row and then delete A,
-            // silently destroying B. Refuse the collision instead.
+            // 防御性守卫：改名落到已存在的 key 上会先覆盖对方再删除旧行，
+            // 等于静默销毁一条凭证。拒绝冲突而不是合并。
             if previous_id != id
                 && table
                     .get(id)
@@ -490,6 +489,38 @@ impl Store {
 
         Ok(unused_ids)
     }
+
+    /// Legacy credentials were keyed by an MD5 of their plaintext content,
+    /// which leaks into metadata, logs and the frontend and makes weak
+    /// passwords offline-guessable. Re-key those rows under random ids;
+    /// `update_credential` rewrites connection/jump-host references in the
+    /// same transaction per credential. Detection is purely by id shape (32
+    /// lowercase hex chars vs dashed UUID), so no decryption is needed and a
+    /// crash mid-way simply retries the remaining rows on the next start.
+    pub fn migrate_legacy_credential_ids(&self) -> Result<usize, String> {
+        let legacy_ids = self
+            .credentials()?
+            .into_iter()
+            .map(|record| record.id)
+            .filter(|id| is_legacy_credential_id(id))
+            .collect::<Vec<_>>();
+        let mut migrated = 0;
+        for legacy_id in legacy_ids {
+            let Some(stored) = self.credential_by_id(&legacy_id)? else {
+                continue;
+            };
+            self.update_credential(&legacy_id, &crate::ids::new_id(), &stored)?;
+            migrated += 1;
+        }
+        Ok(migrated)
+    }
+}
+
+fn is_legacy_credential_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
 fn jump_host_credential_ids(raw: Option<&str>) -> Result<Vec<String>, String> {
@@ -604,6 +635,7 @@ mod tests {
             password: Some("secret".to_string()),
             private_key: None,
             passphrase: None,
+            comment: None,
         }
     }
 
@@ -701,7 +733,8 @@ mod tests {
             .insert_credential("id-b", &password_credential("b"))
             .unwrap();
 
-        // Editing A into an exact copy of B collides on the content-derived id.
+        // 改名落到已存在的 key 上必须被拒绝（防御性守卫；当前唯一的改名
+        // 路径是 legacy id 迁移，其新 id 为随机 UUID 不会冲突）。
         let error = store
             .update_credential("id-a", "id-b", &password_credential("b"))
             .expect_err("duplicate content must be rejected");
@@ -710,6 +743,53 @@ mod tests {
         // Both records survive untouched.
         assert_eq!(store.credential_by_id("id-a").unwrap().unwrap().name, "a");
         assert_eq!(store.credential_by_id("id-b").unwrap().unwrap().name, "b");
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn migrate_legacy_credential_ids_rekeys_and_rewrites_references() {
+        let (mut store, dir) = temp_store();
+        let legacy_id = "0123456789abcdef0123456789abcdef".to_string();
+        let modern_id = crate::ids::new_id();
+        store
+            .insert_credential(&legacy_id, &password_credential("legacy"))
+            .unwrap();
+        store
+            .insert_credential(&modern_id, &password_credential("modern"))
+            .unwrap();
+        store
+            .insert_connection("conn-1", &ssh_connection(Some(&legacy_id)))
+            .unwrap();
+
+        assert_eq!(store.migrate_legacy_credential_ids().unwrap(), 1);
+
+        assert!(store.credential_by_id(&legacy_id).unwrap().is_none());
+        let records = store.credentials().unwrap();
+        assert_eq!(records.len(), 2);
+        let migrated = records
+            .iter()
+            .find(|record| record.credential.name == "legacy")
+            .expect("migrated credential should exist");
+        assert!(!is_legacy_credential_id(&migrated.id));
+        assert_eq!(migrated.credential.position, 0, "re-key keeps position");
+
+        let connection = store.connection_by_id("conn-1").unwrap().unwrap();
+        assert_eq!(
+            connection_saved_credential_id(&connection).as_deref(),
+            Some(migrated.id.as_str())
+        );
+        let jump_hosts = connection_jump_hosts(&connection).unwrap();
+        assert!(
+            jump_hosts.contains(&migrated.id),
+            "jump host refs rewritten"
+        );
+        assert!(!jump_hosts.contains(&legacy_id), "old id fully replaced");
+
+        // 已是随机 id 的凭证不动；迁移幂等，二次执行为零。
+        assert!(store.credential_by_id(&modern_id).unwrap().is_some());
+        assert_eq!(store.migrate_legacy_credential_ids().unwrap(), 0);
 
         drop(store);
         let _ = std::fs::remove_dir_all(dir);

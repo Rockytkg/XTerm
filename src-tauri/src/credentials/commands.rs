@@ -3,8 +3,8 @@ use tauri_plugin_dialog::DialogExt;
 
 use super::{
     records::{
-        credential_metadata, credential_record_by_id, metadata_for, normalize_new_record,
-        refresh_record_id, update_record,
+        credential_metadata, credential_record_by_id, find_identical_credential, metadata_for,
+        normalize_new_record, update_record,
     },
     CredentialCleanupResult, CredentialCreateInput, CredentialMetadata, CredentialUpdateInput,
     CredentialUsage,
@@ -102,6 +102,14 @@ pub(crate) fn credentials_create(
         .field("name", &credential.name)
         .info();
     let record = normalize_new_record(credential)?;
+    // 随机 id 不再天然去重：保存与既有凭证内容完全相同的记录时返回既有
+    // 记录（幂等成功），调用方拿着其 id 绑定连接同样正确。
+    if let Some(existing) = find_identical_credential(&state.store(), &record, None)? {
+        logging::event("credentials.commands", "credentials.create.duplicate")
+            .field("credential_id", &existing.id)
+            .info();
+        return Ok(existing);
+    }
     let metadata = metadata_for(&record);
     let stored = StoredCredential::try_from_record(&record)?;
     state.store().insert_credential(&record.id, &stored)?;
@@ -123,14 +131,20 @@ pub(crate) fn credentials_update(
         .info();
     let mut record = credential_record_by_id(state.inner(), &credential.id)?
         .ok_or_else(|| "credential not found".to_string())?;
-    let previous_id = record.id.clone();
     update_record(&mut record, credential)?;
-    refresh_record_id(&mut record);
+    // id 稳定不随内容变化；编辑成与另一条凭证完全相同的内容会被拒绝，
+    // 避免静默合并掉对方。
+    if let Some(existing) = find_identical_credential(&state.store(), &record, Some(&record.id))? {
+        return Err(format!(
+            "credential_duplicate: credential '{}' already has identical content",
+            existing.name
+        ));
+    }
     let metadata = metadata_for(&record);
     let stored = StoredCredential::try_from_record(&record)?;
     state
         .store()
-        .update_credential(&previous_id, &record.id, &stored)?;
+        .update_credential(&record.id, &record.id, &stored)?;
     logging::event("credentials.commands", "credentials.update.success")
         .field("credential_id", &metadata.id)
         .field("credential_type", metadata.cred_type())
