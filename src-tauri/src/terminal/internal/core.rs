@@ -1224,8 +1224,30 @@ pub(crate) fn open_serial_port(
 
     #[cfg(unix)]
     clear_hangup_on_close(port_name, &port);
+    #[cfg(windows)]
+    configure_serial_read_timeout(port_name, &port);
     prime_serial_control_lines(port_name, settings, &mut port);
     Ok(port)
+}
+
+#[cfg(windows)]
+fn configure_serial_read_timeout(port_name: &str, port: &tokio_serial::SerialStream) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Devices::Communication::{SetCommTimeouts, COMMTIMEOUTS};
+
+    // mio-serial 默认等待字节间隙。MAXDWORD/MAXDWORD + 有限常量使
+    // ReadFile 返回已有数据或等到首字节，空闲时避免零超时轮询。
+    let timeouts = COMMTIMEOUTS {
+        ReadIntervalTimeout: u32::MAX,
+        ReadTotalTimeoutMultiplier: u32::MAX,
+        ReadTotalTimeoutConstant: 60_000,
+        WriteTotalTimeoutMultiplier: 0,
+        WriteTotalTimeoutConstant: 0,
+    };
+    // SAFETY: port 持有有效句柄，调用期间 timeouts 始终有效。
+    if unsafe { SetCommTimeouts(port.as_raw_handle(), &timeouts) } == 0 {
+        log::warn!(target: "terminal.serial", "using default read timeouts for {port_name}: {}", std::io::Error::last_os_error());
+    }
 }
 
 /// POSIX 默认的 HUPCL 会让最后一次 close 挂断线路(拉低 DTR),许多设备因此

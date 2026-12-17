@@ -1,7 +1,6 @@
 use std::{
     collections::VecDeque,
-    fmt::Write as _,
-    future::{poll_fn, Future},
+    future::poll_fn,
     time::Duration,
 };
 
@@ -19,7 +18,6 @@ use super::{
     },
 };
 
-const SERIAL_READ_LOG_PREVIEW_BYTES: usize = 64;
 
 pub(super) fn spawn_serial_transport_actor(
     session_id: String,
@@ -123,7 +121,6 @@ async fn run_serial_transport_actor(
                         // 一次成功读取说明重叠 IO 健康,重新武装 aborted 恢复名额。
                         prefer_read = false;
                         aborted_read_recovery_available = true;
-                        log_serial_read_chunk(port_name, &buffer[..size]);
                         // 按实际读取量拷贝：低波特率下每块仅几字节，此前的
                         // split_to + resize 会每块重新清零整个 32KiB 缓冲。
                         let bytes = Bytes::copy_from_slice(&buffer[..size]);
@@ -140,92 +137,6 @@ async fn run_serial_transport_actor(
             }
         };
     }
-}
-
-/// Read one batch of serial input: wait for the first byte(s), then drain
-/// everything already queued so one wakeup delivers a whole chunk.
-///
-/// Waiting for the first byte is platform-specific:
-/// - Unix goes through `AsyncRead`, which drives the fd via `AsyncFd::try_io`
-///   and therefore clears/waits epoll readiness correctly. tokio-serial's own
-///   `readable()` drops the readiness guard without clearing it, so once the
-///   port becomes readable (or the open-time probe leaves stale readiness
-///   behind) it resolves immediately forever and the actor spins instead of
-///   sleeping until the next byte.
-/// - Windows keeps `readable()` + `try_read`: the handle is driven by
-///   overlapped IO, and starting (then cancelling) an `AsyncRead` future can
-///   leave a stale ERROR_OPERATION_ABORTED completion queued.
-async fn read_serial_transport(
-    port: &mut tokio_serial::SerialStream,
-    buffer: &mut [u8],
-    aborted_read_recovery_available: &mut bool,
-) -> Result<usize, String> {
-    let arrived = wait_serial_input(port, buffer).await?;
-    drain_ready_serial_input(port, buffer, arrived, aborted_read_recovery_available)
-}
-
-#[cfg(unix)]
-async fn wait_serial_input(
-    port: &mut tokio_serial::SerialStream,
-    buffer: &mut [u8],
-) -> Result<usize, String> {
-    use tokio::io::AsyncReadExt;
-
-    let size = port.read(buffer)
-        .await
-        .map_err(|error| format!("failed to read serial data: {error}"))?;
-    // Unix 挂断后 fd 会持续可读并返回 EOF，继续轮询会占满运行时线程。
-    if size == 0 {
-        return Err("serial port disconnected".to_string());
-    }
-    Ok(size)
-}
-
-#[cfg(windows)]
-async fn wait_serial_input(
-    port: &mut tokio_serial::SerialStream,
-    _buffer: &mut [u8],
-) -> Result<usize, String> {
-    port.readable()
-        .await
-        .map_err(|error| format!("failed to wait for serial data: {error}"))?;
-    Ok(0)
-}
-
-/// Non-blocking drain of bytes that are already queued. Returns the total
-/// batch size (`arrived` plus what the drain picked up).
-fn drain_ready_serial_input(
-    port: &mut tokio_serial::SerialStream,
-    buffer: &mut [u8],
-    arrived: usize,
-    aborted_read_recovery_available: &mut bool,
-) -> Result<usize, String> {
-    let mut total = arrived;
-    while total < buffer.len() {
-        match port.try_read(&mut buffer[total..]) {
-            Ok(0) => break,
-            Ok(size) => total += size,
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error)
-                if *aborted_read_recovery_available && is_windows_operation_aborted(&error) =>
-            {
-                // PurgeComm or a cancelled readiness operation can leave one
-                // ERROR_OPERATION_ABORTED completion queued on Windows. Consume
-                // that stale completion once; a repeated abort remains fatal.
-                *aborted_read_recovery_available = false;
-                log::debug!(target: "serial.transport", "recovered one aborted serial read completion: {error}");
-                continue;
-            }
-            // 已读到的数据先交付;错误留给下一轮等待时上报。
-            Err(error) if total > 0 => {
-                log::debug!(target: "serial.transport", "serial read stopped after {total} byte(s): {error}");
-                break;
-            }
-            Err(error) => return Err(format!("failed to read serial data: {error}")),
-        }
-    }
-    Ok(total)
 }
 
 /// ERROR_OPERATION_ABORTED (995) only exists on Windows.
@@ -312,9 +223,30 @@ async fn serial_io(
     poll_fn(|cx| {
         for read in [prefer_read, !prefer_read] {
             if read {
-                let input = read_serial_transport(port, buffer, recovery);
-                if let Poll::Ready(result) = std::pin::pin!(input).poll(cx) {
-                    return Poll::Ready(result.map(SerialIo::Read));
+                // Windows 的 readable() future 在 Pending 后被丢弃会注销等待者。
+                // poll_read 将 waker 保存在 IO 资源上，空闲时单字节回显也能唤醒任务。
+                use tokio::io::{AsyncRead, ReadBuf};
+                loop {
+                    let mut buf = ReadBuf::new(buffer);
+                    match Pin::new(&mut *port).poll_read(cx, &mut buf) {
+                        Poll::Pending => break,
+                        Poll::Ready(Ok(())) => {
+                            let size = buf.filled().len();
+                            if cfg!(unix) && size == 0 {
+                                return Poll::Ready(Err("serial port disconnected".to_string()));
+                            }
+                            return Poll::Ready(Ok(SerialIo::Read(size)));
+                        }
+                        Poll::Ready(Err(error)) if is_windows_operation_aborted(&error) => {
+                            // PurgeComm 后可能残留一次取消完成，连续取消按故障处理。
+                            if !*recovery {
+                                return Poll::Ready(Err(format!("failed to read serial data: {error}")));
+                            }
+                            *recovery = false;
+                        }
+                        Poll::Ready(Err(error)) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Poll::Ready(Err(error)) => return Poll::Ready(Err(format!("failed to read serial data: {error}"))),
+                    }
                 }
             } else if !writing.is_empty() {
                 let chunk = &writing[..writing.len().min(4096)];
@@ -332,37 +264,6 @@ async fn serial_io(
     .await
 }
 
-fn log_serial_read_chunk(port_name: &str, bytes: &[u8]) {
-    if !log::log_enabled!(target: "serial.transport", log::Level::Trace) {
-        return;
-    }
-
-    let preview = serial_hex_preview(bytes, SERIAL_READ_LOG_PREVIEW_BYTES);
-    log::trace!(
-        target: "serial.transport",
-        "serial read port='{port_name}' bytes={} preview_hex={preview}",
-        bytes.len()
-    );
-}
-
-fn serial_hex_preview(bytes: &[u8], limit: usize) -> String {
-    let shown = bytes.len().min(limit);
-    let mut output = String::with_capacity(shown.saturating_mul(3) + 16);
-
-    for (index, byte) in bytes.iter().take(shown).enumerate() {
-        if index > 0 {
-            output.push(' ');
-        }
-        let _ = write!(&mut output, "{byte:02X}");
-    }
-
-    if bytes.len() > shown {
-        output.push_str(" ...");
-    }
-
-    output
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,17 +276,18 @@ mod tests {
         let (mut peer, mut port) = tokio_serial::SerialStream::pair().unwrap();
         let mut buffer = [0; 16];
         let limit = Duration::from_secs(1);
-        peer.write_all(b"ok").await.unwrap();
-        let size = tokio::time::timeout(limit, wait_serial_input(&mut port, &mut buffer))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(&buffer[..size], b"ok");
+        let mut recovery = true;
+        let read = serial_io(&mut port, &mut buffer, &mut recovery, &[], false);
+        let send = async {
+            tokio::task::yield_now().await;
+            peer.write_all(b"x").await.unwrap();
+        };
+        let (result, _) = tokio::time::timeout(limit, async { tokio::join!(read, send) }).await.unwrap();
+        assert!(matches!(result, Ok(SerialIo::Read(1))));
+        assert_eq!(buffer[0], b'x');
         drop(peer);
-        assert!(tokio::time::timeout(limit, wait_serial_input(&mut port, &mut buffer))
-            .await
-            .unwrap()
-            .is_err());
+        assert!(tokio::time::timeout(limit, serial_io(&mut port, &mut buffer, &mut recovery, &[], false))
+            .await.unwrap().is_err());
     }
 
     #[cfg(unix)]
@@ -444,10 +346,32 @@ mod tests {
         assert!(!is_windows_operation_aborted(&denied));
     }
 
-    #[test]
-    fn hex_preview_marks_truncation() {
-        assert_eq!(serial_hex_preview(&[0x01, 0xAB], 8), "01 AB");
-        assert_eq!(serial_hex_preview(&[0x01, 0xAB], 1), "01 ...");
-        assert_eq!(serial_hex_preview(&[], 8), "");
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "requires an idle TX/RX loopback port in XTERM_LOOPBACK_PORT"]
+    async fn windows_serial_echo_latency() {
+        use crate::terminal::internal::core::{open_serial_port, SerialLineSettings};
+        let name = std::env::var("XTERM_LOOPBACK_PORT").unwrap();
+        let settings = SerialLineSettings::from_parts(None, None, None, None).unwrap();
+        let mut port = open_serial_port(&name, 115200, &settings).unwrap();
+        let mut recovery = true;
+        let mut buffer = [0; 64];
+        let mut samples = Vec::new();
+        for index in 0..100 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let key = [b'a' + index % 26];
+            let start = std::time::Instant::now();
+            let echo = async {
+                let sent = serial_io(&mut port, &mut buffer, &mut recovery, &key, false).await;
+                assert!(matches!(sent, Ok(SerialIo::Written(1))));
+                let read = serial_io(&mut port, &mut buffer, &mut recovery, &[], true).await;
+                assert!(matches!(read, Ok(SerialIo::Read(1))));
+                assert_eq!(buffer[0], key[0]);
+            };
+            tokio::time::timeout(Duration::from_secs(1), echo).await.unwrap();
+            samples.push(start.elapsed());
+        }
+        samples.sort_unstable();
+        eprintln!("echo p50={:?} p95={:?} max={:?}", samples[49], samples[94], samples[99]);
     }
 }

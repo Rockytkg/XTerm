@@ -184,7 +184,7 @@ fn decode_chunk(
             stash_undecoded_bytes(codec, chunk);
             return empty_utf8_hold_result();
         }
-        PrecheckUtf8::Ascii | PrecheckUtf8::Skipped => {}
+        PrecheckUtf8::Skipped => {}
         PrecheckUtf8::Invalid => {
             // 检测未定型时，非法 UTF-8 且带撕裂 legacy 尾部的样本等齐再判，
             // 避免撕裂尾巴污染检测评分。
@@ -384,8 +384,6 @@ enum PrecheckUtf8 {
     Delivered(ConnectionReadResult),
     /// 整块只有一个撕裂的 UTF-8 尾部字符：交调用方落缓冲等待。
     Held,
-    /// 纯 ASCII：走通用路径（固定置信度），无需等待判定。
-    Ascii,
     /// 内部存在非法字节：进入 legacy 检测路径。
     Invalid,
 }
@@ -408,7 +406,12 @@ fn precheck_utf8(
         Ok(text) => {
             // Keep the existing ASCII fast path and its fixed confidence.
             if text.is_ascii() {
-                return PrecheckUtf8::Ascii;
+                return PrecheckUtf8::Delivered(ConnectionReadResult {
+                    data: text.to_owned(),
+                    raw_bytes: raw_mode.select(bytes),
+                    encoding: encoding_label(UTF_8),
+                    confidence: 0.98,
+                });
             }
             match valid_utf8_unsettled_result(codec, bytes, text, raw_mode) {
                 Some(result) => PrecheckUtf8::Delivered(result),

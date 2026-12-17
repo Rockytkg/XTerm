@@ -392,6 +392,7 @@ function handleBackspace(event) {
 }
 
 const terminalOutputAddon = new TerminalOutputAddon({
+  isSerial: () => connectionCan(props.activeConnection, "serialBaudDetection"),
   onRecordChunk: (chunk) => emit("terminalRecordChunk", chunk),
   isDisposed: () => disposed,
   isRecordingActive: () => props.recordingActive,
@@ -1084,7 +1085,6 @@ onBeforeUnmount(() => {
   backgroundSuspender.dispose();
   terminalDragDrop.disposeDragDropListener();
   void sessionRuntimeController.deactivate();
-  terminalOutputAddon.flush();
   terminalSessionRuntime?.dispose();
   terminalMount.value?.removeEventListener("wheel", handleTerminalWheel, { capture: true });
   disposeTerminalAddons();

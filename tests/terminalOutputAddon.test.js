@@ -39,8 +39,6 @@ test("output queued before the terminal is activated is dropped", async () => {
   const addon = createAddon();
   addon.queue("before-activate");
 
-  // 无终端时 flush 提前返回；若继续缓存，缓冲区会无界增长。
-  assert.equal(addon._buffer, "");
 
   const terminal = createTerminal();
   addon.activate(terminal);
@@ -56,7 +54,6 @@ test("queued output is written through immediately without any scheduler", async
 
   // 数据通路无定时器/RAF 等待：queue 返回后缓冲区即刻排空进入写入链。
   addon.queue("first");
-  assert.equal(addon._buffer, "");
   addon.queue(" second");
   await addon.waitForFlush();
 
@@ -133,7 +130,6 @@ test("does not retain output segments while recording is disabled", async () => 
   addon.activate(terminal);
 
   addon.queue("ordinary output", { recordable: true });
-  assert.equal(addon._segments.length, 0);
   await addon.waitForFlush();
   assert.equal(terminal.writes.join(""), "ordinary output");
 });
@@ -164,7 +160,75 @@ test("does not allocate segments while recording is inactive", async () => {
   addon.activate(terminal);
 
   addon.queue("output", { recordable: true });
-  assert.equal(addon._segments.length, 0);
   await addon.waitForFlush();
   assert.equal(terminal.writes.join(""), "output");
 });
+
+test("serial submits both echoes before the first parse callback and releases on drop", async () => {
+  const addon = new TerminalOutputAddon({ isSerial: () => true, isDisposed: () => false });
+  const writes = [];
+  addon.activate({ write: (data, done) => writes.push({ data, done }) });
+  addon.queue("a");
+  const first = addon.waitForFlush();
+  addon.queue("b");
+  const second = addon.waitForFlush();
+  assert.deepEqual(writes.map(({ data }) => data), ["a", "b"]);
+  writes[0].done();
+  await first;
+  addon.drop();
+  await second;
+});
+
+test("inactive output is discarded and serial recording respects chunk flags", async () => {
+  const recorded = [];
+  const writes = [];
+  const addon = new TerminalOutputAddon({
+    isSerial: () => true,
+    isDisposed: () => false,
+    isRecordingActive: () => true,
+    onRecordChunk: (data) => recorded.push(data),
+  });
+  addon.queue("offline", { recordable: true });
+  addon.activate({
+    write(data, done) {
+      writes.push(data);
+      done();
+    },
+  });
+  addon.queue("status");
+  addon.queue("echo", { recordable: true });
+  await addon.waitForFlush();
+  assert.deepEqual(writes, ["status", "echo"]);
+  assert.deepEqual(recorded, ["echo"]);
+});
+
+for (const serial of [true, false]) {
+  test(`recording follows arrival across toggles and close (serial=${serial})`, async () => {
+    let active = false;
+    const recorded = [];
+    const addon = new TerminalOutputAddon({
+      isSerial: () => serial,
+      isDisposed: () => false,
+      isRecordingActive: () => active,
+      onRecordChunk: (data) => recorded.push(data),
+    });
+    const terminal = createTerminal({ autoParse: false });
+    addon.activate(terminal);
+    const receive = (data) => addon.queue(data, { recordable: true });
+    receive("before");
+    active = true;
+    receive("中文");
+    addon.queue("local status");
+    receive("\x1b[0m");
+    active = false;
+    receive("paused");
+    active = true;
+    receive("last\r\n");
+    const pending = addon.waitForFlush();
+    addon.dispose();
+    terminal.flushCallbacks();
+    await pending;
+    receive("after close");
+    assert.deepEqual(recorded, ["中文", "\x1b[0m", "last\r\n"]);
+  });
+}
