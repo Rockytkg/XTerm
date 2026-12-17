@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use chrono::Local;
+use chrono::{Local, NaiveDate};
 use log::{Level, LevelFilter};
 use tauri_plugin_log::{fern, Target, TargetKind};
 
@@ -47,7 +47,7 @@ fn noisy_crate_allowed(metadata: &log::Metadata) -> bool {
 /// buffer (the previous `BufWriter` could hold back 8 KiB indefinitely).
 struct DailyLogWriter {
     dir: PathBuf,
-    current_date: String,
+    current_date: NaiveDate,
     file: File,
 }
 
@@ -56,7 +56,7 @@ impl DailyLogWriter {
         fs::create_dir_all(&dir)
             .map_err(|error| format!("failed to create log directory: {error}"))?;
         prune_non_fatal(&dir);
-        let current_date = Local::now().format("%Y%m%d").to_string();
+        let current_date = Local::now().date_naive();
         let file = Self::open_file(&dir, &current_date)?;
         Ok(Self {
             dir,
@@ -66,7 +66,7 @@ impl DailyLogWriter {
     }
 
     fn refresh_file_if_needed(&mut self) -> std::io::Result<()> {
-        let date = Local::now().format("%Y%m%d").to_string();
+        let date = Local::now().date_naive();
         if date == self.current_date {
             return Ok(());
         }
@@ -77,11 +77,11 @@ impl DailyLogWriter {
         Ok(())
     }
 
-    fn open_file(dir: &Path, date: &str) -> Result<File, String> {
+    fn open_file(dir: &Path, date: &NaiveDate) -> Result<File, String> {
         OpenOptions::new()
             .create(true)
             .append(true)
-            .open(dir.join(format!("{date}.log")))
+            .open(dir.join(format!("{}.log", date.format("%Y%m%d"))))
             .map_err(|error| format!("failed to open daily log file: {error}"))
     }
 }
@@ -89,7 +89,8 @@ impl DailyLogWriter {
 /// Retention cleanup must never take logging (or startup) down with it.
 fn prune_non_fatal(dir: &Path) {
     if let Err(error) = prune_daily_logs(dir) {
-        log::warn!(target: "logging.retention", "failed to prune old log files: {error}");
+        // 轮转时 fern 已持有 writer 锁，递归记录警告会死锁。
+        let _ = writeln!(std::io::stderr(), "failed to prune old log files: {error}");
     }
 }
 

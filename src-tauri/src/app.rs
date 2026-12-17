@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use log::LevelFilter;
 use tauri::{Emitter, Manager, WindowEvent};
-use tauri_plugin_log::{Target, TargetKind, TimezoneStrategy};
+use tauri_plugin_log::TimezoneStrategy;
 
 use crate::{
     paths::AppPaths,
@@ -66,14 +66,6 @@ pub fn run() {
         std::process::exit(0);
     }
 
-    // Force the Tauri async runtime to exist before the log plugin installs
-    // the global logger. The plugin's Webview target forwards every record by
-    // spawning onto this runtime; creating the runtime lazily from inside the
-    // logging path emits Trace records (mio's poll registry) that re-enter the
-    // runtime OnceLock and deadlock. If that happens, plugin initialization
-    // never finishes and the main window is never created or shown.
-    tauri::async_runtime::spawn(async {});
-
     let paths = match AppPaths::initialize() {
         Ok(paths) => paths,
         Err(error) => startup_fatal(
@@ -127,7 +119,8 @@ pub fn run() {
             // persisted level in `.setup` and updated by `log_level_set`)
             // plus the per-crate clamp inside the daily-file dispatch.
             tauri_plugin_log::Builder::new()
-                .targets([log_target, Target::new(TargetKind::Webview)])
+                // 日志查看器按需读文件，无需为每条日志调度 WebView 事件。
+                .targets([log_target])
                 .level(LevelFilter::Trace)
                 .timezone_strategy(TimezoneStrategy::UseLocal)
                 .build(),
@@ -157,18 +150,28 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .invoke_handler(crate::command_registry::app_invoke_handler!());
 
-    if let Err(error) = configure_builder(builder).run(tauri::generate_context!()) {
-        crate::logging::append_emergency_line(
-            &log_dir,
-            crate::logging::STARTUP_ERROR_LOG_FILE,
-            &format!("error while running tauri application: {error}"),
-        );
-        log::error!(
-            target: "app.lifecycle",
-            "error while running tauri application: {error}"
-        );
-        std::process::exit(1);
-    }
+    let app = configure_builder(builder)
+        .build(tauri::generate_context!())
+        .unwrap_or_else(|error| {
+            crate::logging::append_emergency_line(
+                &log_dir,
+                crate::logging::STARTUP_ERROR_LOG_FILE,
+                &format!("error while running tauri application: {error}"),
+            );
+            log::error!(
+                target: "app.lifecycle",
+                "error while running tauri application: {error}"
+            );
+            std::process::exit(1);
+        });
+    app.run(|app, event| {
+        // 系统退出请求可能绕过主窗口的 CloseRequested。允许清理完成后的
+        // app.exit(0) 和显式重启请求通过，避免再次触发退出流程。
+        if let tauri::RunEvent::ExitRequested { code: None, api, .. } = event {
+            api.prevent_exit();
+            begin_application_shutdown(app.clone());
+        }
+    });
 }
 
 /// Handles a startup failure that prevents the Tauri app from being built.
@@ -293,10 +296,6 @@ fn configure_builder<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
             }
 
             if let WindowEvent::CloseRequested { api, .. } = event {
-                if APP_SHUTDOWN_STARTED.swap(true, Ordering::SeqCst) {
-                    api.prevent_close();
-                    return;
-                }
                 api.prevent_close();
                 begin_application_shutdown(window.app_handle().clone());
             }
@@ -382,6 +381,9 @@ const SHUTDOWN_STEP_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 const SHUTDOWN_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 fn begin_application_shutdown<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
+    if APP_SHUTDOWN_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
     tauri::async_runtime::spawn(async move {
         let cleanup_app = app.clone();
         let cleanup = tauri::async_runtime::spawn(async move {
@@ -405,23 +407,32 @@ fn begin_application_shutdown<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
 }
 
 async fn shutdown_application_resources<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
-    // 会话排空与代理/文件服务关停并行推进；drain 句柄在退出前 await，
-    // 优雅关闭（含 SSH DISCONNECT 与跳板链断开）不再被 app.exit 截断。
-    let sessions_drain = crate::terminal::shutdown_all_sessions(app);
-    if let Err(error) =
-        tokio::time::timeout(SHUTDOWN_STEP_TIMEOUT, crate::proxy::shutdown_proxy(app)).await
-    {
-        log::warn!(target: "app.lifecycle", "proxy shutdown timed out during exit: {error}");
+    // 三个清理任务相互独立，某一服务等待提权或 panic 不应阻止其它服务释放资源。
+    let proxy_app = app.clone();
+    let proxy = tauri::async_runtime::spawn(async move {
+        tokio::time::timeout(
+            SHUTDOWN_STEP_TIMEOUT,
+            crate::proxy::shutdown_proxy(&proxy_app),
+        )
+        .await
+    });
+    let file_app = app.clone();
+    let files = tauri::async_runtime::spawn(async move {
+        tokio::time::timeout(
+            SHUTDOWN_STEP_TIMEOUT,
+            crate::file_service::shutdown_runtime(&file_app),
+        )
+        .await
+    });
+    let sessions = crate::terminal::shutdown_all_sessions(app);
+    for (name, task) in [("proxy", proxy), ("file service", files)] {
+        match task.await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => log::warn!(target: "app.lifecycle", "{name} shutdown timed out"),
+            Err(error) => log::warn!(target: "app.lifecycle", "{name} shutdown failed: {error}"),
+        }
     }
-    if let Err(error) = tokio::time::timeout(
-        SHUTDOWN_STEP_TIMEOUT,
-        crate::file_service::shutdown_runtime(app),
-    )
-    .await
-    {
-        log::warn!(target: "app.lifecycle", "file service shutdown timed out during exit: {error}");
-    }
-    if let Err(error) = sessions_drain.await {
+    if let Err(error) = sessions.await {
         log::warn!(target: "app.lifecycle", "session drain task failed during exit: {error}");
     }
 }

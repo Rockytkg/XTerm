@@ -22,9 +22,7 @@ static PANIC_LOG_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 /// Installs the process panic hook exactly once, as early as possible. The
 /// hook appends the panic message to `<log_dir>/panic.log` with a plain `fs`
 /// append — deliberately bypassing the fern pipeline, which may be the thing
-/// that panicked — and also reports through `log::error!`. Until
-/// [`set_panic_log_dir`] runs, the file append is skipped but the
-/// `log::error!` path still works.
+/// that panicked. Never re-enter the logger while its lock may be held.
 pub fn install_panic_hook() {
     static HOOK_ONCE: std::sync::Once = std::sync::Once::new();
     HOOK_ONCE.call_once(|| {
@@ -33,7 +31,7 @@ pub fn install_panic_hook() {
             if let Some(log_dir) = PANIC_LOG_DIR.get() {
                 append_emergency_line(log_dir, PANIC_LOG_FILE, &message);
             }
-            log::error!("{message}");
+            let _ = writeln!(std::io::stderr(), "{message}");
         }));
     });
 }
@@ -55,4 +53,20 @@ pub fn append_emergency_line(dir: &Path, file_name: &str, line: &str) {
     };
     let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
     let _ = writeln!(file, "[{timestamp}] {line}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emergency_log_appends_without_a_logger() {
+        let dir = crate::logging::test_support::temp_test_dir("emergency");
+        append_emergency_line(&dir, PANIC_LOG_FILE, "first");
+        append_emergency_line(&dir, PANIC_LOG_FILE, "second");
+        let text = std::fs::read_to_string(dir.join(PANIC_LOG_FILE)).unwrap();
+        let mut lines = text.lines();
+        assert!(lines.next().unwrap().ends_with("first"));
+        assert!(lines.next().unwrap().ends_with("second"));
+    }
 }

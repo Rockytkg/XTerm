@@ -155,3 +155,79 @@ test("terminal input is discarded while serial baud detection owns the port", ()
 
   assert.deepEqual(frames, []);
 });
+
+function runtimeFixture(drainOutput) {
+  const frames = [];
+  const context = {
+    sessionId: "new",
+    isForeground: true,
+    connectionStatus: "connected",
+    terminalReady: true,
+  };
+  const controller = createTerminalSessionRuntimeController({
+    getContext: () => context,
+    drainOutput,
+    transport: {
+      async send(frame) {
+        frames.push(frame);
+        return { sessionId: context.sessionId, channelId: 3 };
+      },
+    },
+  });
+  return { controller, frames, context };
+}
+
+test("queued idle cleanup preserves input for a newly connected session", async () => {
+  const { controller, frames, context } = runtimeFixture();
+  context.sessionId = "";
+  const cleanup = controller.deactivate();
+  context.sessionId = "new";
+  controller.queueText("first");
+  await cleanup;
+  await controller.activate();
+  assert.equal(frames.at(-1).data, "first");
+});
+
+test("drain failure after detach releases the channel without retrying the drain", async () => {
+  let drains = 0;
+  const { controller } = runtimeFixture(async () => {
+    if (++drains > 1) throw new Error("renderer gone");
+  });
+  await controller.activate();
+  await controller.deactivate();
+  assert.equal(controller.hasActiveChannel(), false);
+  assert.equal(drains, 2);
+});
+
+test("disposal and suspension immediately stop input before asynchronous detach", async () => {
+  const { controller, frames, context } = runtimeFixture();
+  await controller.activate();
+  context.disposed = true;
+  controller.queueText("discard");
+  context.disposed = false;
+  const suspended = controller.suspendForBackground();
+  controller.queueText("discard");
+  assert.equal(frames.length, 1);
+  await suspended;
+});
+
+test("replay failure preserves input order on the attached channel", async () => {
+  const { controller, frames } = runtimeFixture(async () => {
+    controller.queueText("first");
+    throw new Error("replay interrupted");
+  });
+  assert.equal(await controller.activate(), true);
+  controller.queueText("second");
+  assert.deepEqual(frames.slice(1).map((frame) => frame.data), ["first", "second"]);
+});
+
+test("foreground input cannot overtake keys buffered before a background switch", async () => {
+  const { controller, frames, context } = runtimeFixture(() => {
+    context.isForeground = false;
+  });
+  controller.queueText("first");
+  await controller.activate();
+  context.isForeground = true;
+  controller.queueText("second");
+  assert.deepEqual(frames.slice(1).map((frame) => frame.data), ["first", "second"]);
+});

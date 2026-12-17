@@ -2,8 +2,53 @@ const MATCH_TEXT = "text";
 const INDEX_OF_RULE_LIMIT = 2;
 const PREFIX_SCAN_RULE_LIMIT = 8;
 const PREFIX_SCAN_TOTAL_LENGTH_LIMIT = 96;
-const REGEX_LITERAL_MIN_LENGTH = 3;
-const MATCH_CANDIDATE_MULTIPLIER = 4;
+// 每条规则的命中按位置递增。堆顶保留当前最差命中，后续更晚的命中可直接跳过。
+class MatchHeap {
+  constructor(limit) {
+    this.limit = limit;
+    this.items = [];
+  }
+
+  add(index, length, rule) {
+    const items = this.items;
+    if (items.length < this.limit) {
+      let child = items.length;
+      const match = { index, length, rule };
+      while (child > 0) {
+        const parent = (child - 1) >> 1;
+        if (compareMatches(items[parent], match) >= 0) break;
+        items[child] = items[parent];
+        child = parent;
+      }
+      items[child] = match;
+      return true;
+    }
+
+    const worst = items[0];
+    if (index > worst.index) return false;
+    if (
+      index === worst.index &&
+      (length < worst.length || (length === worst.length && rule.priority >= worst.rule.priority))
+    ) {
+      return false;
+    }
+    worst.index = index;
+    worst.length = length;
+    worst.rule = rule;
+    let parent = 0;
+    while (parent * 2 + 1 < items.length) {
+      let child = parent * 2 + 1;
+      if (child + 1 < items.length && compareMatches(items[child], items[child + 1]) < 0) {
+        child += 1;
+      }
+      if (compareMatches(worst, items[child]) >= 0) break;
+      items[parent] = items[child];
+      parent = child;
+    }
+    items[parent] = worst;
+    return true;
+  }
+}
 
 function compareMatches(left, right) {
   return (
@@ -35,178 +80,14 @@ function createLowercaseOffsetMap(text, lowercasedText) {
   return { startOffsets, endOffsets };
 }
 
-function mapLowercaseMatch(match, offsetMap) {
-  if (!offsetMap) return match;
-  const start = offsetMap.startOffsets[match.index];
-  const end = offsetMap.endOffsets[match.index + match.length - 1];
-  if (start === undefined || end === undefined) return null;
-  return { ...match, index: start, length: end - start };
+function addLiteral(output, offsets, index, length, rule) {
+  if (!offsets) return output.add(index, length, rule);
+  const start = offsets.startOffsets[index];
+  return output.add(start, offsets.endOffsets[index + length - 1] - start, rule);
 }
 
-function splitTopLevelAlternatives(source) {
-  const parts = [];
-  let depth = 0;
-  let bracketDepth = 0;
-  let escaped = false;
-  let current = "";
-
-  for (let index = 0; index < source.length; index += 1) {
-    const ch = source[index];
-    if (escaped) {
-      current += ch;
-      escaped = false;
-      continue;
-    }
-    if (ch === "\\") {
-      current += ch;
-      escaped = true;
-      continue;
-    }
-    if (ch === "[" && bracketDepth === 0) {
-      bracketDepth = 1;
-      current += ch;
-      continue;
-    }
-    if (ch === "]" && bracketDepth > 0) {
-      bracketDepth -= 1;
-      current += ch;
-      continue;
-    }
-    if (bracketDepth > 0) {
-      current += ch;
-      continue;
-    }
-    if (ch === "(") {
-      depth += 1;
-      current += ch;
-      continue;
-    }
-    if (ch === ")") {
-      depth = Math.max(0, depth - 1);
-      current += ch;
-      continue;
-    }
-    if (ch === "|" && depth === 0) {
-      parts.push(current);
-      current = "";
-      continue;
-    }
-    current += ch;
-  }
-
-  if (current) parts.push(current);
-  return parts;
-}
-
-function decodeRegexLiteral(source) {
-  let literal = "";
-  let escaped = false;
-  for (let index = 0; index < source.length; index += 1) {
-    const ch = source[index];
-    if (escaped) {
-      if (/^[dDsSwWbBAZzGkpPqrRtxuvfn0-9]$/.test(ch)) return null;
-      literal += ch;
-      escaped = false;
-      continue;
-    }
-    if (ch === "\\") {
-      escaped = true;
-      continue;
-    }
-    if ("()[]{}*+?|^$.".includes(ch)) return null;
-    literal += ch;
-  }
-  if (escaped) return null;
-  return literal;
-}
-
-function extractAlternationLiterals(source) {
-  const wrapped = source.match(
-    /^(?:\\b|\(\?<![^)]*\)|\^)?\(\?:([\s\S]+)\)(?:\\b|\(\?![^)]*\)|\$)?$/,
-  );
-  if (!wrapped) return null;
-
-  const alternatives = splitTopLevelAlternatives(wrapped[1]);
-  if (alternatives.length < 2) return null;
-
-  const literals = [];
-  for (const alternative of alternatives) {
-    const literal = decodeRegexLiteral(alternative);
-    if (!literal || literal.length < REGEX_LITERAL_MIN_LENGTH) return null;
-    literals.push(literal);
-  }
-  return literals;
-}
-
-function extractLiteralPrefix(source) {
-  let index = 0;
-  while (index < source.length) {
-    if (source.startsWith("\\b", index) || source.startsWith("^", index)) {
-      index += source[index] === "^" ? 1 : 2;
-      continue;
-    }
-    if (source.startsWith("(?<!", index) || source.startsWith("(?<=", index)) {
-      const end = source.indexOf(")", index);
-      if (end < 0) break;
-      index = end + 1;
-      continue;
-    }
-    break;
-  }
-
-  let literal = "";
-  let escaped = false;
-  for (; index < source.length; index += 1) {
-    const ch = source[index];
-    if (escaped) {
-      if (/^[dDsSwWbBAZzGkpPqrRtxuvfn0-9]$/.test(ch)) break;
-      literal += ch;
-      escaped = false;
-      continue;
-    }
-    if (ch === "\\") {
-      escaped = true;
-      continue;
-    }
-    if ("()[]{}*+?|^$.".includes(ch)) break;
-    literal += ch;
-  }
-
-  return literal.length >= REGEX_LITERAL_MIN_LENGTH ? literal : null;
-}
-
-function buildRegexPrefilter(rule) {
-  const source = rule?.regex?.source;
-  if (!source) return null;
-
-  const alternationLiterals = extractAlternationLiterals(source);
-  if (alternationLiterals?.length) {
-    return {
-      literals: alternationLiterals.map((literal) =>
-        rule.regex.ignoreCase ? literal.toLocaleLowerCase() : literal,
-      ),
-      ignoreCase: rule.regex.ignoreCase,
-    };
-  }
-
-  const literalPrefix = extractLiteralPrefix(source);
-  if (!literalPrefix) return null;
-  return {
-    literals: [rule.regex.ignoreCase ? literalPrefix.toLocaleLowerCase() : literalPrefix],
-    ignoreCase: rule.regex.ignoreCase,
-  };
-}
-
-function optimizeRegexRule(rule) {
-  if (!rule?.regex) return rule;
-  const prefilter = buildRegexPrefilter(rule);
-  return prefilter ? { ...rule, prefilter } : rule;
-}
-
-// trie 构建 + BFS fail 链对两种 matcher 完全一致，共享一份 nodes；
-// 差异只在 search 的输出形态（带 limit 的匹配列表 vs 候选规则集合）。
 function buildAhoCorasickNodes(patterns) {
-  const nodes = [{ next: new Map(), fail: 0, out: [] }];
+  const nodes = [{ next: new Map(), fail: 0, suffix: 0, out: [] }];
 
   function addPattern(pattern, payload) {
     let state = 0;
@@ -218,7 +99,7 @@ function buildAhoCorasickNodes(patterns) {
         continue;
       }
       const id = nodes.length;
-      nodes.push({ next: new Map(), fail: 0, out: [] });
+      nodes.push({ next: new Map(), fail: 0, suffix: 0, out: [] });
       nodes[state].next.set(ch, id);
       state = id;
     }
@@ -242,7 +123,9 @@ function buildAhoCorasickNodes(patterns) {
       while (f && !nodes[f].next.has(ch)) f = nodes[f].fail;
       const fallback = nodes[f].next.get(ch);
       nodes[s].fail = fallback !== undefined ? fallback : 0;
-      nodes[s].out = nodes[s].out.concat(nodes[nodes[s].fail].out);
+      // 只链接最近的终结节点，避免嵌套后缀反复复制输出列表。
+      const fail = nodes[s].fail;
+      nodes[s].suffix = nodes[fail].out.length ? fail : nodes[fail].suffix;
     }
   }
 
@@ -253,46 +136,30 @@ function buildAhoCorasick(patterns) {
   const nodes = buildAhoCorasickNodes(patterns);
 
   return {
-    search(text, output, limit) {
+    search(text, output, offsets) {
       let state = 0;
-      for (let i = 0; i < text.length && output.length < limit; i += 1) {
+      for (let i = 0; i < text.length; i += 1) {
         const ch = text[i];
         while (state && !nodes[state].next.has(ch)) state = nodes[state].fail;
         const next = nodes[state].next.get(ch);
         state = next !== undefined ? next : 0;
-        for (const out of nodes[state].out) {
-          output.push({ index: i - out.length + 1, length: out.length, rule: out.rule });
-          if (output.length >= limit) break;
+        for (let id = state; id; id = nodes[id].suffix) {
+          for (const out of nodes[id].out) {
+            addLiteral(output, offsets, i - out.length + 1, out.length, out.rule);
+          }
         }
       }
     },
   };
 }
 
-function buildRuleCandidateMatcher(patterns) {
-  const nodes = buildAhoCorasickNodes(patterns);
-
-  return {
-    search(text, results) {
-      let state = 0;
-      for (let index = 0; index < text.length; index += 1) {
-        const ch = text[index];
-        while (state && !nodes[state].next.has(ch)) state = nodes[state].fail;
-        const next = nodes[state].next.get(ch);
-        state = next !== undefined ? next : 0;
-        for (const out of nodes[state].out) results.add(out.rule);
-      }
-    },
-  };
-}
-
-function collectPatternMatches(source, pattern, rule, output, limit) {
+function collectPatternMatches(source, pattern, rule, output, offsets) {
   let fromIndex = 0;
-  while (pattern && output.length < limit) {
+  while (pattern) {
     const index = source.indexOf(pattern, fromIndex);
     if (index < 0) break;
-    output.push({ index, length: pattern.length, rule });
-    fromIndex = index + Math.max(1, pattern.length);
+    if (!addLiteral(output, offsets, index, pattern.length, rule) && !offsets) break;
+    fromIndex = index + 1;
   }
 }
 
@@ -301,10 +168,9 @@ class IndexOfLiteralMatcher {
     this.rules = rules;
   }
 
-  search(text, output, limit) {
+  search(text, output, offsets) {
     for (const rule of this.rules) {
-      collectPatternMatches(text, rule.pattern, rule.rule, output, limit);
-      if (output.length >= limit) break;
+      collectPatternMatches(text, rule.pattern, rule.rule, output, offsets);
     }
   }
 }
@@ -323,14 +189,13 @@ class PrefixLiteralMatcher {
     }
   }
 
-  search(text, output, limit) {
-    for (let index = 0; index < text.length && output.length < limit; index += 1) {
+  search(text, output, offsets) {
+    for (let index = 0; index < text.length; index += 1) {
       const bucket = this.buckets.get(text[index]);
       if (!bucket) continue;
       for (const rule of bucket) {
         if (!text.startsWith(rule.pattern, index)) continue;
-        output.push({ index, length: rule.pattern.length, rule: rule.rule });
-        if (output.length >= limit) break;
+        addLiteral(output, offsets, index, rule.pattern.length, rule.rule);
       }
     }
   }
@@ -346,38 +211,22 @@ class AhoCorasickLiteralMatcher {
     );
   }
 
-  search(text, output, limit) {
-    this.matcher.search(text, output, limit);
+  search(text, output, offsets) {
+    this.matcher.search(text, output, offsets);
   }
 }
 
 class RegexRuleMatcher {
   constructor(rules) {
-    const caseSensitivePatterns = [];
-    const caseInsensitivePatterns = [];
-    this.fallbackRules = [];
-
-    for (const rule of rules) {
-      const literals = rule.prefilter?.literals;
-      if (!literals?.length) {
-        this.fallbackRules.push(rule);
-        continue;
+    // 由正则引擎处理分支和可选项，手工提取前缀会漏掉合法匹配。
+    this.rules = rules.map((rule) => {
+      const { source, flags, global } = rule.regex;
+      let options = global ? flags : flags + "g";
+      if (source.includes("(") && !flags.includes("d") && "hasIndices" in RegExp.prototype) {
+        options += "d";
       }
-      const target = rule.prefilter.ignoreCase ? caseInsensitivePatterns : caseSensitivePatterns;
-      for (const literal of literals) {
-        target.push({
-          pattern: literal,
-          payload: { rule },
-        });
-      }
-    }
-
-    this.caseSensitiveMatcher = caseSensitivePatterns.length
-      ? buildRuleCandidateMatcher(caseSensitivePatterns)
-      : null;
-    this.caseInsensitiveMatcher = caseInsensitivePatterns.length
-      ? buildRuleCandidateMatcher(caseInsensitivePatterns)
-      : null;
+      return { ...rule, regex: new RegExp(source, options) };
+    });
   }
 
   static #resolveMatchSpan(match) {
@@ -387,6 +236,10 @@ class RegexRuleMatcher {
     if (!firstCapture || firstCapture.length === 0 || firstCapture.length >= full.length) {
       return { index: match.index, length: full.length };
     }
+    const capture = match.indices?.[1];
+    if (capture && capture[0] >= match.index && capture[1] <= match.index + full.length) {
+      return { index: capture[0], length: firstCapture.length };
+    }
     const relativeIndex = full.indexOf(firstCapture);
     if (relativeIndex < 0) return { index: match.index, length: full.length };
     return {
@@ -395,37 +248,20 @@ class RegexRuleMatcher {
     };
   }
 
-  get hasCaseInsensitiveRules() {
-    return this.caseInsensitiveMatcher !== null;
-  }
-
-  collect(text, lowercasedText, output, limit) {
-    const candidateRules = new Set();
-    this.caseSensitiveMatcher?.search(text, candidateRules);
-    if (this.caseInsensitiveMatcher) {
-      // 小写文本由 collectMatches 统一计算并下传；直接调用时兜底现算
-      this.caseInsensitiveMatcher.search(
-        lowercasedText ?? text.toLocaleLowerCase(),
-        candidateRules,
-      );
-    }
-    for (const rule of this.fallbackRules) candidateRules.add(rule);
-
-    const rules = Array.from(candidateRules).sort(
-      (left, right) => (left.priority ?? 0) - (right.priority ?? 0),
-    );
-    for (const rule of rules) {
+  collect(text, output) {
+    for (const rule of this.rules) {
       rule.regex.lastIndex = 0;
       let match;
-      while ((match = rule.regex.exec(text)) && output.length < limit) {
+      while ((match = rule.regex.exec(text))) {
         const span = RegexRuleMatcher.#resolveMatchSpan(match);
         if (span) {
-          output.push({ index: span.index, length: span.length, rule });
+          if (!output.add(span.index, span.length, rule)) break;
         } else {
-          rule.regex.lastIndex += 1;
+          // Unicode 模式下停在代理对中间会回退到同一个空匹配。
+          const unicode = rule.regex.unicode || rule.regex.unicodeSets;
+          rule.regex.lastIndex += unicode && text.codePointAt(match.index) > 0xffff ? 2 : 1;
         }
       }
-      if (output.length >= limit) break;
     }
   }
 }
@@ -441,37 +277,15 @@ class CompiledHighlightRuleSet {
 
   collectMatches(text, limit) {
     if (limit <= 0) return [];
-    const candidateLimit = limit * MATCH_CANDIDATE_MULTIPLIER;
-    const candidates = [];
-    const collectLiteralMatches = (matcher, source, offsetMap) => {
-      if (!matcher) return;
-      const matches = [];
-      matcher.search(source, matches, candidateLimit);
-      for (const match of matches) {
-        const mapped = mapLowercaseMatch(match, offsetMap);
-        if (mapped) candidates.push(mapped);
-      }
-    };
-
-    // 大小写不敏感的 literal 与 regex 预筛复用同一份小写文本，避免每行重复 toLocaleLowerCase；
-    // 两类 matcher 都不存在时不计算（空行/全大小写敏感规则的开销为零）
-    const lowercasedText =
-      this.textMatcherCaseInsensitive || this.regexRuleMatcher.hasCaseInsensitiveRules
-        ? text.toLocaleLowerCase()
-        : null;
-
-    collectLiteralMatches(this.textMatcherCaseSensitive, text);
+    const output = new MatchHeap(limit);
+    this.textMatcherCaseSensitive?.search(text, output);
     if (this.textMatcherCaseInsensitive) {
-      const offsetMap = createLowercaseOffsetMap(text, lowercasedText);
-      if (offsetMap !== null) {
-        collectLiteralMatches(this.textMatcherCaseInsensitive, lowercasedText, offsetMap);
-      }
+      const lower = text.toLocaleLowerCase();
+      const offsets = createLowercaseOffsetMap(text, lower);
+      if (offsets !== null) this.textMatcherCaseInsensitive.search(lower, output, offsets);
     }
-    const regexMatches = [];
-    this.regexRuleMatcher.collect(text, lowercasedText, regexMatches, candidateLimit);
-    candidates.push(...regexMatches);
-    candidates.sort(compareMatches);
-    return candidates.slice(0, limit);
+    this.regexRuleMatcher.collect(text, output);
+    return output.items.sort(compareMatches);
   }
 
   #buildLiteralMatcher(rules) {
@@ -538,7 +352,7 @@ export function compileHighlightRuleSet(rules, hash) {
 
   for (const rule of compiledRules) {
     if (rule?.matchType !== MATCH_TEXT) {
-      if (rule?.regex) regexRules.push(optimizeRegexRule(rule));
+      if (rule?.regex) regexRules.push(rule);
       continue;
     }
 

@@ -1,3 +1,4 @@
+import { base64ToBytes, bytesToBase64 as encodeBase64 } from "../../../base64.js";
 import { Inflate, deflate } from "pako";
 
 const BASE64_CHUNK_SIZE = 0x8000;
@@ -24,16 +25,10 @@ export function bytesToBinaryString(bytes) {
 }
 
 export function bytesToBase64(bytes, { stripPadding = true } = {}) {
-  const base64 = btoa(bytesToBinaryString(bytes));
-  return stripPadding ? base64.replace(/=+$/u, "") : base64;
+  return encodeBase64(bytes, stripPadding);
 }
 
-export function base64ToBytes(value) {
-  const raw = String(value || "");
-  if (!raw) return new Uint8Array();
-  const padded = raw.padEnd(Math.ceil(raw.length / 4) * 4, "=");
-  return stringToBytes(atob(padded));
-}
+export { base64ToBytes };
 
 export function bytesToUtf8(bytes) {
   return TEXT_DECODER.decode(bytes);

@@ -56,6 +56,14 @@ function decodeBase64Bytes(dataBase64) {
   const inputLength = input.length;
   if (inputLength === 0) return new Uint8Array(0);
 
+  if (typeof Uint8Array.fromBase64 === "function") {
+    try {
+      return Uint8Array.fromBase64(input);
+    } catch {
+      // 兼容旧通道中夹杂无效字符的输出。
+    }
+  }
+
   const maxOutputLength = Math.floor((inputLength * 3) / 4);
   const output = new Uint8Array(maxOutputLength);
   let buffer = 0;
@@ -66,7 +74,7 @@ function decodeBase64Bytes(dataBase64) {
     const code = input.charCodeAt(i);
     if (code === 0x3d) break; // '=' padding
     const value = BASE64_LOOKUP[code];
-    if (value === 255) continue; // ignore invalid/whitespace characters
+    if (value === 255 || value === undefined) continue; // ignore invalid/whitespace characters
     buffer = (buffer << 6) | value;
     bits += 6;
     if (bits >= 8) {

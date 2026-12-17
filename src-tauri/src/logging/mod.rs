@@ -9,7 +9,7 @@
 //!   via `log_level_set` takes effect immediately — including raising it,
 //!   which the plugin's static `level_for` could not do.
 //! - **Sinks**: one daily-rotated file (`<log_dir>/YYYYMMDD.log`, built by
-//!   [`daily_log_target`]) plus the plugin's Webview target. Writes are
+//!   [`daily_log_target`]). Writes are
 //!   unbuffered and flushed per record so a crash never loses recent lines.
 //! - **Retention**: daily files older than 7 days (or beyond 14 files) are
 //!   pruned on startup and at midnight rotation; `panic.log` /

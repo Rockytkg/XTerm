@@ -1,3 +1,4 @@
+import { base64ToBytes, bytesToBase64 } from "../../../base64.js";
 import {
   readText as readTauriClipboardText,
   writeText as writeTauriClipboardText,
@@ -16,18 +17,13 @@ function stripBase64Padding(value) {
 
 function encodeText(data) {
   const bytes = new TextEncoder().encode(String(data ?? ""));
-  let binary = "";
-  for (let index = 0; index < bytes.length; index += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-  }
-  return btoa(binary);
+  return bytesToBase64(bytes);
 }
 
 function decodeText(data) {
   try {
     const normalized = String(data || "").replace(/\s+/gu, "");
-    const binary = atob(normalized);
-    const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    const bytes = base64ToBytes(normalized);
     const text = new TextDecoder().decode(bytes);
     if (stripBase64Padding(encodeText(text)) !== stripBase64Padding(normalized)) {
       return "";

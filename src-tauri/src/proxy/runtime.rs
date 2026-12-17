@@ -4,6 +4,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     pin::Pin,
     sync::Arc,
+    task::{Context, Poll},
     time::Duration,
 };
 
@@ -21,11 +22,11 @@ use hyper::{
 };
 use hyper_util::{
     client::legacy::{connect::HttpConnector, Client},
-    rt::{TokioExecutor, TokioIo},
+    rt::{TokioExecutor, TokioIo, TokioTimer},
 };
 use tauri::{AppHandle, Manager};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    io::{copy_bidirectional_with_sizes, AsyncRead, AsyncWrite, ReadBuf},
     net::{TcpListener, TcpStream},
     sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore},
     task::JoinSet,
@@ -219,6 +220,7 @@ fn build_client() -> Client<HttpConnector, ProxyBody> {
     connector.set_connect_timeout(Some(UPSTREAM_CONNECT_TIMEOUT));
     connector.set_nodelay(true);
     Client::builder(TokioExecutor::new())
+        .pool_timer(TokioTimer::new())
         .pool_idle_timeout(Duration::from_secs(30))
         .pool_max_idle_per_host(16)
         .build(connector)
@@ -276,7 +278,7 @@ async fn accept_loop(
                         peer_addr,
                         stream,
                         service_client,
-                        service_shared.clone(),
+                        service_shared,
                         service_shutdown,
                         service_task_tx,
                         connection_slot,
@@ -304,9 +306,9 @@ async fn stats_loop(
     config: ProxyConfig,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
-    let mut interval = tokio::time::interval(STATS_IDLE_INTERVAL);
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_emit = Instant::now();
+    let mut interval = tokio::time::interval_at(last_emit + STATS_IDLE_INTERVAL, STATS_IDLE_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
         tokio::select! {
@@ -329,7 +331,7 @@ async fn stats_loop(
 
 async fn serve_client(
     peer_addr: SocketAddr,
-    stream: TcpStream,
+    stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     client: Client<HttpConnector, ProxyBody>,
     shared: Arc<ProxySharedState>,
     shutdown_rx: watch::Receiver<bool>,
@@ -351,6 +353,7 @@ async fn serve_client(
 
     let connection = hyper::server::conn::http1::Builder::new()
         .keep_alive(true)
+        .timer(TokioTimer::new())
         .header_read_timeout(HTTP_HEADER_READ_TIMEOUT)
         .serve_connection(TokioIo::new(stream), service)
         .with_upgrades();
@@ -417,10 +420,12 @@ async fn handle_connect_request(
         }
     };
 
-    logging::event("proxy.runtime", "proxy.connect.accepted")
-        .field("peer_addr", peer_addr)
-        .field("target", target.as_str())
-        .debug();
+    if log::log_enabled!(target: "proxy.runtime", log::Level::Debug) {
+        logging::event("proxy.runtime", "proxy.connect.accepted")
+            .field("peer_addr", peer_addr)
+            .field("target", target.as_str())
+            .debug();
+    }
 
     let task = Box::pin(async move {
         let _connection_slot = connection_slot;
@@ -490,20 +495,22 @@ async fn forward_http_request(
         Err(error) => return text_response(StatusCode::BAD_REQUEST, &error),
     };
 
-    logging::event("proxy.runtime", "proxy.http.forward")
-        .field("peer_addr", peer_addr)
-        .field("method", request.method())
-        .field("uri", forward_uri.to_string())
-        .trace();
+    if log::log_enabled!(target: "proxy.runtime", log::Level::Trace) {
+        logging::event("proxy.runtime", "proxy.http.forward")
+            .field("peer_addr", peer_addr)
+            .field("method", request.method())
+            .field("host", forward_uri.host().unwrap_or_default())
+            .trace();
+    }
 
     let (mut parts, body) = request.into_parts();
     let host = match host_header_value(&forward_uri) {
         Ok(value) => value,
         Err(error) => return text_response(StatusCode::BAD_REQUEST, &error),
     };
-    parts.headers.insert(HOST, host);
     parts.uri = forward_uri;
     strip_hop_by_hop_headers(&mut parts.headers);
+    parts.headers.insert(HOST, host);
     append_via_header(&mut parts.headers);
     let body = body.map_frame({
         let shared = shared.clone();
@@ -525,6 +532,7 @@ async fn forward_http_request(
 
     match response {
         Ok(mut response) => {
+            strip_hop_by_hop_headers(response.headers_mut());
             append_via_header(response.headers_mut());
             response.map(|body| {
                 body.map_frame({
@@ -759,55 +767,66 @@ fn log_proxy_task_result(task: &'static str, result: Result<(), tokio::task::Joi
     }
 }
 
-async fn copy_tunnel(
-    client: &mut (impl AsyncRead + AsyncWrite + Unpin),
-    server: &mut TcpStream,
-    shared: Arc<ProxySharedState>,
-) -> Result<(), std::io::Error> {
-    let (client_read, client_write) = tokio::io::split(client);
-    let (server_read, server_write) = tokio::io::split(server);
-    let upload_shared = shared.clone();
-    let download_shared = shared;
-
-    tokio::try_join!(
-        copy_tracked(client_read, server_write, upload_shared, |shared, bytes| {
-            shared.record_upload(bytes)
-        }),
-        copy_tracked(
-            server_read,
-            client_write,
-            download_shared,
-            |shared, bytes| { shared.record_download(bytes) }
-        ),
-    )?;
-    Ok(())
+// 在实际写入时计量，慢端只接收部分数据或隧道被取消时也能保留进度。
+struct MeteredStream<'a, T, F> {
+    inner: &'a mut T,
+    record: F,
 }
 
-async fn copy_tracked<R, W, F>(
-    mut reader: R,
-    mut writer: W,
-    shared: Arc<ProxySharedState>,
-    record_bytes: F,
-) -> Result<(), std::io::Error>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-    F: Fn(&ProxySharedState, u64),
-{
-    // Keep the tunnel buffer on the task stack; every CONNECT tunnel runs this
-    // loop, so avoiding a heap allocation here matters under connection churn.
-    // 不用 tokio::io::copy_bidirectional：它只在结束时返回双向总字节数，而这里
-    // 每块都要 record_upload/record_download 喂给 1s 统计循环的实时速率。
-    let mut buffer = [0_u8; TUNNEL_BUFFER_SIZE];
-    loop {
-        let bytes_read = reader.read(&mut buffer).await?;
-        if bytes_read == 0 {
-            writer.shutdown().await?;
-            return Ok(());
-        }
-        writer.write_all(&buffer[..bytes_read]).await?;
-        record_bytes(&shared, bytes_read as u64);
+impl<T: AsyncRead + Unpin, F: Unpin> AsyncRead for MeteredStream<'_, T, F> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut *self.get_mut().inner).poll_read(cx, buf)
     }
+}
+
+impl<T: AsyncWrite + Unpin, F: Fn(u64) + Unpin> AsyncWrite for MeteredStream<'_, T, F> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let this = self.get_mut();
+        let result = Pin::new(&mut *this.inner).poll_write(cx, buf);
+        if let Poll::Ready(Ok(n)) = result {
+            (this.record)(n as u64);
+        }
+        result
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut *self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut *self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+async fn copy_tunnel(
+    client: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    server: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    shared: Arc<ProxySharedState>,
+) -> std::io::Result<()> {
+    let mut downstream = MeteredStream {
+        inner: client,
+        record: |n| shared.record_download(n),
+    };
+    let mut upstream = MeteredStream {
+        inner: server,
+        record: |n| shared.record_upload(n),
+    };
+    copy_bidirectional_with_sizes(
+        &mut downstream,
+        &mut upstream,
+        TUNNEL_BUFFER_SIZE,
+        TUNNEL_BUFFER_SIZE,
+    )
+    .await?;
+    Ok(())
 }
 
 fn parse_bind_address(bind_ip: &str, port: u16) -> Result<SocketAddr, String> {
@@ -984,5 +1003,74 @@ mod tests {
         let mut headers = HeaderMap::new();
         append_via_header(&mut headers);
         assert_eq!(headers.get(VIA_HEADER).unwrap(), PROXY_VIA_VALUE);
+    }
+
+    #[tokio::test]
+    async fn serves_http_and_releases_connection_slot() {
+        use tokio::io::{duplex, AsyncReadExt, AsyncWriteExt};
+
+        let (mut peer, stream) = duplex(4096);
+        let slots = Arc::new(Semaphore::new(1));
+        let slot = slots.clone().try_acquire_owned().unwrap();
+        let (_shutdown, rx) = watch::channel(false);
+        let (tx, _tasks) = mpsc::channel(1);
+        let service = serve_client(
+            "127.0.0.1:1234".parse().unwrap(),
+            stream,
+            build_client(),
+            ProxySharedState::new(),
+            rx,
+            tx,
+            Arc::new(slot),
+        );
+        peer.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        timeout(Duration::from_secs(2), service).await.unwrap().unwrap();
+        let mut reply = String::new();
+        peer.read_to_string(&mut reply).await.unwrap();
+        assert!(reply.starts_with("HTTP/1.1 400"));
+        assert_eq!(slots.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn tunnel_counts_partial_writes_and_preserves_half_close() {
+        use tokio::io::{duplex, AsyncReadExt, AsyncWriteExt};
+
+        let (mut peer, mut client) = duplex(1024);
+        let (mut server, mut origin) = duplex(7);
+        let shared = ProxySharedState::new();
+        let config = ProxyConfig::default();
+        let tunnel = copy_tunnel(&mut client, &mut server, shared.clone());
+        let exchange = async {
+            let payload = vec![42; TUNNEL_BUFFER_SIZE + 1];
+            peer.write_all(&payload[..100]).await.unwrap();
+            peer.write_all(&payload[100..]).await.unwrap();
+            peer.shutdown().await.unwrap();
+            let mut response = Vec::new();
+            peer.read_to_end(&mut response).await.unwrap();
+            assert_eq!(response, b"done");
+        };
+        let respond = async {
+            let mut received = vec![0; 1];
+            origin.read_exact(&mut received).await.unwrap();
+            assert_eq!(shared.snapshot(&config).upload_bytes_total, 7);
+            origin.read_to_end(&mut received).await.unwrap();
+            assert_eq!(received, vec![42; TUNNEL_BUFFER_SIZE + 1]);
+            origin.write_all(b"done").await.unwrap();
+            origin.shutdown().await.unwrap();
+        };
+        timeout(Duration::from_secs(2), async {
+            let (result, _, _) = tokio::join!(tunnel, exchange, respond);
+            result.unwrap();
+        })
+        .await
+        .unwrap();
+        let first = shared.snapshot_with_window(&config, Duration::from_secs(1));
+        assert_eq!(first.upload_bytes_per_sec, TUNNEL_BUFFER_SIZE as u64 + 1);
+        assert_eq!(first.download_bytes_per_sec, 4);
+        let idle = shared.snapshot_with_window(&config, Duration::from_secs(1));
+        assert_eq!(idle.upload_bytes_per_sec, 0);
+        assert_eq!(idle.download_bytes_per_sec, 0);
     }
 }

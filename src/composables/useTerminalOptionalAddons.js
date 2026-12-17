@@ -57,8 +57,9 @@ export function useTerminalOptionalAddons({
   }
 
   function disposeWebglAddon() {
-    webglAddon?.dispose?.();
+    const addon = webglAddon;
     webglAddon = null;
+    addon?.dispose?.();
   }
 
   function resetWebglRenderer() {
@@ -139,7 +140,7 @@ export function useTerminalOptionalAddons({
   }
 
   function scheduleWebglRecovery() {
-    if (webglRecoveryTimer) return;
+    if (webglRecoveryTimer !== undefined) return;
     if (webglRecoveryAttempt >= WEBGL_CONTEXT_RECOVERY_DELAYS_MS.length) return;
     webglRecoveryTimer = setTimeout(() => {
       webglRecoveryTimer = undefined;
@@ -156,10 +157,12 @@ export function useTerminalOptionalAddons({
         return;
       }
       webglRecoveryAttempt += 1;
-      void Promise.resolve(syncTerminalRenderer(current.generation, { recovery: true }))
+      const attempt = syncTerminalRenderer(current.generation, { recovery: true });
+      const token = webglLoadToken;
+      void attempt
         .then(() => {
           // 恢复失败（GPU 仍在重置）继续退避；成功时 sync 内已清零计数。
-          if (!webglAddon) scheduleWebglRecovery();
+          if (token === webglLoadToken && !webglAddon) scheduleWebglRecovery();
         })
         .catch(() => {});
     }, WEBGL_CONTEXT_RECOVERY_DELAYS_MS[webglRecoveryAttempt]);
@@ -171,7 +174,7 @@ export function useTerminalOptionalAddons({
     // generation，否则 `current.generation !== undefined` 恒真会让加载总是
     // 先被跳过、再靠重排队兜底。
     const resolvedGeneration = generation ?? context.generation;
-    if (!context.terminal) return;
+    if (context.disposed || !context.terminal || resolvedGeneration !== context.generation) return;
     if (!context.terminalWebgl) {
       resetWebglRenderer();
       return;
@@ -182,6 +185,8 @@ export function useTerminalOptionalAddons({
     // 切回前台都重建上下文与字形图集（getImageData 回读 + 全视口 refresh）。
     // 浏览器对过多 WebGL 上下文的 LRU 驱逐由 onContextLoss 降级路径兜底。
     if (!context.isForegroundRuntime) return;
+    // 切换标签页时的常规同步也要遵守 GPU 恢复退避。
+    if (webglRecoveryTimer !== undefined) return;
     if (webglAddon || webglLoadPromise) return webglLoadPromise;
     // 初始加载的硬失败（WebGL2 不可用）在同一 generation 内不再重试；但上下文
     // 丢失后的恢复是瞬时的（GPU 进程重置期间 getContext 会短暂返回 null），
@@ -241,7 +246,13 @@ export function useTerminalOptionalAddons({
           logger.warn("WebGL context lost, falling back to the DOM renderer");
           scheduleWebglRecovery();
         });
-        current.terminal.loadAddon(addon);
+        try {
+          current.terminal.loadAddon(addon);
+        } catch (error) {
+          // xterm 在 activate 前已登记插件，失败时也要解除登记。
+          addon.dispose();
+          throw error;
+        }
         webglAddon = addon;
         webglRecoveryAttempt = 0;
         webglUnavailableGeneration = null;

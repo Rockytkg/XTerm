@@ -1,7 +1,12 @@
-use std::{collections::VecDeque, fmt::Write as _, time::Duration};
+use std::{
+    collections::VecDeque,
+    fmt::Write as _,
+    future::{poll_fn, Future},
+    time::Duration,
+};
 
-use bytes::Bytes;
-use tokio::io::AsyncWriteExt;
+use bytes::{Buf, Bytes};
+use tokio::io::AsyncWrite;
 
 use super::{
     core::{
@@ -51,33 +56,44 @@ async fn run_serial_transport_actor(
     }
     let mut buffer = vec![0u8; SERIAL_READ_BATCH_MAX_BYTES];
     let mut aborted_read_recovery_available = true;
-    // A baud probe is serialized with transport commands, but Close must be
-    // able to cancel its waits. Commands received while probing are replayed
-    // after the probe completes.
+    // 写入和波特率探测期间保持命令顺序，只有 Close 可以立即中断。
     let mut pending_commands = VecDeque::new();
     log::debug!(target: "serial.transport", "backend serial actor for '{session_id}' started on {port_name}");
+    let mut writing = Bytes::new();
+    let mut prefer_read = false;
+    let mut deadline = tokio::time::Instant::now();
     loop {
         tokio::select! {
-            biased;
             command = async {
-                match pending_commands.pop_front() {
-                    Some(command) => Some(command),
-                    None => rx.recv().await,
+                if writing.is_empty() {
+                    if let Some(command) = pending_commands.pop_front() {
+                        return Some(command);
+                    }
                 }
+                rx.recv().await
             } => {
                 let Some(command) = command else {
                     return;
                 };
-                match handle_serial_transport_command(
-                    port_name,
-                    port,
-                    command,
-                    rx,
-                    &mut pending_commands,
-                    event_tx,
-                )
-                .await
-                {
+                if !writing.is_empty() && !matches!(command, TransportCommand::Close) {
+                    pending_commands.push_back(command);
+                    continue;
+                }
+                let outcome = match command {
+                    TransportCommand::Write(bytes) => {
+                        writing = Bytes::from(bytes);
+                        deadline = write_deadline();
+                        continue;
+                    }
+                    TransportCommand::Resize(_) => continue,
+                    TransportCommand::Close => Ok(TransportCommandOutcome::Close),
+                    TransportCommand::InvokeCapability(command) => {
+                        handle_serial_transport_capability(
+                            port_name, port, command, rx, &mut pending_commands, event_tx,
+                        ).await
+                    }
+                };
+                match outcome {
                     Ok(TransportCommandOutcome::Continue) => {}
                     Ok(TransportCommandOutcome::Close) => {
                         send_transport_closed(event_tx, None);
@@ -89,10 +105,23 @@ async fn run_serial_transport_actor(
                     }
                 }
             }
-            result = read_serial_transport(port, &mut buffer, &mut aborted_read_recovery_available) => {
+            _ = tokio::time::sleep_until(deadline), if !writing.is_empty() => {
+                send_transport_failed(event_tx, "serial write timed out");
+                return;
+            }
+            result = serial_io(port, &mut buffer, &mut aborted_read_recovery_available, &writing, prefer_read) => {
                 match result {
-                    Ok(size) if size > 0 => {
+                    Ok(SerialIo::Written(size)) => {
+                        prefer_read = true;
+                        writing.advance(size);
+                        if writing.is_empty() {
+                            writing = Bytes::new();
+                        }
+                        deadline = write_deadline();
+                    }
+                    Ok(SerialIo::Read(size)) if size > 0 => {
                         // 一次成功读取说明重叠 IO 健康,重新武装 aborted 恢复名额。
+                        prefer_read = false;
                         aborted_read_recovery_available = true;
                         log_serial_read_chunk(port_name, &buffer[..size]);
                         // 按实际读取量拷贝：低波特率下每块仅几字节，此前的
@@ -142,9 +171,14 @@ async fn wait_serial_input(
 ) -> Result<usize, String> {
     use tokio::io::AsyncReadExt;
 
-    port.read(buffer)
+    let size = port.read(buffer)
         .await
-        .map_err(|error| format!("failed to read serial data: {error}"))
+        .map_err(|error| format!("failed to read serial data: {error}"))?;
+    // Unix 挂断后 fd 会持续可读并返回 EOF，继续轮询会占满运行时线程。
+    if size == 0 {
+        return Err("serial port disconnected".to_string());
+    }
+    Ok(size)
 }
 
 #[cfg(windows)]
@@ -197,35 +231,6 @@ fn drain_ready_serial_input(
 /// ERROR_OPERATION_ABORTED (995) only exists on Windows.
 fn is_windows_operation_aborted(error: &std::io::Error) -> bool {
     cfg!(windows) && error.raw_os_error() == Some(995)
-}
-
-async fn handle_serial_transport_command(
-    port_name: &str,
-    port: &mut tokio_serial::SerialStream,
-    command: TransportCommand,
-    rx: &mut tokio::sync::mpsc::UnboundedReceiver<TransportCommand>,
-    pending_commands: &mut VecDeque<TransportCommand>,
-    event_tx: &tokio::sync::mpsc::UnboundedSender<SessionWorkerEvent>,
-) -> Result<TransportCommandOutcome, String> {
-    match command {
-        TransportCommand::Write(bytes) => {
-            write_serial_transport(port, &bytes).await?;
-            Ok(TransportCommandOutcome::Continue)
-        }
-        TransportCommand::InvokeCapability(command) => {
-            handle_serial_transport_capability(
-                port_name,
-                port,
-                command,
-                rx,
-                pending_commands,
-                event_tx,
-            )
-            .await
-        }
-        TransportCommand::Resize(_) => Ok(TransportCommandOutcome::Continue),
-        TransportCommand::Close => Ok(TransportCommandOutcome::Close),
-    }
 }
 
 async fn handle_serial_transport_capability(
@@ -284,17 +289,47 @@ fn serial_baud_detection_cancelled(reason: &'static str) -> ConnectionError {
     ConnectionError::new("serial_baud_detection_cancelled", reason, false)
 }
 
-async fn write_serial_transport(
+fn write_deadline() -> tokio::time::Instant {
+    tokio::time::Instant::now() + Duration::from_millis(SERIAL_WRITE_STALL_TIMEOUT_MS)
+}
+
+enum SerialIo {
+    Read(usize),
+    Written(usize),
+}
+
+// 同一个串口还要用于重新探测速率，不能永久拆分。写入等待流控时继续接收，
+// 每次 poll 最多完成一项操作，确保 select 取消其他分支时不会丢失已处理的字节。
+async fn serial_io(
     port: &mut tokio_serial::SerialStream,
-    bytes: &[u8],
-) -> Result<(), String> {
-    tokio::time::timeout(
-        Duration::from_millis(SERIAL_WRITE_STALL_TIMEOUT_MS),
-        port.write_all(bytes),
-    )
+    buffer: &mut [u8],
+    recovery: &mut bool,
+    writing: &[u8],
+    prefer_read: bool,
+) -> Result<SerialIo, String> {
+    use std::{pin::Pin, task::Poll};
+
+    poll_fn(|cx| {
+        for read in [prefer_read, !prefer_read] {
+            if read {
+                let input = read_serial_transport(port, buffer, recovery);
+                if let Poll::Ready(result) = std::pin::pin!(input).poll(cx) {
+                    return Poll::Ready(result.map(SerialIo::Read));
+                }
+            } else if !writing.is_empty() {
+                let chunk = &writing[..writing.len().min(4096)];
+                if let Poll::Ready(result) = Pin::new(&mut *port).poll_write(cx, chunk) {
+                    return Poll::Ready(match result {
+                        Ok(0) => Err("serial write returned zero bytes".to_string()),
+                        Ok(size) => Ok(SerialIo::Written(size)),
+                        Err(error) => Err(format!("failed to write serial data: {error}")),
+                    });
+                }
+            }
+        }
+        Poll::Pending
+    })
     .await
-    .map_err(|_| "serial write timed out".to_string())?
-    .map_err(|error| format!("failed to write serial data: {error}"))
 }
 
 fn log_serial_read_chunk(port_name: &str, bytes: &[u8]) {
@@ -331,6 +366,74 @@ fn serial_hex_preview(bytes: &[u8], limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use tokio::io::AsyncWriteExt;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn serial_input_delivers_first_bytes_and_stops_on_hangup() {
+        let (mut peer, mut port) = tokio_serial::SerialStream::pair().unwrap();
+        let mut buffer = [0; 16];
+        let limit = Duration::from_secs(1);
+        peer.write_all(b"ok").await.unwrap();
+        let size = tokio::time::timeout(limit, wait_serial_input(&mut port, &mut buffer))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&buffer[..size], b"ok");
+        drop(peer);
+        assert!(tokio::time::timeout(limit, wait_serial_input(&mut port, &mut buffer))
+            .await
+            .unwrap()
+            .is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn queued_serial_writes_preserve_order_across_partial_writes() {
+        use tokio::io::AsyncReadExt;
+
+        let (mut peer, mut port) = tokio_serial::SerialStream::pair().unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (events, _output) = tokio::sync::mpsc::unbounded_channel();
+        let actor = run_serial_transport_actor("test".into(), &mut port, "pty", &mut rx, &events);
+        let client = async {
+            let expected: Vec<u8> = (0..=255).cycle().take(131_073).collect();
+            for chunk in expected.chunks(32_765) {
+                tx.send(TransportCommand::Write(chunk.to_vec())).unwrap();
+            }
+            let mut received = vec![0; expected.len()];
+            peer.read_exact(&mut received).await.unwrap();
+            assert_eq!(received, expected);
+            tx.send(TransportCommand::Close).unwrap();
+        };
+        tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(actor, client) })
+            .await
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stalled_write_allows_input_and_close() {
+        let (mut peer, mut port) = tokio_serial::SerialStream::pair().unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (events, mut output) = tokio::sync::mpsc::unbounded_channel();
+        let actor = run_serial_transport_actor("test".into(), &mut port, "pty", &mut rx, &events);
+        let client = async {
+            assert!(matches!(output.recv().await, Some(SessionWorkerEvent::Ready)));
+            tx.send(TransportCommand::Write(vec![42; 1024 * 1024])).unwrap();
+            let mut first = [0];
+            tokio::io::AsyncReadExt::read_exact(&mut peer, &mut first).await.unwrap();
+            assert_eq!(first, [42]);
+            peer.write_all(b"!").await.unwrap();
+            assert!(matches!(output.recv().await, Some(SessionWorkerEvent::Data { bytes, .. }) if &bytes[..] == b"!"));
+            tx.send(TransportCommand::Close).unwrap();
+            assert!(matches!(output.recv().await, Some(SessionWorkerEvent::Closed(None))));
+        };
+        tokio::time::timeout(Duration::from_secs(1), async { tokio::join!(actor, client) })
+            .await
+            .unwrap();
+    }
 
     #[test]
     fn identifies_windows_operation_aborted_without_hiding_other_errors() {

@@ -331,13 +331,64 @@ impl server::Handler for SshSession {
 }
 
 struct FileHandle {
-    path: PathBuf,
+    file: fs::File,
+    position: Option<u64>,
+    flags: OpenFlags,
     transfer_id: String,
-    writable: bool,
     last_progress_emit: Instant,
 }
 
 impl FileHandle {
+    async fn open(path: &std::path::Path, flags: OpenFlags) -> Result<Self, StatusCode> {
+        let options = std::fs::OpenOptions::from(flags);
+        let file = fs::OpenOptions::from(options)
+            .open(path)
+            .await
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::NotFound => StatusCode::NoSuchFile,
+                std::io::ErrorKind::PermissionDenied => StatusCode::PermissionDenied,
+                _ => StatusCode::Failure,
+            })?;
+        Ok(Self {
+            file,
+            position: Some(0),
+            flags,
+            transfer_id: crate::ids::new_id(),
+            last_progress_emit: Instant::now(),
+        })
+    }
+
+    async fn seek_to(&mut self, offset: u64) -> Result<(), StatusCode> {
+        // Leave position unknown on I/O failure or append.
+        if self.position.take() != Some(offset) {
+            self.file
+                .seek(std::io::SeekFrom::Start(offset))
+                .await
+                .map_err(|_| StatusCode::Failure)?;
+        }
+        Ok(())
+    }
+
+    async fn write_at(&mut self, offset: u64, data: &[u8]) -> Result<(), StatusCode> {
+        if !self.flags.intersects(OpenFlags::WRITE | OpenFlags::APPEND) {
+            return Err(StatusCode::PermissionDenied);
+        }
+        let append = self.flags.contains(OpenFlags::APPEND);
+        if append {
+            self.position = None;
+        } else {
+            self.seek_to(offset).await?;
+        }
+        self.file.write_all(data).await.map_err(|_| StatusCode::Failure)?;
+        // Tokio can defer the last write error until flush.
+        self.file.flush().await.map_err(|_| StatusCode::Failure)?;
+        if !append {
+            self.position = offset.checked_add(data.len() as u64);
+        }
+        Ok(())
+    }
+
+
     /// Progress events are throttled to one per interval per transfer; byte
     /// accounting happens in the registry regardless, and the terminal event
     /// (close/Drop) bypasses this gate entirely.
@@ -356,8 +407,7 @@ struct SftpSession {
     shared: Arc<TransferRegistry>,
     peer: SocketAddr,
     handles: HashMap<String, FileHandle>,
-    dirs: HashMap<String, PathBuf>,
-    completed_dirs: std::collections::HashSet<String>,
+    dirs: HashMap<String, fs::ReadDir>,
     next_handle: u64,
 }
 
@@ -383,7 +433,6 @@ impl SftpSession {
             peer,
             handles: HashMap::new(),
             dirs: HashMap::new(),
-            completed_dirs: std::collections::HashSet::new(),
             next_handle: 1,
         }
     }
@@ -466,40 +515,20 @@ impl Handler for SftpSession {
         if writable && metadata.as_ref().is_some_and(|value| value.is_dir()) {
             return Err(StatusCode::Failure);
         }
-        if writable && metadata.is_none() && !pflags.contains(OpenFlags::CREATE) {
-            return Err(StatusCode::NoSuchFile);
-        }
-        if writable && pflags.contains(OpenFlags::EXCLUDE) && metadata.is_some() {
-            return Err(StatusCode::Failure);
-        }
-        if writable && pflags.contains(OpenFlags::TRUNCATE) {
-            fs::File::create(&path)
-                .await
-                .map_err(|_| StatusCode::Failure)?;
-        }
+        let file_handle = FileHandle::open(&path, pflags).await?;
         let handle = self.handle("file");
-        let transfer_id = crate::ids::new_id();
+        let transfer_id = &file_handle.transfer_id;
         self.shared.start_transfer(
-            &transfer_id,
+            transfer_id,
             if writable { "write" } else { "read" },
             &filename,
             &self.peer.to_string(),
             metadata.as_ref().map_or(0, std::fs::Metadata::len),
         );
-        if let Some(event) = self.shared.transfer_event(&transfer_id, false, None) {
+        if let Some(event) = self.shared.transfer_event(transfer_id, false, None) {
             emit_file_transfer(&self.app, event);
         }
-        self.handles.insert(
-            handle.clone(),
-            FileHandle {
-                path,
-                transfer_id,
-                writable,
-                // The start event above doubles as the first progress event;
-                // counting the interval from here throttles the first chunks.
-                last_progress_emit: Instant::now(),
-            },
-        );
+        self.handles.insert(handle.clone(), file_handle);
         Ok(Handle {
             id: _id,
             handle: handle.into(),
@@ -515,17 +544,17 @@ impl Handler for SftpSession {
     ) -> Result<Data, Self::Error> {
         let handle = String::from_utf8_lossy(handle.as_bytes()).into_owned();
         let file_handle = self.handles.get_mut(&handle).ok_or(StatusCode::Failure)?;
-        let mut file = fs::File::open(&file_handle.path)
-            .await
-            .map_err(|_| StatusCode::NoSuchFile)?;
-        file.seek(std::io::SeekFrom::Start(offset))
-            .await
-            .map_err(|_| StatusCode::Failure)?;
+        if !file_handle.flags.contains(OpenFlags::READ) {
+            return Err(StatusCode::PermissionDenied);
+        }
+        file_handle.seek_to(offset).await?;
         let mut data = vec![0; len.min(SFTP_MAX_READ) as usize];
-        let size = file
+        let size = file_handle
+            .file
             .read(&mut data)
             .await
             .map_err(|_| StatusCode::Failure)?;
+        file_handle.position = offset.checked_add(size as u64);
         data.truncate(size);
         if size == 0 {
             return Err(StatusCode::Eof);
@@ -550,22 +579,7 @@ impl Handler for SftpSession {
     ) -> Result<Status, Self::Error> {
         let handle = String::from_utf8_lossy(handle.as_bytes()).into_owned();
         let file_handle = self.handles.get_mut(&handle).ok_or(StatusCode::Failure)?;
-        if !file_handle.writable {
-            return Err(StatusCode::PermissionDenied);
-        }
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&file_handle.path)
-            .await
-            .map_err(|_| StatusCode::Failure)?;
-        file.seek(std::io::SeekFrom::Start(offset))
-            .await
-            .map_err(|_| StatusCode::Failure)?;
-        file.write_all(&data)
-            .await
-            .map_err(|_| StatusCode::Failure)?;
+        file_handle.write_at(offset, &data).await?;
         if let Some(event) = self
             .shared
             .record_progress(&file_handle.transfer_id, data.len() as u64)
@@ -584,11 +598,18 @@ impl Handler for SftpSession {
                 emit_file_transfer(&self.app, event);
             }
         }
-        // opendir handles live in `dirs`/`completed_dirs`; without removing
-        // them here they would accumulate for the lifetime of the connection.
         self.dirs.remove(&handle);
-        self.completed_dirs.remove(&handle);
         Ok(Self::status(id, StatusCode::Ok, "Ok"))
+    }
+
+    async fn fstat(&mut self, id: u32, handle: SftpHandle) -> Result<Attrs, Self::Error> {
+        let handle = String::from_utf8_lossy(handle.as_bytes());
+        let file = self.handles.get(handle.as_ref()).ok_or(StatusCode::Failure)?;
+        let metadata = file.file.metadata().await.map_err(|_| StatusCode::Failure)?;
+        Ok(Attrs {
+            id,
+            attrs: Self::attrs(&metadata),
+        })
     }
 
     async fn stat(&mut self, id: u32, path: SftpString) -> Result<Attrs, Self::Error> {
@@ -623,14 +644,9 @@ impl Handler for SftpSession {
     async fn opendir(&mut self, id: u32, path: SftpString) -> Result<Handle, Self::Error> {
         let path = String::from_utf8_lossy(path.as_bytes()).into_owned();
         let path = self.secure_path(&path).await?;
-        let metadata = fs::metadata(&path)
-            .await
-            .map_err(|_| StatusCode::NoSuchFile)?;
-        if !metadata.is_dir() {
-            return Err(StatusCode::Failure);
-        }
+        let entries = fs::read_dir(path).await.map_err(|_| StatusCode::Failure)?;
         let handle = self.handle("dir");
-        self.dirs.insert(handle.clone(), path);
+        self.dirs.insert(handle.clone(), entries);
         Ok(Handle {
             id,
             handle: handle.into(),
@@ -639,24 +655,24 @@ impl Handler for SftpSession {
 
     async fn readdir(&mut self, id: u32, handle: SftpHandle) -> Result<Name, Self::Error> {
         let handle = String::from_utf8_lossy(handle.as_bytes()).into_owned();
-        if self.completed_dirs.contains(&handle) {
-            return Err(StatusCode::Eof);
-        }
-        let path = self.dirs.get(&handle).ok_or(StatusCode::Failure)?.clone();
-        let mut entries = fs::read_dir(path).await.map_err(|_| StatusCode::Failure)?;
+        let entries = self.dirs.get_mut(&handle).ok_or(StatusCode::Failure)?;
+        Self::read_page(id, entries).await
+    }
+}
+
+impl SftpSession {
+    async fn read_page(id: u32, entries: &mut fs::ReadDir) -> Result<Name, StatusCode> {
         let mut files = Vec::new();
-        while let Some(entry) = entries
-            .next_entry()
-            .await
-            .map_err(|_| StatusCode::Failure)?
-        {
+        while files.len() < 64 {
+            let Some(entry) = entries.next_entry().await.map_err(|_| StatusCode::Failure)? else {
+                break;
+            };
             let metadata = entry.metadata().await.map_err(|_| StatusCode::Failure)?;
             files.push(File::new(
                 entry.file_name().to_string_lossy().into_owned(),
                 Self::attrs(&metadata),
             ));
         }
-        self.completed_dirs.insert(handle);
         if files.is_empty() {
             return Err(StatusCode::Eof);
         }
@@ -738,20 +754,51 @@ async fn restrict_key_permissions(_path: &std::path::Path) {}
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use super::{FileHandle, Instant, OpenFlags, SFTP_PROGRESS_INTERVAL};
 
-    use tokio::time::Instant;
+    #[tokio::test]
+    async fn directory_pages_resume_until_eof() {
+        let path = std::env::temp_dir().join(crate::ids::new_id());
+        std::fs::create_dir(&path).unwrap();
+        for index in 0..65 {
+            std::fs::write(path.join(index.to_string()), []).unwrap();
+        }
+        let mut entries = tokio::fs::read_dir(&path).await.unwrap();
+        for expected in [64, 1] {
+            let page = super::SftpSession::read_page(1, &mut entries).await.unwrap();
+            assert_eq!(page.files.len(), expected);
+        }
+        assert!(matches!(
+            super::SftpSession::read_page(1, &mut entries).await,
+            Err(super::StatusCode::Eof)
+        ));
+        drop(entries);
+        std::fs::remove_dir_all(path).unwrap();
+    }
 
-    use super::{FileHandle, SFTP_PROGRESS_INTERVAL};
+    #[tokio::test]
+    async fn create_append_and_exclusive_open() {
+        let path = std::env::temp_dir().join(crate::ids::new_id());
+        let flags = OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE;
+        let mut handle = FileHandle::open(&path, flags).await.unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+        assert!(FileHandle::open(&path, flags).await.is_err());
+        handle.write_at(0, b"abc").await.unwrap();
+        handle.write_at(1, b"B").await.unwrap();
+        drop(handle);
+        let mut handle = FileHandle::open(&path, OpenFlags::APPEND).await.unwrap();
+        handle.write_at(0, b"d").await.unwrap();
+        drop(handle);
+        assert_eq!(std::fs::read(&path).unwrap(), b"aBcd");
+        std::fs::remove_file(path).unwrap();
+    }
 
-    #[test]
-    fn progress_events_are_throttled_per_transfer() {
-        let mut handle = FileHandle {
-            path: PathBuf::new(),
-            transfer_id: String::new(),
-            writable: false,
-            last_progress_emit: Instant::now(),
-        };
+    #[tokio::test]
+    async fn progress_events_are_throttled_per_transfer() {
+        let mut handle = FileHandle::open(&std::env::current_exe().unwrap(), OpenFlags::READ)
+            .await
+            .unwrap();
+        handle.last_progress_emit = Instant::now();
         // The start event is emitted by `open`, so the first chunk inside the
         // interval must not emit again.
         assert!(!handle.progress_emit_due());

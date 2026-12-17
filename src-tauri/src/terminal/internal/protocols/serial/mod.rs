@@ -2,6 +2,8 @@ use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+use crate::terminal::internal::core::SERIAL_PROBE_POLL_INTERVAL_MS;
 use encoding_rs::Encoding;
 use tauri::AppHandle;
 use tokio_serial::SerialPort;
@@ -20,7 +22,7 @@ use crate::{
             SERIAL_EARLY_ACCEPT_BAUD_SCORE, SERIAL_FALLBACK_BAUD_RATE, SERIAL_FAST_BAUD_SAMPLE_MS,
             SERIAL_MIN_DETECT_BYTES, SERIAL_PASSIVE_BAUD_SAMPLE_MS,
             SERIAL_PROBE_INTER_BYTE_TIMEOUT_MS, SERIAL_PROBE_MAX_SAMPLE_MS,
-            SERIAL_PROBE_POLL_INTERVAL_MS, SERIAL_PROBE_SETTLE_MS,
+            SERIAL_PROBE_SETTLE_MS,
             SERIAL_QUICK_AUTO_BAUD_CANDIDATES, SERIAL_RELIABLE_BAUD_SCORE, SERIAL_SAMPLE_MAX_BYTES,
             SERIAL_WAKE_INTER_BYTE_TIMEOUT_MS, SERIAL_WAKE_SEQUENCE, SESSION_BUFFER_SIZE,
         },
@@ -180,16 +182,7 @@ impl SerialConnectionFactory {
                 &requested_port,
                 port_candidates,
                 request.baud_rate,
-                if quick_auto_baud {
-                    SERIAL_QUICK_AUTO_BAUD_CANDIDATES
-                } else {
-                    BAUD_CANDIDATES
-                },
-                if auto_baud && quick_auto_baud {
-                    Some(BAUD_CANDIDATES)
-                } else {
-                    None
-                },
+                quick_auto_baud,
                 request.encoding.as_deref(),
                 serial_settings,
             ),
@@ -200,24 +193,11 @@ impl SerialConnectionFactory {
             port_name,
             baud_rate,
             initial_sample,
-            mut port,
+            port,
         } = result;
         let startup_auth =
             resolve_startup_password_auth(state, &request, "serial_startup_auth_failed")?;
-        let initial_sample = if auto_baud {
-            initial_sample
-        } else if initial_sample.is_empty() {
-            cancelable_open(&request, async {
-                Ok(read_serial_sample_async(
-                    &mut port,
-                    Duration::from_millis(SERIAL_FAST_BAUD_SAMPLE_MS),
-                )
-                .await)
-            })
-            .await?
-        } else {
-            initial_sample
-        };
+        // 固定波特率直接交给会话持续读取，避免等待首包或截断跨包字符。
         let initial_data =
             decode_serial_startup_sample(&initial_sample, startup_encoding.as_deref());
         let initial_data = (!initial_data.is_empty()).then_some(initial_data);
@@ -625,8 +605,7 @@ async fn resolve_serial_open(
     requested_port: &str,
     port_candidates: Vec<SerialPortCandidate>,
     fixed_baud: Option<u32>,
-    auto_baud_candidates: &[u32],
-    full_auto_baud_candidates: Option<&[u32]>,
+    quick: bool,
     encoding: Option<&str>,
     settings: SerialLineSettings,
 ) -> ConnectionResult<SerialOpenSelection> {
@@ -637,19 +616,26 @@ async fn resolve_serial_open(
     resolve_auto_baud(
         requested_port,
         port_candidates,
-        auto_baud_candidates,
-        full_auto_baud_candidates,
+        quick,
         encoding,
         settings,
     )
     .await
 }
 
+fn open_baud_plan(quick: bool, auto_port: bool, usb: bool) -> (&'static [u32], bool) {
+    // 快速模式只跑两档短探测。慢设备可使用完整检测或连接后手动重检。
+    if quick {
+        (SERIAL_QUICK_AUTO_BAUD_CANDIDATES, false)
+    } else {
+        (BAUD_CANDIDATES, !auto_port || usb)
+    }
+}
+
 async fn resolve_auto_baud(
     requested_port: &str,
     port_candidates: Vec<SerialPortCandidate>,
-    baud_candidates: &[u32],
-    full_baud_candidates: Option<&[u32]>,
+    quick: bool,
     encoding: Option<&str>,
     settings: SerialLineSettings,
 ) -> ConnectionResult<SerialOpenSelection> {
@@ -659,7 +645,8 @@ async fn resolve_auto_baud(
 
     for candidate in sorted_serial_port_candidates(port_candidates) {
         let port_name = candidate.name;
-        let port_score_start = scores.len();
+        let (baud_candidates, allow_deep_sleep) =
+            open_baud_plan(quick, requested_port.eq_ignore_ascii_case("auto"), candidate.usb);
         let initial_baud = baud_candidates
             .first()
             .copied()
@@ -673,7 +660,6 @@ async fn resolve_auto_baud(
             }
         };
 
-        let allow_deep_sleep = !requested_port.eq_ignore_ascii_case("auto") || candidate.usb;
         let mut detection = detect_serial_baud_with_escalation(
             &mut port,
             &port_name,
@@ -689,51 +675,6 @@ async fn resolve_auto_baud(
         });
         if detection.last_error.is_some() {
             last_error = detection.last_error.take();
-        }
-
-        if detection
-            .confirmed
-            .as_ref()
-            .is_none_or(|candidate| !is_decisive_serial_probe(candidate))
-        {
-            if let Some(full_candidates) = full_baud_candidates {
-                let additional =
-                    additional_serial_baud_candidates(baud_candidates, full_candidates);
-                if should_expand_serial_baud_search(
-                    &scores[port_score_start..],
-                    candidate.usb,
-                    requested_port,
-                    !additional.is_empty(),
-                ) {
-                    log::info!(
-                        target: "terminal.serial",
-                        "serial quick auto baud was not confirmed requested='{requested_port}' port='{port_name}'; expanding candidate search"
-                    );
-                    let expanded_phase = if allow_deep_sleep {
-                        SerialProbePhase::DeepSleep
-                    } else {
-                        SerialProbePhase::Fast
-                    };
-                    let mut expanded = detect_serial_baud(
-                        &mut port,
-                        &port_name,
-                        &additional,
-                        encoding,
-                        &mut scores,
-                        expanded_phase,
-                    )
-                    .await
-                    .unwrap_or_else(|error| SerialDetection {
-                        confirmed: None,
-                        last_error: Some(error),
-                    });
-                    if expanded.last_error.is_some() {
-                        last_error = expanded.last_error.take();
-                    }
-                    detection.confirmed =
-                        choose_better_serial_probe(detection.confirmed.take(), expanded.confirmed);
-                }
-            }
         }
 
         if let Some(best) = detection.confirmed {
@@ -980,22 +921,6 @@ fn choose_better_serial_probe(
     }
 }
 
-/// Auto-port discovery keeps the exhaustive sweep out of unrelated native
-/// ports that opened successfully but have no activity. A user-selected port
-/// is always eligible for the full sweep: silence there can simply mean a
-/// sleeping device, not an empty port.
-fn should_expand_serial_baud_search(
-    port_scores: &[SerialProbeLogEntry],
-    usb: bool,
-    requested_port: &str,
-    has_additional_candidates: bool,
-) -> bool {
-    has_additional_candidates
-        && (!requested_port.eq_ignore_ascii_case("auto")
-            || usb
-            || port_scores.iter().any(|score| score.bytes_read > 0))
-}
-
 fn additional_serial_baud_candidates(
     existing_candidates: &[u32],
     full_candidates: &[u32],
@@ -1206,11 +1131,17 @@ fn drain_serial_probe_input(port: &mut tokio_serial::SerialStream) {
 }
 
 async fn wake_serial_console(port: &mut tokio_serial::SerialStream) {
-    if let Err(error) = tokio::io::AsyncWriteExt::write_all(&mut *port, SERIAL_WAKE_SEQUENCE).await
-    {
-        log::debug!(target: "terminal.serial", "serial wake write failed during baud probe: {error}");
+    // Unix flush 调用同步 tcdrain，CTS 暂停时会阻塞运行时。直接等待设备响应。
+    let write = tokio::io::AsyncWriteExt::write_all(port, SERIAL_WAKE_SEQUENCE);
+    match tokio::time::timeout(Duration::from_millis(SERIAL_FAST_BAUD_SAMPLE_MS), write).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            log::debug!(target: "terminal.serial", "serial wake write failed during baud probe: {error}");
+        }
+        Err(_) => {
+            log::debug!(target: "terminal.serial", "serial wake write timed out during baud probe");
+        }
     }
-    let _ = tokio::io::AsyncWriteExt::flush(&mut *port).await;
 }
 
 async fn stabilize_serial_console(
@@ -1320,7 +1251,19 @@ async fn read_serial_sample_into(
         }
         let remaining = active_deadline.saturating_duration_since(now);
         let read_limit = buffer.len().min(SERIAL_SAMPLE_MAX_BYTES - output.len());
-        match port.try_read(&mut buffer[..read_limit]) {
+        #[cfg(unix)]
+        let result = {
+            let read = tokio::io::AsyncReadExt::read(port, &mut buffer[..read_limit]);
+            match tokio::time::timeout(remaining, read).await {
+                Ok(Ok(0)) | Err(_) => break,
+                Ok(result) => result,
+            }
+        };
+        // Windows 保留非阻塞轮询，避免超时取消重叠读取留下 995 错误。
+        #[cfg(windows)]
+        let result = port.try_read(&mut buffer[..read_limit]);
+        match result {
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
             Ok(size) if size > 0 => {
                 output.extend_from_slice(&buffer[..size]);
                 let inter_byte_timeout =
@@ -1338,14 +1281,9 @@ async fn read_serial_sample_into(
                 log::debug!(target: "terminal.serial", "serial sample read failed: {error}");
                 break;
             }
-            // try_read reports an empty poll as Ok(0) or WouldBlock depending on
-            // the driver; both mean "no bytes right now", so back off briefly.
-            // Do not wrap `SerialStream::readable` in a timeout here: dropping
-            // that readiness future cancels the overlapped read on Windows and
-            // can leave ERROR_OPERATION_ABORTED (995) for the session actor that
-            // takes ownership of this same handle after auto detection.
             _ => {}
         }
+        #[cfg(windows)]
         tokio::time::sleep(remaining.min(Duration::from_millis(SERIAL_PROBE_POLL_INTERVAL_MS)))
             .await;
     }
@@ -1489,22 +1427,12 @@ mod tests {
         additional_serial_baud_candidates, is_decisive_serial_probe, is_reliable_serial_probe,
         merge_serial_probe_confirmation, redetect_quick_baud_candidates,
         serial_error_is_unavailable, serial_error_looks_unavailable, serial_port_error_is_busy,
-        should_expand_serial_baud_search, sorted_serial_port_candidates, SerialPortCandidate,
-        SerialProbeLogEntry, SerialProbePhase, SerialProbeScore,
+        open_baud_plan, sorted_serial_port_candidates, SerialPortCandidate,
+        SerialProbePhase, SerialProbeScore,
     };
     use crate::terminal::internal::codec::SerialPromptKind;
     use crate::terminal::internal::core::{BAUD_CANDIDATES, SERIAL_CONFIRMED_PROMPT_CONFIDENCE};
     use std::collections::HashSet;
-
-    fn log_entry(baud_rate: u32, value: f32, bytes_read: usize) -> SerialProbeLogEntry {
-        SerialProbeLogEntry {
-            port_name: "COM1".to_string(),
-            baud_rate,
-            score: value,
-            bytes_read,
-            can_open: true,
-        }
-    }
 
     fn score(baud_rate: u32, value: f32, bytes_read: usize) -> SerialProbeScore {
         SerialProbeScore {
@@ -1635,32 +1563,47 @@ mod tests {
         assert_eq!(additional, vec![38_400]);
     }
 
-    #[test]
-    fn full_baud_sweep_keeps_auto_port_fast_but_never_skips_fixed_port() {
-        let silent = [
-            SerialProbeLogEntry::failed("COM1", 9_600, true),
-            SerialProbeLogEntry::failed("COM1", 115_200, true),
-        ];
-        let noisy = [
-            log_entry(9_600, 0.10, 6),
-            SerialProbeLogEntry::failed("COM1", 115_200, true),
-        ];
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn serial_probe_collects_fragmented_prompt_after_wake() {
+        use super::{read_serial_sample_into, wake_serial_console, Duration, SERIAL_WAKE_SEQUENCE};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        assert!(!should_expand_serial_baud_search(
-            &silent, false, "auto", true
-        ));
-        assert!(should_expand_serial_baud_search(
-            &noisy, false, "auto", true
-        ));
-        assert!(should_expand_serial_baud_search(
-            &silent, false, "COM4", true
-        ));
-        assert!(should_expand_serial_baud_search(
-            &silent, true, "auto", true
-        ));
-        assert!(!should_expand_serial_baud_search(
-            &noisy, true, "auto", false
-        ));
+        let (mut peer, mut port) = tokio_serial::SerialStream::pair().unwrap();
+        let console = async {
+            let mut wake = [0];
+            peer.read_exact(&mut wake).await.unwrap();
+            assert_eq!(wake, *SERIAL_WAKE_SEQUENCE);
+            peer.write_all(b"router").await.unwrap();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            peer.write_all(b">").await.unwrap();
+        };
+        let probe = async {
+            wake_serial_console(&mut port).await;
+            let mut output = Vec::new();
+            let mut buffer = [0; 4];
+            read_serial_sample_into(&mut port, Duration::from_millis(200), &mut output, &mut buffer)
+                .await;
+            assert_eq!(output, b"router>");
+        };
+        tokio::time::timeout(Duration::from_secs(1), async { tokio::join!(console, probe) })
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn quick_open_never_escalates_on_silent_ports() {
+        for auto_port in [false, true] {
+            for usb in [false, true] {
+                let (rates, deep) = open_baud_plan(true, auto_port, usb);
+                assert_eq!(rates, &[9_600, 115_200]);
+                assert!(!deep);
+                assert_eq!(
+                    open_baud_plan(false, auto_port, usb),
+                    (BAUD_CANDIDATES, !auto_port || usb)
+                );
+            }
+        }
     }
 
     #[test]

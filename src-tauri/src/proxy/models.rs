@@ -114,8 +114,8 @@ impl ProxyManager {
 pub(crate) struct ProxySharedState {
     upload_bytes_total: AtomicU64,
     download_bytes_total: AtomicU64,
-    upload_bytes_tick: AtomicU64,
-    download_bytes_tick: AtomicU64,
+    upload_bytes_previous: AtomicU64,
+    download_bytes_previous: AtomicU64,
     upload_bytes_per_sec: AtomicU64,
     download_bytes_per_sec: AtomicU64,
 }
@@ -125,8 +125,8 @@ impl ProxySharedState {
         Arc::new(Self {
             upload_bytes_total: AtomicU64::new(0),
             download_bytes_total: AtomicU64::new(0),
-            upload_bytes_tick: AtomicU64::new(0),
-            download_bytes_tick: AtomicU64::new(0),
+            upload_bytes_previous: AtomicU64::new(0),
+            download_bytes_previous: AtomicU64::new(0),
             upload_bytes_per_sec: AtomicU64::new(0),
             download_bytes_per_sec: AtomicU64::new(0),
         })
@@ -137,7 +137,6 @@ impl ProxySharedState {
             return;
         }
         self.upload_bytes_total.fetch_add(bytes, Ordering::Relaxed);
-        self.upload_bytes_tick.fetch_add(bytes, Ordering::Relaxed);
     }
 
     pub(crate) fn record_download(&self, bytes: u64) {
@@ -146,7 +145,6 @@ impl ProxySharedState {
         }
         self.download_bytes_total
             .fetch_add(bytes, Ordering::Relaxed);
-        self.download_bytes_tick.fetch_add(bytes, Ordering::Relaxed);
     }
 
     pub(crate) fn snapshot(&self, config: &ProxyConfig) -> ProxyStatsSnapshot {
@@ -167,8 +165,12 @@ impl ProxySharedState {
         elapsed: Duration,
     ) -> ProxyStatsSnapshot {
         let elapsed_ms = elapsed.as_millis().max(1) as u64;
-        let upload_delta = self.upload_bytes_tick.swap(0, Ordering::Relaxed);
-        let download_delta = self.download_bytes_tick.swap(0, Ordering::Relaxed);
+        let snapshot = self.snapshot(config);
+        let delta = |previous: &AtomicU64, total: u64| {
+            total.wrapping_sub(previous.swap(total, Ordering::Relaxed))
+        };
+        let upload_delta = delta(&self.upload_bytes_previous, snapshot.upload_bytes_total);
+        let download_delta = delta(&self.download_bytes_previous, snapshot.download_bytes_total);
         let upload_rate = upload_delta.saturating_mul(1_000) / elapsed_ms;
         let download_rate = download_delta.saturating_mul(1_000) / elapsed_ms;
         self.upload_bytes_per_sec
@@ -179,7 +181,7 @@ impl ProxySharedState {
         ProxyStatsSnapshot {
             upload_bytes_per_sec: upload_rate,
             download_bytes_per_sec: download_rate,
-            ..self.snapshot(config)
+            ..snapshot
         }
     }
 }

@@ -123,6 +123,8 @@ class TerminalSessionRuntimeController {
     const channel = this.channel;
     if (
       !channel ||
+      this.suspended ||
+      context.disposed ||
       this.inputBarrierSessionId === context.sessionId ||
       context.connectionPhase === CONNECTION_PHASE.SERIAL_BAUD_DETECTION ||
       !context.isForeground ||
@@ -142,6 +144,7 @@ class TerminalSessionRuntimeController {
   canBufferInput(data) {
     const context = this.currentContext();
     return (
+      !this.suspended &&
       !!data &&
       !!context.isForeground &&
       context.connectionPhase !== CONNECTION_PHASE.SERIAL_BAUD_DETECTION &&
@@ -161,6 +164,7 @@ class TerminalSessionRuntimeController {
   queueInput(data, createFrame, errorLabel) {
     const target = this.activeInputTarget(data);
     if (target) {
+      if (this.pendingInputs.length) this.flushPendingInputs();
       this.sendInput(target, data, createFrame, errorLabel);
       return;
     }
@@ -269,6 +273,9 @@ class TerminalSessionRuntimeController {
     const channel = this.channel;
     if (
       !channel ||
+      this.suspended ||
+      context.disposed ||
+      context.connectionPhase === CONNECTION_PHASE.SERIAL_BAUD_DETECTION ||
       !context.isForeground ||
       context.connectionStatus !== "connected" ||
       channel.sessionId !== context.sessionId
@@ -304,7 +311,10 @@ class TerminalSessionRuntimeController {
     const context = this.currentContext();
     const sessionId = context.sessionId || "";
     if (!this.canActivate(context)) return false;
-    if (this.channel?.sessionId === sessionId) return true;
+    if (this.channel?.sessionId === sessionId) {
+      this.flushPendingInputs();
+      return true;
+    }
     if (this.channel && !(await this.deactivateNow())) return false;
     if (!this.canActivate() || this.currentContext().sessionId !== sessionId) return false;
     return this.runActivation(sessionId);
@@ -315,30 +325,29 @@ class TerminalSessionRuntimeController {
   }
 
   async deactivateNow() {
-    const context = this.currentContext();
     const channel = this.channel;
-    const sessionId = channel?.sessionId || context.sessionId || "";
-    const channelId = channel?.channelId ?? null;
-
-    if (!sessionId || !channelId) {
-      this.clearChannelLocally({ recordClosing: false, sessionId, channelId });
-      return true;
-    }
-
+    // 排队期间 context 可能已切到新会话，不能用它清除新会话的输入。
+    if (!channel) return true;
+    const { sessionId, channelId } = channel;
     this.inputBarrierSessionId = sessionId;
+    let detached = true;
     try {
       await this.transport.send(createDetachFrame(sessionId, channelId));
-      await this.drainOutput?.();
-      this.clearChannelLocally({ recordClosing: false, sessionId, channelId });
-      this.dropOutput?.();
-      return true;
     } catch (error) {
+      detached = false;
       this.logger?.error("Failed to deactivate backend session:", error);
-      await this.drainOutput?.();
-      this.clearChannelLocally({ recordClosing: false, sessionId, channelId });
-      this.dropOutput?.();
-      return false;
     }
+    try {
+      await this.drainOutput?.();
+    } catch (error) {
+      this.logger?.error("Failed to drain terminal output:", error);
+    } finally {
+      if (this.channel === channel) {
+        this.clearChannelLocally({ recordClosing: false, sessionId, channelId });
+        this.dropOutput?.();
+      }
+    }
+    return detached;
   }
 
   canActivate(context = this.currentContext()) {
@@ -423,16 +432,22 @@ class TerminalSessionRuntimeController {
         connectionId: context.connectionId || "",
       };
       this.nextInputSequence = 1;
+      this.inputBarrierSessionId = sessionId;
       this.setActiveSessionChannel?.(this.channel.connectionId, nextChannelId);
       this.closingChannel = { sessionId: "", channelId: null };
       this.emit(TERMINAL_SESSION_RUNTIME_EVENTS.CHANNEL_CHANGED, this.channel);
-      this.inputBarrierSessionId = sessionId;
       channelReady = true;
       for (const payload of pendingOutputPayloads) {
         if (!this.acceptsLeasePayload(payload, outputLease)) continue;
         this.emit(TERMINAL_SESSION_RUNTIME_EVENTS.SESSION_DATA, payload);
       }
-      await this.drainOutput?.();
+      pendingOutputPayloads.length = 0;
+      try {
+        await this.drainOutput?.();
+      } catch (error) {
+        // 通道已建立，渲染失败不能让后续按键越过回放期间排队的输入。
+        this.logger?.error("Failed to drain replayed terminal output:", error);
+      }
       if (!this.isActivationFresh(activationKey, sessionId)) {
         return false;
       }

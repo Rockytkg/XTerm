@@ -1,7 +1,6 @@
 use super::{
     core::{
         SessionWorkerEvent, TransportCommand, TransportCommandOutcome, SESSION_BUFFER_SIZE,
-        WRITE_STALL_TIMEOUT,
     },
     telnet::{TelnetReadError, TelnetRuntime},
     transport_events::{
@@ -23,7 +22,6 @@ pub(super) fn spawn_telnet_transport_actor(
         log::debug!(target: "telnet.transport", "backend Telnet actor for '{session_id}' started");
         loop {
             tokio::select! {
-                biased;
                 command = rx.recv() => {
                     let Some(command) = command else {
                         let _ = runtime.close().await;
@@ -41,7 +39,13 @@ pub(super) fn spawn_telnet_transport_actor(
                         }
                     }
                 }
-                result = runtime.read_into_with_negotiation(&mut buffer) => {
+                read = runtime.read_raw(&mut buffer) => {
+                    // Once bytes are consumed, finish replies and deliver the payload
+                    // before accepting another command.
+                    let result = match read {
+                        Ok(size) => runtime.process_socket_bytes(&buffer[..size]).await,
+                        Err(error) => Err(error),
+                    };
                     match result {
                         Ok((data, became_ready)) => {
                             if became_ready && !transport_ready {
@@ -99,11 +103,7 @@ async fn handle_telnet_transport_command(
 ) -> Result<TransportCommandOutcome, String> {
     match command {
         TransportCommand::Write(bytes) => {
-            // Align with the serial transport: a stalled write fails the
-            // transport instead of blocking the actor forever.
-            tokio::time::timeout(WRITE_STALL_TIMEOUT, runtime.write(&bytes))
-                .await
-                .map_err(|_| "telnet write timed out".to_string())??;
+            runtime.write(&bytes).await?;
             Ok(TransportCommandOutcome::Continue)
         }
         TransportCommand::InvokeCapability(command) => {

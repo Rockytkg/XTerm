@@ -13,6 +13,7 @@ use crate::{
                 ConnectionError, ConnectionOpenResult, ConnectionResult, ResolvedConnection,
                 SessionTransportRuntime, SessionWorkerEvent, TelnetConfig, TelnetEnvVarKind,
                 TerminalSessionResources, TerminalSize, TransportCommand, CONNECT_TIMEOUT_MS,
+                WRITE_STALL_TIMEOUT,
             },
             startup_auth::{self, resolve_startup_password_auth},
             telnet_transport::spawn_telnet_transport_actor,
@@ -229,31 +230,20 @@ impl TelnetRuntime {
         write_telnet_socket(&mut self.writer, &bytes).await
     }
 
-    /// Reads from the socket and feeds the bytes through the protocol engine.
-    /// Decoded application data is returned as an owned buffer (moved out of
-    /// the engine's event without an extra copy); `buffer` is only the socket
-    /// read target.
-    pub(super) async fn read_into_with_negotiation(
-        &mut self,
-        buffer: &mut [u8],
-    ) -> Result<(Vec<u8>, bool), TelnetReadError> {
+    // Only this cancellation-safe read may race commands in select!.
+    pub(super) async fn read_raw(&mut self, buffer: &mut [u8]) -> Result<usize, TelnetReadError> {
         if buffer.is_empty() {
             return Err(TelnetReadError::Failed(
                 "telnet read buffer must not be empty".to_string(),
             ));
         }
-        let size = match self.reader.read(buffer).await {
-            Ok(0) => return Err(TelnetReadError::RemoteClosed),
-            Ok(size) => size,
-            Err(error) => {
-                return Err(TelnetReadError::Failed(format!(
-                    "failed to read telnet data: {error}"
-                )));
-            }
-        };
-        self.process_socket_bytes(&buffer[..size])
-            .await
-            .map_err(TelnetReadError::Failed)
+        match self.reader.read(buffer).await {
+            Ok(0) => Err(TelnetReadError::RemoteClosed),
+            Ok(size) => Ok(size),
+            Err(error) => Err(TelnetReadError::Failed(format!(
+                "failed to read telnet data: {error}"
+            ))),
+        }
     }
 
     pub(super) async fn write(&mut self, bytes: &[u8]) -> Result<(), String> {
@@ -277,10 +267,15 @@ impl TelnetRuntime {
         Ok(())
     }
 
-    async fn process_socket_bytes(&mut self, raw: &[u8]) -> Result<(Vec<u8>, bool), String> {
+    pub(super) async fn process_socket_bytes(
+        &mut self,
+        raw: &[u8],
+    ) -> Result<(Vec<u8>, bool), TelnetReadError> {
         let outcome = self.state.receive(raw);
         if !outcome.writes.is_empty() {
-            write_telnet_socket(&mut self.writer, &outcome.writes).await?;
+            write_telnet_socket(&mut self.writer, &outcome.writes)
+                .await
+                .map_err(TelnetReadError::Failed)?;
         }
         Ok((outcome.data, outcome.transport_ready))
     }
@@ -338,6 +333,13 @@ impl TelnetState {
                     }
                 }
                 EngineEvent::Send(data) => writes.extend_from_slice(&data),
+                EngineEvent::Negotiation {
+                    command: DO,
+                    option: TTYPE,
+                } => {
+                    self.terminal_type_index = 0;
+                    self.terminal_type_exhausted = false;
+                }
                 EngineEvent::Negotiation {
                     command: DO,
                     option: NAWS,
@@ -408,7 +410,7 @@ impl TelnetState {
     fn ttype_events(&mut self) -> Vec<u8> {
         // `terminal_types` always holds at least the primary type and the
         // index advance below keeps it in range, so indexing cannot fail.
-        let terminal_type = self.terminal_types[self.terminal_type_index].clone();
+        let terminal_type = &self.terminal_types[self.terminal_type_index];
         if self.terminal_type_index + 1 < self.terminal_types.len() {
             self.terminal_type_index += 1;
         } else if self.terminal_type_exhausted {
@@ -455,6 +457,7 @@ fn collect_protocol_writes(events: Vec<EngineEvent>) -> Vec<u8> {
     let mut writes = Vec::new();
     for event in events {
         match event {
+            EngineEvent::Send(data) if writes.is_empty() => writes = data,
             EngineEvent::Send(data) => writes.extend_from_slice(&data),
             EngineEvent::Warning(detail) => {
                 log::warn!(target: "telnet.runtime", "protocol warning: {detail}")
@@ -470,7 +473,9 @@ async fn write_telnet_socket(
     bytes: &[u8],
 ) -> Result<(), String> {
     if !bytes.is_empty() {
-        write_all_transport(writer, bytes, "telnet").await?;
+        tokio::time::timeout(WRITE_STALL_TIMEOUT, write_all_transport(writer, bytes, "telnet"))
+            .await
+            .map_err(|_| "telnet write timed out".to_string())??;
     }
     Ok(())
 }
@@ -625,7 +630,7 @@ fn linemode_mode_ack(payload: &[u8]) -> Option<[u8; 2]> {
 }
 
 pub(super) fn normalize_terminal_type(value: Option<&str>) -> String {
-    match value.unwrap_or("xterm-256color").trim() {
+    match value.unwrap_or_default().trim().to_ascii_lowercase().as_str() {
         "xterm" => "xterm",
         "xterm-256color" => "xterm-256color",
         "xterm-color" => "xterm-color",
@@ -716,6 +721,18 @@ mod tests {
 
         let duplicate = state.receive(&[255, DO, NAWS]);
         assert!(!duplicate.transport_ready);
+    }
+
+    #[test]
+    fn ttype_renegotiation_restarts_with_configured_type() {
+        assert_eq!(normalize_terminal_type(Some(" VT100 ")), "vt100");
+        let mut state = TelnetState::new(test_config());
+        let request = [IAC, 250, TTYPE, TTYPE_SEND, IAC, 240];
+        state.receive(&[IAC, DO, TTYPE]);
+        let first = state.receive(&request).writes;
+        assert_ne!(state.receive(&request).writes, first);
+        state.receive(&[IAC, DONT, TTYPE, IAC, DO, TTYPE]);
+        assert_eq!(state.receive(&request).writes, first);
     }
 
     #[test]
@@ -883,8 +900,9 @@ mod tests {
         // WILL BINARY 已在启动协商时发出，Q 方法（RFC 1143）不会重复应答；
         // 读处理返回时引擎已切换到 BINARY 发送态。
         server.write_all(&[255, 253, 0]).await.unwrap();
-        let _ = runtime
-            .read_into_with_negotiation(&mut buffer)
+        let size = runtime.read_raw(&mut buffer).await.ok().unwrap();
+        runtime
+            .process_socket_bytes(&buffer[..size])
             .await
             .ok()
             .expect("negotiation read failed");

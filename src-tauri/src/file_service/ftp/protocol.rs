@@ -26,7 +26,8 @@ use crate::{
     logging,
 };
 
-const FTP_TASK_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+// 外层任务还需等待停机信号调度和协议库的收尾。
+const FTP_TASK_DRAIN_TIMEOUT: Duration = Duration::from_secs(FTP_GRACE_PERIOD.as_secs() + 2);
 const FTP_GRACE_PERIOD: Duration = Duration::from_secs(5);
 const FTP_IDLE_SESSION_TIMEOUT_SECS: u64 = 300;
 
@@ -36,10 +37,15 @@ pub(crate) struct FtpRuntimeHandle {
     passive_ports: RangeInclusive<u16>,
 }
 
-#[derive(Debug)]
 struct PasswordAuthenticator {
     username: String,
     password: SharedPassword,
+}
+
+impl std::fmt::Debug for PasswordAuthenticator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PasswordAuthenticator").finish_non_exhaustive()
+    }
 }
 
 #[async_trait]
@@ -57,8 +63,7 @@ impl Authenticator for PasswordAuthenticator {
             return Err(AuthenticationError::BadUser);
         }
         let provided = credentials.password.as_deref().unwrap_or("");
-        let expected = self.password.read().clone();
-        if !passwords_equal(provided, &expected) {
+        if !passwords_equal(provided, &self.password.read()) {
             logging::event("ftp.runtime", "ftp.auth.rejected")
                 .field("username", username)
                 .info();
@@ -126,6 +131,28 @@ fn build_server(
     .map_err(|error| error.to_string())
 }
 
+// libunftp 0.25 的普通监听模式用 SocketAddr 直接 bind，首次 poll 即完成
+// 绑定或返回错误。保留同一个 future，避免探测端口后释放再绑定的竞争。
+// 升级时用端口占用和即时连接测试复核这一行为。
+async fn bind_server(
+    server: Server<Filesystem, DefaultUser>,
+    address: std::net::SocketAddr,
+) -> Result<impl Future<Output = Result<(), libunftp::ServerError>> + Send + 'static, String> {
+    let mut listener = Box::pin(server.listen(address.to_string()));
+    match futures_util::poll!(&mut listener) {
+        std::task::Poll::Pending => Ok(listener),
+        std::task::Poll::Ready(Err(error)) => {
+            if let Some(io) = std::error::Error::source(&error)
+                .and_then(|source| source.downcast_ref::<std::io::Error>())
+            {
+                return Err(crate::elevated::format_bind_error(address, io));
+            }
+            Err(format!("FTP bind {address} failed: {error}"))
+        }
+        std::task::Poll::Ready(Ok(())) => Err("FTP listener stopped during startup".into()),
+    }
+}
+
 pub(crate) async fn start_runtime(
     app: AppHandle,
     config: &FileServiceConfig,
@@ -135,14 +162,23 @@ pub(crate) async fn start_runtime(
     let root = canonical_shared_dir("FTP", &config.shared_dir).await?;
     let passive_ports = DEFAULT_FTP_PASSIVE_START..=DEFAULT_FTP_PASSIVE_END;
     let bind_addr = parse_bind_address("FTP", &config.bind_ip, config.port)?;
-    // libunftp 只接受地址字符串并自行 bind，无法注入预绑定 socket，因此 Linux 下
-    // 特权端口（21）无法复用 pkexec bind helper。先同步探测 bind，让 EADDRINUSE/
-    // EACCES 立即返回，而不是在 accept task 内失败后才靠事件向前端纠正状态。
-    std::net::TcpListener::bind(bind_addr)
-        .map_err(|error| crate::elevated::format_bind_error(bind_addr, &error))?;
-    // 探测 socket 随语句结束立即释放，真正的监听仍由 libunftp 在 accept task 内完成。
-    // libunftp 直接监听真实地址，确保主动模式下控制连接和数据连接看到
-    // 相同的远端 IP。防火墙规则独立管理，不再引入会丢失对端地址的代理。
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let auth = Arc::new(PasswordAuthenticator {
+        username: config.username.clone(),
+        password,
+    });
+    let listener = TransferListener {
+        app: app.clone(),
+        shared: TransferRegistry::new(),
+    };
+    let shutdown_observer = shutdown_rx.clone();
+    let shutdown_indicator = async move {
+        let mut receiver = shutdown_rx;
+        let _ = receiver.changed().await;
+        Shutdown::new().grace_period(FTP_GRACE_PERIOD)
+    };
+    let server = build_server(root, auth, passive_ports.clone(), listener, shutdown_indicator)?;
+    let listening = bind_server(server, bind_addr).await?;
     elevated::allow_service_rule(&ServiceRule {
         prefix: FTP_RULE_PREFIX,
         action: "ftp.firewall.allow",
@@ -153,46 +189,18 @@ pub(crate) async fn start_runtime(
         all_udp: false,
     })
     .await?;
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let auth = Arc::new(PasswordAuthenticator {
-        username: config.username.clone(),
-        password,
-    });
-    let listener = TransferListener {
-        app: app.clone(),
-        shared: TransferRegistry::new(),
-    };
     let task_port = config.port;
     let task_passive_ports = passive_ports.clone();
     let stopped_config = config.clone();
     let status_app = app.clone();
-    let shutdown_observer = shutdown_rx.clone();
     let accept_task = tauri::async_runtime::spawn(async move {
-        let shutdown_indicator = async move {
-            let mut receiver = shutdown_rx;
-            let _ = receiver.changed().await;
-            Shutdown::new().grace_period(FTP_GRACE_PERIOD)
-        };
-        let result = match build_server(
-            root,
-            auth,
-            task_passive_ports.clone(),
-            listener,
-            shutdown_indicator,
-        ) {
-            Ok(server) => server
-                .listen(bind_addr.to_string())
-                .await
-                .map_err(|error| error.to_string()),
-            Err(error) => Err(error),
-        };
+        let result = listening.await;
         if let Err(error) = result {
             logging::event("ftp.runtime", "ftp.task.failed")
                 .field("error", &error)
                 .warn();
             if !*shutdown_observer.borrow() {
-                // 服务从未对外提供：就地回收启动时放行的防火墙规则（删除对不
-                // 存在的规则幂等），否则规则会残留到用户下次停止或退出应用时。
+                // 非主动停机时没有调用方负责清理防火墙。
                 if let Err(cleanup_error) =
                     firewall::remove_ftp_ports(task_port, task_passive_ports).await
                 {
@@ -260,7 +268,7 @@ mod tests {
         time::timeout,
     };
 
-    use super::{build_server, PasswordAuthenticator};
+    use super::{bind_server, build_server, PasswordAuthenticator};
 
     const IO_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -404,27 +412,35 @@ mod tests {
         };
         let server = build_server(root.clone(), auth, passive_ports, NopListener, indicator)
             .expect("build FTP server");
-        let task = tokio::spawn(server.listen(format!("0.0.0.0:{control_port}")));
-        let control_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, control_port));
-        // listen() 内部的 bind 是异步的；轮询直到控制端口可连。
-        for attempt in 0..100 {
-            match TcpStream::connect(control_addr).await {
-                Ok(stream) => {
-                    drop(stream);
-                    return TestServer {
-                        shutdown: shutdown_tx,
-                        task,
-                        root,
-                        control_addr,
-                    };
-                }
-                Err(error) if attempt == 99 => {
-                    panic!("FTP server did not start listening: {error}")
-                }
-                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
-            }
+        let address = SocketAddr::from((Ipv4Addr::UNSPECIFIED, control_port));
+        let listening = bind_server(server, address).await.unwrap();
+        let task = tokio::spawn(listening);
+        TestServer {
+            shutdown: shutdown_tx,
+            task,
+            root,
+            control_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, control_port)),
         }
-        unreachable!()
+    }
+
+    #[tokio::test]
+    async fn occupied_control_port_fails_before_start_returns() {
+        let occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let auth = Arc::new(PasswordAuthenticator {
+            username: "admin".into(),
+            password: Arc::new(parking_lot::RwLock::new("test-only".into())),
+        });
+        assert!(!format!("{auth:?}").contains("test-only"));
+        let server = build_server(
+            std::env::temp_dir(),
+            auth,
+            50000..=50100,
+            NopListener,
+            std::future::pending(),
+        )
+        .unwrap();
+        let result = bind_server(server, occupied.local_addr().unwrap()).await;
+        assert!(result.is_err());
     }
 
     impl TestServer {
@@ -433,6 +449,27 @@ mod tests {
             let _ = timeout(IO_TIMEOUT, self.task).await;
             let _ = std::fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[tokio::test]
+    async fn extended_passive_resume_handles_utf8_and_spaces() {
+        let port = free_port();
+        let server = start_test_server(port..=port).await;
+        std::fs::write(server.root.join("文件 01.bin"), b"abcdef").unwrap();
+        let mut client = FtpClient::connect(server.control_addr).await;
+        login(&mut client).await;
+        let (code, reply) = client.command("EPSV").await;
+        assert_eq!(code, 229);
+        assert!(reply.contains(&format!("(|||{port}|)")), "{reply}");
+        let mut data = timeout(IO_TIMEOUT, TcpStream::connect((Ipv4Addr::LOCALHOST, port)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(client.command("REST 3").await.0, 350);
+        assert_eq!(client.command("RETR 文件 01.bin").await.0, 150);
+        assert_eq!(read_to_end(&mut data).await, b"def");
+        assert_eq!(client.read_reply().await.0, 226);
+        server.stop().await;
     }
 
     /// 经 127.0.0.1 走完被动下载/上传和主动列表：0.0.0.0 绑定下握手成功之后

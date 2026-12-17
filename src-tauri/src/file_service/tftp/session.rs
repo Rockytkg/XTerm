@@ -15,7 +15,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UdpSocket,
     sync::{watch, Semaphore},
-    time::{timeout, Instant},
+    time::{timeout_at, Instant},
 };
 
 use crate::{
@@ -342,37 +342,36 @@ async fn serve_write(
         .start_transfer(&id, "write", &name, &peer.to_string(), transfer_size);
     emit_transfer_start(context, &id);
     let mut progress = TransferProgress::new(context, id);
-    let mut target = UploadTarget {
-        file: &mut file,
-        path: &pending_upload.path,
-        mode: request.mode,
-    };
-    let mut result = receive_file(
-        socket,
-        peer,
-        &mut target,
-        negotiated,
-        &mut progress,
-        shutdown_rx,
-    )
-    .await;
-    if result.is_ok() {
-        if let Err(error) = file.flush().await {
-            result = Err(io_transfer_error("flush", &path, error));
-        }
-    }
-    drop(file);
-    if result.is_ok() {
-        // rename() is synchronous; keep it off the async runtime threads.
-        let target = path.clone();
-        result = match tokio::task::spawn_blocking(move || pending_upload.commit(&target)).await {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(error)) => Err(TransferError::access_violation(error)),
-            Err(error) => Err(TransferError::undefined(format!(
-                "failed to commit upload task: {error}"
-            ))),
+    // The final ACK promises that the upload succeeded. Delay it until
+    // both buffered writes and the rename have completed.
+    let result = async {
+        let mut target = UploadTarget {
+            file: &mut file,
+            path: &pending_upload.path,
+            mode: request.mode,
         };
+        let last_block = receive_file(
+            socket,
+            peer,
+            &mut target,
+            negotiated,
+            &mut progress,
+            shutdown_rx,
+        )
+        .await?;
+        file.flush()
+            .await
+            .map_err(|error| io_transfer_error("flush", &path, error))?;
+        drop(file);
+        tokio::task::spawn_blocking(move || pending_upload.commit(&path))
+            .await
+            .map_err(|error| {
+                TransferError::undefined(format!("failed to commit upload task: {error}"))
+            })?
+            .map_err(TransferError::access_violation)?;
+        send_packet(socket, peer, &ack_packet(last_block)).await
     }
+    .await;
     progress.finish(&result);
     result
 }
@@ -505,7 +504,7 @@ async fn receive_file(
     negotiated: Negotiated,
     progress: &mut TransferProgress,
     shutdown_rx: &mut watch::Receiver<bool>,
-) -> Result<(), TransferError> {
+) -> Result<u16, TransferError> {
     // For WRQ an OACK is acknowledged by DATA(1), per RFC 2347 §5.
     let initial = initial_write_packet(&negotiated);
     send_packet(socket, peer, &initial).await?;
@@ -532,9 +531,9 @@ async fn receive_file(
                 )));
             }
             send_packet(socket, peer, &retry_packet).await?;
+            in_window = 0;
             continue;
         };
-        retries = 0;
         let (block, data) = match decode_transfer_packet(&packet[..size]) {
             Ok(TransferPacket::Data { block, payload })
                 if payload.len() <= negotiated.block_size =>
@@ -552,10 +551,12 @@ async fn receive_file(
             // sequence errors, and what keeps sloppy boot-ROM clients alive.
             _ => {
                 send_packet(socket, peer, &retry_packet).await?;
+                in_window = 0;
                 continue;
             }
         };
         if block == expected {
+            retries = 0;
             let raw_len = data.len();
             match target.mode {
                 TransferMode::Octet => target.write(data).await?,
@@ -565,10 +566,11 @@ async fn receive_file(
                     target.write(&netascii).await?;
                 }
             }
-            retry_packet = ack_packet(block).to_vec();
+            retry_packet.clear();
+            retry_packet.extend_from_slice(&ack_packet(block));
             in_window += 1;
             let final_data = raw_len < negotiated.block_size;
-            if in_window == negotiated.window_size || final_data {
+            if !final_data && in_window == negotiated.window_size {
                 send_packet(socket, peer, &retry_packet).await?;
                 in_window = 0;
             }
@@ -577,7 +579,7 @@ async fn receive_file(
                 if pending_cr {
                     target.write(b"\r").await?;
                 }
-                return Ok(());
+                return Ok(block);
             }
             expected = expected.wrapping_add(1);
         } else {
@@ -585,6 +587,7 @@ async fn receive_file(
             // any sequence error.  Before DATA(1) this retransmits the OACK
             // (RFC 2347 §5), not a bare ACK(0).
             send_packet(socket, peer, &retry_packet).await?;
+            in_window = 0;
         }
     }
 }
@@ -697,13 +700,14 @@ async fn recv_packet(
     timeout_duration: Duration,
     shutdown_rx: &mut watch::Receiver<bool>,
 ) -> Result<Option<usize>, TransferError> {
+    let deadline = Instant::now() + timeout_duration;
     loop {
         tokio::select! {
             changed = shutdown_rx.changed() => {
                 debug_assert!(changed.is_err() || *shutdown_rx.borrow());
                 return Err(TransferError::Shutdown);
             }
-            result = timeout(timeout_duration, socket.recv_from(packet)) => match result {
+            result = timeout_at(deadline, socket.recv_from(packet)) => match result {
                 Ok(Ok((size, sender))) if sender == peer => return Ok(Some(size)),
                 Ok(Ok((_, sender))) => { let _ = send_error(socket, sender, 5, "Unknown transfer ID").await; }
                 Ok(Err(error)) => {
@@ -833,6 +837,59 @@ mod tests {
         recv_packet, secure_transfer_path, send_window, wait_for_ack, AckOutcome, PendingUpload,
         Window,
     };
+
+    #[tokio::test]
+    async fn final_ack_waits_for_upload_commit() {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let peer = client.local_addr().unwrap();
+        let (_tx, mut shutdown) = watch::channel(false);
+        let path = std::env::temp_dir().join(crate::ids::new_id());
+        let mut file = super::File::create(&path).await.unwrap();
+        let mut target = super::UploadTarget {
+            file: &mut file,
+            path: &path,
+            mode: super::TransferMode::Octet,
+        };
+        let mut progress = super::TransferProgress {
+            emitter: Arc::new(|_| {}),
+            shared: super::TransferRegistry::new(),
+            id: crate::ids::new_id(),
+            last_emit: super::Instant::now(),
+            finished: false,
+        };
+        let negotiated = super::Negotiated {
+            block_size: 512,
+            window_size: 1,
+            timeout: Duration::from_secs(1),
+            oack: Vec::new(),
+        };
+        client
+            .send_to(&[0, 3, 0, 1, 42], server.local_addr().unwrap())
+            .await
+            .unwrap();
+        let block = super::receive_file(
+            &server,
+            peer,
+            &mut target,
+            negotiated,
+            &mut progress,
+            &mut shutdown,
+        )
+        .await
+        .unwrap();
+        assert_eq!(block, 1);
+        let mut packet = [0; 8];
+        let (size, _) = client.recv_from(&mut packet).await.unwrap();
+        assert_eq!(&packet[..size], &[0, 4, 0, 0]);
+        assert!(timeout(Duration::from_millis(50), client.recv_from(&mut packet))
+            .await
+            .is_err());
+        progress.finish(&Ok(()));
+        tokio::io::AsyncWriteExt::flush(&mut file).await.unwrap();
+        drop(file);
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn windows_number_blocks_consecutively_across_windows() {

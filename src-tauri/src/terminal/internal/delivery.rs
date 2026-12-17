@@ -504,7 +504,7 @@ fn plan_raw_output_batch(
     let mut raw_encoder = None;
     let mut text: Option<String> = None;
     let mut end_offset = start_offset;
-    let mut encoding = "utf-8".to_string();
+    let mut encoding: Option<&str> = None;
 
     for chunk in delivery.cache.iter().skip(delivery.delivery_cursor) {
         if chunk.end_offset <= end_offset {
@@ -521,7 +521,10 @@ fn plan_raw_output_batch(
             if text.is_some() {
                 break;
             }
-            if raw_len > 0 && raw_len.saturating_add(chunk.raw_bytes.len()) > max_bytes {
+            // 每个 IPC 批次只能携带一种编码。
+            if encoding.is_some_and(|name| name != chunk.encoding.as_str())
+                || (raw_len > 0 && raw_len.saturating_add(chunk.raw_bytes.len()) > max_bytes)
+            {
                 break;
             }
             // 分块流式编码由 base64 的 EncoderStringWriter 承担（内部已处理
@@ -532,7 +535,7 @@ fn plan_raw_output_batch(
                 .expect("base64 encoding into a String cannot fail");
             raw_len += chunk.raw_bytes.len();
             end_offset = chunk.end_offset;
-            encoding = chunk.encoding.clone();
+            encoding = Some(chunk.encoding.as_str());
         } else {
             if raw_len > 0 {
                 break;
@@ -558,7 +561,7 @@ fn plan_raw_output_batch(
         let raw_encoder = raw_encoder?;
         return Some(OutputBatch::RawBytes {
             data_base64: raw_encoder.into_inner(),
-            encoding,
+            encoding: encoding?.to_owned(),
             start_offset,
             end_offset,
         });
@@ -715,6 +718,19 @@ mod tests {
         assert_eq!(previous_char_boundary(text, 2), 0);
         assert_eq!(next_char_boundary(text, 1), 3);
         assert_eq!(next_char_boundary(text, 3), 3);
+    }
+
+    #[test]
+    fn raw_batches_stop_at_encoding_changes() {
+        let mut delivery = raw_delivery();
+        delivery.push_cached_output("中".into(), "gbk".into(), Some(vec![0xd6, 0xd0]));
+        delivery.push_cached_output("a".into(), "utf-8".into(), Some(vec![b'a']));
+        for (expected, end) in [("gbk", 3), ("utf-8", 4)] {
+            let batch = plan_output_batch(&mut delivery, 7, 1024).unwrap();
+            assert_eq!(batch.end_offset(), end);
+            assert!(matches!(batch, OutputBatch::RawBytes { encoding, .. } if encoding == expected));
+            delivery.delivered_offset = end;
+        }
     }
 
     #[test]

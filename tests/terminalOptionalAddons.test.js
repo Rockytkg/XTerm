@@ -151,3 +151,15 @@ test("renderer swaps do not schedule duplicate application-level refreshes", asy
   loadedAddon(terminal, 0)._onContextLoss.fire();
   assert.equal(terminal.refresh.mock.callCount(), 0);
 });
+
+test("foreground sync cannot bypass recovery backoff after context loss", async () => {
+  const { addons, terminal } = createHarness();
+  await addons.syncTerminalRenderer();
+  loadedAddon(terminal, 0)._onContextLoss.fire();
+  mock.timers.tick(1_999);
+  await addons.syncTerminalRenderer();
+  assert.equal(terminal.loadAddon.mock.callCount(), 1);
+  mock.timers.tick(1);
+  await flushAsyncWork();
+  assert.equal(terminal.loadAddon.mock.callCount(), 2);
+});

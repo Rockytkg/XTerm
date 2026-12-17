@@ -130,24 +130,7 @@ export function resolveSniffedPreview(name, size, sniffedMime) {
   return { mime, editable: !!mime && mime.startsWith("text/") && withinEditLimit };
 }
 
-export function base64ToBytes(base64) {
-  const binary = atob(String(base64 || ""));
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.charCodeAt(index);
-  }
-  return bytes;
-}
-
-// 分块转换避免 String.fromCharCode 展开大数组时超出参数数量上限
-export function bytesToBase64(bytes) {
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let index = 0; index < bytes.length; index += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + chunkSize));
-  }
-  return btoa(binary);
-}
+export { base64ToBytes, bytesToBase64 } from "./base64.js";
 
 // 归一化 IPC 原始字节响应：自定义协议通道恒为 ArrayBuffer；
 // JSON 通道（macOS/iOS 的 WKWebView 或自定义协议失效回退）下退化为数字数组

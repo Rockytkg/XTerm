@@ -45,6 +45,7 @@ pub(super) const SERIAL_CONFIRMED_PROMPT_CONFIDENCE: f32 = 0.88;
 pub(super) const SERIAL_PROBE_SETTLE_MS: u64 = 15;
 pub(super) const SERIAL_PROBE_INTER_BYTE_TIMEOUT_MS: u64 = 90;
 pub(super) const SERIAL_PROBE_MAX_SAMPLE_MS: u64 = 520;
+#[cfg(windows)]
 pub(super) const SERIAL_PROBE_POLL_INTERVAL_MS: u64 = 4;
 /// Response window for the explicit deep-sleep retry phase. It is applied only
 /// after the bounded fast phase has failed, so normal consoles never pay this

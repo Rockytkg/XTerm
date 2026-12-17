@@ -37,7 +37,7 @@ mod windows_impl {
         UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         UI::WindowsAndMessaging::{
             EnumWindows, FlashWindowEx, GetPropW, IsIconic, IsWindow, IsWindowVisible, RemovePropW,
-            SendMessageTimeoutW, SetForegroundWindow, SetPropW, ShowWindow, FLASHWINFO, FLASHW_ALL,
+            SendMessageTimeoutW, SetForegroundWindow, SetPropW, ShowWindowAsync, FLASHWINFO, FLASHW_ALL,
             FLASHW_TIMERNOFG, SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOW, WM_COPYDATA, WM_NCDESTROY,
         },
     };
@@ -176,7 +176,8 @@ mod windows_impl {
             } else {
                 SW_SHOW
             };
-            ShowWindow(hwnd, command);
+            // 跨进程同步 ShowWindow 会等待主窗口线程处理消息。
+            ShowWindowAsync(hwnd, command);
 
             // 前台锁（foreground lock）会静默拒绝置前请求；失败时闪烁任务栏
             // 按钮提示用户，而不是无声吞掉这次启动。
@@ -200,7 +201,7 @@ mod windows_impl {
     fn find_existing_main_window() -> Option<HWND> {
         let prop_name = wide_nullterm(WINDOW_PROP_NAME);
 
-        for _ in 0..WINDOW_LOOKUP_ATTEMPTS {
+        for attempt in 0..WINDOW_LOOKUP_ATTEMPTS {
             let mut search = WindowSearch {
                 prop_name: prop_name.as_ptr(),
                 hwnd: ptr::null_mut(),
@@ -217,7 +218,9 @@ mod windows_impl {
                 return Some(search.hwnd);
             }
 
-            thread::sleep(WINDOW_LOOKUP_RETRY_DELAY);
+            if attempt + 1 < WINDOW_LOOKUP_ATTEMPTS {
+                thread::sleep(WINDOW_LOOKUP_RETRY_DELAY);
+            }
         }
 
         None
@@ -399,14 +402,28 @@ mod relay {
     /// 首实例单实例插件服务端的等待预算：AlreadyOpen 已证明主实例存活，但其
     /// 插件 setup（注册 D-Bus 名 / 绑定 socket）可能尚未完成（启动竞态）。
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    const FORWARD_ATTEMPTS: u32 = 100;
+    const FORWARD_TIMEOUT: Duration = Duration::from_secs(10);
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     const FORWARD_RETRY_DELAY: Duration = Duration::from_millis(100);
+
+    // 阻塞式 D-Bus 和 Unix socket 调用可能一直等不到回应。调用方是即将
+    // 退出的第二实例，超时后直接返回，由进程退出回收阻塞线程。
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn forward_to_running_instance() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            forward();
+            let _ = tx.send(());
+        });
+        if let Err(error) = rx.recv_timeout(FORWARD_TIMEOUT) {
+            eprintln!("single-instance forwarding failed: {error}");
+        }
+    }
 
     /// Store 文件锁证明另一实例存活时调用：按其单实例插件的服务端协议转发
     /// argv/cwd（首实例回调负责恢复窗口并把 deep-link 入队），随后调用方退出。
     #[cfg(target_os = "linux")]
-    pub fn forward_to_running_instance() {
+    fn forward() {
         let connection = match zbus::blocking::Connection::session() {
             Ok(connection) => connection,
             Err(error) => {
@@ -434,13 +451,20 @@ mod relay {
                     &body,
                 )
                 .map(|_| ())
-                .map_err(|error| error.to_string())
+                .map_err(|error| {
+                    // 仅在服务尚未注册时重试，响应丢失时重发会重复打开会话。
+                    let retry = matches!(&error, zbus::Error::MethodError(name, ..)
+                        if matches!(name.as_str(), "org.freedesktop.DBus.Error.ServiceUnknown"
+                            | "org.freedesktop.DBus.Error.NameHasNoOwner"
+                            | "org.freedesktop.DBus.Error.UnknownObject"));
+                    (retry, error.to_string())
+                })
         });
     }
 
     /// Store 文件锁证明另一实例存活时调用：按插件的 socket 协议转发 argv/cwd。
     #[cfg(target_os = "macos")]
-    pub fn forward_to_running_instance() {
+    fn forward() {
         use std::io::Write;
         use std::os::unix::net::UnixStream;
 
@@ -451,8 +475,12 @@ mod relay {
         let payload = format!("{}\0\0{}", cwd(), argv().join("\0"));
         with_retry(|| {
             UnixStream::connect(SOCKET_PATH)
-                .and_then(|mut stream| stream.write_all(payload.as_bytes()))
-                .map_err(|error| error.to_string())
+                .map_err(|error| {
+                    use std::io::ErrorKind::{ConnectionRefused, NotFound};
+                    (matches!(error.kind(), ConnectionRefused | NotFound), error.to_string())
+                })?
+                .write_all(payload.as_bytes())
+                .map_err(|error| (false, error.to_string()))
         });
     }
 
@@ -465,25 +493,36 @@ mod relay {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn with_retry(mut attempt: impl FnMut() -> Result<(), String>) {
-        for n in 1..=FORWARD_ATTEMPTS {
+    fn with_retry(mut attempt: impl FnMut() -> Result<(), (bool, String)>) {
+        let deadline = std::time::Instant::now() + FORWARD_TIMEOUT;
+        loop {
             match attempt() {
-                Ok(()) => {
-                    log::info!(
-                        target: "app.single_instance",
-                        "second-instance arguments forwarded to the running instance"
-                    );
+                Ok(()) => return,
+                Err((true, _)) if std::time::Instant::now() + FORWARD_RETRY_DELAY < deadline => {
+                    std::thread::sleep(FORWARD_RETRY_DELAY);
+                }
+                Err((_, error)) => {
+                    // 第二实例尚未安装日志插件。
+                    eprintln!("single-instance forwarding failed: {error}");
                     return;
                 }
-                Err(error) if n == FORWARD_ATTEMPTS => {
-                    log::warn!(
-                        target: "app.single_instance",
-                        "giving up forwarding second-instance arguments: {error}"
-                    );
-                }
-                Err(_) => std::thread::sleep(FORWARD_RETRY_DELAY),
             }
         }
+    }
+
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    #[test]
+    fn retry_only_while_receiver_is_starting() {
+        let mut calls = 0;
+        with_retry(|| {
+            calls += 1;
+            match calls {
+                1 => Err((true, "starting".into())),
+                2 => Err((false, "reply lost".into())),
+                _ => panic!("duplicate delivery"),
+            }
+        });
+        assert_eq!(calls, 2);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

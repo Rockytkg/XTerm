@@ -1,3 +1,5 @@
+import { buildLiteralMatcher, matchLiteralPatterns } from "./scriptMatcher.js";
+import { createOutputFilter } from "./scriptOutput.js";
 import { i18n } from "../../i18n/index.js";
 import { sliceGraphemeSuffix } from "../../utils/grapheme.js";
 import { cancelScriptPrompts, requestScriptPrompt } from "./scriptPromptController.js";
@@ -17,18 +19,8 @@ const DEFAULT_WAIT_TIMEOUT_MS = 10000;
 const DEFAULT_MAX_PAGES = 100;
 
 const ESC = String.fromCharCode(27);
-const BEL = String.fromCharCode(7);
-const RE_CSI = new RegExp(`${ESC}\\[[0-?]*[ -/]*[@-~]`, "g");
-const RE_OSC = new RegExp(`${ESC}\\][^${BEL}]*(?:${BEL}|${ESC}\\\\)`, "g");
-const RE_ESC = new RegExp(`${ESC}[@-Z\\\\-_]`, "g");
-
-// 脚本匹配的是“可读文本”：剥离 CSI/OSC/ESC 控制序列，避免 \x1b[K 之类序列
-// 把用户等待的提示符拆碎（例如 "#" 被渲染成 "\x1b[1m#\x1b[0m"）。
 export function stripAnsi(data) {
-  return String(data || "")
-    .replace(RE_CSI, "")
-    .replace(RE_OSC, "")
-    .replace(RE_ESC, "");
+  return createOutputFilter()(data);
 }
 
 function normalizeRegExp(pattern) {
@@ -36,9 +28,9 @@ function normalizeRegExp(pattern) {
   return new RegExp(pattern.source, pattern.flags.replaceAll(/[gy]/g, ""));
 }
 
-function matchPattern(buffer, pattern, apiName = "waitFor") {
+function matchPattern(buffer, pattern, apiName = "waitFor", start = 0) {
   if (typeof pattern === "string") {
-    const index = buffer.indexOf(pattern);
+    const index = buffer.indexOf(pattern, start);
     return index < 0 ? null : { index, text: pattern, groups: [] };
   }
   if (pattern instanceof RegExp) {
@@ -50,93 +42,9 @@ function matchPattern(buffer, pattern, apiName = "waitFor") {
   throw new TypeError(`${apiName} pattern must be a string or RegExp`);
 }
 
-// 多个字符串模式使用 Aho-Corasick 自动机一次扫描输出缓冲区；混合正则时，
-// 自动机负责字符串部分，正则仍按自身语义执行。相比逐模式 indexOf，模式数
-// 增长时扫描次数从 O(patterns * buffer) 降为 O(buffer + matches)。
-function buildLiteralMatcher(patterns) {
-  if (patterns.some((pattern) => pattern === "")) return null;
-  const literalPatterns = [];
-  const patternIndexes = [];
-  patterns.forEach((pattern, patternIndex) => {
-    if (typeof pattern === "string" && pattern.length > 0) {
-      literalPatterns.push(pattern);
-      patternIndexes.push(patternIndex);
-    }
-  });
-  if (!literalPatterns.length) return null;
-
-  const nodes = [{ next: new Map(), fail: 0, outputs: [] }];
-  literalPatterns.forEach((pattern, literalIndex) => {
-    let nodeIndex = 0;
-    for (let offset = 0; offset < pattern.length; offset += 1) {
-      const character = pattern[offset];
-      let next = nodes[nodeIndex].next.get(character);
-      if (next === undefined) {
-        next = nodes.length;
-        nodes[nodeIndex].next.set(character, next);
-        nodes.push({ next: new Map(), fail: 0, outputs: [] });
-      }
-      nodeIndex = next;
-    }
-    nodes[nodeIndex].outputs.push({
-      patternIndex: patternIndexes[literalIndex],
-      text: pattern,
-    });
-  });
-
-  const queue = [];
-  let queueHead = 0;
-  for (const child of nodes[0].next.values()) queue.push(child);
-  while (queueHead < queue.length) {
-    const nodeIndex = queue[queueHead];
-    queueHead += 1;
-    const node = nodes[nodeIndex];
-    for (const [character, childIndex] of node.next) {
-      queue.push(childIndex);
-      let fallback = node.fail;
-      while (fallback && !nodes[fallback].next.has(character)) {
-        fallback = nodes[fallback].fail;
-      }
-      const inherited = nodes[nodes[fallback].next.get(character) ?? 0].outputs;
-      nodes[childIndex].fail = nodes[fallback].next.get(character) ?? 0;
-      if (inherited.length) nodes[childIndex].outputs.push(...inherited);
-    }
-  }
-
-  return { nodes };
-}
-
-function matchLiteralPatterns(buffer, matcher) {
-  let nodeIndex = 0;
-  let best = null;
-  for (let index = 0; index < buffer.length; index += 1) {
-    const character = buffer[index];
-    while (nodeIndex && !matcher.nodes[nodeIndex].next.has(character)) {
-      nodeIndex = matcher.nodes[nodeIndex].fail;
-    }
-    nodeIndex = matcher.nodes[nodeIndex].next.get(character) ?? 0;
-    for (const output of matcher.nodes[nodeIndex].outputs) {
-      const start = index - output.text.length + 1;
-      if (
-        !best ||
-        start < best.index ||
-        (start === best.index && output.patternIndex < best.patternIndex)
-      ) {
-        best = {
-          index: start,
-          text: output.text,
-          groups: [],
-          patternIndex: output.patternIndex,
-        };
-      }
-    }
-  }
-  return best;
-}
-
 // 多模式竞争：命中位置最早者胜出；同位置时排在前面的模式优先。
-function matchEarliest(buffer, patterns, apiName, literalMatcher = null) {
-  let best = literalMatcher ? matchLiteralPatterns(buffer, literalMatcher) : null;
+function matchEarliest(buffer, patterns, apiName, literalMatcher = null, start = 0) {
+  let best = literalMatcher ? matchLiteralPatterns(buffer, literalMatcher, start) : null;
   patterns.forEach((pattern, patternIndex) => {
     if (typeof pattern === "string" && literalMatcher) return;
     const match = matchPattern(buffer, pattern, apiName);
@@ -260,6 +168,7 @@ function dataFileLabels(titleKey, titleOverride) {
  * 不感知运行记录的存储方式（由 scriptRunner 持有）。
  */
 export function createScriptApi({ run, context, lifecycle, trackTask, log }) {
+  const filterOutput = createOutputFilter();
   let outputBuffer = "";
   // pending 里的每一项：{ kind: "wait"|"sleep"|"read", resolve, reject, timer, ... }
   const pending = new Set();
@@ -293,15 +202,15 @@ export function createScriptApi({ run, context, lifecycle, trackTask, log }) {
   }
 
   function appendOutput(rawData) {
-    const text = stripAnsi(rawData);
+    const text = filterOutput(rawData);
     if (!text) return;
     outputBuffer += text;
+    for (const entry of pending) {
+      if (entry.kind === "wait") checkWaiter(entry, text.length);
+      if (entry.kind === "read") entry.chunks.push(text);
+    }
     if (outputBuffer.length > MAX_OUTPUT_BUFFER_CHARS) {
       outputBuffer = sliceGraphemeSuffix(outputBuffer, MAX_OUTPUT_BUFFER_CHARS / 2);
-    }
-    for (const entry of [...pending]) {
-      if (entry.kind === "wait") checkWaiter(entry);
-      if (entry.kind === "read") entry.chunks.push(text);
     }
   }
 
@@ -316,10 +225,12 @@ export function createScriptApi({ run, context, lifecycle, trackTask, log }) {
   const bridge = getScriptBridge(context.targetSessionId);
   lifecycle.cleanups.push(bridge.onOutput(handleOutput));
 
-  function checkWaiter(entry) {
+  function checkWaiter(entry, added = outputBuffer.length) {
+    // 已检查过的字面量只需回看可能跨块的前缀。正则仍需完整上下文。
+    const start = Math.max(0, outputBuffer.length - added - entry.overlap);
     const match = entry.patterns
-      ? matchEarliest(outputBuffer, entry.patterns, entry.apiName, entry.literalMatcher)
-      : matchPattern(outputBuffer, entry.pattern, entry.apiName);
+      ? matchEarliest(outputBuffer, entry.patterns, entry.apiName, entry.literalMatcher, start)
+      : matchPattern(outputBuffer, entry.pattern, entry.apiName, start);
     if (!match) return;
     clearTimeout(entry.timer);
     pending.delete(entry);
@@ -345,6 +256,7 @@ export function createScriptApi({ run, context, lifecycle, trackTask, log }) {
         );
         entry.literalMatcher = buildLiteralMatcher(entry.patterns);
       }
+      entry.overlap = Math.max(0, (entry.literalMatcher?.maxLength ?? entry.pattern?.length ?? 1) - 1);
       const timeout = Number(timeoutMs);
       // timeout<=0 表示永不超时；非有限输入（如 "abc"→NaN）回退默认超时，
       // 避免静默变成永不超时。自定义错误信息优先，缺省走 i18n。

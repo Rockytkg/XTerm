@@ -81,3 +81,50 @@ test("case-insensitive literals discard matches when lowercase offsets cannot be
 
   assert.deepEqual(compiled.collectMatches("AB", 32), []);
 });
+
+test("regex highlights preserve alternatives, optional letters and Unicode progress", () => {
+  for (const [regex, text, index] of [
+    [/ERROR|WARN/g, "WARN", 0],
+    [/colou?r/g, "color", 0],
+    [/(?=😀)|OK/gu, "😀OK", 2],
+    [/OK/, "OK", 0],
+  ]) {
+    const compiled = compileHighlightRuleSet([{ matchType: "regex", regex }], "regex");
+    assert.deepEqual(matchSpans(compiled.collectMatches(text, 8)), [
+      { index, length: text.length - index },
+    ]);
+  }
+});
+
+test("literal overlap and suffix order stay consistent across matcher thresholds", () => {
+  for (const count of [2, 4, 12]) {
+    const patterns = ["aa", "aaa", ...Array(count).keys()].slice(0, count);
+    const compiled = compileHighlightRuleSet(
+      [{ matchType: "text", pattern: patterns.join("|"), caseSensitive: true }],
+      "suffix",
+    );
+    assert.deepEqual(matchSpans(compiled.collectMatches("aaa", 8)), [
+      { index: 0, length: 3 },
+      { index: 0, length: 2 },
+      { index: 1, length: 2 },
+    ]);
+  }
+});
+
+test("dense later hits cannot displace earlier alerts at the rendering limit", () => {
+  for (const rules of [
+    [{ matchType: "text", caseSensitive: true, pattern: "x|WARN" }],
+    [{ regex: /x/g }, { regex: /WARN/g }],
+  ]) {
+    const compiled = compileHighlightRuleSet(rules, "dense");
+    assert.deepEqual(matchSpans(compiled.collectMatches("WARN" + "x".repeat(100), 2)), [
+      { index: 0, length: 4 },
+      { index: 4, length: 1 },
+    ]);
+  }
+});
+
+test("highlight the captured occurrence when the same word appears twice", () => {
+  const compiled = compileHighlightRuleSet([{ regex: /foo:(foo)/g }], "capture");
+  assert.deepEqual(matchSpans(compiled.collectMatches("foo:foo", 1)), [{ index: 4, length: 3 }]);
+});

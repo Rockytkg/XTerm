@@ -11,7 +11,7 @@ const BUILTIN_RULES = Object.freeze({
   url: { error: "invalidUrl", test: (value) => isValidHttpUrl(value) },
   email: { error: "invalidEmail", test: (value) => EMAIL_RE.test(value) },
   phone: { error: "invalidPhone", test: (value) => PHONE_RE.test(value) },
-  number: { error: "invalidNumber", test: (value) => !Number.isNaN(Number(value)) },
+  number: { error: "invalidNumber", test: (value) => Number.isFinite(Number(value)) },
 });
 
 export function isValidHttpUrl(value) {
@@ -28,7 +28,9 @@ function isEmptyValue(value) {
 }
 
 function toRegExp(pattern) {
-  if (pattern instanceof RegExp) return pattern;
+  if (pattern instanceof RegExp) {
+    return pattern.global || pattern.sticky ? new RegExp(pattern) : pattern;
+  }
   if (typeof pattern === "string" && pattern) {
     try {
       return new RegExp(pattern);
@@ -46,11 +48,10 @@ export function validateScriptFields(fields, values) {
     const value = values?.[field.key];
     if (["switch", "checkbox"].includes(field.type)) continue;
 
-    if (field.required && isEmptyValue(value)) {
-      errors[field.key] = "required";
+    if (isEmptyValue(value)) {
+      if (field.required) errors[field.key] = "required";
       continue;
     }
-    if (isEmptyValue(value)) continue;
 
     const rule = BUILTIN_RULES[field.type];
     if (rule && !rule.test(String(value).trim())) {

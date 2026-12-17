@@ -53,10 +53,7 @@ impl LogEvent {
     }
 
     fn emit(self, level: Level) {
-        // 级别未启用时跳过整行 format! 与字段分配的消费：log_enabled! 的判定
-        // 与 log! 宏自身的调用点门控完全一致（level <= max_level()；本应用的
-        // fern 管线中 Webview 目标的 enabled 恒为 true，per-crate 钳制只发生在
-        // 文件目标 dispatch 内部、不受影响），因此被跳过的记录本来也不会写出。
+        // 在拼接整行前检查级别和目标过滤器。
         if !log::log_enabled!(target: self.scope, level) {
             return;
         }
@@ -76,15 +73,20 @@ impl LogEvent {
 /// Newlines/tabs would break the one-event-per-line contract or inject fake
 /// log lines, so they are flattened to spaces.
 fn sanitize_log_value(value: impl ToString) -> String {
-    value
-        .to_string()
-        .replace(['\r', '\n', '\t'], " ")
-        .trim()
-        .to_string()
+    let text = value.to_string();
+    let trimmed = text.trim();
+    if trimmed.len() != text.len() || text.contains(['\r', '\n', '\t']) {
+        return trimmed.replace(['\r', '\n', '\t'], " ");
+    }
+    text
 }
 
-fn escape_log_value(value: &str) -> String {
-    value.replace('\\', "\\\\").replace('"', "\\\"")
+fn escape_log_value(value: &str) -> std::borrow::Cow<'_, str> {
+    if value.contains(['\\', '"']) {
+        value.replace('\\', "\\\\").replace('"', "\\\"").into()
+    } else {
+        value.into()
+    }
 }
 
 #[cfg(test)]

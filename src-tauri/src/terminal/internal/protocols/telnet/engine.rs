@@ -85,6 +85,7 @@ enum ParseState {
 
 pub(super) struct TelnetEngine {
     state: ParseState,
+    after_nvt_cr: bool,
     subnegotiation_option: u8,
     subnegotiation: Vec<u8>,
     options: [OptionState; 256],
@@ -96,6 +97,7 @@ impl TelnetEngine {
     pub(super) fn new() -> Self {
         Self {
             state: ParseState::Data,
+            after_nvt_cr: false,
             subnegotiation_option: 0,
             subnegotiation: Vec::with_capacity(512),
             options: [OptionState::default(); 256],
@@ -105,13 +107,37 @@ impl TelnetEngine {
     }
 
     pub(super) fn receive(&mut self, data: &[u8]) -> Vec<EngineEvent> {
-        let mut events = Vec::with_capacity((data.len() / 8).min(128) + 1);
-        let mut pending_data = Vec::with_capacity(data.len().min(1024));
+        let mut events = Vec::new();
+        let mut pending_data = Vec::new();
         self.receive_uncompressed(data, &mut events, &mut pending_data, true);
-        // `pending_data` only accumulates in `ParseState::Data` and is
-        // flushed eagerly at every IAC, so an unconditional flush is safe.
         flush_data(&mut events, &mut pending_data);
         events
+    }
+
+    fn append_application_data(&mut self, bytes: &[u8], output: &mut Vec<u8>) {
+        if self.options[BINARY as usize].him == QState::Yes {
+            self.after_nvt_cr = false;
+            output.extend_from_slice(bytes);
+            return;
+        }
+        // RFC 854: emit CR immediately, discard only its NUL padding.
+        // The pair can span TCP reads and intervening Telnet commands.
+        let mut start = 0;
+        for index in memchr::memchr_iter(0, bytes) {
+            let padded = if index == 0 {
+                self.after_nvt_cr
+            } else {
+                bytes[index - 1] == b'\r'
+            };
+            if padded {
+                output.extend_from_slice(&bytes[start..index]);
+                start = index + 1;
+            }
+        }
+        output.extend_from_slice(&bytes[start..]);
+        if let Some(last) = bytes.last() {
+            self.after_nvt_cr = *last == b'\r';
+        }
     }
 
     fn receive_uncompressed(
@@ -140,16 +166,23 @@ impl TelnetEngine {
                     // pushing byte by byte.
                     match memchr(IAC, &data[index..]) {
                         Some(offset) => {
-                            pending_data.extend_from_slice(&data[index..index + offset]);
-                            flush_data(events, pending_data);
+                            self.append_application_data(&data[index..index + offset], pending_data);
+                            if data.get(index + offset + 1) != Some(&IAC) {
+                                flush_data(events, pending_data);
+                            }
                             self.state = ParseState::Iac;
                             index += offset;
                         }
                         None => {
-                            pending_data.extend_from_slice(&data[index..]);
+                            self.append_application_data(&data[index..], pending_data);
                             index = data.len();
                         }
                     }
+                }
+                ParseState::Iac if byte == IAC => {
+                    pending_data.push(IAC);
+                    self.after_nvt_cr = false;
+                    self.state = ParseState::Data;
                 }
                 ParseState::Iac => match byte {
                     SB => self.state = ParseState::Subnegotiation,
@@ -157,10 +190,6 @@ impl TelnetEngine {
                     WONT => self.state = ParseState::Wont,
                     DO => self.state = ParseState::Do,
                     DONT => self.state = ParseState::Dont,
-                    IAC => {
-                        events.push(EngineEvent::Data(vec![IAC]));
-                        self.state = ParseState::Data;
-                    }
                     command => {
                         events.push(EngineEvent::Iac(command));
                         self.state = ParseState::Data;
@@ -281,7 +310,9 @@ impl TelnetEngine {
         self.compressed_input.extend_from_slice(data);
         let mut output = [0_u8; 8192];
 
-        while !self.compressed_input.is_empty() {
+        // A full output buffer can leave decoded data pending even when
+        // zlib has consumed the entire TCP fragment.
+        loop {
             let Some(decoder) = self.decompressor.as_mut() else {
                 let remaining = std::mem::take(&mut self.compressed_input);
                 self.receive_uncompressed(&remaining, events, pending_data, true);
@@ -330,7 +361,9 @@ impl TelnetEngine {
                     return;
                 }
                 Status::Ok | Status::BufError => {
-                    if consumed == 0 && produced == 0 {
+                    if (consumed == 0 && produced == 0)
+                        || (self.compressed_input.is_empty() && produced < output.len())
+                    {
                         // A compressed frame may end between any two TCP reads.
                         // Retain the unconsumed prefix until the next read.
                         return;
@@ -403,14 +436,27 @@ impl TelnetEngine {
     }
 
     pub(super) fn send_terminal_input(&mut self, data: &[u8]) -> Vec<EngineEvent> {
-        let input = if self.local_enabled(BINARY) {
-            data.to_vec()
-        } else {
-            normalize_terminal_input(data)
-        };
-        let mut events = Vec::new();
-        self.send_text(&input, &mut events);
-        events
+        if data.is_empty() {
+            return Vec::new();
+        }
+        let binary = self.local_enabled(BINARY);
+        let mut encoded = Vec::with_capacity(data.len());
+        let mut bytes = data.iter().copied().peekable();
+        while let Some(byte) = bytes.next() {
+            match byte {
+                IAC => encoded.extend_from_slice(&[IAC, IAC]),
+                b'\r' if !binary => {
+                    encoded.push(b'\r');
+                    match bytes.peek() {
+                        Some(0 | b'\n') => encoded.push(bytes.next().unwrap()),
+                        _ => encoded.push(b'\n'),
+                    }
+                }
+                b'\n' if !binary => encoded.extend_from_slice(b"\r\n"),
+                _ => encoded.push(byte),
+            }
+        }
+        vec![EngineEvent::Send(encoded)]
     }
 
     pub(super) fn subnegotiation(&mut self, option: u8, data: &[u8]) -> Vec<EngineEvent> {
@@ -598,31 +644,6 @@ impl TelnetEngine {
         events.push(EngineEvent::Send(vec![IAC, command, option]));
     }
 
-    fn send_text(&self, data: &[u8], events: &mut Vec<EngineEvent>) {
-        if data.is_empty() {
-            return;
-        }
-
-        let binary = self.local_enabled(BINARY);
-        let extra = data
-            .iter()
-            .filter(|&&byte| byte == IAC || (!binary && matches!(byte, b'\r' | b'\n')))
-            .count();
-        let mut encoded = Vec::with_capacity(data.len() + extra);
-        for &byte in data {
-            if byte == IAC {
-                encoded.extend_from_slice(&[IAC, IAC]);
-            } else if !binary && byte == b'\r' {
-                encoded.extend_from_slice(&[b'\r', 0]);
-            } else if !binary && byte == b'\n' {
-                encoded.extend_from_slice(b"\r\n");
-            } else {
-                encoded.push(byte);
-            }
-        }
-        events.push(EngineEvent::Send(encoded));
-    }
-
     fn push_subnegotiation(&mut self, byte: u8, events: &mut Vec<EngineEvent>) -> bool {
         if self.subnegotiation.len() >= MAX_SUBNEGOTIATION_SIZE {
             self.warning(
@@ -739,33 +760,6 @@ fn validate_environ(option: u8, data: &[u8], events: &mut Vec<EngineEvent>) {
     }
 }
 
-fn normalize_terminal_input(input: &[u8]) -> Vec<u8> {
-    let mut output = Vec::with_capacity(input.len());
-    let mut index = 0;
-    while index < input.len() {
-        if input[index] != b'\r' {
-            output.push(input[index]);
-            index += 1;
-            continue;
-        }
-        match input.get(index + 1).copied() {
-            Some(b'\n') => {
-                output.push(b'\n');
-                index += 2;
-            }
-            Some(0) => {
-                output.push(b'\r');
-                index += 2;
-            }
-            _ => {
-                output.push(b'\n');
-                index += 1;
-            }
-        }
-    }
-    output
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
@@ -811,6 +805,13 @@ mod tests {
         assert_eq!(sent(&engine.negotiate(DO, SGA)), [IAC, DO, SGA]);
         assert!(sent(&engine.receive(&[IAC, WILL, SGA])).is_empty());
         assert!(sent(&engine.receive(&[IAC, WILL, SGA])).is_empty());
+    }
+
+    #[test]
+    fn mixed_paste_escapes_commands_and_preserves_nvt_pairs() {
+        let mut engine = TelnetEngine::new();
+        let events = engine.send_terminal_input(b"a\r\nb\r\0c\rd\n\xff");
+        assert_eq!(sent(&events), b"a\r\nb\r\0c\r\nd\r\n\xff\xff");
     }
 
     #[test]
@@ -862,6 +863,28 @@ mod tests {
             sent(&engine.send_terminal_input(&[b'\r', IAC])),
             [b'\r', IAC, IAC]
         );
+    }
+
+    #[test]
+    fn nvt_padding_survives_fragmentation_and_binary_is_directional() {
+        let input = b"a\r\0b\r\n\0c\r\xff\xf1\0d";
+        for split in 0..=input.len() {
+            let mut engine = TelnetEngine::new();
+            engine.receive(&[IAC, DO, BINARY]);
+            let mut result = data(&engine.receive(&input[..split]));
+            result.extend(data(&engine.receive(&input[split..])));
+            assert_eq!(result, b"a\rb\r\n\0c\rd");
+            engine.receive(&[IAC, WILL, BINARY]);
+            assert_eq!(data(&engine.receive(b"\r\0")), b"\r\0");
+        }
+    }
+
+    #[test]
+    fn escaped_iac_runs_share_one_data_event() {
+        let mut engine = TelnetEngine::new();
+        let events = engine.receive(&[IAC; 2048]);
+        assert_eq!(events.len(), 1);
+        assert_eq!(data(&events), vec![IAC; 1024]);
     }
 
     #[test]
