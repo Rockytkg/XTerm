@@ -1,9 +1,5 @@
-# 单个平台腿的完整构建发布流程:
-#   下载统一构建的前端 dist -> 准备 Rust/Tauri 环境 -> 解析产物路径 ->
-#   release(及可选 debug)打包 -> 上传 workflow artifacts -> 上传 Release 资产。
-# 调用前必须先 actions/checkout。
 name: build-and-publish
-description: 单平台腿的 Tauri 打包、artifact 上传与 Release 发布(矩阵腿共用)
+description: 复用前端产物构建并归档各平台安装包
 inputs:
   name:
     description: 腿名(同时用作 artifact 名,如 linux-x64)
@@ -21,15 +17,6 @@ inputs:
     default: 'false'
   version:
     description: 当前版本号
-    required: true
-  tag:
-    description: 目标 Release 的 tag
-    required: true
-  is-release:
-    description: 是否正式版
-    required: true
-  build-debug:
-    description: 是否同时构建 debug 包(dev 快照)
     required: true
 runs:
   using: composite
@@ -60,7 +47,6 @@ runs:
         set -euo pipefail
         TDIR="src-tauri/target"
         if [[ -n "$LEG_TARGET" ]]; then TDIR="$TDIR/$LEG_TARGET"; fi
-        echo "target-dir=$TDIR" >> "$GITHUB_OUTPUT"
 
         # bundle 类型 -> 产物相对路径(glob);.app 由 Archive 步骤单独打 zip
         glob_for() {
@@ -75,23 +61,20 @@ runs:
           esac
         }
 
-        release_files=()
-        debug_globs=()
+        artifact_files=()
         IFS=',' read -ra BS <<< "$LEG_BUNDLES"
         for b in "${BS[@]}"; do
           p="$(glob_for "$b")"
           [[ -n "$p" ]] || continue
-          release_files+=("$TDIR/release/bundle/$p")
-          debug_globs+=("$TDIR/debug/bundle/$p")
+          artifact_files+=("$TDIR/release/bundle/$p")
         done
 
         # macOS:.app 另打 zip(见 Archive 步骤),一并纳入产物
         if [[ "$LEG_NAME" == macos-* ]]; then
-          release_files+=("XTerm-*.zip")
+          artifact_files+=("XTerm-*.zip")
         fi
-        # linux-x64:额外上传裸二进制,供 arch job 组装 pacman 包(不进 Release)
-        artifact_files=("${release_files[@]}")
-        if [[ "$LEG_NAME" == "linux-x64" ]]; then
+        # Linux:额外上传裸二进制,供 arch job 组装 pacman 包(不进 Release)
+        if [[ "$LEG_NAME" == linux-* ]]; then
           artifact_files+=("$TDIR/release/xterm")
         fi
 
@@ -103,9 +86,7 @@ runs:
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
         }
-        write_multiline release-files "${release_files[@]}"
         write_multiline artifact-files "${artifact_files[@]}"
-        write_multiline debug-globs "${debug_globs[@]}"
 
     # beforeBuildCommand 置空:dist 已就绪,tauri CLI 对空 hook 直接跳过(helpers::run_hook)
     - name: Build release bundles
@@ -118,42 +99,6 @@ runs:
         pnpm exec tauri build ${{ inputs.target && format('--target {0}', inputs.target) || '' }} \
           --bundles "${{ inputs.bundles }}" \
           --config "{\"version\":\"${VERSION}\",\"build\":{\"beforeBuildCommand\":\"\"}}"
-
-    - name: Build debug bundles (dev snapshot)
-      if: inputs.build-debug == 'true'
-      shell: bash
-      env:
-        VERSION: ${{ inputs.version }}
-      run: |
-        # dev 快照同时打 debug 包,便于排查问题;只作 workflow artifacts,不进 Release
-        pnpm exec tauri build --debug ${{ inputs.target && format('--target {0}', inputs.target) || '' }} \
-          --bundles "${{ inputs.bundles }}" \
-          --config "{\"version\":\"${VERSION}\",\"build\":{\"beforeBuildCommand\":\"\"}}"
-
-    - name: Stage debug bundles (dev snapshot)
-      if: inputs.build-debug == 'true'
-      shell: bash
-      env:
-        LEG_NAME: ${{ inputs.name }}
-        LEG_TARGET: ${{ inputs.target }}
-        DEBUG_GLOBS: ${{ steps.paths.outputs.debug-globs }}
-        VERSION: ${{ inputs.version }}
-      run: |
-        set -euo pipefail
-        mkdir -p debug-dist
-        while IFS= read -r glob; do
-          [[ -n "$glob" ]] || continue
-          for f in $glob; do
-            [[ -e "$f" ]] || continue
-            base=$(basename "$f")
-            cp "$f" "debug-dist/${base%.*}-debug.${base##*.}"
-          done
-        done <<< "$DEBUG_GLOBS"
-        # macOS:debug .app 也打 zip
-        if [[ "$LEG_NAME" == macos-* ]]; then
-          (cd "src-tauri/target/$LEG_TARGET/debug/bundle/macos" && \
-            zip -rqy "$GITHUB_WORKSPACE/debug-dist/XTerm-${VERSION}-darwin-${LEG_NAME#macos-}-debug.zip" XTerm.app)
-        fi
 
     - name: Archive .app bundle
       if: startsWith(inputs.name, 'macos-')
@@ -174,19 +119,3 @@ runs:
         if-no-files-found: error
         overwrite: true
         path: ${{ steps.paths.outputs.artifact-files }}
-
-    - name: Upload debug artifacts (dev snapshot)
-      if: inputs.build-debug == 'true'
-      uses: actions/upload-artifact@v7
-      with:
-        name: ${{ inputs.name }}-debug
-        if-no-files-found: error
-        overwrite: true
-        path: debug-dist/*
-
-    - name: Publish to release
-      uses: ./.github/actions/publish-release
-      with:
-        tag: ${{ inputs.tag }}
-        is-release: ${{ inputs.is-release }}
-        files: ${{ steps.paths.outputs.release-files }}

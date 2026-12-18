@@ -1,40 +1,13 @@
-# XTerm 多平台构建与发布工作流
-#
-# 流水线( job 依赖即执行顺序 ):
-#   version      统一计算版本号 / tag / 是否构建 debug 包
-#   test         前端单元测试门禁(失败则阻断发布,不出未测试的包)
-#   release-init 创建 Release(正式版)或 dev prerelease(快照),带发行说明
-#   frontend     前端 dist 全平台只构建一次,经 artifact 分发给各构建腿
-#   build-linux  矩阵腿 linux-x64 / linux-arm64(deb/rpm/appimage、deb)
-#   build-desktop 矩阵腿 windows-x64 / windows-arm64 / macos-arm64 / macos-x64
-#   arch         用 linux-x64 裸二进制组装 pacman 包(仅正式版进 Release)
-#   cleanup-snapshots 构建全部完成后清场过期 dev 快照(连同孤儿 git tag)
-#   cleanup-runs 末尾清理历史 workflow 运行记录(无论成败,保留最近 2 次)
-#
+# 各平台只上传 Actions artifacts。全部成功后统一校验并发布。
 # 版本号策略(由 version job 统一计算,经 `tauri build --config` 注入,不改仓库文件):
 #   - 推送 tag v1.2.3             -> 版本 1.2.3,打全平台 release 包并创建 GitHub Release
 #   - 推送 main / 手动触发        -> 版本 <上一正式tag>-rc.<N> 快照(N = 距该 tag 的提交数),
 #     并发布同名 tag 的 prerelease,作为 dev 通道的应用更新源;
-#     dev 快照默认同时打 debug 包(仅 workflow artifacts,文件名带 -debug 后缀),
-#     手动触发可用 debug_bundles 输入关闭以缩短构建时间
 #
-# 发行说明策略(release-init 统一生成,按类型互斥分组,每条变更附提交链接):
+# 发行说明策略(publish 统一生成,按类型互斥分组,每条变更附提交链接):
 #   - 正式版:相对上一个正式 tag(排除快照 tag)的全部 commit
 #   - dev 快照:只含相对上一个快照 tag 的新增 commit(增量更新内容),
 #     仓库还没有快照 tag 时退回上一个正式 tag
-#
-# 发布策略(逐平台即时发布,不等全部编译完):
-#   - release-init 在 version/test 通过后立即创建 Release
-#   - 各构建腿完成后马上 `gh release upload` 上传自己的 release 安装包,先完成的先上
-#   - 各腿上传时若 Release 尚未创建则先创建空壳(幂等),避免竞态
-#   - 预发行版仅保留最新一个:全部构建腿完成后由 cleanup-snapshots 删除旧 dev
-#     prerelease(连同 git tag),正式版发布时清空全部 dev prerelease;清场放在
-#     构建后,构建失败时旧快照仍是完整可用的 dev 更新源;同时回收没有对应
-#     Release 的孤儿快照 git tag,避免快照基线被残留 tag 污染
-#
-# 并发策略(guard job,替代 concurrency 配置,实现跨分支取消):
-#   - 任何新运行都会取消本工作流更早的未完成运行,即使其仍在编译
-#   - 例外:dev(main 推送/手动触发)运行不打断进行中的正式版(tag)发布
 #
 # 执行器(runner)策略——全部显式 pin,不跟随 latest 漂移:
 #   - linux 构建:ubuntu-24.04 / ubuntu-24.04-arm 直接构建(ubuntu-22.04 runner
@@ -63,6 +36,8 @@
 name: Build & Release
 
 on:
+  pull_request:
+    branches: [main]
   push:
     tags: ['v*']
     branches: [main]
@@ -73,11 +48,6 @@ on:
       - '**.md'
       - 'LICENSE'
   workflow_dispatch:
-    inputs:
-      debug_bundles:
-        description: dev 快照同时构建 debug 包(仅 workflow artifacts,不进 Release)
-        type: boolean
-        default: true
 
 # 默认最小权限;需要写 Release 的 job 自行声明 contents: write
 permissions:
@@ -87,59 +57,18 @@ permissions:
 env:
   CARGO_INCREMENTAL: '0'
 
-jobs:
-  # ---------------------------------------------------------------------------
-  # 并发守卫:新运行取消本工作流更早的未完成运行(跨分支,即使仍在编译)。
-  #   - 正式版(tag)运行:取消全部其它未完成运行(dev 构建给发布让路)
-  #   - dev(main 推送/手动触发)运行:只取消同分支旧运行,不打断进行中的正式版
-  # 取消动作失败不阻断当前运行(最坏情况退化为不取消,不影响产物正确性)
-  # ---------------------------------------------------------------------------
-  guard:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - name: Cancel superseded workflow runs
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-        run: |
-          set -uo pipefail
-          # 本工作流全部未完成运行(进行中+排队);workflow id 可直接用文件名
-          RUNS=$(gh api --paginate \
-            "repos/${GITHUB_REPOSITORY}/actions/workflows/build-release.yml/runs?per_page=100" \
-            --jq '.workflow_runs[] | select(.status == "in_progress" or .status == "queued") | [.id, (.head_branch // "")] | @tsv' \
-            || true)
-          CANCELLED=0
-          while IFS=$'\t' read -r RID RBRANCH; do
-            [[ -n "${RID:-}" ]] || continue
-            # run id 单调递增:只取消比当前更早的运行,避免同时启动的运行互相取消
-            [[ "$RID" =~ ^[0-9]+$ ]] || continue
-            [[ "$RID" -lt "$GITHUB_RUN_ID" ]] || continue
-            if [[ "$REF_TYPE" != "tag" && "$RBRANCH" != "$REF_NAME" ]]; then
-              # dev 运行不取消正式版(tag)运行
-              continue
-            fi
-            echo "Cancelling superseded run #$RID (ref: $RBRANCH)"
-            gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/$RID/cancel" >/dev/null || true
-            CANCELLED=$((CANCELLED + 1))
-          done <<< "$RUNS"
-          echo "Done. Cancelled $CANCELLED run(s)."
+concurrency:
+  group: xterm-build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
 
-  # ---------------------------------------------------------------------------
-  # 统一版本号计算
-  # ---------------------------------------------------------------------------
+jobs:
   version:
-    needs: [guard]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       version: ${{ steps.compute.outputs.version }}
       is_release: ${{ steps.compute.outputs.is_release }}
       tag: ${{ steps.compute.outputs.tag }}
-      build_debug: ${{ steps.compute.outputs.build_debug }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -147,16 +76,15 @@ jobs:
           persist-credentials: false
       - name: Compute version from git ref
         id: compute
-        env:
-          DEBUG_INPUT: ${{ inputs.debug_bundles }}
         run: |
           set -euo pipefail
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]] || exit 1
             VERSION="${GITHUB_REF_NAME#v}"
             IS_RELEASE=true
             TAG="${GITHUB_REF_NAME}"
           else
-            BASE_TAG=$(git describe --tags --abbrev=0 \
+            BASE_TAG=$(git describe --tags --abbrev=0 --match="v[0-9]*" \
               --exclude='v*-rc.*' --exclude='v*-dev.*' 2>/dev/null || true)
             if [[ -n "$BASE_TAG" ]]; then
               BASE="${BASE_TAG#v}"
@@ -172,23 +100,34 @@ jobs:
             # dev 快照也发布 prerelease,作为 dev 通道更新源
             TAG="v${VERSION}"
           fi
-          # dev 快照是否同时构建 debug 包:push 默认构建;手动触发可用输入关闭
-          if [[ "$IS_RELEASE" == "false" && ( "$GITHUB_EVENT_NAME" != "workflow_dispatch" || "$DEBUG_INPUT" == "true" ) ]]; then
-            BUILD_DEBUG=true
-          else
-            BUILD_DEBUG=false
-          fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "is_release=${IS_RELEASE}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "build_debug=${BUILD_DEBUG}" >> "$GITHUB_OUTPUT"
-          echo "Computed version: ${VERSION} (release=${IS_RELEASE}, debug=${BUILD_DEBUG})"
+          echo "Computed version: ${VERSION} (release=${IS_RELEASE})"
 
-  # ---------------------------------------------------------------------------
-  # 测试门禁:前端单元测试失败则阻断后续发布
-  # ---------------------------------------------------------------------------
-  test:
-    needs: [guard]
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: src-tauri
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-tauri-build
+        with:
+          linux-deps: 'true'
+          cache-key: rust-tests
+      - run: cargo check --locked --no-default-features
+      # 默认功能的测试构建也会编译主程序，避免再跑一次相同配置的 check。
+      - run: cargo test --locked --all-targets
+
+  frontend:
+    needs: [version]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -197,16 +136,197 @@ jobs:
           persist-credentials: false
       - name: Setup frontend environment
         uses: ./.github/actions/setup-frontend
+        with:
+          version: ${{ needs.version.outputs.version }}
+      - name: Check frontend source and tests
+        id: lint
+        run: pnpm exec eslint src tests --quiet
       - name: Run unit tests
+        if: ${{ !cancelled() && (steps.lint.outcome == 'success' || steps.lint.outcome == 'failure') }}
         run: pnpm test
+      - name: Build frontend
+        run: pnpm build
+      # 为失败平台单独重跑保留前端产物
+      - name: Upload frontend dist
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: frontend-dist
+          path: dist/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
 
   # ---------------------------------------------------------------------------
-  # 发布初始化:version/test 通过后立即创建 Release(带发行说明),不等各平台编译完
+  # Linux 构建腿:deb / rpm / AppImage、arm64 deb
+  # 直接在 ubuntu-24.04(-arm) runner 上构建(ubuntu-22.04 runner 2026-09 起退役,
+  # 产物 glibc 基线 2.39,不再兼容 Ubuntu 22.04 / Debian 12 等旧发行版)
   # ---------------------------------------------------------------------------
-  release-init:
-    needs: [version, test]
+  build-linux:
+    name: build ${{ matrix.name }}
+    if: github.event_name != 'pull_request'
+    needs: [version, frontend, rust]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            os: ubuntu-24.04
+            bundles: deb,rpm,appimage
+            linux-deps: 'true'
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            bundles: deb
+            linux-deps: 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build and archive
+        uses: ./.github/actions/build-and-publish
+        with:
+          name: ${{ matrix.name }}
+          target: ${{ matrix.target }}
+          bundles: ${{ matrix.bundles }}
+          linux-deps: ${{ matrix.linux-deps }}
+          version: ${{ needs.version.outputs.version }}
+
+  # ---------------------------------------------------------------------------
+  # Windows / macOS 构建腿
+  # ---------------------------------------------------------------------------
+  build-desktop:
+    name: build ${{ matrix.name }}
+    if: github.event_name != 'pull_request'
+    needs: [version, frontend, rust]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-2025
+            bundles: nsis
+          - name: windows-arm64
+            # windows-11-vs2026-arm 标签 2026-12-01 起退役;windows-11-arm 官方默认镜像已升 VS2027
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            bundles: nsis
+          - name: macos-arm64
+            os: macos-26
+            target: aarch64-apple-darwin
+            bundles: app,dmg
+          - name: macos-x64
+            os: macos-26
+            target: x86_64-apple-darwin
+            bundles: app,dmg
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build and archive
+        uses: ./.github/actions/build-and-publish
+        with:
+          name: ${{ matrix.name }}
+          target: ${{ matrix.target }}
+          bundles: ${{ matrix.bundles }}
+          version: ${{ needs.version.outputs.version }}
+
+  # ---------------------------------------------------------------------------
+  # Arch Linux x86_64 / aarch64 pacman 包(原生二进制 PKGBUILD)
+  # 在 archlinux:base-devel 容器内以非 root 用户运行 makepkg
+  # ---------------------------------------------------------------------------
+  arch:
+    name: Arch Linux ${{ matrix.cpu }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { leg: x64, cpu: x86_64, machine: 62 }
+          - { leg: arm64, cpu: aarch64, machine: 183 }
+    needs: [version, build-linux]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
+    env:
+      CPU: ${{ matrix.cpu }}
+      ELF_MACHINE: ${{ matrix.machine }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download Linux release binary
+        uses: actions/download-artifact@v8
+        with:
+          name: linux-${{ matrix.leg }}
+          path: linux-artifacts
+
+      - name: Build Arch package
+        run: |
+          set -euo pipefail
+          mapfile -t bins < <(find linux-artifacts -type f -name xterm)
+          [[ ${#bins[@]} == 1 ]]
+          BIN=${bins[0]}
+          python3 - "$BIN" <<'PYTHON'
+          import os, struct, sys
+          with open(sys.argv[1], 'rb') as binary:
+              header = binary.read(20)
+          if header[:6] != b'\x7fELF\x02\x01' or struct.unpack_from('<H', header, 18)[0] != int(os.environ['ELF_MACHINE']):
+              sys.exit("Unexpected Linux executable architecture")
+          PYTHON
+
+          # pacman 的 pkgver 不允许连字符,将快照版本中的 '-' 转为 '_'
+          PKGVER=$(printf '%s' "${VERSION}" | tr '-' '_')
+
+          mkdir -p arch-build
+          cp "$BIN" arch-build/xterm-workspace
+          cp src-tauri/arch/xterm-workspace.desktop arch-build/
+          cp src-tauri/icons/128x128.png arch-build/icon-128.png
+
+          sed "s/^pkgver=__PKGVER__/pkgver=${PKGVER}/" src-tauri/arch/PKGBUILD > arch-build/PKGBUILD
+          # 用真实校验和替换 SKIP 占位,保证包完整性
+          SHA1=$(sha256sum arch-build/xterm-workspace | awk '{print $1}')
+          SHA2=$(sha256sum arch-build/xterm-workspace.desktop | awk '{print $1}')
+          SHA3=$(sha256sum arch-build/icon-128.png | awk '{print $1}')
+          sed -i "s/__SHA256_BIN__/$SHA1/; s/__SHA256_DESKTOP__/$SHA2/; s/__SHA256_ICON__/$SHA3/" arch-build/PKGBUILD
+
+          # 仅封装已编译的 ELF，不运行目标程序。两种架构共用官方 x86_64 镜像。
+          docker run --rm --network none -e CPU -e PKGVER="$PKGVER" \
+            -v "$PWD/arch-build:/build" archlinux:base-devel bash -euo pipefail -c '
+              useradd -m builder
+              chown -R builder:builder /build
+              cd /build
+              cp /etc/makepkg.conf /tmp/package.conf
+              echo "CARCH=\"$CPU\"" >> /tmp/package.conf
+              echo "OPTIONS+=(!strip !debug !lto)" >> /tmp/package.conf
+              su builder -c "makepkg --config /tmp/package.conf --nodeps --noconfirm"
+              pkg="xterm-workspace-$PKGVER-1-$CPU.pkg.tar.zst"
+              bsdtar -xOf "$pkg" .PKGINFO | grep -Fx "arch = $CPU"
+              bsdtar -xOf "$pkg" usr/bin/xterm-workspace | cmp - xterm-workspace
+              pacman -Qip "$pkg"
+              mv "$pkg" "XTerm-${pkg#xterm-workspace-}"
+            '
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: arch-${{ matrix.leg }}
+          if-no-files-found: error
+          overwrite: true
+          path: arch-build/*.pkg.tar.zst
+
+  publish:
+    if: github.ref == 'refs/heads/main' || github.ref_type == 'tag'
+    needs: [version, build-linux, build-desktop, arch]
+    concurrency: xterm-publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: write
     env:
@@ -226,7 +346,7 @@ jobs:
           #   dev 快照 -> 上一个快照 tag(先 rc,兼容历史 dev),只含自上次快照以来的
           #               新增 commit(增量);仓库还没有快照 tag 时退回上一个正式 tag
           if [[ "$IS_RELEASE" == "true" ]]; then
-            PREV=$(git describe --tags --abbrev=0 \
+            PREV=$(git describe --tags --abbrev=0 --match="v[0-9]*" \
               --exclude='v*-rc.*' --exclude='v*-dev.*' HEAD^ 2>/dev/null || true)
           else
             PREV=$(git describe --tags --abbrev=0 --match='v*-rc.*' HEAD^ 2>/dev/null || true)
@@ -234,7 +354,7 @@ jobs:
               PREV=$(git describe --tags --abbrev=0 --match='v*-dev.*' HEAD^ 2>/dev/null || true)
             fi
             if [[ -z "$PREV" ]]; then
-              PREV=$(git describe --tags --abbrev=0 \
+              PREV=$(git describe --tags --abbrev=0 --match="v[0-9]*" \
                 --exclude='v*-rc.*' --exclude='v*-dev.*' HEAD^ 2>/dev/null || true)
             fi
           fi
@@ -285,280 +405,57 @@ jobs:
           echo "---- generated release notes (${RANGE}) ----"
           cat "$NOTES"
 
-      - name: Create release
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: '{linux-x64,linux-arm64,windows-x64,windows-arm64,macos-x64,macos-arm64,arch-x64,arch-arm64}'
+          path: packages
+
+      - name: Verify bundles and publish together
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            # 幂等:若某平台已抢先创建了空壳 Release,这里只补齐发行说明
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
-          elif [[ "$IS_RELEASE" == "true" ]]; then
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
-              --title "XTerm ${TAG}" --notes-file release-notes.md
+          shopt -s globstar nullglob
+          mkdir staged
+          collect() {
+            local leg=$1 ext file
+            shift
+            for ext in "$@"; do
+              matches=(packages/"$leg"/**/*."$ext")
+              [[ ${#matches[@]} == 1 ]] || { echo "Expected one $leg $ext"; exit 1; }
+              file=${matches[0]}
+              [[ -s "$file" && ! -e "staged/${file##*/}" ]] || exit 1
+              mv "$file" staged/
+            done
+          }
+          collect linux-x64 deb rpm AppImage
+          collect linux-arm64 deb
+          for arch in arm64 x64; do
+            collect "windows-$arch" exe
+            collect "macos-$arch" dmg zip
+          done
+          collect arch-x64 pkg.tar.zst
+          collect arch-arm64 pkg.tar.zst
+          if [[ "$IS_RELEASE" == true ]]; then
+            git rev-parse --verify "refs/tags/$TAG^{commit}"
           else
-            # dev 快照:tag 尚不存在,由 gh 创建在触发 commit 上,标记为 prerelease
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease \
-              --target "$GITHUB_SHA" --title "XTerm ${TAG}" --notes-file release-notes.md
+            [[ $(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha) == "$GITHUB_SHA" ]] || exit 1
           fi
+          if git rev-parse --verify -q "refs/tags/$TAG^{commit}" >/dev/null; then
+            [[ $(git rev-parse "refs/tags/$TAG^{commit}") == $(git rev-parse HEAD) ]] || exit 1
+          fi
+          (cd staged && sha256sum * > ../SHA256SUMS)
+          python3 .github/publish.py
 
-  # ---------------------------------------------------------------------------
-  # 前端 dist 统一构建:全平台共用一份,各构建腿下载后跳过重复 vite build
-  # ---------------------------------------------------------------------------
-  frontend:
-    needs: [version]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Setup frontend environment
-        uses: ./.github/actions/setup-frontend
-        with:
-          version: ${{ needs.version.outputs.version }}
-      - name: Build frontend
-        run: pnpm build
-      # 仅本次运行内分发,保留 1 天即可
-      - name: Upload frontend dist
-        uses: actions/upload-artifact@v7
-        with:
-          name: frontend-dist
-          path: dist/
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 1
-
-  # ---------------------------------------------------------------------------
-  # Linux 构建腿:deb / rpm / AppImage、arm64 deb
-  # 直接在 ubuntu-24.04(-arm) runner 上构建(ubuntu-22.04 runner 2026-09 起退役,
-  # 产物 glibc 基线 2.39,不再兼容 Ubuntu 22.04 / Debian 12 等旧发行版)
-  # ---------------------------------------------------------------------------
-  build-linux:
-    name: build ${{ matrix.name }}
-    needs: [version, test, frontend]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: linux-x64
-            os: ubuntu-24.04
-            bundles: deb,rpm,appimage
-            linux-deps: 'true'
-          - name: linux-arm64
-            os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            bundles: deb
-            linux-deps: 'true'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Build and publish
-        uses: ./.github/actions/build-and-publish
-        with:
-          name: ${{ matrix.name }}
-          target: ${{ matrix.target }}
-          bundles: ${{ matrix.bundles }}
-          linux-deps: ${{ matrix.linux-deps }}
-          version: ${{ needs.version.outputs.version }}
-          tag: ${{ needs.version.outputs.tag }}
-          is-release: ${{ needs.version.outputs.is_release }}
-          build-debug: ${{ needs.version.outputs.build_debug }}
-
-  # ---------------------------------------------------------------------------
-  # Windows / macOS 构建腿
-  # ---------------------------------------------------------------------------
-  build-desktop:
-    name: build ${{ matrix.name }}
-    needs: [version, test, frontend]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: windows-x64
-            os: windows-2025
-            bundles: nsis
-          - name: windows-arm64
-            # windows-11-vs2026-arm 标签 2026-12-01 起退役;windows-11-arm 官方默认镜像已升 VS2027
-            os: windows-11-arm
-            target: aarch64-pc-windows-msvc
-            bundles: nsis
-          - name: macos-arm64
-            os: macos-26
-            target: aarch64-apple-darwin
-            bundles: app,dmg
-          - name: macos-x64
-            os: macos-26
-            target: x86_64-apple-darwin
-            bundles: app,dmg
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Build and publish
-        uses: ./.github/actions/build-and-publish
-        with:
-          name: ${{ matrix.name }}
-          target: ${{ matrix.target }}
-          bundles: ${{ matrix.bundles }}
-          version: ${{ needs.version.outputs.version }}
-          tag: ${{ needs.version.outputs.tag }}
-          is-release: ${{ needs.version.outputs.is_release }}
-          build-debug: ${{ needs.version.outputs.build_debug }}
-
-  # ---------------------------------------------------------------------------
-  # Arch Linux x86_64 pacman 包(原生二进制 PKGBUILD)
-  # 在 archlinux:base-devel 容器内以非 root 用户运行 makepkg
-  # ---------------------------------------------------------------------------
-  arch:
-    needs: [version, build-linux]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: write
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Download linux x64 release binary
-        uses: actions/download-artifact@v8
-        with:
-          name: linux-x64
-          path: linux-x64-artifacts
-
-      - name: Build Arch package
+      - name: Remove older snapshots on the same history
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          BIN=$(find linux-x64-artifacts -type f -name xterm | head -n1)
-          [[ -n "$BIN" ]] || { echo "xterm binary not found" >&2; exit 1; }
-
-          # pacman 的 pkgver 不允许连字符,将快照版本中的 '-' 转为 '_'
-          PKGVER=$(printf '%s' "${VERSION}" | tr '-' '_')
-
-          mkdir -p arch-build
-          cp "$BIN" arch-build/xterm-workspace
-          cp src-tauri/arch/xterm-workspace.desktop arch-build/
-          cp src-tauri/icons/128x128.png arch-build/icon-128.png
-
-          sed "s/^pkgver=__PKGVER__/pkgver=${PKGVER}/" src-tauri/arch/PKGBUILD > arch-build/PKGBUILD
-          # 用真实校验和替换 SKIP 占位,保证包完整性
-          SHA1=$(sha256sum arch-build/xterm-workspace | awk '{print $1}')
-          SHA2=$(sha256sum arch-build/xterm-workspace.desktop | awk '{print $1}')
-          SHA3=$(sha256sum arch-build/icon-128.png | awk '{print $1}')
-          sed -i "s/__SHA256_BIN__/$SHA1/; s/__SHA256_DESKTOP__/$SHA2/; s/__SHA256_ICON__/$SHA3/" arch-build/PKGBUILD
-
-          docker run --rm \
-            -v "$PWD/arch-build:/build" \
-            archlinux:base-devel \
-            bash -c '
-              set -e
-              pacman -Syu --noconfirm --needed >/tmp/pacman.log 2>&1 \
-                || { tail -n 30 /tmp/pacman.log; exit 1; }
-              useradd -m builder 2>/dev/null || true
-              chown -R builder:builder /build
-              cd /build
-              # -d/--nodeps:容器未装 GUI 运行时依赖,我们打包的是已编译二进制,
-              # 运行时依赖由目标系统 pacman 安装时解析,容器内无需安装
-              su builder -c "makepkg -f -d --noconfirm"
-              # 移除 makepkg 生成的 -debug 符号包,只保留正式安装包
-              rm -f /build/*-debug-*.pkg.tar.zst
-              # 主包重命名为 XTerm 前缀,与 Release 中其他平台资产命名一致
-              # (Arch pkgname 规范要求小写,故包内名保持 xterm-workspace,仅文件重命名)
-              MAIN_PKG=$(ls /build/xterm-workspace-*.pkg.tar.zst)
-              mv "$MAIN_PKG" "/build/XTerm-$(basename "$MAIN_PKG" | sed 's/^xterm-workspace-//')"
-            '
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: arch
-          if-no-files-found: error
-          overwrite: true
-          path: arch-build/*.pkg.tar.zst
-
-      # Arch 包只随正式版发布,dev 快照不上传
-      - name: Publish to release
-        if: needs.version.outputs.is_release == 'true'
-        uses: ./.github/actions/publish-release
-        with:
-          tag: ${{ needs.version.outputs.tag }}
-          is-release: ${{ needs.version.outputs.is_release }}
-          files: |
-            arch-build/*.pkg.tar.zst
-
-  # ---------------------------------------------------------------------------
-  # 快照清场:本次全部构建腿完成、资产上传完毕后,再删除过期的 dev 快照——
-  #   dev 快照 -> 只保留本次,删除其余快照 prerelease(连同 git tag)
-  #   正式版   -> 清空全部快照 prerelease(正式版发布后,之前的快照全部作废)
-  # 清场特意放在构建之后而非 release-init:构建失败时旧快照仍是完整可用的
-  # dev 更新源,不会被提前销毁。末尾顺带回收孤儿快照 tag(Release 已不存在、
-  # 仅 git tag 残留的 v*-rc.*/v*-dev.*),避免 `git describe` 快照基线被污染。
-  # ---------------------------------------------------------------------------
-  cleanup-snapshots:
-    needs: [version, build-linux, build-desktop]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      TAG: ${{ needs.version.outputs.tag }}
-      IS_RELEASE: ${{ needs.version.outputs.is_release }}
-    steps:
-      - name: Prune superseded dev snapshots
-        run: |
-          set -euo pipefail
-          if [[ "$IS_RELEASE" == "true" ]]; then KEEP=""; else KEEP="$TAG"; fi
-          # 模式同时匹配 rc 与历史遗留 dev 快照,旧规则产物随下次运行自动清场
-          RELEASES=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-            --jq '.[] | select(.prerelease and (.tag_name | test("-(dev|rc)\\.[0-9]+$"))) | .tag_name')
-          for OLD in $RELEASES; do
-            [[ "$OLD" == "$KEEP" ]] && continue
-            echo "Deleting superseded dev prerelease: $OLD"
-            gh release delete "$OLD" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
-          done
-
-          # 孤儿 tag 回收:--cleanup-tag 失败或 Release 被手动删除后,git tag 会
-          # 脱离 Release 残留;逐个比对远端 refs,除本次快照外一律移除。
-          ORPHANS=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/git/refs/tags" \
-            --jq '.[].ref | select(test("^refs/tags/v.*-(dev|rc)\\.[0-9]+$")) | sub("^refs/tags/"; "")')
-          for OLD in $ORPHANS; do
-            [[ "$OLD" == "$KEEP" ]] && continue
-            echo "Deleting orphan snapshot tag: $OLD"
-            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${OLD}" || true
-          done
-
-  # ---------------------------------------------------------------------------
-  # 清理:删除历史 workflow 运行记录(含日志与 artifacts),只保留最近 2 次。
-  # 排在最后且无论前面成败都执行(if: always())
-  # ---------------------------------------------------------------------------
-  cleanup-runs:
-    if: always()
-    needs: [guard, version, test, release-init, frontend, build-linux, build-desktop, arch, cleanup-snapshots]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      actions: write
-    steps:
-      - name: Clean up workflow runs
-        if: always()
-        uses: Mattraks/delete-workflow-runs@v2
-        with:
-          token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          retain_days: 0
-          keep_minimum_runs: 2
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.prerelease and (.draft | not)) | .tag_name')
+          while read -r old; do
+            [[ "$old" =~ ^v[0-9]+[.][0-9]+[.][0-9]+-(dev|rc)[.][0-9]+$ && "$old" != "$TAG" ]] || continue
+            git merge-base --is-ancestor "refs/tags/$old" HEAD || continue
+            gh release delete "$old" --yes --cleanup-tag || echo "::warning::Cleanup failed for $old"
+          done <<< "$tags"

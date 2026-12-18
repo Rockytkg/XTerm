@@ -6,7 +6,8 @@ description: Rust 工具链/缓存、Tauri bundler 工具缓存、Linux 系统�
 inputs:
   version:
     description: 注入 package.json 与 src-tauri/Cargo.toml 的版本号
-    required: true
+    required: false
+    default: ''
   rust-targets:
     description: 额外安装的 Rust target(交叉编译时传入,如 aarch64-apple-darwin)
     required: false
@@ -23,6 +24,7 @@ runs:
   using: composite
   steps:
     - name: Setup frontend environment
+      if: inputs.version != ''
       uses: ./.github/actions/setup-frontend
       with:
         version: ${{ inputs.version }}
@@ -43,6 +45,7 @@ runs:
     # WiX/NSIS/appimagetool 等 bundler 工具按 lockfile(tauri CLI 版本)缓存,
     # 避免每次构建重新下载;不存在的路径(其它 OS)会被 cache action 自动跳过
     - name: Cache Tauri bundler tools
+      if: inputs.version != ''
       uses: actions/cache@v4
       with:
         path: |

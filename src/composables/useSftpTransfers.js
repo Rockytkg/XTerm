@@ -152,6 +152,7 @@ export function useSftpTransfers({
 
   function removeTransferItem(id) {
     pendingProgressPayloads.delete(id);
+    const index = transfers.value.findIndex((t) => t.id === id);
     if (index < 0) return;
     const next = [...transfers.value];
     next.splice(index, 1);

@@ -6,7 +6,7 @@ pkgname=xterm-workspace
 pkgver=__PKGVER__
 pkgrel=1
 pkgdesc="A desktop terminal workspace for SSH, Telnet, serial sessions, SFTP, credentials and session tooling"
-arch=('x86_64')
+arch=('x86_64' 'aarch64')
 url="https://github.com/Rockytkg/xterm"
 license=('MIT')
 # 运行时依赖:WebKitGTK 栈 + keyring(secret-service)+ 防火墙(iptables 命令)+ 字体(font-kit)
@@ -20,3 +20,5 @@ package() {
   install -Dm644 "$srcdir/xterm-workspace.desktop" "$pkgdir/usr/share/applications/xterm-workspace.desktop"
   install -Dm644 "$srcdir/icon-128.png" "$pkgdir/usr/share/icons/hicolor/128x128/apps/xterm-workspace.png"
 }
+
+options=('!strip' '!debug')
