@@ -19,7 +19,7 @@ import {
   xmindPlugin,
 } from "@open-file-viewer/core";
 import "@open-file-viewer/core/style.css";
-import pdfWorkerSrc from "pdfjs-dist/build/pdf.worker.mjs?url";
+import pdfWorkerSrc from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { bytesToBase64 } from "../../utils/filePreview";
 import { createLogger } from "../../utils/logger";
 

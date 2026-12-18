@@ -12,14 +12,14 @@ public/pdfjs/
 
 # 运行时数据与日志
 data/
-src-tauri/data/
 logs/
 *.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-lerna-debug.log*
+coverage/
+*.tsbuildinfo
+__pycache__/
+.env
+.env.*
+!.env.example
 
 # AI / Agent 工具目录（AGENTS.md、docs/AGENTS.md 属于项目文档，需要提交）
 .agents/

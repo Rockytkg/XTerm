@@ -1,8 +1,23 @@
-# XTerm 脚本编写指南
+# 终端脚本指南
 
-XTerm 内置 JavaScript 终端自动化脚本引擎，可以模拟人工在终端中输入命令、等待设备输出、弹出交互表单收集参数，适合交换机/路由器批量开局、巡检等"大量重复 + 少量变化"的场景。
+[返回首页](../README.md) · [查看可导入脚本](../examples/scripts/)
 
-## 快速开始
+脚本会向当前会话发送真实输入。先在测试会话运行下面的脚本，确认脚本库和弹窗可以正常工作。它只显示消息。
+
+```js
+// ==XTermScript==
+// @name        首次运行
+// @version     1.0.0
+// ==/XTermScript==
+
+await xterm.alert("脚本已启动");
+```
+
+编写设备脚本时，先记录手工操作中每一步的提示符。每次发送后等待足够明确的回显，并设置超时。超时后先检查设备状态，直接重跑可能重复执行已成功的命令。
+
+## 从导入到首次执行
+
+### 快速开始
 
 1. 侧边栏进入 **脚本库**，点击 **添加脚本**，填写脚本名、作者、作者主页、备注（作者与主页会被记住）。
 2. 在编辑器中编写脚本，内容自动保存。
@@ -21,13 +36,7 @@ XTerm 内置 JavaScript 终端自动化脚本引擎，可以模拟人工在终�
 
 脚本在活动终端上以"模拟人工输入"的方式执行：输入内容会像真人键入一样在终端回显，并沿正常输入链路发送到后端设备。
 
-## 执行调度
-
-同一终端会话一次只运行一个脚本。后续请求按触发顺序进入 FIFO 队列，每个会话最多等待 20 个脚本；队列已满时，新请求会失败并提示稍后重试。不同终端会话互不阻塞。
-
-运行选择器会显示脚本的排队或运行状态。点击排队中的脚本可取消该队列项；点击运行中的脚本会停止当前运行。运行期间，状态栏中的脚本快捷按钮处于禁用状态。已停止或已完成的脚本不影响该会话后续队列。
-
-## 脚本头（元数据）
+### 脚本头（元数据）
 
 每个脚本以 `==XTermScript==` 头块开头（油猴风格），脚本库的名称、作者、备注、版本等信息都从这里解析——直接改头块即改元数据：
 
@@ -35,10 +44,10 @@ XTerm 内置 JavaScript 终端自动化脚本引擎，可以模拟人工在终�
 // ==XTermScript==
 // @name        交换机开局配置
 // @author      zhangsan
-// @homepage    https://example.com/zhangsan
+// @homepage    https://github.com/Rockytkg/XTerm
 // @description 批量下发主机名与管理 VLAN
 // @version     1.0.0
-// @updateURL   https://example.com/scripts/provision.js
+// @updateURL   https://raw.githubusercontent.com/Rockytkg/XTerm/main/examples/scripts/switch-provisioning.js
 // ==/XTermScript==
 ```
 
@@ -51,16 +60,87 @@ XTerm 内置 JavaScript 终端自动化脚本引擎，可以模拟人工在终�
 | `@version`     | 版本号，点分数字（如 `1.2.0`），用于更新比较   |
 | `@updateURL`   | 更新检测地址，指向同一份脚本的远程版本（可选） |
 
-### 更新检测
+#### 更新检测
 
 带 `@updateURL` 的脚本支持油猴式更新：脚本库工具栏点击 **检查更新**，或在 **设置 → 通用 → 脚本** 配置自动检测间隔（关闭 / 每 12 小时 / 每天 / 每周）。远程 `@version` 更高时卡片会显示"可更新至 vX"，点击更新按钮即整体替换为远程版本。
 
-### 导入与导出
+#### 导入与导出
 
 - **导入**：脚本库工具栏 → 导入，选择本地 `.js` 文件；头块中的元数据会自动解析，缺省时以文件名作为脚本名。
 - **导出**：脚本卡片 → 导出，经原生保存对话框写为 `.js` 文件。
 
-## 脚本 API
+### 交换机开局配置
+
+导入[交换机开局脚本](../examples/scripts/switch-provisioning.js)，在 VRP 用户视图运行。脚本修改主机名并创建 VLAN，不配置管理地址。默认仅修改运行配置。选择保存会写入设备上所有未保存的改动。设备提示符不匹配时脚本会停止，已执行的命令不会自动回滚。
+
+[神州数码恢复默认脚本](../examples/scripts/神州数码网络设备恢复默认.js) 会清除配置。先备份并确保独占会话，脚本会自行以 `admin/admin` 登录并执行 `enable` 进入特权模式，过滤控制台日志干扰后读取 `show version` 识别型号，并自动应答保存、删除、重启等设备确认提示（全程无界面弹窗确认）。遇到未知型号、报错或超时请检查控制台，已执行的步骤无法回滚。重连后核验启动配置。
+
+## 运行前检查
+
+### 安全模型与沙盒
+
+脚本主体在**独立的 Web Worker 线程**中执行：Worker 内天然没有 DOM、没有 `__TAURI__` 桥、没有本地存储；脚本只能通过 RPC 调用主线程提供的 `xterm.*` 能力，以及使用安全的标准 JS 功能（`JSON`、`Math`、`URL`、`TextEncoder`、`atob`、`structuredClone`、`Promise` 等）。
+
+浏览器中的 Worker 启动失败会将本次运行标记为失败，不会降级到主线程执行；只有 Node 测试环境（没有 Worker API）使用直连执行。
+
+这一架构带来三层硬性保护：
+
+- **死循环不再卡死界面**：`while (true) {}` 只会占用 Worker 线程，界面保持响应，点击"停止脚本"即 `terminate()` 强杀；Worker 退出后其全部内存被整体回收。
+- **能力隔离**：脚本触碰不到应用内部状态与任意后端命令，能用的只有文档列出的 `xterm.*` 函数。
+- **网络隔离**：Worker 继承应用 CSP（`connect-src` 不允许外联任意主机），且沙盒同时屏蔽了 `fetch`/`WebSocket` 等全局。
+
+**被禁用的全局能力**（Worker 内仍存在的那部分，访问即抛出点名该 API 的错误）：网络（`fetch`、`XMLHttpRequest`、`WebSocket`、`EventSource`、嵌套 `Worker` 等）、全局对象（`self`、`globalThis` 等）、Worker 内存储（`indexedDB`、`caches`）、动态代码生成（`Function`、模块加载）。
+
+**需要用户授权的能力**一律走专用函数，由系统原生对话框决定具体目标，脚本无法指定路径或静默执行：
+
+| 能力           | 函数                             | 授权方式                   |
+| -------------- | -------------------------------- | -------------------------- |
+| 读取本地文件   | `xterm.readFile()`               | 原生打开对话框选定文件     |
+| 保存数据到文件 | `xterm.saveFile()`               | 原生保存对话框选定路径     |
+| 会话记录落盘   | `xterm.startRecording()`         | 原生保存对话框选定记录文件 |
+| 收集用户输入   | `xterm.input()` / `xterm.form()` | 应用内弹窗                 |
+
+所有授权对话框的**取消 = 停止脚本执行**。
+
+**已知边界（请知悉）**：沙盒是同语言运行时的尽力隔离——刻意构造的脚本理论上仍可能经原型链逃逸触及 Worker 的真实全局（如 `fetch` 本体），但此时仍受 CSP 网络封锁，且 DOM / Tauri 命令在 Worker 中根本不存在。导入第三方脚本前仍应审查内容。
+
+> 注：`getScreen`/`getBuffer`/`searchBuffer`/`isRecording` 在 Worker 架构下为异步 RPC，请始终 `await`（对旧脚本中同步写法的影响：不加 `await` 会得到 Promise 而非文本）。
+
+### 执行调度
+
+同一终端会话一次只运行一个脚本。后续请求按触发顺序进入 FIFO 队列，每个会话最多等待 20 个脚本；队列已满时，新请求会失败并提示稍后重试。不同终端会话互不阻塞。
+
+运行选择器会显示脚本的排队或运行状态。点击排队中的脚本可取消该队列项；点击运行中的脚本会停止当前运行。运行期间，状态栏中的脚本快捷按钮处于禁用状态。已停止或已完成的脚本不影响该会话后续队列。
+
+## 根据设备回显分支
+
+假设设备处于 VRP 用户视图，正常提示符为 `<SW1>`。这个例子发送一次查询。遇到分页时先停下来，避免下一条命令被当作翻页按键。
+
+```js
+await xterm.sendLine("display clock");
+const result = await xterm.expectAny(
+  [/Error:|Unrecognized command/i, /---- More ----/i, /<SW1>\s*$/],
+  { timeout: 5000, retryDelays: [1000], retryInput: null },
+);
+if (result.index === 0) throw new Error("设备拒绝查询，请核对命令和权限");
+if (result.index === 1) throw new Error("设备正在分页，请手动退出分页");
+await xterm.alert(result.before.trim() || "未收到时钟信息");
+```
+
+把 `SW1` 换成设备实际名称。匹配会消费此前的输出，读取本轮结果用 `before`。如果已经缓冲了旧提示符，先确认输出所属的命令。这里每轮最多等 5 秒，间隔 1 秒再等一轮，最长约 11 秒。`retryInput: null` 阻止重试时自动发回车，在确认对话框中尤其重要。
+
+| 需求 | 选择 |
+| --- | --- |
+| 只发送按键，不追加回车 | `send` |
+| 发送一整行 | `sendLine`，末尾追加 `\r` |
+| 等待固定提示符 | `waitFor` |
+| 同时判断成功、报错和分页 | `expectAny`，按从零开始的 `index` 处理 |
+
+[核对脚本 API](../src/services/scripting/scriptApi.js) · [查看内置模板](../src/services/scripting/scriptTemplate.js)
+
+## 调用参考
+
+### 脚本 API
 
 脚本以 async 函数体执行，可直接使用顶层 `await`。终端 API 统一通过 `xterm` 访问。
 
@@ -78,7 +158,7 @@ async function provision(hostname) {
 provision("SW1"); // 不必额外包一层立即执行函数
 ```
 
-### 发送输入
+#### 发送输入
 
 ```js
 await xterm.send("system-view"); // 发送文本，不自动回车
@@ -92,7 +172,7 @@ await xterm.press("up"); // 方向键 ↑
 
 `press()` 支持的按键：`enter`、`tab`、`esc`（或 `escape`）、`backspace`、`space`、方向键 `up`/`down`/`left`/`right`、`home`/`end`、`pageup`/`pagedown`、`insert`/`delete`、`f1`-`f12`，以及 `ctrl+<字母>`（如 `ctrl+c`、`ctrl-z`，`+`/`-` 分隔均可，不区分大小写）。未知名称会抛出 `TypeError`，不会静默发送错误序列。
 
-### 等待与读取输出
+#### 等待与读取输出
 
 ```js
 // 等待输出中出现指定文本或正则，返回匹配到的内容；默认超时 10s
@@ -113,7 +193,7 @@ const screen = await xterm.getScreen();
 
 匹配基于剥离 ANSI 控制序列后的可读文本；已匹配的内容会被消费，后续 `waitFor` 不会重复命中同一段输出。
 
-### 结构化匹配 `xterm.expect()` / `xterm.expectAny()`
+#### 结构化匹配 `xterm.expect()` / `xterm.expectAny()`
 
 `waitFor` 只返回匹配文本；需要**提取输出中的数值**或**拿到匹配前的命令回显**时，用结构化版本：
 
@@ -136,7 +216,7 @@ if (branch.index === 1) {
 
 `expectAny` 在多个模式同时可命中时，**输出中位置最早者胜出**；位置相同则数组中靠前的模式优先。超时与消费语义与 `waitFor` 完全一致（默认超时 10s，`timeout <= 0` 表示永不超时，第三参数可自定义超时错误信息）。
 
-### 超时重试
+#### 超时重试
 
 `waitFor` / `waitForAny` / `expect` / `expectAny` 的第二参数也可以传选项对象。`retryDelays` 指定每轮超时后的等待间隔，`retryInput` 指定延迟后发送的探针（默认回车 `\r`，传 `null` 可只等待、不发送）：
 
@@ -151,7 +231,7 @@ const hit = await xterm.expectAny([CONFIRM, /[#>][ \t]*$/], {
 
 上例最多进行 4 轮检测，并在前 3 轮超时后分别等待 500ms、1s、2s 再发送回车。中间轮次的超时由执行器内部处理，不会提前把脚本标记为失败；最后一轮仍超时才抛出 `SCRIPT_WAIT_TIMEOUT`。`timeout <= 0` 表示永不超时，因此不会触发重试。
 
-### 发送命令并捕获结果
+#### 发送命令并捕获结果
 
 `sendAndExpect()` 适合“发一条命令，再等待一个或多个模式”：返回结构与 `expectAny` 相同。它在发送前清除尚未消费的旧输出，避免历史提示符抢在新命令结果前命中。
 
@@ -181,13 +261,13 @@ xterm.log(result.pages); // 实际翻页次数
 
 这些 API 仍共享同一条输出流；不要在同一脚本中并发执行多个等待或命令调用。
 
-### 等待
+#### 等待
 
 ```js
 await xterm.sleep(500); // 毫秒
 ```
 
-### 交互弹窗
+#### 交互弹窗
 
 ```js
 // 单输入框；支持 defaultValue / placeholder / required / type / pattern / errorMessage
@@ -211,12 +291,12 @@ await xterm.alert("配置完成");
 await xterm.alert("第一条\n第二条"); // 纯文本换行
 
 await xterm.alert(
-  `<b>配置完成</b><ul><li>已下发 <code>${lines.length}</code> 行</li></ul><a href="https://example.com/runbook">查看手册</a>`,
+  `<b>配置完成</b><ul><li>已下发 <code>${lines.length}</code> 行</li></ul><a href="https://github.com/Rockytkg/XTerm/blob/main/docs/SCRIPTING.md">查看手册</a>`,
   { html: true },
 );
 ```
 
-### 自定义表单 `xterm.form()`
+#### 自定义表单 `xterm.form()`
 
 一次弹出多字段表单，提交后返回 `{ key: value }` 对象：
 
@@ -241,7 +321,7 @@ const values = await xterm.form({
 await xterm.sendLine(`sysname ${values.hostname}`);
 ```
 
-#### 字段属性
+##### 字段属性
 
 | 属性           | 说明                                                                                    |
 | -------------- | --------------------------------------------------------------------------------------- |
@@ -255,7 +335,7 @@ await xterm.sendLine(`sysname ${values.hostname}`);
 | `pattern`      | 自定义验证正则（`RegExp` 或正则源码字符串），不匹配时报错                               |
 | `message`      | 自定义错误文案，覆盖默认提示                                                            |
 
-#### 内置验证规则
+##### 内置验证规则
 
 | `type`   | 规则                                  |
 | -------- | ------------------------------------- |
@@ -270,7 +350,7 @@ await xterm.sendLine(`sysname ${values.hostname}`);
 { key: "vlanId", label: "VLAN ID", required: true, pattern: /^\d{1,4}$/, message: "VLAN ID 必须是 1-4094 的数字" }
 ```
 
-### 日志
+#### 日志
 
 ```js
 xterm.log("开始配置", values); // 直接输出到 Web 控制台，带 [脚本名] 前缀（对象自动 JSON 序列化）
@@ -278,7 +358,7 @@ xterm.log("开始配置", values); // 直接输出到 Web 控制台，带 [脚�
 
 `xterm.log` 与 `console.log/info/debug/warn/error` 都直接打印到 Web 控制台（DevTools）：warn/error 对应控制台警告/错误级别，每条消息带 `[脚本名]` 前缀。脚本日志不写入应用日志文件。
 
-### 本地文件读写
+#### 本地文件读写
 
 脚本可以把采集到的数据保存到本地文件，或读取本地文件作为输入参数。**读写路径都由用户在系统弹出的原生文件对话框中亲自选定**，脚本无法指定或探测任意路径；仅支持 UTF-8 文本数据（单文件上限 32 MB），不涉及任何命令执行。
 
@@ -309,7 +389,7 @@ for (const host of list) {
 await xterm.saveFile(results.join("\n"), { fileName: "巡检结果.txt" });
 ```
 
-### 缓冲区读取与搜索
+#### 缓冲区读取与搜索
 
 除了等待新输出，脚本还能直接读取终端**既有**内容（滚动回退 + 当前屏幕），只读、无 UI 副作用：
 
@@ -327,7 +407,7 @@ if (result.count > 0) {
 
 `getBuffer()` 配合 `saveFile()` 即可把"终端中显示的全部内容"归档；`searchBuffer()` 适合巡检脚本做事后断言。
 
-### 会话记录控制
+#### 会话记录控制
 
 脚本可以直接启停**会话记录**（与工具栏"记录会话"同一条管线：输入+输出、ANSI 归一化、自动落盘），适合"执行一批命令并把全过程存档"的场景：
 
@@ -345,7 +425,7 @@ await xterm.alert(`配置已保存到 ${path}`);
 
 **取消保存对话框 = 取消整个脚本的执行**。脚本正常结束不会自动停止记录——未调用 `stopRecording()` 时记录会继续，可在终端工具栏手动停止；脚本被中途停止且记录对话框还悬停时，刚开始的记录会自动回滚。
 
-### 会话控制
+#### 会话控制
 
 ```js
 // 串口会话：重新检测波特率（等同工具栏"重新检测波特率"按钮，检测期间终端输入会被屏蔽）。
@@ -357,7 +437,7 @@ if (!detected.confirmed) {
 }
 ```
 
-### 会话信息
+#### 会话信息
 
 ```js
 xterm.session.id; // 目标会话 id
@@ -374,7 +454,9 @@ await xterm.requireCapability("serialBaudDetection");
 
 仅暴露非敏感连接信息，便于脚本按设备类型/协议分支；密码、私钥等凭证不会进入脚本作用域。典型用法——同一套巡检脚本按协议选择不同的提示符与分页退出方式：
 
-## 错误处理与停止
+## 排查中断和超时
+
+### 错误处理与停止
 
 - `waitFor` 超时、目标会话断开都会抛出错误，未捕获时脚本以"出错"结束并 toast 提示。
 - 需要自行兜底时用 `try/catch`：
@@ -404,83 +486,7 @@ try {
 
 可用错误码：`SCRIPT_WAIT_TIMEOUT`、`SCRIPT_COMMAND_ERROR`、`SCRIPT_STOPPED`。
 
-## 完整示例：交换机批量开局
-
-```js
-// ==XTermScript==
-// @name        交换机开局配置
-// @author      zhangsan
-// @description 主机名 + 管理 VLAN + 保存配置
-// @version     1.1.0
-// ==/XTermScript==
-
-const values = await xterm.form({
-  title: "开局配置",
-  fields: [
-    { key: "hostname", label: "主机名", defaultValue: "SW1", required: true },
-    {
-      key: "vlanId",
-      label: "管理 VLAN",
-      type: "number",
-      required: true,
-      pattern: /^\d{1,4}$/,
-      message: "VLAN 必须是 1-4094 的数字",
-    },
-    { key: "save", label: "完成后保存配置", type: "switch", defaultValue: true },
-  ],
-});
-
-await xterm.sendLine("system-view");
-await xterm.waitFor("]", 5000, "未进入系统视图");
-
-await xterm.sendLine(`sysname ${values.hostname}`);
-await xterm.waitFor(`[${values.hostname}]`, 5000);
-
-await xterm.sendLine(`vlan ${values.vlanId}`);
-await xterm.waitFor(`[${values.hostname}-vlan${values.vlanId}]`, 5000);
-await xterm.sendLine("quit");
-
-if (values.save) {
-  await xterm.sendLine("save");
-  await xterm.waitForAny(["Y/N", "yes/no"], 5000);
-  await xterm.sendLine("y");
-  await xterm.waitFor("successfully", 8000, "保存配置失败");
-}
-
-await xterm.alert(`${values.hostname} 开局完成`);
-xterm.log("开局配置完成", values);
-```
-
-## 安全模型与沙盒
-
-脚本主体在**独立的 Web Worker 线程**中执行：Worker 内天然没有 DOM、没有 `__TAURI__` 桥、没有本地存储；脚本只能通过 RPC 调用主线程提供的 `xterm.*` 能力，以及使用安全的标准 JS 功能（`JSON`、`Math`、`URL`、`TextEncoder`、`atob`、`structuredClone`、`Promise` 等）。
-
-浏览器中的 Worker 启动失败会将本次运行标记为失败，不会降级到主线程执行；只有 Node 测试环境（没有 Worker API）使用直连执行。
-
-这一架构带来三层硬性保护：
-
-- **死循环不再卡死界面**：`while (true) {}` 只会占用 Worker 线程，界面保持响应，点击"停止脚本"即 `terminate()` 强杀；Worker 退出后其全部内存被整体回收。
-- **能力隔离**：脚本触碰不到应用内部状态与任意后端命令，能用的只有文档列出的 `xterm.*` 函数。
-- **网络隔离**：Worker 继承应用 CSP（`connect-src` 不允许外联任意主机），且沙盒同时屏蔽了 `fetch`/`WebSocket` 等全局。
-
-**被禁用的全局能力**（Worker 内仍存在的那部分，访问即抛出点名该 API 的错误）：网络（`fetch`、`XMLHttpRequest`、`WebSocket`、`EventSource`、嵌套 `Worker` 等）、全局对象（`self`、`globalThis` 等）、Worker 内存储（`indexedDB`、`caches`）、动态代码生成（`Function`、模块加载）。
-
-**需要用户授权的能力**一律走专用函数，由系统原生对话框决定具体目标，脚本无法指定路径或静默执行：
-
-| 能力           | 函数                             | 授权方式                   |
-| -------------- | -------------------------------- | -------------------------- |
-| 读取本地文件   | `xterm.readFile()`               | 原生打开对话框选定文件     |
-| 保存数据到文件 | `xterm.saveFile()`               | 原生保存对话框选定路径     |
-| 会话记录落盘   | `xterm.startRecording()`         | 原生保存对话框选定记录文件 |
-| 收集用户输入   | `xterm.input()` / `xterm.form()` | 应用内弹窗                 |
-
-所有授权对话框的**取消 = 停止脚本执行**。
-
-**已知边界（请知悉）**：沙盒是同语言运行时的尽力隔离——刻意构造的脚本理论上仍可能经原型链逃逸触及 Worker 的真实全局（如 `fetch` 本体），但此时仍受 CSP 网络封锁，且 DOM / Tauri 命令在 Worker 中根本不存在。导入第三方脚本前仍应审查内容。
-
-> 注：`getScreen`/`getBuffer`/`searchBuffer`/`isRecording` 在 Worker 架构下为异步 RPC，请始终 `await`（对旧脚本中同步写法的影响：不加 `await` 会得到 Promise 而非文本）。
-
-## 注意事项
+### 注意事项
 
 - 脚本在**当前活动终端**上执行；目标会话断开时输入会报错。
 - 后台标签页约 30 秒后会挂起输出通道，`waitFor`/`read` 收不到新输出，执行脚本时请保持该终端在前台；`getBuffer`/`searchBuffer` 读取的是本地缓冲区，不受挂起影响。

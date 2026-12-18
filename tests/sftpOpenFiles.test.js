@@ -77,7 +77,7 @@ const sfcImportReplacements = {
     viewerPluginNames.map((name) => `export const ${name} = () => ({});`).join("\n"),
   ),
   "@open-file-viewer/vue": dataModule("export const OpenFileViewer = {};"),
-  "pdfjs-dist/build/pdf.worker.mjs?url": dataModule('export default "pdf-worker";'),
+  "pdfjs-dist/build/pdf.worker.min.mjs?url": dataModule('export default "pdf-worker";'),
   "../../utils/filePreview": new URL("../src/utils/filePreview.js", import.meta.url).href,
   "../../utils/formatBytes": new URL("../src/utils/formatBytes.js", import.meta.url).href,
   "../../utils/logger": dataModule("export const createLogger = () => ({ warn() {} });"),
