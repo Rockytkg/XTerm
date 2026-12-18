@@ -1,9 +1,9 @@
 <script setup>
+import ModalPortal from "./ModalPortal.vue";
 import {
   DialogContent,
   DialogDescription,
   DialogOverlay,
-  DialogPortal,
   DialogRoot,
   DialogTitle,
 } from "reka-ui";
@@ -25,7 +25,7 @@ const emit = defineEmits(["answer"]);
 
 <template>
   <DialogRoot :open="true">
-    <DialogPortal>
+    <ModalPortal>
       <DialogOverlay class="dialog-overlay host-key-dialog-overlay" />
       <DialogContent
         class="dialog-content host-key-dialog"
@@ -90,6 +90,6 @@ const emit = defineEmits(["answer"]);
           </button>
         </footer>
       </DialogContent>
-    </DialogPortal>
+    </ModalPortal>
   </DialogRoot>
 </template>

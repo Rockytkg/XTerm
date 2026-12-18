@@ -1,4 +1,5 @@
 <script setup>
+import ModalPortal from "../ModalPortal.vue";
 import "../../styles/connection-dialog.scss";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -7,7 +8,6 @@ import {
   DialogContent,
   DialogDescription,
   DialogOverlay,
-  DialogPortal,
   DialogRoot,
   DialogTitle,
   ListboxItem,
@@ -264,7 +264,7 @@ async function pickPrivateKeyFile(index) {
     :open="open"
     @update:open="emit('update:open', $event)"
   >
-    <DialogPortal>
+    <ModalPortal>
       <DialogOverlay class="dialog-overlay conn-jump-dialog-overlay" />
       <DialogContent
         class="dialog-content conn-jump-dialog focus:outline-none"
@@ -651,6 +651,6 @@ async function pickPrivateKeyFile(index) {
           </footer>
         </form>
       </DialogContent>
-    </DialogPortal>
+    </ModalPortal>
   </DialogRoot>
 </template>

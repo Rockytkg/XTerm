@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use redb::Database;
-use serde::{de::Error as DeError, Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 
 use super::schema::initialize_schema;
 
@@ -203,7 +203,7 @@ pub struct RdpConnectionDetails {
 /// encrypted with the credential vault key (empty string included, so
 /// empty-password servers reconnect without prompts); it is never a shared
 /// credential and dies with the connection record.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct StoredConnection {
     pub protocol: String,
     pub port: Option<String>,
@@ -216,80 +216,6 @@ pub struct StoredConnection {
     pub password: Option<String>,
 }
 
-impl<'de> Deserialize<'de> for StoredConnection {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let mut value = serde_json::Value::deserialize(deserializer)?;
-        let Some(obj) = value.as_object_mut() else {
-            return Err(D::Error::custom("StoredConnection must be an object"));
-        };
-
-        let protocol = take_string(obj, "protocol")
-            .ok_or_else(|| D::Error::custom("missing protocol field in StoredConnection"))?;
-        let port = take_string(obj, "port");
-        let name = take_string(obj, "name").unwrap_or_default();
-        let host = take_string(obj, "host").unwrap_or_default();
-        let user = take_string(obj, "user").unwrap_or_default();
-
-        // The nested shape decodes leniently: a malformed field or object
-        // degrades to defaults so the record still loads and can be repaired
-        // in the UI, instead of failing the whole connection list.  An
-        // unknown protocol stays a hard error (the list reader skips such
-        // records with a warning).
-        let options = obj
-            .remove("options")
-            .and_then(|value| serde_json::from_value(value).ok())
-            .unwrap_or_default();
-        let details = obj
-            .remove("details")
-            .and_then(|value| serde_json::from_value(value).ok())
-            .or_else(|| default_details_for(&protocol))
-            .ok_or_else(|| {
-                D::Error::custom(format!("unsupported connection protocol '{protocol}'"))
-            })?;
-        // Records written before per-connection passwords existed simply have
-        // no field; that means "no password", same as an explicit null.
-        let password = take_string(obj, "password");
-
-        Ok(StoredConnection {
-            protocol,
-            port,
-            name,
-            host,
-            user,
-            options,
-            details,
-            password,
-        })
-    }
-}
-
-/// All-default details for a known protocol: the nested-shape fallback when
-/// the stored details object is missing or cannot be decoded.  Returns None
-/// for unknown protocols, which stay a hard decode error.
-fn default_details_for(protocol: &str) -> Option<ConnectionDetails> {
-    match protocol {
-        "ssh" => Some(ConnectionDetails::Ssh(SshConnectionDetails::default())),
-        "telnet" => Some(ConnectionDetails::Telnet(TelnetConnectionDetails::default())),
-        "serial" => Some(ConnectionDetails::Serial(SerialConnectionDetails::default())),
-        "vnc" => Some(ConnectionDetails::Vnc(VncConnectionDetails::default())),
-        "rdp" => Some(ConnectionDetails::Rdp(RdpConnectionDetails::default())),
-        _ => None,
-    }
-}
-
-fn take_string(obj: &mut serde_json::Map<String, serde_json::Value>, key: &str) -> Option<String> {
-    obj.remove(key).and_then(|value| {
-        if value.is_null() {
-            None
-        } else {
-            value.as_str().map(str::to_string)
-        }
-    })
-}
-
 #[derive(Clone, Debug)]
 pub struct StoredConnectionRecord {
     pub id: String,
@@ -298,14 +224,10 @@ pub struct StoredConnectionRecord {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConnectionDetails, StoredConnection};
+    use super::StoredConnection;
 
     #[test]
-    fn nested_record_with_malformed_details_degrades_to_defaults() {
-        // A wrong-typed field inside the nested shape must not kill the
-        // record: it loads with default details and can be repaired in the
-        // UI.  Regression: the strict from_value path used to fail the whole
-        // connection list on such rows.
+    fn malformed_connection_is_rejected() {
         let raw = r#"{
             "protocol":"ssh",
             "name":"broken-ish",
@@ -315,16 +237,7 @@ mod tests {
             "details":{"protocol":"ssh","saved_credential_id":42}
         }"#;
 
-        let connection: StoredConnection =
-            serde_json::from_str(raw).expect("record should load with degraded fields");
-
-        assert_eq!(connection.host, "10.0.0.1");
-        // Both malformed sub-objects degraded to defaults.
-        assert_eq!(connection.options.terminal_highlight_enabled, None);
-        assert!(matches!(connection.details, ConnectionDetails::Ssh(_)));
-        if let ConnectionDetails::Ssh(details) = connection.details {
-            assert_eq!(details.saved_credential_id, None);
-        }
+        assert!(serde_json::from_str::<StoredConnection>(raw).is_err());
     }
 
     #[test]

@@ -16,7 +16,19 @@ pub(super) fn decode_connection_entry(
     id: &str,
     bytes: &[u8],
 ) -> Result<StoredConnectionEntry, String> {
-    decode_record(&format!("connection '{id}'"), bytes)
+    let entry: StoredConnectionEntry = decode_record(&format!("connection '{id}'"), bytes)?;
+    use super::models::ConnectionDetails;
+    let expected = match &entry.connection.details {
+        ConnectionDetails::Ssh(_) => "ssh",
+        ConnectionDetails::Telnet(_) => "telnet",
+        ConnectionDetails::Serial(_) => "serial",
+        ConnectionDetails::Vnc(_) => "vnc",
+        ConnectionDetails::Rdp(_) => "rdp",
+    };
+    if entry.connection.protocol != expected {
+        return Err(format!("connection '{id}' has inconsistent protocol details"));
+    }
+    Ok(entry)
 }
 
 impl Store {

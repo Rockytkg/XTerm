@@ -231,3 +231,24 @@ test("foreground input cannot overtake keys buffered before a background switch"
   controller.queueText("second");
   assert.deepEqual(frames.slice(1).map((frame) => frame.data), ["first", "second"]);
 });
+
+test("attached input does not wait for replay or a renderer callback", async () => {
+  let finish;
+  const rendering = new Promise((resolve) => {
+    finish = resolve;
+  });
+  let started;
+  const replay = new Promise((resolve) => {
+    started = resolve;
+  });
+  const { controller, frames } = runtimeFixture(() => {
+    started();
+    return rendering;
+  });
+  controller.queueText("first");
+  await replay;
+  controller.queueText("second");
+  assert.deepEqual(frames.slice(1).map((frame) => frame.data), ["first", "second"]);
+  finish();
+  await controller.activate();
+});

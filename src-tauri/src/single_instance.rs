@@ -243,11 +243,8 @@ mod windows_impl {
         // 传入的怪异路径）会 panic，第二实例会在转发前直接崩溃。
         for arg in std::env::args_os().skip(1) {
             let arg = arg.to_string_lossy();
-            for url in arg
-                .split_whitespace()
-                .filter(|url| is_supported_deeplink(url))
-            {
-                send_url(hwnd, url);
+            if is_supported_deeplink(&arg) {
+                send_url(hwnd, &arg);
             }
         }
     }
@@ -278,12 +275,12 @@ mod windows_impl {
         if sent != 0 && result != 0 {
             log::info!(
                 target: "app.deep_link",
-                "deep-link forward: WM_COPYDATA accepted ({url})"
+                "deep-link forward: WM_COPYDATA accepted"
             );
         } else {
             log::warn!(
                 target: "app.deep_link",
-                "deep-link forward: WM_COPYDATA not processed ({url})"
+                "deep-link forward: WM_COPYDATA not processed"
             );
         }
     }
@@ -294,7 +291,7 @@ mod windows_impl {
     ) {
         std::thread::spawn(move || {
             for url in rx {
-                log::info!(target: "app.deep_link", "deep-link: received forwarded URL: {url}");
+                log::info!(target: "app.deep_link", "deep-link: received forwarded URL");
                 queue_deep_link(&app_handle, url);
             }
             log::debug!(target: "app.deep_link", "deep-link forwarder thread exiting");

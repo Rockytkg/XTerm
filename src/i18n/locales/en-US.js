@@ -1247,6 +1247,7 @@ export default {
       usernamePlaceholder: "Enter username",
       password: "Password",
       passwordPlaceholder: "Enter password",
+      emptyPassword: "Use an empty password",
       keepSecretPlaceholder: "Leave blank to keep unchanged",
       privateKey: "Private key",
       choosePrivateKeyTitle: "Choose SSH private key",

@@ -143,7 +143,6 @@ let preserveViewportForNextBackendSession = false;
 let terminalPayloadQueue = Promise.resolve();
 let terminalPayloadQueuePending = 0;
 let terminalPayloadQueueGeneration = 0;
-let terminalInputQueue = Promise.resolve();
 let serialBaudPresentation = { sessionId: "", promise: null, resolve: null };
 let unregisterScriptBridge = null;
 const terminalOutputByteDecoder = createTerminalOutputByteDecoder();
@@ -347,20 +346,13 @@ function rememberTerminalOffset(endOffset) {
   terminalOutputCursorSessionId = props.sessionId || "";
 }
 
+// 通道、前后台状态和实际探测阶段由 runtime 统一判断。状态横幅只约束输出顺序。
 function queueBackendInput(data) {
-  queueTerminalInput(() => sessionRuntimeController.queueText(data));
+  sessionRuntimeController.queueText(data);
 }
 
 function queueBackendBytes(dataBase64) {
-  queueTerminalInput(() => sessionRuntimeController.queueBytes(dataBase64));
-}
-
-function queueTerminalInput(send) {
-  terminalInputQueue = terminalInputQueue
-    .catch((error) => logger.error("terminal.input.queue.failed", error))
-    .then(() => waitForSerialBaudPresentation())
-    .then(send)
-    .catch((error) => logger.error("terminal.input.queue.failed", error));
+  sessionRuntimeController.queueBytes(dataBase64);
 }
 
 function currentTerminalLineText() {
@@ -916,6 +908,7 @@ watch(
   ],
   () => {
     if (props.connectionState?.status === "connecting") {
+      serialBaudPresentation.resolve?.();
       serialBaudPresentation = { sessionId: "", promise: null, resolve: null };
     }
     replayConnectionStatus();
@@ -1001,6 +994,7 @@ function waitForSerialBaudPresentation() {
 
   const sessionId = props.sessionId || connection.id || "";
   if (serialBaudPresentation.sessionId !== sessionId || !serialBaudPresentation.promise) {
+    serialBaudPresentation.resolve?.();
     let resolve;
     const promise = new Promise((done) => {
       resolve = done;
@@ -1008,8 +1002,7 @@ function waitForSerialBaudPresentation() {
     serialBaudPresentation = { sessionId, promise, resolve };
   }
 
-  // A redetection keeps the old rate in state for display, but the physical
-  // port is being probed and queued input must stay behind the probe.
+  // 重探测期间状态里保留着旧速率，不能据此提前展示连接结果。
   if (connectionState?.phase === "serialBaudDetection") {
     return serialBaudPresentation.promise;
   }
@@ -1023,17 +1016,18 @@ function waitForSerialBaudPresentation() {
     serialBaudPresentation.resolve
   ) {
     if (!redetectFailed) terminalStatusAddon.write("connected");
-    const resolve = serialBaudPresentation.resolve;
-    serialBaudPresentation.resolve = null;
+    const presentation = serialBaudPresentation;
+    const resolve = presentation.resolve;
+    presentation.resolve = null;
     void terminalOutputAddon
       .waitForFlush()
       .then(() => {
-        serialBaudPresentation.promise = null;
+        presentation.promise = null;
         resolve();
       })
       .catch((error) => {
         logger.error("terminal.serial_baud_status.write_failed", error);
-        serialBaudPresentation.promise = null;
+        presentation.promise = null;
         resolve();
       });
   }

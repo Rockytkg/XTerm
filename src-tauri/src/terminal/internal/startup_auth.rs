@@ -25,7 +25,7 @@ pub(super) const LINE_ENDING_CR_NUL: &[u8] = b"\r\0";
 // 被丢弃，不应进入日志或被复制。
 pub(super) struct StartupPasswordAuth {
     pub(super) username: Option<String>,
-    pub(super) password: String,
+    pub(super) password: Option<String>,
     /// 追加在每条凭据行末尾的提交字节；telnet 会话由选项决定（默认 CR NUL）。
     pub(super) line_ending: &'static [u8],
 }
@@ -33,9 +33,6 @@ pub(super) struct StartupPasswordAuth {
 pub(super) struct StartupAuthState {
     auth: StartupPasswordAuth,
     phase: StartupAuthPhase,
-    /// 登录序列只能由用户推进（见到了用户名提示但未配置用户名）。置位后前端
-    /// 输入立即放行——继续暂存会让设备永远等不到用户名；密码提示仍自动应答。
-    needs_user: bool,
     scan: String,
     deadline: Instant,
 }
@@ -43,6 +40,7 @@ pub(super) struct StartupAuthState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum StartupAuthPhase {
     AwaitPrompt,
+    ManualUsername,
     AwaitPassword,
     Done,
 }
@@ -52,7 +50,6 @@ impl StartupAuthState {
         Self {
             auth,
             phase: StartupAuthPhase::AwaitPrompt,
-            needs_user: false,
             scan: String::new(),
             deadline: followup_deadline(),
         }
@@ -70,24 +67,32 @@ impl StartupAuthState {
             return None;
         }
         self.push_scan(text);
-        let prompt = strip_ansi_controls(self.prompt_tail())
-            .trim()
-            .to_ascii_lowercase();
-        if looks_like_password_prompt(&prompt) {
-            // A password prompt is always answered, in either phase.
-            self.phase = StartupAuthPhase::Done;
-            return Some(credential_line(&self.auth.password, self.auth.line_ending));
+        let tail = self.prompt_tail();
+        if tail.is_empty() {
+            return None;
         }
-        if self.phase == StartupAuthPhase::AwaitPrompt && looks_like_username_prompt(&prompt) {
+        let mut prompt = strip_ansi_controls(tail);
+        prompt.make_ascii_lowercase();
+        let prompt = prompt.trim();
+        if looks_like_password_prompt(prompt) {
+            // 未配置密码时将提示交给用户，显式空密码只提交行结束符。
+            self.phase = StartupAuthPhase::Done;
+            return Some(credential_line(self.auth.password.as_deref()?, self.auth.line_ending));
+        }
+        if self.phase == StartupAuthPhase::AwaitPrompt && looks_like_username_prompt(prompt) {
             if let Some(username) = self.auth.username.as_deref() {
-                self.phase = StartupAuthPhase::AwaitPassword;
+                self.phase = if self.auth.password.is_some() {
+                    StartupAuthPhase::AwaitPassword
+                } else {
+                    StartupAuthPhase::Done
+                };
                 self.deadline = followup_deadline();
                 self.scan.clear();
                 return Some(credential_line(username, self.auth.line_ending));
             }
             // 密码-only 配置无法代答用户名：流程转为用户驱动，刷新一次截止时间，
             // 让用户输完用户名后出现的密码提示仍能被自动应答。
-            self.needs_user = true;
+            self.phase = StartupAuthPhase::ManualUsername;
             self.deadline = followup_deadline();
         }
         None
@@ -97,39 +102,45 @@ impl StartupAuthState {
         self.phase == StartupAuthPhase::Done
     }
 
-    /// 自动登录窗口未关闭时返回其截止时刻。会话工作线程据此暂存前端输入：
-    /// 窗口内落线的按键/终端自动应答（DA/CPR 查询响应等）会插在自动填写的
-    /// 凭据行前面，把用户名顶成 "xxadmin" 之类导致登录失败；窗口外（登录完成、
-    /// 超时、或转入只能由用户推进的阶段）输入立即放行。
-    pub(super) fn input_hold_until(&self) -> Option<Instant> {
-        if self.phase == StartupAuthPhase::Done || self.needs_user {
-            return None;
-        }
-        let now = Instant::now();
-        (self.deadline > now).then_some(self.deadline)
+    pub(super) fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    // 回车可唤醒静默 Console。其余输入视作手动接管，避免自动凭据拼到半行输入后。
+    // 仅配置密码时允许用户手输用户名，提交后继续等待密码提示。
+    pub(super) fn keep_after_input(&self, bytes: &[u8]) -> bool {
+        self.phase == StartupAuthPhase::ManualUsername
+            || bytes.iter().all(|b| matches!(*b, b'\r' | b'\n' | 0))
     }
 
     fn push_scan(&mut self, text: &str) {
-        if text.is_empty() {
-            return;
-        }
-        self.scan.push_str(text);
-        if self.scan.len() > PROMPT_SCAN_BUFFER_BYTES {
-            let mut start = self.scan.len() - PROMPT_SCAN_BUFFER_BYTES;
+        // 仅当前行可触发登录。完整横幅和已换行的提示无需复制或再次匹配。
+        let tail = if let Some((_, tail)) = text.rsplit_once(['\r', '\n']) {
+            self.scan.clear();
+            tail
+        } else {
+            text
+        };
+        let excess = (self.scan.len() + tail.len()).saturating_sub(PROMPT_SCAN_BUFFER_BYTES);
+        if excess >= self.scan.len() {
+            let mut start = excess - self.scan.len();
+            self.scan.clear();
+            while !tail.is_char_boundary(start) {
+                start += 1;
+            }
+            self.scan.push_str(&tail[start..]);
+        } else {
+            let mut start = excess;
             while !self.scan.is_char_boundary(start) {
                 start += 1;
             }
             self.scan.drain(..start);
+            self.scan.push_str(tail);
         }
     }
 
     fn prompt_tail(&self) -> &str {
-        let trimmed = self.scan.trim_end_matches(['\0', '\r', '\n', ' ']);
-        let tail_start = trimmed
-            .rfind(['\r', '\n'])
-            .map(|index| index + 1)
-            .unwrap_or(0);
-        trimmed[tail_start..].trim()
+        self.scan.trim_end_matches(['\0', ' ']).trim()
     }
 }
 
@@ -171,7 +182,7 @@ fn resolve_startup_password_auth_inner(
     if let Some(password) = request.inline_password.as_deref() {
         return Ok(Some(StartupPasswordAuth {
             username: user,
-            password: password.to_string(),
+            password: Some(password.to_string()),
             line_ending: LINE_ENDING_CR,
         }));
     }
@@ -183,7 +194,11 @@ fn resolve_startup_password_auth_inner(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return Ok(None);
+        return Ok(user.map(|username| StartupPasswordAuth {
+            username: Some(username),
+            password: None,
+            line_ending: LINE_ENDING_CR,
+        }));
     };
     let secret = credential_secret_by_id(state, credential_id)?
         .ok_or_else(|| format!("selected credential '{credential_id}' does not exist"))?;
@@ -199,7 +214,7 @@ fn resolve_startup_password_auth_inner(
         .to_string();
     Ok(Some(StartupPasswordAuth {
         username: user,
-        password,
+        password: Some(password),
         line_ending: LINE_ENDING_CR,
     }))
 }
@@ -242,20 +257,30 @@ fn strip_ansi_controls(text: &str) -> String {
     stripped
 }
 
+// 只匹配完整提示词，避免 Last login、密码策略或修改密码提示触发自动填写。
 fn looks_like_password_prompt(prompt: &str) -> bool {
-    prompt.ends_with(':')
-        && (prompt.contains("password")
-            || prompt.contains("passcode")
-            || prompt.contains("pass phrase")
-            || prompt.contains("passphrase"))
+    let Some(label) = prompt.strip_suffix(':').map(str::trim_end) else {
+        return false;
+    };
+    matches!(
+        label,
+        "password" | "passcode" | "pass phrase" | "passphrase" | "enter password"
+    )
 }
 
 fn looks_like_username_prompt(prompt: &str) -> bool {
-    prompt.ends_with(':')
-        && (prompt.contains("login")
-            || prompt.contains("username")
-            || prompt.contains("user name")
-            || prompt == "user:")
+    let Some(label) = prompt.strip_suffix(':').map(str::trim_end) else {
+        return false;
+    };
+    if matches!(label, "login" | "username" | "user name" | "user" | "enter username") {
+        return true;
+    }
+    // Unix 控制台常见的主机名前缀。
+    label.strip_suffix(" login").is_some_and(|host| {
+        !host.is_empty()
+            && host != "last"
+            && host.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    })
 }
 
 #[cfg(test)]
@@ -265,7 +290,7 @@ mod tests {
     fn auth(username: Option<&str>, password: &str) -> StartupPasswordAuth {
         StartupPasswordAuth {
             username: username.map(ToOwned::to_owned),
-            password: password.to_string(),
+            password: Some(password.to_string()),
             line_ending: LINE_ENDING_CR,
         }
     }
@@ -319,14 +344,10 @@ mod tests {
     }
 
     #[test]
-    fn unanswerable_username_prompt_releases_input_hold_but_keeps_password_armed() {
+    fn manual_username_keeps_password_armed() {
         let mut state = StartupAuthState::new(auth(None, "secret"));
-        assert!(state.input_hold_until().is_some());
-
-        // 无法代答的用户名提示：流程转为用户驱动，暂存的输入必须立即放行，
-        // 否则设备永远等不到用户名；密码提示仍要在窗口内自动应答。
         assert_eq!(state.observe("Username:"), None);
-        assert!(state.input_hold_until().is_none());
+        assert!(state.keep_after_input(b"admin\r"));
         assert!(!state.is_finished());
 
         assert_eq!(
@@ -373,24 +394,48 @@ mod tests {
     }
 
     #[test]
-    fn input_hold_covers_the_whole_auth_window_and_lifts_on_completion() {
+    fn informational_labels_do_not_consume_login() {
         let mut state = StartupAuthState::new(auth(Some("admin"), "secret"));
-        assert!(state.input_hold_until().is_some());
-
-        assert_eq!(state.observe("login:"), Some(b"admin\r".to_vec()));
-        // 用户名已发、密码未发：窗口仍在，继续暂存输入。
-        assert!(state.input_hold_until().is_some());
-
-        assert_eq!(state.observe("Password:"), Some(b"secret\r".to_vec()));
-        assert!(state.input_hold_until().is_none());
+        for label in ["Last login:", "Login failed:", "New password:", "Password policy:"] {
+            assert_eq!(state.observe(&format!("\r\n{label}")), None);
+        }
+        assert_eq!(state.observe("\r\nrouter-1 login: "), Some(b"admin\r".to_vec()));
+        assert_eq!(state.observe("PASSWORD :"), Some(b"secret\r".to_vec()));
     }
 
     #[test]
-    fn input_hold_releases_once_auth_is_done() {
-        let mut state = StartupAuthState::new(auth(None, "secret"));
-        assert!(state.input_hold_until().is_some());
-        assert_eq!(state.observe("Password:"), Some(b"secret\r".to_vec()));
-        assert!(state.input_hold_until().is_none());
+    fn completed_banner_line_cannot_trigger_login() {
+        let mut state = StartupAuthState::new(auth(Some("admin"), "secret"));
+        assert_eq!(state.observe("Password:\r\n"), None);
+        assert_eq!(state.observe(&"界".repeat(10000)), None);
+        assert!(state.scan.len() <= super::PROMPT_SCAN_BUFFER_BYTES);
+        assert_eq!(state.observe("\r\nLog"), None);
+        assert_eq!(state.observe("in: "), Some(b"admin\r".to_vec()));
+    }
+
+    #[test]
+    fn missing_empty_and_space_passwords_are_distinct() {
+        let mut username_only = auth(Some("admin"), "");
+        username_only.password = None;
+        let mut state = StartupAuthState::new(username_only);
+        assert_eq!(state.observe("Login:"), Some(b"admin\r".to_vec()));
         assert!(state.is_finished());
+        assert_eq!(state.observe("Password:"), None);
+        for value in ["", "  ", " a+b "] {
+            let mut state = StartupAuthState::new(auth(None, value));
+            assert_eq!(state.observe("Password:"), Some(format!("{value}\r").into_bytes()));
+        }
+    }
+
+    #[test]
+    fn wakeup_preserves_login_and_typing_takes_over() {
+        for ending in [LINE_ENDING_CR, LINE_ENDING_CR_NUL, b"\r\n"] {
+            let mut state = StartupAuthState::new(auth(Some("admin"), "secret"));
+            assert!(state.keep_after_input(ending));
+            assert!(!state.keep_after_input(b"show"));
+            assert_eq!(state.observe("login:"), Some(b"admin\r".to_vec()));
+            assert!(!state.keep_after_input(b"manual password"));
+            assert_eq!(state.observe("Password:"), Some(b"secret\r".to_vec()));
+        }
     }
 }

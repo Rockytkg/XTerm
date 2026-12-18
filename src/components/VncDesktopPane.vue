@@ -158,6 +158,9 @@ function destroyRfb() {
   rfb = null;
   rfbConnected.value = false;
   wheelAccumulator.reset();
+  credentialsPrompt.value = null;
+  credentialUsername.value = "";
+  passwordInput.value = "";
   if (instance) {
     try {
       instance.disconnect();
@@ -246,9 +249,7 @@ async function mountRfb() {
     if (disposed || rfb !== instance) return;
     const wasConnected = rfbConnected.value;
     rfb = null;
-    rfbConnected.value = false;
-    credentialsPrompt.value = null;
-    clearDesktopMount();
+    destroyRfb();
     // 后端桥在 TCP 断开时会同步把 connectionState 置为 closed；这里只补充
     // WebSocket 自身异常断开（后端仍认为 connected）的情况。
     if (!event.detail?.clean && wasConnected && connectionStatus.value === "connected") {
@@ -285,17 +286,17 @@ function sendCtrlAltDel() {
 }
 
 watch(
-  () => [connectionStatus.value, props.vncBridge?.url],
-  ([status, url]) => {
+  [connectionStatus, () => props.vncBridge?.url],
+  ([status, url], previous) => {
     if (status === "connected" && url) {
+      // 同一批更新中可能直接换桥，跳过 connecting 状态。
+      if (previous?.[1] && previous[1] !== url) destroyRfb();
       void mountRfb();
       return;
     }
     destroyRfb();
     if (status === "connecting") {
       rfbError.value = "";
-      credentialsPrompt.value = null;
-      passwordInput.value = "";
     }
   },
   { immediate: true },

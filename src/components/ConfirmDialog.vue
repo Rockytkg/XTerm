@@ -1,4 +1,5 @@
 <script setup>
+import ModalPortal from "./ModalPortal.vue";
 import "../styles/confirm-dialog.scss";
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -7,7 +8,6 @@ import {
   AlertDialogContent,
   AlertDialogDescription,
   AlertDialogOverlay,
-  AlertDialogPortal,
   AlertDialogRoot,
   AlertDialogTitle,
 } from "reka-ui";
@@ -167,7 +167,7 @@ onBeforeUnmount(clearCloseTimer);
     :open="renderedOpen"
     @update:open="setOpen"
   >
-    <AlertDialogPortal>
+    <ModalPortal>
       <AlertDialogOverlay
         class="dialog-overlay confirm-dialog-overlay z-[70] bg-[color-mix(in_oklch,var(--overlay-bg)_90%,transparent)]"
       />
@@ -250,6 +250,6 @@ onBeforeUnmount(clearCloseTimer);
           </button>
         </footer>
       </AlertDialogContent>
-    </AlertDialogPortal>
+    </ModalPortal>
   </AlertDialogRoot>
 </template>

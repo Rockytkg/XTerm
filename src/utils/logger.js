@@ -59,12 +59,14 @@ function stringifyDetails(details) {
 }
 
 function forwardToBackendLog(level, scope, message, entry) {
-  void pluginLogModule().then((mod) => {
-    const forward = level === "error" ? mod?.error : mod?.warn;
-    if (typeof forward !== "function") return;
-    const details = entry.details?.length ? ` ${stringifyDetails(entry.details)}` : "";
-    void forward(`[${scope}] ${message}${details}`).catch(() => {});
-  });
+  void pluginLogModule()
+    .then((mod) => {
+      const forward = level === "error" ? mod?.error : mod?.warn;
+      if (typeof forward !== "function") return;
+      const details = entry.details?.length ? ` ${stringifyDetails(entry.details)}` : "";
+      return forward(`[${scope}] ${message}${details}`);
+    })
+    .catch(() => {});
 }
 
 function padTimestampPart(value) {

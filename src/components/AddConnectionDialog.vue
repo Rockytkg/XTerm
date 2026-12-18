@@ -1,4 +1,5 @@
 <script setup>
+import ModalPortal from "./ModalPortal.vue";
 import "../styles/connection-dialog.scss";
 import { computed, reactive, ref, useSlots, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -7,7 +8,6 @@ import {
   DialogContent,
   DialogDescription,
   DialogOverlay,
-  DialogPortal,
   DialogRoot,
   DialogTitle,
   DialogTrigger,
@@ -382,7 +382,7 @@ function clearFieldError(field) {
 
 function selectDefaultCredentialIfAvailable() {
   if (!isSSH.value || activeForm.value.savedCredentialId) return;
-  if (activeForm.value.password || activeForm.value.privateKey) return;
+  if (activeForm.value.emptyPassword || activeForm.value.password || activeForm.value.privateKey) return;
   const credential = filteredCredentials.value[0];
   if (credential) {
     onCredentialSelect(credential.id);
@@ -424,6 +424,7 @@ function onAuthMethodChange(method) {
   form.savedCredentialId = "";
   if (methodChanged) {
     form.password = "";
+    form.emptyPassword = false;
     form.privateKey = "";
     form.keyPassphrase = "";
   }
@@ -513,7 +514,7 @@ async function saveConnection() {
     >
       <slot />
     </DialogTrigger>
-    <DialogPortal>
+    <ModalPortal>
       <DialogOverlay class="dialog-overlay conn-dialog-overlay" />
       <DialogContent
         class="dialog-content conn-dialog focus:outline-none"
@@ -685,6 +686,6 @@ async function saveConnection() {
           </button>
         </footer>
       </DialogContent>
-    </DialogPortal>
+    </ModalPortal>
   </DialogRoot>
 </template>

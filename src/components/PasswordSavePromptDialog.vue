@@ -1,10 +1,10 @@
 <script setup>
+import ModalPortal from "./ModalPortal.vue";
 import { computed, ref, watch } from "vue";
 import {
   DialogContent,
   DialogDescription,
   DialogOverlay,
-  DialogPortal,
   DialogRoot,
   DialogTitle,
 } from "reka-ui";
@@ -46,7 +46,7 @@ function submit() {
 
 <template>
   <DialogRoot :open="true">
-    <DialogPortal>
+    <ModalPortal>
       <DialogOverlay class="dialog-overlay host-key-dialog-overlay" />
       <DialogContent
         class="dialog-content host-key-dialog"
@@ -134,6 +134,6 @@ function submit() {
           </footer>
         </form>
       </DialogContent>
-    </DialogPortal>
+    </ModalPortal>
   </DialogRoot>
 </template>

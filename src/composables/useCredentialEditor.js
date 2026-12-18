@@ -22,7 +22,7 @@ function credentialPayload(type, passwordForm, keyForm) {
     return {
       credType: "password",
       name: passwordForm.name.trim(),
-      password: passwordForm.password,
+      password: passwordForm.emptyPassword ? "" : passwordForm.password || undefined,
     };
   }
 
@@ -46,8 +46,9 @@ export function useCredentialEditor({ t, showToast }) {
 
   const canSave = computed(() => {
     if (addingType.value === "password") {
-      const requiresPassword = editingId.value && editingCredential.value?.credType !== "password";
-      return passwordForm.value.name.trim() && (!requiresPassword || passwordForm.value.password);
+      const form = passwordForm.value;
+      return Boolean(form.name.trim() && (form.emptyPassword || form.password ||
+        (editingId.value && editingCredential.value?.credType === "password")));
     }
     if (addingType.value === "key") {
       return (
@@ -157,20 +158,7 @@ export function useCredentialEditor({ t, showToast }) {
     );
 
     const type = addingType.value;
-    if (type === "password") {
-      const requiresPassword = editingId.value && editingCredential.value?.credType !== "password";
-      if (!passwordForm.value.name.trim()) return null;
-      if (requiresPassword && !passwordForm.value.password) return null;
-    }
-    if (type === "key") {
-      if (!keyForm.value.name.trim()) return null;
-      if (
-        !(editingId.value && editingCredential.value?.credType === "key") &&
-        !keyForm.value.privateKey.trim()
-      ) {
-        return null;
-      }
-    }
+    if (!canSave.value) return null;
 
     const payload = credentialPayload(type, passwordForm.value, keyForm.value);
     const resolvedMode = mode || (editingId.value ? "updateExisting" : "createNew");

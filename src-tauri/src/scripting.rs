@@ -48,27 +48,32 @@ pub(crate) struct ScriptDialogLabels {
 /// 用户取消时返回 None。对话框文案由前端按当前语言传入。
 #[tauri::command]
 pub(crate) async fn script_pick_file(
+    dropped_path: Option<std::path::PathBuf>,
     app: AppHandle,
     labels: ScriptDialogLabels,
 ) -> Result<Option<PickedScriptFile>, String> {
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .file()
-        .set_title(labels.title)
-        .add_filter(labels.js_files_label, &["js"])
-        .add_filter(labels.all_files_label, &["*"])
-        .pick_file(move |path| {
-            let _ = sender.send(path);
-        });
-    let Some(path) = receiver
-        .await
-        .map_err(|_| "script file picker closed before returning a result".to_string())?
-    else {
-        return Ok(None);
+    let path = if let Some(path) = dropped_path {
+        crate::app::take_import_drop(&app, path, "js")?
+    } else {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        app.dialog()
+            .file()
+            .set_title(labels.title)
+            .add_filter(labels.js_files_label, &["js"])
+            .add_filter(labels.all_files_label, &["*"])
+            .pick_file(move |path| {
+                let _ = sender.send(path);
+            });
+        let Some(path) = receiver
+            .await
+            .map_err(|_| "script file picker closed before returning a result".to_string())?
+        else {
+            return Ok(None);
+        };
+        path
+            .into_path()
+            .map_err(|error| format!("failed to resolve selected file: {error}"))?
     };
-    let path = path
-        .into_path()
-        .map_err(|error| format!("failed to resolve selected file: {error}"))?;
     let code = read_text_file_lossy(&path).await.map_err(|error| {
         format!(
             "failed to read script file '{}': {error}",

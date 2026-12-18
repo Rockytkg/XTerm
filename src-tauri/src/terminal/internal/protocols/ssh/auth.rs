@@ -36,7 +36,8 @@ pub(super) fn resolve_ssh_auth(
     let credential_id = request
         .saved_credential_id
         .as_deref()
-        .filter(|value| !value.trim().is_empty())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
         .ok_or_else(|| {
             "SSH connections require a saved credential or inline password/key".to_string()
         })?;

@@ -1,4 +1,5 @@
 <script setup>
+import ModalPortal from "./ModalPortal.vue";
 import { computed, reactive, ref, watch } from "vue";
 // Per-view import: this component renders independently from other consumers of this stylesheet.
 import "../styles/settings-tab-switcher.scss";
@@ -6,7 +7,6 @@ import {
   DialogContent,
   DialogDescription,
   DialogOverlay,
-  DialogPortal,
   DialogRoot,
   DialogTitle,
   ToggleGroupItem,
@@ -113,13 +113,15 @@ watch(
 
 async function pickPrivateKey() {
   if (pickerBusy.value || props.busy) return;
+  const prompt = props.prompt;
   try {
     const key = await pickPrivateKeyFile(t("credentials.fields.choosePrivateKeyTitle"));
-    if (key) {
+    if (key && props.prompt === prompt && form.authMethod === "key") {
       form.privateKey = key;
       error.value = "";
     }
   } catch (pickError) {
+    if (props.prompt !== prompt || form.authMethod !== "key") return;
     logger.warn("ssh_credential_prompt.private_key.pick_failed", pickError);
     error.value = String(pickError);
   }
@@ -175,7 +177,7 @@ function typeChangeUsageNames(usages) {
 
 <template>
   <DialogRoot :open="!typeChangeConfirm">
-    <DialogPortal>
+    <ModalPortal>
       <DialogOverlay class="dialog-overlay host-key-dialog-overlay" />
       <DialogContent
         class="dialog-content host-key-dialog ssh-credential-dialog"
@@ -397,7 +399,7 @@ function typeChangeUsageNames(usages) {
           </button>
         </footer>
       </DialogContent>
-    </DialogPortal>
+    </ModalPortal>
   </DialogRoot>
 
   <ConfirmDialog

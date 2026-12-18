@@ -4,10 +4,10 @@ import { invokeDetailedIpc } from "../ipc/core.js";
 const fileLogger = createLogger("frontend.scripting.file");
 
 // labels: { title, jsFilesLabel, allFilesLabel } —— 由调用方按当前语言传入。
-export function pickScriptFile(labels) {
+export function pickScriptFile(labels, droppedPath = null) {
   return invokeDetailedIpc(
     "script_pick_file",
-    { labels },
+    { labels, droppedPath },
     {
       scope: fileLogger,
       level: "info",

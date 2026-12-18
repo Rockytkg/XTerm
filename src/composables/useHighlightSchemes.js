@@ -78,9 +78,9 @@ export function useHighlightSchemes() {
     return id;
   }
 
-  async function importSchemes() {
+  async function importSchemes(droppedPath = null) {
     try {
-      const imported = await importTerminalHighlightSchemes();
+      const imported = await importTerminalHighlightSchemes(droppedPath);
       if (!imported) return;
       schemes.value = imported;
       showToast({ type: "success", title: t("notifications.highlightSchemesImported") });

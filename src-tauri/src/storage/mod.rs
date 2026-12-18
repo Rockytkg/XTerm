@@ -105,27 +105,32 @@ pub(crate) async fn preferences_reset(
 
 #[tauri::command]
 pub(crate) async fn terminal_highlight_schemes_import(
+    dropped_path: Option<std::path::PathBuf>,
     app: AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<Option<Vec<RuntimeHighlightScheme>>, String> {
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .file()
-        .set_title("Import keyword highlight schemes")
-        .add_filter("JSON files", &["json"])
-        .add_filter("All files", &["*"])
-        .pick_file(move |path| {
-            let _ = sender.send(path);
-        });
-    let Some(path) = receiver.await.map_err(|_| {
-        "highlight scheme import picker closed before returning a result".to_string()
-    })?
-    else {
-        return Ok(None);
+    let path = if let Some(path) = dropped_path {
+        crate::app::take_import_drop(&app, path, "json")?
+    } else {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        app.dialog()
+            .file()
+            .set_title("Import keyword highlight schemes")
+            .add_filter("JSON files", &["json"])
+            .add_filter("All files", &["*"])
+            .pick_file(move |path| {
+                let _ = sender.send(path);
+            });
+        let Some(path) = receiver.await.map_err(|_| {
+            "highlight scheme import picker closed before returning a result".to_string()
+        })?
+        else {
+            return Ok(None);
+        };
+        path
+            .into_path()
+            .map_err(|error| format!("failed to resolve selected file: {error}"))?
     };
-    let path = path
-        .into_path()
-        .map_err(|error| format!("failed to resolve selected file: {error}"))?;
     let raw = tokio::fs::read_to_string(&path).await.map_err(|error| {
         format!(
             "failed to read highlight schemes file '{}': {error}",
@@ -138,17 +143,7 @@ pub(crate) async fn terminal_highlight_schemes_import(
             SettingsRepository::preferences(store).map(|value| value.terminal_highlight_schemes)
         })
         .await?;
-    let mut schemes = parse_runtime_highlight_schemes(&stored_schemes).unwrap_or_else(|error| {
-        // A corrupt stored list must not block importing new schemes; the
-        // unreadable entries were already invisible to the UI.
-        logging::event(
-            "storage.commands",
-            "terminal_highlight_schemes.stored_parse_failed",
-        )
-        .field("error", &error)
-        .warn();
-        Vec::new()
-    });
+    let mut schemes = parse_runtime_highlight_schemes(&stored_schemes)?;
     let imported = parse_imported_highlight_schemes(&raw)?;
     schemes.extend(imported);
     let serialized = serde_json::to_string(&schemes)

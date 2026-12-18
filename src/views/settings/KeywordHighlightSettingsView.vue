@@ -1,4 +1,6 @@
 <script setup>
+import ModalPortal from "../../components/ModalPortal.vue";
+import { useImportDrop } from "../../composables/useImportDrop";
 import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {
@@ -18,7 +20,6 @@ import {
   DialogContent,
   DialogDescription,
   DialogOverlay,
-  DialogPortal,
   DialogRoot,
   DialogTitle,
 } from "reka-ui";
@@ -111,10 +112,19 @@ function getSchemeMeta(scheme) {
     themes: scheme.themes?.length || 0,
   });
 }
+
+const importRoot = useImportDrop(
+  ".json",
+  importSchemes,
+  () => !editingScheme.value && !schemeDialog.value && !deleteTarget.value,
+);
 </script>
 
 <template>
-  <section class="settings-section highlight-settings-section">
+  <section
+    ref="importRoot"
+    class="settings-section highlight-settings-section"
+  >
     <KeywordHighlightSchemeEditor
       v-if="editingScheme"
       :scheme="editingScheme"
@@ -140,7 +150,7 @@ function getSchemeMeta(scheme) {
           <button
             type="button"
             class="ui-button-secondary highlight-action"
-            @click="importSchemes"
+            @click="importSchemes()"
           >
             <Download
               :size="13"
@@ -268,7 +278,7 @@ function getSchemeMeta(scheme) {
       :open="!!schemeDialog"
       @update:open="closeSchemeDialog"
     >
-      <DialogPortal>
+      <ModalPortal>
         <DialogOverlay class="dialog-overlay conn-dialog-overlay" />
         <DialogContent
           class="dialog-content conn-dialog highlight-scheme-dialog focus:outline-none"
@@ -362,7 +372,7 @@ function getSchemeMeta(scheme) {
             </button>
           </footer>
         </DialogContent>
-      </DialogPortal>
+      </ModalPortal>
     </DialogRoot>
 
     <ConfirmDialog

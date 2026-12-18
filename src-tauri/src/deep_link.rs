@@ -15,21 +15,34 @@ use serde::Serialize;
 
 // ── URI parsing ─────────────────────────────────────────────────────────────
 
-/// Compact parser for `ssh://` and `telnet://` URIs.  Single forward scan,
-/// zero-copy slice extraction, lazy percent-decode.
-fn parse_uri(uri: &str) -> Option<ParsedUri> {
-    // Detect scheme via case-insensitive prefix match: RFC 3986 §3.1 makes
-    // schemes case-insensitive, and Windows hand-off paths (registry shell
-    // verbs, the Run dialog) deliver the user's original casing.
-    let (scheme, prefix_len) = if uri.len() >= 6 && uri[..6].eq_ignore_ascii_case("ssh://") {
-        (Scheme::Ssh, 6usize)
-    } else if uri.len() >= 9 && uri[..9].eq_ignore_ascii_case("telnet://") {
-        (Scheme::Telnet, 9)
+pub(crate) fn is_supported_deeplink(uri: &str) -> bool {
+    split_scheme(uri).is_some()
+}
+
+fn split_scheme(uri: &str) -> Option<(Scheme, &str)> {
+    let (name, rest) = uri.split_once("://")?;
+    let scheme = if name.eq_ignore_ascii_case("ssh") {
+        Scheme::Ssh
+    } else if name.eq_ignore_ascii_case("telnet") {
+        Scheme::Telnet
     } else {
         return None;
     };
+    Some((scheme, rest))
+}
 
-    let authority = &uri[prefix_len..];
+#[test]
+fn unicode_arguments_and_mixed_case_schemes() {
+    assert!(!is_supported_deeplink("a中文路径"));
+    assert!(parse_uri("a中文路径").is_none());
+    assert!(is_supported_deeplink("TeLnEt://主机"));
+    assert_eq!(parse_uri("SsH://用户@主机").unwrap().host, "主机");
+}
+
+/// Compact parser for `ssh://` and `telnet://` URIs.  Single forward scan,
+/// zero-copy slice extraction, lazy percent-decode.
+fn parse_uri(uri: &str) -> Option<ParsedUri> {
+    let (scheme, authority) = split_scheme(uri)?;
     let authority = match authority.find(['/', '?', '#']) {
         Some(pos) => &authority[..pos],
         None => authority,
@@ -47,10 +60,10 @@ fn parse_uri(uri: &str) -> Option<ParsedUri> {
             // A colon with an empty password segment is an explicit empty
             // password (ssh://user:@host), not a missing one.
             Some(colon) => (
-                non_empty(decode(&raw[..colon])),
-                Some(decode(&raw[colon + 1..])),
+                non_empty(decode(&raw[..colon])?),
+                Some(decode(&raw[colon + 1..])?),
             ),
-            None => (non_empty(decode(raw)), None),
+            None => (non_empty(decode(raw)?), None),
         },
         None => (None, None),
     };
@@ -78,7 +91,7 @@ fn parse_uri(uri: &str) -> Option<ParsedUri> {
         }
     };
 
-    let host = decode(host_raw);
+    let host = decode(host_raw)?;
     if host.is_empty() {
         return None;
     }
@@ -101,32 +114,21 @@ fn non_empty(s: String) -> Option<String> {
     }
 }
 
-/// Percent-decode.  Most terminal URIs contain no encoded characters,
-/// so we check first to skip allocation entirely.
-#[inline]
-fn decode(raw: &str) -> String {
-    if !raw.contains('%') && !raw.contains('+') {
-        return raw.to_owned();
+// URI userinfo 中加号是字面值。拒绝损坏的转义，避免静默改变凭据。
+fn decode(raw: &str) -> Option<String> {
+    if !raw.contains('%') {
+        return Some(raw.to_owned());
     }
-    // Percent escapes are byte-level: decode into a byte buffer first and only
-    // then interpret it as UTF-8, so multi-byte sequences like %E4%B8%AD
-    // ("中") survive. Pushing each decoded byte as a `char` would mojibake it.
     let mut out = Vec::with_capacity(raw.len());
     let mut bytes = raw.bytes();
     while let Some(b) = bytes.next() {
-        match b {
-            b'%' => {
-                let hi = bytes.next().and_then(hex);
-                let lo = bytes.next().and_then(hex);
-                if let (Some(hi), Some(lo)) = (hi, lo) {
-                    out.push(hi << 4 | lo);
-                }
-            }
-            b'+' => out.push(b' '),
-            _ => out.push(b),
-        }
+        out.push(if b == b'%' {
+            (hex(bytes.next()?)? << 4) | hex(bytes.next()?)?
+        } else {
+            b
+        });
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out).ok()
 }
 
 #[inline]
@@ -285,12 +287,13 @@ mod tests {
     fn percent_decoding_reassembles_multibyte_utf8() {
         // Regression: decoding each escaped byte into its own `char` turned
         // %E4%B8%AD into "ä¸­" instead of "中".
-        assert_eq!(decode("%E4%B8%AD"), "中");
-        assert_eq!(decode("user%40name"), "user@name");
-        assert_eq!(decode("a+b"), "a b");
-        assert_eq!(decode("plain"), "plain");
-        // Incomplete escapes are dropped; surrounding text survives.
-        assert_eq!(decode("a%2"), "a");
+        assert_eq!(decode("%E4%B8%AD").as_deref(), Some("中"));
+        assert_eq!(decode("user%40name").as_deref(), Some("user@name"));
+        assert_eq!(decode("a+b%20").as_deref(), Some("a+b "));
+        assert_eq!(decode("plain").as_deref(), Some("plain"));
+        for bad in ["a%2", "%GG", "%ff"] {
+            assert!(parse_uri(&format!("ssh://user:{bad}@host")).is_none());
+        }
     }
 
     #[test]

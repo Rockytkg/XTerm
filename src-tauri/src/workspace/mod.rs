@@ -130,6 +130,8 @@ pub struct ConnectionProfile {
     /// connection_update 里"未携带 = 保留原值、显式变更 = 复位保存询问"。
     #[serde(default)]
     password: Option<String>,
+    #[serde(default, skip_serializing)]
+    clear_password: bool,
 }
 
 impl ConnectionProfile {
@@ -560,7 +562,9 @@ fn update_connection_credential_in_store(
 /// 密码或询问标记时沿用原值；密码被显式修改（含清除）时复位"不再询问保存
 /// 到凭证管理"，让新密码在首次连接成功后重新询问。前端无需比较新旧值。
 fn merge_connection_password_update(next: &mut ConnectionProfile, previous: &ConnectionProfile) {
-    if next.password.is_none() {
+    if next.clear_password {
+        next.password = None;
+    } else if next.password.is_none() {
         next.password = previous.password.clone();
     }
     if next.options.password_prompt_dismissed.is_none() {
@@ -1060,6 +1064,7 @@ fn connection_profile_from_stored(
         user: item.user,
         options,
         details,
+        clear_password: false,
         password,
     })
 }
@@ -1353,6 +1358,18 @@ mod tests {
         let mut next = profile_with_password(Some("new"), None);
         merge_connection_password_update(&mut next, &previous);
         assert_eq!(next.password.as_deref(), Some("new"));
+        assert_eq!(next.options.password_prompt_dismissed, None);
+    }
+
+    #[test]
+    fn clearing_and_explicit_empty_are_distinct() {
+        let previous = profile_with_password(Some("old"), Some(true));
+        let mut next = profile_with_password(Some(""), None);
+        merge_connection_password_update(&mut next, &previous);
+        assert_eq!(next.password.as_deref(), Some(""));
+        next.clear_password = true;
+        merge_connection_password_update(&mut next, &previous);
+        assert_eq!(next.password, None);
         assert_eq!(next.options.password_prompt_dismissed, None);
     }
 

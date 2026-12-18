@@ -9,7 +9,7 @@ export function useTerminalDragDrop({ logger, shouldListen, handleDrop }) {
         const payload = event.payload;
         // attach 后开关可能被关掉，drop 时复查一次，避免禁用后仍触发上传
         if (payload.type === "drop" && payload.paths?.length && shouldListen()) {
-          handleDrop(payload.paths);
+          handleDrop(payload.paths, payload.position);
         }
       }),
     onSubscribeError: (error) =>

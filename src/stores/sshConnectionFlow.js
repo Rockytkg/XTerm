@@ -121,16 +121,21 @@ export function createSshConnectionFlow({
   sshCredentialPromptController,
 }) {
   const pendingCredentials = new Map();
-  // 凭证弹窗"临时使用"输入的候选材料（connectionId → 归一化凭证）。
+  // 凭证弹窗"临时使用"输入的候选材料（sessionId → 归一化凭证）。
   // 只有它参与的连接成功后才算被验证（转正为保存询问的对象），
   // 失败或会话销毁时随本次尝试一并丢弃，绝不把未验证的材料递给用户。
   const pendingProvenCredentials = new Map();
 
-  function promoteProvenCredential(connectionId) {
-    const candidate = pendingProvenCredentials.get(connectionId);
-    if (!candidate) return;
-    pendingProvenCredentials.delete(connectionId);
-    passwordSavePromptController?.noteProvenCredential(connectionId, candidate);
+  function promoteProvenCredential(connectionId, sessionId) {
+    const candidate = pendingProvenCredentials.get(sessionId);
+    pendingProvenCredentials.delete(sessionId);
+    return (
+      passwordSavePromptController?.maybePromptOnConnected(
+        connectionId,
+        sessionId,
+        candidate ?? null,
+      ) ?? false
+    );
   }
 
   function frontendSessionIdFor(connectionId, context = {}) {
@@ -148,7 +153,7 @@ export function createSshConnectionFlow({
     // 到成功转正；不带覆盖的新尝试说明它没被用上，作废，避免把从未验证
     // 成功的材料递给之后的保存询问。
     if (options.vncPassword === undefined && options.rdpPassword === undefined) {
-      pendingProvenCredentials.delete(connectionId);
+      pendingProvenCredentials.delete(frontendSessionId);
     }
     return { ...options };
   }
@@ -156,8 +161,8 @@ export function createSshConnectionFlow({
   function clearConnection(connectionId, sessionId = "") {
     hostKeyPromptController.cancelPromptForConnection(connectionId, sessionId);
     sshCredentialPromptController?.cancelPromptForConnection(connectionId, sessionId);
-    passwordSavePromptController?.cancelPromptForConnection(connectionId);
-    pendingProvenCredentials.delete(connectionId);
+    passwordSavePromptController?.cancelPromptForConnection(connectionId, sessionId);
+    pendingProvenCredentials.delete(sessionId || connectionId);
     if (sessionId) pendingCredentials.delete(sessionId);
   }
 
@@ -166,6 +171,7 @@ export function createSshConnectionFlow({
   // 会在首次连接时漏弹、要到第二次连接才出现。
   function handleOpenResponse(connectionId, response, context = {}) {
     const frontendSessionId = frontendSessionIdFor(connectionId, context);
+    if (!connectionRuntime.isCurrent(frontendSessionId, context.attemptToken)) return;
     if (response?.awaiting !== "hostKeyChallenge") {
       pendingCredentials.delete(frontendSessionId);
     }
@@ -174,31 +180,24 @@ export function createSshConnectionFlow({
     // 经 handleVncRfbAuthenticated 触发，避免在认证成败未知时提前弹出。
     if (response?.vncBridge?.authPassthrough) return;
     // 连接成功后询问是否把材料提升到凭证管理（未保存则每次都问）。
-    if (
-      response?.status === "connected" &&
-      !response?.awaiting &&
-      connectionRuntime.isCurrent(frontendSessionId, context.attemptToken)
-    ) {
-      promoteProvenCredential(connectionId);
-      passwordSavePromptController?.maybePromptOnConnected(connectionId);
+    if (response?.status === "connected" && !response?.awaiting) {
+      promoteProvenCredential(connectionId, frontendSessionId);
     }
   }
 
   // VNC 透传模式专属入口：RFB connect 事件（= 认证成功）由 VNC 面板回报，
   // 此刻才等价于其它协议 open 返回 connected 的语义。
-  function handleVncRfbAuthenticated(connectionId) {
-    promoteProvenCredential(connectionId);
-    return passwordSavePromptController?.maybePromptOnConnected(connectionId) ?? false;
+  function handleVncRfbAuthenticated(connectionId, sessionId = connectionId) {
+    return promoteProvenCredential(connectionId, sessionId);
   }
 
   function handleOpenError(connectionId, error, context = {}) {
     const formatted = formatConnectionError(error);
     const frontendSessionId = frontendSessionIdFor(connectionId, context);
+    if (!connectionRuntime.isCurrent(frontendSessionId, context.attemptToken)) return false;
+    pendingProvenCredentials.delete(frontendSessionId);
     const connection = getConnection(connectionId);
-    if (
-      connectionRuntime.isCurrent(frontendSessionId, context.attemptToken) &&
-      isCredentialPromptError(formatted, connection?.protocol)
-    ) {
+    if (isCredentialPromptError(formatted, connection?.protocol)) {
       pendingCredentials.delete(frontendSessionId);
       return (
         sshCredentialPromptController?.setPromptForError(connectionId, formatted, {
@@ -337,7 +336,7 @@ export function createSshConnectionFlow({
     // "临时使用"的输入先记为候选材料：它参与的连接一旦成功，就是
     // "保存到凭证管理"询问的对象（密钥模式无凭证的连接只有这条成功路径）。
     if (persistence === "temporary") {
-      pendingProvenCredentials.set(connectionId, sshCredentialOverride(input));
+      pendingProvenCredentials.set(eventTargetForPrompt(prompt), sshCredentialOverride(input));
     }
     if (prompt.onAnswer) {
       await prompt.onAnswer(input);
@@ -417,7 +416,8 @@ export function createSshConnectionFlow({
       connectionId: prompt.connectionId,
       reason: prompt.reason,
     });
-    if (prompt.sessionId) pendingCredentials.delete(prompt.sessionId);
+    pendingCredentials.delete(eventTargetForPrompt(prompt));
+    pendingProvenCredentials.delete(eventTargetForPrompt(prompt));
     dispatchConnectionEvent(eventTargetForPrompt(prompt), {
       type: CONNECTION_EVENT.OPEN_FAILED,
       payload: { error: prompt.error },
@@ -447,7 +447,8 @@ export function createSshConnectionFlow({
       // 回车重连被 connection.begin 拒绝（弹窗不再出现、终端无输出）。
       connectionRuntime.finish(prompt.sessionId || prompt.connectionId, prompt.attemptToken);
       finishConnectionAttempt?.(prompt.sessionId || prompt.connectionId, prompt.attemptToken);
-      if (prompt.sessionId) pendingCredentials.delete(prompt.sessionId);
+      pendingCredentials.delete(eventTargetForPrompt(prompt));
+      pendingProvenCredentials.delete(eventTargetForPrompt(prompt));
       dispatchConnectionEvent(prompt.sessionId || prompt.connectionId, {
         type: CONNECTION_EVENT.HOST_KEY_CANCELLED,
       });
@@ -461,7 +462,6 @@ export function createSshConnectionFlow({
     const frontendSessionId = prompt.sessionId || prompt.connectionId;
     const backendOpenRequestId = prompt.openRequestId || frontendSessionId;
     if (!connectionRuntime.isCurrent(frontendSessionId, prompt.attemptToken)) {
-      pendingCredentials.delete(frontendSessionId);
       return false;
     }
     authenticateBackendConnection(prompt.connectionId, {
@@ -485,7 +485,7 @@ export function createSshConnectionFlow({
       })
       .catch((error) => {
         logger.error("Failed to answer host key prompt", error);
-        pendingCredentials.delete(prompt.sessionId || prompt.connectionId);
+        if (!connectionRuntime.isCurrent(frontendSessionId, prompt.attemptToken)) return;
         const context = {
           attemptToken: prompt.attemptToken,
           sessionId: prompt.sessionId || "",

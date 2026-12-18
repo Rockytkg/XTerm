@@ -72,14 +72,14 @@ pub(super) async fn probe_server_handshake(
 
     let (security_types, security_raw) = read_security_types(stream, minor, target).await?;
 
-    let password = password.filter(|value| !value.is_empty());
+
     let vnc_auth_offered = security_types.contains(&SECURITY_VNC_AUTH);
     let none_offered = security_types.contains(&SECURITY_NONE);
     // VNC auth is preferred while we hold a password.  Without one, a server
     // that also offers None (x11vnc, some embedded VNC) is still reachable:
     // the server itself declared passwordless access acceptable, and a list
     // tampered mid-flight cannot forge a DES answer anyway.
-    if vnc_auth_offered && (password.is_some() || !none_offered) {
+    if vnc_auth_offered && (!none_offered || password.is_some_and(|p| !p.is_empty())) {
         let Some(password) = password else {
             return Err(ConnectionError::with_args(
                 "vnc_auth_required",

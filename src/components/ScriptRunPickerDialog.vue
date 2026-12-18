@@ -1,4 +1,5 @@
 <script setup>
+import ModalPortal from "./ModalPortal.vue";
 import { computed, onMounted } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
@@ -7,7 +8,6 @@ import {
   DialogContent,
   DialogDescription,
   DialogOverlay,
-  DialogPortal,
   DialogRoot,
   DialogTitle,
 } from "reka-ui";
@@ -73,7 +73,7 @@ function goManageScripts() {
     :open="scriptRunPickerOpen"
     @update:open="onOpenChange"
   >
-    <DialogPortal>
+    <ModalPortal>
       <DialogOverlay class="dialog-overlay conn-dialog-overlay" />
       <DialogContent class="dialog-content conn-dialog focus:outline-none">
         <header class="conn-dialog-header">
@@ -173,7 +173,7 @@ function goManageScripts() {
           </button>
         </footer>
       </DialogContent>
-    </DialogPortal>
+    </ModalPortal>
   </DialogRoot>
 </template>
 

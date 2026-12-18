@@ -87,6 +87,10 @@ function releaseAllKeys() {
 
 function releaseAllInputs() {
   releaseAllKeys();
+  releasePointerButtons();
+}
+
+function releasePointerButtons() {
   for (const button of pressedButtons) {
     sendFrame(encodePointerButton(button, false));
   }
@@ -197,6 +201,7 @@ function handleServerMessage(buffer) {
 }
 
 function destroyBridge() {
+  releaseAllInputs();
   const socket = ws;
   ws = null;
   bridgeConnected.value = false;
@@ -204,6 +209,7 @@ function destroyBridge() {
   sendPointerMove.cancel();
   if (socket) {
     // 销毁中不再关心 close/error 回调。
+    socket.onopen = null;
     socket.onclose = null;
     socket.onerror = null;
     socket.onmessage = null;
@@ -226,6 +232,7 @@ function connectBridge() {
     bridgeError.value = String(error);
     return;
   }
+  bridgeError.value = "";
   ws = socket;
   socket.binaryType = "arraybuffer";
   disconnectReason.value = "";
@@ -235,6 +242,7 @@ function connectBridge() {
 
   socket.onopen = () => {
     bridgeConnected.value = true;
+    scheduleResizeRequest();
   };
   socket.onmessage = (event) => {
     if (typeof event.data === "string") return;
@@ -246,10 +254,7 @@ function connectBridge() {
   socket.onclose = (event) => {
     if (ws !== socket) return;
     const wasConnected = bridgeConnected.value;
-    ws = null;
-    bridgeConnected.value = false;
-    pressedKeys.clear();
-    pressedButtons.clear();
+    destroyBridge();
     // 后端桥在 RDP 断开时会同步把 connectionState 置为 closed；这里只补充
     // WebSocket 自身异常断开（后端仍认为 connected）的情况。
     if (!event.wasClean && wasConnected && connectionStatus.value === "connected") {
@@ -330,6 +335,7 @@ function handlePointerButton(event, pressed) {
     pressedButtons.delete(button);
   }
   desktopCanvas.value?.focus();
+  handlePointerMove(event);
   sendPointerMove.flush();
   sendFrame(encodePointerButton(button, pressed));
 }
@@ -360,10 +366,10 @@ const debouncedResizeRequest = createDebounced(() => {
   if (!bridgeConnected.value) return;
   if (props.activeConnection?.rdpResizeSession !== true) return;
   const viewport = desktopViewport.value;
-  if (!viewport) return;
+  if (!viewport || viewport.clientWidth < 2 || viewport.clientHeight < 2) return;
   // 偶数对齐：RDP 显示通道要求宽高为 2 的倍数。
-  const width = Math.max(2, viewport.clientWidth & ~1);
-  const height = Math.max(2, viewport.clientHeight & ~1);
+  const width = viewport.clientWidth & ~1;
+  const height = viewport.clientHeight & ~1;
   const { width: currentWidth, height: currentHeight } = desktopSize.value;
   if (width === currentWidth && height === currentHeight) return;
   sendFrame(encodeResizeRequest(width, height));
@@ -373,10 +379,14 @@ function scheduleResizeRequest() {
   debouncedResizeRequest();
 }
 
+watch(() => props.activeConnection?.rdpResizeSession, scheduleResizeRequest);
+
 watch(
-  () => [connectionStatus.value, props.rdpBridge?.url],
-  ([status, url]) => {
+  [connectionStatus, () => props.rdpBridge?.url],
+  ([status, url], previous) => {
     if (status === "connected" && url) {
+      // 同一批更新中可能直接换桥，跳过 connecting 状态。
+      if (previous?.[1] && previous[1] !== url) destroyBridge();
       connectBridge();
       return;
     }
@@ -517,7 +527,7 @@ onBeforeUnmount(() => {
           @pointermove="handlePointerMove"
           @pointerdown="handlePointerButton($event, true)"
           @pointerup="handlePointerButton($event, false)"
-          @pointercancel="handlePointerButton($event, false)"
+          @pointercancel="releasePointerButtons"
         />
       </div>
 

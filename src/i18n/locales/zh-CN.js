@@ -1186,6 +1186,7 @@ export default {
       usernamePlaceholder: "请输入用户名",
       password: "密码",
       passwordPlaceholder: "请输入密码",
+      emptyPassword: "使用空密码",
       keepSecretPlaceholder: "不修改请留空",
       privateKey: "私钥",
       choosePrivateKeyTitle: "选择 SSH 私钥",

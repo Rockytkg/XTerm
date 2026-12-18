@@ -174,7 +174,24 @@ test("ssh key mode never keeps a connection password", () => {
     protocol: "ssh",
     form,
   });
-  assert.equal(profile.password, "");
+  assert.equal(profile.password, undefined);
+  assert.equal(profile.clearPassword, true);
+});
+
+test("connection forms distinguish clearing, explicit empty and whitespace passwords", () => {
+  for (const protocol of ["ssh", "telnet", "serial", "vnc", "rdp"]) {
+    const form = { ...createProtocolDraft(protocol), name: "lab", host: "host", user: "admin" };
+    const build = () => buildConnectionProfile({ id: "conn", protocol, form });
+    form.password = "";
+    assert.equal(build().clearPassword, true);
+    assert.equal(build().password, undefined);
+    form.emptyPassword = true;
+    assert.equal(build().password, "");
+    assert.equal(build().clearPassword, false);
+    form.emptyPassword = false;
+    form.password = "  ";
+    assert.equal(build().password, "  ");
+  }
 });
 
 test("manual jump hops carry their password on the hop", () => {
@@ -309,7 +326,7 @@ test("VNC passthrough defers the prompt until the RFB connect report", () => {
   );
   assert.equal(controller.passwordSavePrompt.value, null);
   // VNC 面板在 RFB connect（认证成功）后回报，此刻才弹。
-  assert.equal(flow.handleVncRfbAuthenticated("conn-1"), true);
+  assert.equal(flow.handleVncRfbAuthenticated("conn-1", "front-1"), true);
   assert.equal(controller.passwordSavePrompt.value?.connectionId, "conn-1");
 });
 
@@ -519,7 +536,7 @@ test("VNC passthrough offers the password typed into the RFB session", async () 
     true,
   );
   // RFB connect（认证成功）后才弹，材料就是面板里验证过的密码。
-  assert.equal(flow.handleVncRfbAuthenticated("conn-1"), true);
+  assert.equal(flow.handleVncRfbAuthenticated("conn-1", "front-1"), true);
   assert.equal(controller.passwordSavePrompt.value?.credType, "password");
 
   const answering = flow.saveConnectionCredential("");
@@ -541,4 +558,24 @@ test("VNC passthrough offers the password typed into the RFB session", async () 
   resolveNext("connection_update", null);
 
   assert.equal(await answering, true);
+});
+
+test("queued save prompts recheck profile state and respect session ownership", () => {
+  const linked = new Set();
+  const controller = createPasswordSavePromptController({
+    getConnection: (id) => ({
+      id,
+      protocol: "ssh",
+      passwordSet: true,
+      savedCredentialId: linked.has(id) ? "saved" : "",
+    }),
+  });
+  controller.maybePromptOnConnected("a", "first");
+  controller.maybePromptOnConnected("b", "second");
+  controller.maybePromptOnConnected("c", "third");
+  linked.add("b");
+  assert.equal(controller.cancelPromptForConnection("a", "sibling"), false);
+  assert.equal(controller.answerPrompt().connectionId, "a");
+  assert.equal(controller.answerPrompt().connectionId, "c");
+  assert.equal(controller.answerPrompt(), null);
 });

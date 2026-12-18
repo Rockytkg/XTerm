@@ -14,8 +14,15 @@ export function createPasswordSavePromptController({ getConnection }) {
   // 密钥模式无凭证的连接只有"临时输入"这一条成功路径，密钥材料只存在于这里。
   const provenCredentials = new Map();
 
-  function maybePromptOnConnected(connectionId) {
-    if (passwordSavePrompt.value) return false;
+  const waiting = new Map();
+  let activeSession = "";
+
+  function maybePromptOnConnected(
+    connectionId,
+    sessionId = connectionId,
+    proven = provenCredentials.get(connectionId) ?? null,
+  ) {
+    provenCredentials.delete(connectionId);
     const connection = getConnection?.(connectionId);
     if (!connection || connection.source === "transient" || connection.external) return false;
     if (connection.savedCredentialId || connection.passwordPromptDismissed) return false;
@@ -27,7 +34,7 @@ export function createPasswordSavePromptController({ getConnection }) {
     if (isSerialProtocol(connection.protocol) || isTelnetProtocol(connection.protocol)) {
       return false;
     }
-    const proven = provenCredentials.get(connectionId) ?? null;
+
     // 可提升的对象：连接级密码（passwordSet）或刚验证的临时凭证，两者皆无则不弹。
     if (!connection.passwordSet && !proven) return false;
     // SSH 密钥模式的连接级密码恒为加密空串占位（passwordSet 信号拦不住），
@@ -36,6 +43,13 @@ export function createPasswordSavePromptController({ getConnection }) {
     if (isSshProtocol(connection.protocol) && connection.authMethod === "key" && !proven) {
       return false;
     }
+    if (passwordSavePrompt.value) {
+      if (passwordSavePrompt.value.connectionId !== connectionId) {
+        waiting.set(connectionId, { sessionId, proven });
+      }
+      return false;
+    }
+    activeSession = sessionId;
     passwordSavePrompt.value = {
       connectionId,
       name: connection.name || connection.host || connection.id,
@@ -55,16 +69,23 @@ export function createPasswordSavePromptController({ getConnection }) {
   function answerPrompt() {
     const prompt = passwordSavePrompt.value;
     passwordSavePrompt.value = null;
-    // 作答即消费待提升材料：保存则随快照入库，否则一并丢弃，不跨弹窗残留。
-    if (prompt) provenCredentials.delete(prompt.connectionId);
+    activeSession = "";
+    // 排队期间连接可能已被删除、绑定或关闭询问，展示前重新检查。
+    for (const [id, item] of waiting) {
+      waiting.delete(id);
+      if (maybePromptOnConnected(id, item.sessionId, item.proven)) break;
+    }
     return prompt;
   }
 
-  function cancelPromptForConnection(connectionId) {
-    // 连接上下文销毁（关 tab、删连接等）：材料与弹窗一并失效。
+  function cancelPromptForConnection(connectionId, sessionId = "") {
     provenCredentials.delete(connectionId);
+    if (!sessionId || waiting.get(connectionId)?.sessionId === sessionId) {
+      waiting.delete(connectionId);
+    }
     if (passwordSavePrompt.value?.connectionId !== connectionId) return false;
-    passwordSavePrompt.value = null;
+    if (sessionId && activeSession !== sessionId) return false;
+    answerPrompt();
     return true;
   }
 

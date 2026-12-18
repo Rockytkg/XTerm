@@ -432,7 +432,6 @@ class TerminalSessionRuntimeController {
         connectionId: context.connectionId || "",
       };
       this.nextInputSequence = 1;
-      this.inputBarrierSessionId = sessionId;
       this.setActiveSessionChannel?.(this.channel.connectionId, nextChannelId);
       this.closingChannel = { sessionId: "", channelId: null };
       this.emit(TERMINAL_SESSION_RUNTIME_EVENTS.CHANNEL_CHANGED, this.channel);
@@ -442,26 +441,20 @@ class TerminalSessionRuntimeController {
         this.emit(TERMINAL_SESSION_RUNTIME_EVENTS.SESSION_DATA, payload);
       }
       pendingOutputPayloads.length = 0;
+      // attach 已确认通道归属。输出回放可能持续很久，输入只需保持自身顺序。
+      if (!this.isActivationFresh(activationKey, sessionId)) return false;
+      this.flushPendingInputs();
       try {
         await this.drainOutput?.();
       } catch (error) {
-        // 通道已建立，渲染失败不能让后续按键越过回放期间排队的输入。
         this.logger?.error("Failed to drain replayed terminal output:", error);
       }
-      if (!this.isActivationFresh(activationKey, sessionId)) {
-        return false;
-      }
-      this.inputBarrierSessionId = "";
-      this.flushPendingInputs();
+      if (!this.isActivationFresh(activationKey, sessionId)) return false;
       this.queueResizeSync?.();
       return true;
     } catch (error) {
       this.logger?.error("Failed to activate backend session:", error);
       return false;
-    } finally {
-      if (this.inputBarrierSessionId === sessionId) {
-        this.inputBarrierSessionId = "";
-      }
     }
   }
 

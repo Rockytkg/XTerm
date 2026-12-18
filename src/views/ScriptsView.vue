@@ -1,4 +1,5 @@
 <script setup>
+import { useImportDrop } from "../composables/useImportDrop";
 import "../styles/scripts-view.scss";
 
 import { computed, onMounted, ref } from "vue";
@@ -167,9 +168,9 @@ function fileDialogLabels(titleKey) {
   };
 }
 
-async function importScript() {
+async function importScript(droppedPath = null) {
   try {
-    const file = await pickScriptFile(fileDialogLabels("scripts.fileDialog.pickTitle"));
+    const file = await pickScriptFile(fileDialogLabels("scripts.fileDialog.pickTitle"), droppedPath);
     if (!file) return;
     scriptsStore.importScript(file.name, file.code);
   } catch (error) {
@@ -255,10 +256,19 @@ onBeforeRouteLeave(async () => {
   if (action === "save") return await saveScriptsNow();
   return action === "discard";
 });
+
+const importRoot = useImportDrop(
+  ".js",
+  importScript,
+  () => !editingScript.value && !createDialogOpen.value && !deleteTarget.value,
+);
 </script>
 
 <template>
-  <div class="scripts-root">
+  <div
+    ref="importRoot"
+    class="scripts-root"
+  >
     <template v-if="!editingScript">
       <div class="ui-page-header">
         <div class="ui-page-header-main">
@@ -294,7 +304,7 @@ onBeforeRouteLeave(async () => {
           <button
             type="button"
             class="credential-toolbar-button"
-            @click="importScript"
+            @click="importScript()"
           >
             <Upload
               :size="14"

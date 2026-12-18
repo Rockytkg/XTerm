@@ -76,7 +76,7 @@ fn next_credential_position(table: &redb::Table<'_, &str, &[u8]>) -> Result<i64,
         // Undecodable rows (see credentials()) do not contribute to position
         // tracking; ties fall back to the name/id sort keys.
         if let Ok(credential) = decode_credential(key.value(), value.value()) {
-            next_position = next_position.max(credential.position + 1);
+            next_position = next_position.max(credential.position.saturating_add(1));
         }
     }
     Ok(next_position)
@@ -169,6 +169,9 @@ impl Store {
                 else {
                     return Err(format!("credential '{id}' not found"));
                 };
+                if credential.position == index as i64 {
+                    continue;
+                }
                 credential.position = index as i64;
                 let bytes = encode_record(&format!("credential '{id}'"), &credential)?;
                 table
@@ -214,17 +217,7 @@ impl Store {
             .map_err(|error| format!("failed to commit credential '{id}': {error}"))
     }
 
-    /// Atomically replaces the credential stored under `previous_id` with the
-    /// given record. When the id changed (the legacy-id migration is the only
-    /// rename path left), connection and jump host references are rewritten
-    /// and the old record removed inside the same transaction, so a failure
-    /// cannot leave duplicate or dangling credentials behind.
-    pub fn update_credential(
-        &self,
-        previous_id: &str,
-        id: &str,
-        c: &StoredCredential,
-    ) -> Result<(), String> {
+    pub fn update_credential(&self, id: &str, c: &StoredCredential) -> Result<(), String> {
         let write_txn = self
             .database
             .begin_write()
@@ -233,42 +226,16 @@ impl Store {
             let mut table = write_txn
                 .open_table(CREDENTIALS)
                 .map_err(|error| format!("failed to open credentials table: {error}"))?;
-            // 防御性守卫：改名落到已存在的 key 上会先覆盖对方再删除旧行，
-            // 等于静默销毁一条凭证。拒绝冲突而不是合并。
-            if previous_id != id
-                && table
-                    .get(id)
-                    .map_err(|error| format!("failed to read credential '{id}': {error}"))?
-                    .is_some()
-            {
-                return Err(format!(
-                    "credential_duplicate: updating credential '{previous_id}' would overwrite \
-                     existing credential '{id}' with identical content"
-                ));
-            }
-            let existing_position = table
-                .get(previous_id)
-                .map_err(|error| format!("failed to read credential '{previous_id}': {error}"))?
-                .map(|current| decode_credential(previous_id, current.value()))
-                .transpose()?
-                .map(|credential| credential.position);
             let mut credential = c.clone();
-            credential.position = match existing_position {
-                Some(position) => position,
-                None => next_credential_position(&table)?,
-            };
+            credential.position = table.get(id)
+                .map_err(|error| format!("failed to read credential '{id}': {error}"))?
+                .map(|current| decode_credential(id, current.value()))
+                .transpose()?
+                .ok_or_else(|| format!("credential '{id}' not found"))?.position;
             let bytes = encode_record(&format!("credential '{id}'"), &credential)?;
             table
                 .insert(id, bytes.as_slice())
                 .map_err(|error| format!("failed to save credential '{id}': {error}"))?;
-            if previous_id != id {
-                table.remove(previous_id).map_err(|error| {
-                    format!("failed to delete renamed credential '{previous_id}': {error}")
-                })?;
-            }
-        }
-        if previous_id != id {
-            rewrite_credential_references(&write_txn, previous_id, id)?;
         }
         write_txn
             .commit()
@@ -293,51 +260,6 @@ impl Store {
     }
 }
 
-/// Rewrites saved-credential references on every connection (and SSH jump
-/// host) from `old_id` to `new_id` inside an already-open write transaction.
-fn rewrite_credential_references(
-    write_txn: &redb::WriteTransaction,
-    old_id: &str,
-    new_id: &str,
-) -> Result<(), String> {
-    let mut table = write_txn
-        .open_table(CONNECTIONS)
-        .map_err(|error| format!("failed to open connections table: {error}"))?;
-    let mut changed = Vec::new();
-    for row in table
-        .iter()
-        .map_err(|error| format!("failed to iterate connections: {error}"))?
-    {
-        let (key, value) =
-            row.map_err(|error| format!("failed to read connection row: {error}"))?;
-        let mut entry =
-            super::connection_store::decode_connection_entry(key.value(), value.value())?;
-        let mut touched = false;
-        if connection_saved_credential_id(&entry.connection).as_deref() == Some(old_id) {
-            set_connection_saved_credential_id(&mut entry.connection, Some(new_id.to_string()));
-            touched = true;
-        }
-        if let Some(jump_hosts) = replace_jump_host_credential_references(
-            connection_jump_hosts(&entry.connection).as_deref(),
-            old_id,
-            new_id,
-        )? {
-            set_connection_jump_hosts(&mut entry.connection, jump_hosts);
-            touched = true;
-        }
-        if touched {
-            changed.push((key.value().to_string(), entry));
-        }
-    }
-    for (id, entry) in changed {
-        let bytes = encode_record(&format!("connection '{id}'"), &entry)?;
-        table
-            .insert(id.as_str(), bytes.as_slice())
-            .map_err(|error| format!("failed to update connection '{id}': {error}"))?;
-    }
-    Ok(())
-}
-
 impl Store {
     pub fn clear_credential_references(&self, credential_id: &str) -> Result<usize, String> {
         let write_txn = self.database.begin_write().map_err(|error| {
@@ -358,7 +280,7 @@ impl Store {
                 let mut entry =
                     super::connection_store::decode_connection_entry(key.value(), value.value())?;
                 let mut touched = false;
-                if connection_saved_credential_id(&entry.connection).as_deref()
+                if connection_saved_credential_id(&entry.connection).as_deref().map(str::trim)
                     == Some(credential_id)
                 {
                     set_connection_saved_credential_id(&mut entry.connection, None);
@@ -411,55 +333,40 @@ impl Store {
     }
 
     pub fn credential_connection_names(&self, credential_id: &str) -> Result<Vec<String>, String> {
-        let mut names = self
-            .credential_usages()?
-            .into_iter()
-            .filter(|usage| usage.credential_id == credential_id)
-            .map(|usage| usage.connection_name)
-            .collect::<Vec<_>>();
-        names.sort_by_key(|name| name.to_ascii_lowercase());
-        names.dedup();
+        let mut names = HashSet::new();
+        self.visit_credential_references(|id, _, name, _| {
+            if id == credential_id {
+                names.insert(name.to_owned());
+            }
+        })?;
+        let mut names: Vec<_> = names.into_iter().collect();
+        names.sort_by_cached_key(|name| (name.to_ascii_lowercase(), name.clone()));
         Ok(names)
     }
 
-    pub fn credential_usages(&self) -> Result<Vec<StoredCredentialUsage>, String> {
+    fn visit_credential_references(
+        &self,
+        visit: impl FnMut(&str, &str, &str, &str),
+    ) -> Result<(), String> {
         let read_txn = self.database.begin_read().map_err(|error| {
             format!("failed to start credential usage read transaction: {error}")
         })?;
         let table = read_txn
             .open_table(CONNECTIONS)
             .map_err(|error| format!("failed to open connections table: {error}"))?;
+        visit_references(&table, visit)
+    }
+
+    pub fn credential_usages(&self) -> Result<Vec<StoredCredentialUsage>, String> {
         let mut usages = Vec::new();
-        for row in table
-            .iter()
-            .map_err(|error| format!("failed to iterate connections: {error}"))?
-        {
-            let (key, value) =
-                row.map_err(|error| format!("failed to read connection row: {error}"))?;
-            let entry =
-                super::connection_store::decode_connection_entry(key.value(), value.value())?;
-            if let Some(id) = connection_saved_credential_id(&entry.connection)
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-            {
-                usages.push(StoredCredentialUsage {
-                    credential_id: id.to_string(),
-                    connection_id: key.value().to_string(),
-                    connection_name: entry.connection.name.clone(),
-                    relation: "connection".to_string(),
-                });
-            }
-            for id in jump_host_credential_ids(connection_jump_hosts(&entry.connection).as_deref())?
-            {
-                usages.push(StoredCredentialUsage {
-                    credential_id: id,
-                    connection_id: key.value().to_string(),
-                    connection_name: entry.connection.name.clone(),
-                    relation: "jumpHost".to_string(),
-                });
-            }
-        }
+        self.visit_credential_references(|id, connection_id, name, relation| {
+            usages.push(StoredCredentialUsage {
+                credential_id: id.to_owned(),
+                connection_id: connection_id.to_owned(),
+                connection_name: name.to_owned(),
+                relation: relation.to_owned(),
+            });
+        })?;
         usages.sort_by(|a, b| {
             a.connection_name
                 .to_ascii_lowercase()
@@ -471,65 +378,76 @@ impl Store {
     }
 
     pub fn delete_unused_credentials(&self) -> Result<Vec<String>, String> {
-        let used_ids = self
-            .credential_usages()?
-            .into_iter()
-            .map(|usage| usage.credential_id)
-            .collect::<HashSet<_>>();
-        let unused_ids = self
-            .credentials()?
-            .into_iter()
-            .filter(|credential| !used_ids.contains(&credential.id))
-            .map(|record| record.id)
-            .collect::<Vec<_>>();
-
-        for id in &unused_ids {
-            self.delete_credential(id)?;
+        let txn = self.database.begin_write()
+            .map_err(|error| format!("failed to start credential cleanup: {error}"))?;
+        let mut used = HashSet::new();
+        {
+            let connections = txn.open_table(CONNECTIONS)
+                .map_err(|error| format!("failed to open connections table: {error}"))?;
+            visit_references(&connections, |id, _, _, _| {
+                used.insert(id.to_owned());
+            })?;
         }
-
-        Ok(unused_ids)
-    }
-
-    /// Legacy credentials were keyed by an MD5 of their plaintext content,
-    /// which leaks into metadata, logs and the frontend and makes weak
-    /// passwords offline-guessable. Re-key those rows under random ids;
-    /// `update_credential` rewrites connection/jump-host references in the
-    /// same transaction per credential. Detection is purely by id shape (32
-    /// lowercase hex chars vs dashed UUID), so no decryption is needed and a
-    /// crash mid-way simply retries the remaining rows on the next start.
-    pub fn migrate_legacy_credential_ids(&self) -> Result<usize, String> {
-        let legacy_ids = self
-            .credentials()?
-            .into_iter()
-            .map(|record| record.id)
-            .filter(|id| is_legacy_credential_id(id))
-            .collect::<Vec<_>>();
-        let mut migrated = 0;
-        for legacy_id in legacy_ids {
-            let Some(stored) = self.credential_by_id(&legacy_id)? else {
-                continue;
-            };
-            self.update_credential(&legacy_id, &crate::ids::new_id(), &stored)?;
-            migrated += 1;
+        let mut unused = Vec::new();
+        {
+            let mut table = txn.open_table(CREDENTIALS)
+                .map_err(|error| format!("failed to open credentials table: {error}"))?;
+            for row in table.iter()
+                .map_err(|error| format!("failed to iterate credentials: {error}"))?
+            {
+                let (key, value) = row
+                    .map_err(|error| format!("failed to read credential row: {error}"))?;
+                let id = key.value();
+                // Keep unreadable records for recovery, as in the credential list.
+                if !used.contains(id) && decode_credential(id, value.value()).is_ok() {
+                    unused.push(id.to_owned());
+                }
+            }
+            for id in &unused {
+                table.remove(id.as_str())
+                    .map_err(|error| format!("failed to delete credential '{id}': {error}"))?;
+            }
         }
-        Ok(migrated)
+        txn.commit()
+            .map_err(|error| format!("failed to commit credential cleanup: {error}"))?;
+        Ok(unused)
     }
 }
 
-fn is_legacy_credential_id(id: &str) -> bool {
-    id.len() == 32
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+fn visit_references(
+    table: &impl ReadableTable<&'static str, &'static [u8]>,
+    mut visit: impl FnMut(&str, &str, &str, &str),
+) -> Result<(), String> {
+    for row in table
+        .iter()
+        .map_err(|error| format!("failed to iterate connections: {error}"))?
+    {
+        let (key, value) =
+            row.map_err(|error| format!("failed to read connection row: {error}"))?;
+        let entry =
+            super::connection_store::decode_connection_entry(key.value(), value.value())?;
+        if let Some(id) = connection_saved_credential_id(&entry.connection)
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            visit(id, key.value(), &entry.connection.name, "connection");
+        }
+        for id in jump_host_credential_ids(connection_jump_hosts(&entry.connection).as_deref())?
+        {
+            visit(&id, key.value(), &entry.connection.name, "jumpHost");
+        }
+    }
+    Ok(())
 }
 
 fn jump_host_credential_ids(raw: Option<&str>) -> Result<Vec<String>, String> {
     let Some(raw) = raw else {
         return Ok(Vec::new());
     };
-    let Ok(parsed) = serde_json::from_str::<Vec<StoredJumpHostCredentialRef>>(raw) else {
-        return Ok(Vec::new());
-    };
+    // 无法判断引用关系时必须中止清理，否则可能删除仍在使用的凭证。
+    let parsed = serde_json::from_str::<Vec<StoredJumpHostCredentialRef>>(raw)
+        .map_err(|error| format!("failed to read jump host references: {error}"))?;
     Ok(parsed
         .into_iter()
         .filter_map(|hop| {
@@ -540,43 +458,6 @@ fn jump_host_credential_ids(raw: Option<&str>) -> Result<Vec<String>, String> {
         .collect())
 }
 
-fn replace_jump_host_credential_references(
-    raw: Option<&str>,
-    old_id: &str,
-    new_id: &str,
-) -> Result<Option<Option<String>>, String> {
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
-    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(raw) else {
-        return Ok(None);
-    };
-    let Some(hops) = value.as_array_mut() else {
-        return Ok(None);
-    };
-    let mut changed = false;
-    for hop in hops {
-        if hop
-            .get("savedCredentialId")
-            .and_then(|credential_id| credential_id.as_str())
-            == Some(old_id)
-        {
-            hop["savedCredentialId"] = serde_json::Value::String(new_id.to_string());
-            changed = true;
-        }
-    }
-    if changed {
-        serde_json::to_string(&value)
-            .map(Some)
-            .map(Some)
-            .map_err(|error| {
-                format!("failed to serialize jump host credential references: {error}")
-            })
-    } else {
-        Ok(None)
-    }
-}
-
 fn clear_jump_host_credential_references(
     raw: Option<&str>,
     credential_id: &str,
@@ -584,22 +465,17 @@ fn clear_jump_host_credential_references(
     let Some(raw) = raw else {
         return Ok(None);
     };
-    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(raw) else {
-        return Ok(None);
-    };
-    let Some(hops) = value.as_array_mut() else {
-        return Ok(None);
-    };
+    let mut value = serde_json::from_str::<Vec<serde_json::Map<String, serde_json::Value>>>(raw)
+        .map_err(|error| format!("failed to read jump host references: {error}"))?;
     let mut cleared = 0;
-    for hop in hops {
+    for hop in &mut value {
         if hop
             .get("savedCredentialId")
             .and_then(|credential_id| credential_id.as_str())
+            .map(str::trim)
             == Some(credential_id)
         {
-            if let Some(object) = hop.as_object_mut() {
-                object.remove("savedCredentialId");
-            }
+            hop.remove("savedCredentialId");
             cleared += 1;
         }
     }
@@ -657,6 +533,41 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_preserves_direct_and_jump_references_until_detached() {
+        let (mut store, dir) = temp_store();
+        for id in ["direct", "jump", "unused"] {
+            store.insert_credential(id, &password_credential(id)).unwrap();
+        }
+        let mut connection = ssh_connection(Some(" direct "));
+        set_connection_jump_hosts(
+            &mut connection,
+            Some(r#"[{"host":"proxy","savedCredentialId":" jump "}]"#.to_owned()),
+        );
+        store.insert_connection("conn", &connection).unwrap();
+        assert_eq!(store.delete_unused_credentials().unwrap(), vec!["unused"]);
+        assert_eq!(store.clear_credential_references("direct").unwrap(), 1);
+        assert_eq!(store.clear_credential_references("jump").unwrap(), 1);
+        assert!(store.credential_usages().unwrap().is_empty());
+        assert_eq!(store.delete_unused_credentials().unwrap().len(), 2);
+        assert!(store.credentials().unwrap().is_empty());
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn malformed_jump_hosts_block_unused_credential_cleanup() {
+        let (mut store, dir) = temp_store();
+        store.insert_credential("id-a", &password_credential("a")).unwrap();
+        let mut connection = ssh_connection(None);
+        set_connection_jump_hosts(&mut connection, Some("[".to_owned()));
+        store.insert_connection("conn-1", &connection).unwrap();
+        assert!(store.delete_unused_credentials().is_err());
+        assert!(store.credential_by_id("id-a").unwrap().is_some());
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn insert_appends_credentials_in_order() {
         let (store, dir) = temp_store();
         store
@@ -679,117 +590,13 @@ mod tests {
     }
 
     #[test]
-    fn update_with_renamed_id_rewrites_references_atomically() {
-        let (mut store, dir) = temp_store();
-        store
-            .insert_credential("id-a", &password_credential("a"))
-            .unwrap();
-        store
-            .insert_credential("id-b", &password_credential("b"))
-            .unwrap();
-        store
-            .insert_connection("conn-1", &ssh_connection(Some("id-a")))
-            .unwrap();
-
-        store
-            .update_credential("id-a", "id-a2", &password_credential("a-renamed"))
-            .unwrap();
-
-        assert!(store.credential_by_id("id-a").unwrap().is_none());
-        let renamed = store.credential_by_id("id-a2").unwrap().unwrap();
-        assert_eq!(renamed.name, "a-renamed");
-        assert_eq!(renamed.position, 0, "rename keeps the original position");
-
-        let connection = store.connection_by_id("conn-1").unwrap().unwrap();
-        assert_eq!(
-            connection_saved_credential_id(&connection).as_deref(),
-            Some("id-a2")
-        );
-        let jump_hosts = connection_jump_hosts(&connection).unwrap();
-        assert!(jump_hosts.contains("id-a2"), "jump host refs rewritten");
-        assert!(!jump_hosts.contains("id-a\""), "old id fully replaced");
-
-        // Untouched credentials keep their position and order.
-        let ids = store
-            .credentials()
-            .unwrap()
-            .into_iter()
-            .map(|record| record.id)
-            .collect::<Vec<_>>();
-        assert_eq!(ids, vec!["id-a2", "id-b"]);
-
-        drop(store);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn update_to_identical_content_is_rejected() {
+    fn stale_update_cannot_recreate_deleted_credential() {
         let (store, dir) = temp_store();
-        store
-            .insert_credential("id-a", &password_credential("a"))
-            .unwrap();
-        store
-            .insert_credential("id-b", &password_credential("b"))
-            .unwrap();
-
-        // 改名落到已存在的 key 上必须被拒绝（防御性守卫；当前唯一的改名
-        // 路径是 legacy id 迁移，其新 id 为随机 UUID 不会冲突）。
-        let error = store
-            .update_credential("id-a", "id-b", &password_credential("b"))
-            .expect_err("duplicate content must be rejected");
-        assert!(error.contains("credential_duplicate"), "{error}");
-
-        // Both records survive untouched.
-        assert_eq!(store.credential_by_id("id-a").unwrap().unwrap().name, "a");
-        assert_eq!(store.credential_by_id("id-b").unwrap().unwrap().name, "b");
-
-        drop(store);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn migrate_legacy_credential_ids_rekeys_and_rewrites_references() {
-        let (mut store, dir) = temp_store();
-        let legacy_id = "0123456789abcdef0123456789abcdef".to_string();
-        let modern_id = crate::ids::new_id();
-        store
-            .insert_credential(&legacy_id, &password_credential("legacy"))
-            .unwrap();
-        store
-            .insert_credential(&modern_id, &password_credential("modern"))
-            .unwrap();
-        store
-            .insert_connection("conn-1", &ssh_connection(Some(&legacy_id)))
-            .unwrap();
-
-        assert_eq!(store.migrate_legacy_credential_ids().unwrap(), 1);
-
-        assert!(store.credential_by_id(&legacy_id).unwrap().is_none());
-        let records = store.credentials().unwrap();
-        assert_eq!(records.len(), 2);
-        let migrated = records
-            .iter()
-            .find(|record| record.credential.name == "legacy")
-            .expect("migrated credential should exist");
-        assert!(!is_legacy_credential_id(&migrated.id));
-        assert_eq!(migrated.credential.position, 0, "re-key keeps position");
-
-        let connection = store.connection_by_id("conn-1").unwrap().unwrap();
-        assert_eq!(
-            connection_saved_credential_id(&connection).as_deref(),
-            Some(migrated.id.as_str())
-        );
-        let jump_hosts = connection_jump_hosts(&connection).unwrap();
-        assert!(
-            jump_hosts.contains(&migrated.id),
-            "jump host refs rewritten"
-        );
-        assert!(!jump_hosts.contains(&legacy_id), "old id fully replaced");
-
-        // 已是随机 id 的凭证不动；迁移幂等，二次执行为零。
-        assert!(store.credential_by_id(&modern_id).unwrap().is_some());
-        assert_eq!(store.migrate_legacy_credential_ids().unwrap(), 0);
-
+        let record = password_credential("a");
+        store.insert_credential("id-a", &record).unwrap();
+        assert!(store.delete_credential("id-a").unwrap());
+        assert!(store.update_credential("id-a", &record).is_err());
+        assert!(store.credential_by_id("id-a").unwrap().is_none());
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -805,7 +612,7 @@ mod tests {
             .unwrap();
 
         store
-            .update_credential("id-a", "id-a", &password_credential("a-new-name"))
+            .update_credential("id-a", &password_credential("a-new-name"))
             .unwrap();
 
         let credential = store.credential_by_id("id-a").unwrap().unwrap();

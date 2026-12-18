@@ -1,3 +1,4 @@
+import { createErrorReporter } from "./utils/errorReporter.js";
 import { createApp, nextTick } from "vue";
 import { createPinia } from "pinia";
 import App from "./App.vue";
@@ -61,34 +62,22 @@ async function waitForGlobalStyles() {
   }
 }
 
-function describeFatalError(error) {
-  if (!error) return "";
-  if (error instanceof Error) return error.stack || error.message;
-  return String(error);
-}
+const report = createErrorReporter(
+  (source, details) => logger.error(source, details),
+  showFatalErrorOverlay,
+);
 
-let windowErrorHandlersInstalled = false;
-
-/**
- * 全局错误兜底：Vue 渲染/生命周期错误与同步脚本错误视为致命错误，
- * 除日志上报外弹出原生 DOM 浮层提供“重新加载”出口，避免白屏无反馈。
- * 未处理的 Promise 拒绝多为瞬时 IPC 失败，只记录日志，不打断界面。
- */
-function installGlobalErrorHandlers(app) {
-  app.config.errorHandler = (error, _instance, info) => {
-    logger.error("fatal.vue", { error: describeFatalError(error), info });
-    showFatalErrorOverlay(describeFatalError(error));
-  };
-  if (windowErrorHandlersInstalled) return;
-  windowErrorHandlersInstalled = true;
-  window.addEventListener("error", (event) => {
-    logger.error("fatal.window", event.error || event.message);
-    showFatalErrorOverlay(describeFatalError(event.error || event.message));
+window.addEventListener("error", (event) => {
+  report("fatal.window", event.error ?? event.message, {
+    file: event.filename?.split(/[?#]/)[0].split("/").pop(),
+    line: event.lineno,
+    column: event.colno,
   });
-  window.addEventListener("unhandledrejection", (event) => {
-    logger.error("unhandledrejection", event.reason);
-  });
-}
+});
+window.addEventListener("unhandledrejection", (event) => {
+  report("unhandledrejection", event.reason, {}, false);
+});
+router.onError((error, to) => report("router.failed", error, { route: String(to?.name ?? "") }));
 
 async function waitForDocumentFonts() {
   if (!document.fonts?.ready) return;
@@ -138,8 +127,15 @@ async function runStartupGate() {
     logger.error("preferences.initialize.failed", error);
   }
 
-  const app = createApp(App).use(createPinia()).use(i18n).use(router);
-  installGlobalErrorHandlers(app);
+  const app = createApp(App).use(createPinia()).use(i18n);
+  app.config.errorHandler = (error, instance, info) => {
+    report("fatal.vue", error, {
+      component: instance?.$options?.name ?? instance?.$options?.__name,
+      info,
+      route: String(router.currentRoute.value.name ?? ""),
+    });
+  };
+  app.use(router);
   app.mount("#app");
 
   await router.isReady();
@@ -166,8 +162,7 @@ async function mountMainWindow() {
       }),
     ]);
   } catch (error) {
-    logger.error(startupGateTimedOut ? "startup.gate.timeout" : "startup.gate.failed", error);
-    showFatalErrorOverlay(describeFatalError(error));
+    report(startupGateTimedOut ? "startup.gate.timeout" : "startup.gate.failed", error);
   } finally {
     window.clearTimeout(startupGateTimer);
   }
@@ -182,4 +177,7 @@ async function mountMainWindow() {
   await showMainWindow();
 }
 
-mountMainWindow();
+mountMainWindow().catch(async (error) => {
+  report("startup.failed", error);
+  await showMainWindow().catch((failure) => report("window.reveal.failed", failure));
+});

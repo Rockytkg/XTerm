@@ -1,11 +1,11 @@
 <script setup>
+import ModalPortal from "./ModalPortal.vue";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   DialogContent,
   DialogDescription,
   DialogOverlay,
-  DialogPortal,
   DialogRoot,
   DialogTitle,
 } from "reka-ui";
@@ -49,38 +49,49 @@ function setOpen(value) {
   emit("update:open", value);
 }
 
+// 列表刷新和文件读取可以重叠，各自只接受最近一次请求。
+let listVersion = 0;
+let tailVersion = 0;
+let visible = false;
+
 async function loadTail(name) {
-  if (!name) {
-    content.value = "";
-    return;
-  }
-  loading.value = true;
+  const version = ++tailVersion;
+  content.value = "";
+  loading.value = Boolean(name);
+  if (!name) return;
   try {
-    content.value = await readLogTail(name);
+    const result = await readLogTail(name);
+    if (version === tailVersion) content.value = result;
   } catch (error) {
+    if (version !== tailVersion) return;
     logger.error("log-file.tail.failed", error);
-    content.value = "";
     showToast({ type: "error", title: t("notifications.logLoadFailed"), message: String(error) });
   } finally {
-    loading.value = false;
+    if (version === tailVersion) loading.value = false;
   }
 }
 
 async function refreshFiles() {
+  if (!visible) return;
+  const version = ++listVersion;
   try {
-    files.value = await listLogFiles();
+    const result = await listLogFiles();
+    if (version !== listVersion) return;
+    files.value = result;
     const stillThere = files.value.some((file) => file.name === selectedFile.value);
     if (!stillThere) {
       selectedFile.value = files.value[0]?.name || "";
     }
     await loadTail(selectedFile.value);
   } catch (error) {
+    if (version !== listVersion) return;
     logger.error("log-files.list.failed", error);
     showToast({ type: "error", title: t("notifications.logLoadFailed"), message: String(error) });
   }
 }
 
 function selectFile(name) {
+  if (!visible) return;
   selectedFile.value = name;
   void loadTail(name);
 }
@@ -110,6 +121,7 @@ async function openDirectory() {
 }
 
 async function pruneOldLogs() {
+  if (!visible || pruning.value) return;
   pruneConfirmOpen.value = false;
   pruning.value = true;
   try {
@@ -130,9 +142,20 @@ async function pruneOldLogs() {
 
 watch(
   () => props.open,
-  (open) => {
-    if (open) void refreshFiles();
+  (open, _, onCleanup) => {
+    if (!open) return;
+    visible = true;
+    onCleanup(() => {
+      visible = false;
+      ++listVersion;
+      ++tailVersion;
+      loading.value = false;
+      pruneConfirmOpen.value = false;
+      content.value = "";
+    });
+    void refreshFiles();
   },
+  { immediate: true },
 );
 </script>
 
@@ -141,7 +164,7 @@ watch(
     :open="open"
     @update:open="setOpen"
   >
-    <DialogPortal>
+    <ModalPortal>
       <DialogOverlay class="dialog-overlay conn-dialog-overlay" />
       <DialogContent class="dialog-content conn-dialog focus:outline-none">
         <header class="conn-dialog-header">
@@ -248,7 +271,7 @@ watch(
           </button>
         </footer>
       </DialogContent>
-    </DialogPortal>
+    </ModalPortal>
   </DialogRoot>
 
   <ConfirmDialog

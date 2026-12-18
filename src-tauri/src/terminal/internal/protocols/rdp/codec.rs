@@ -91,17 +91,43 @@ impl ServerMessage {
                 out
             }
             Self::Disconnect(reason) => {
-                let bytes = reason.as_bytes();
+                let bytes = &reason.as_bytes()[..reason.floor_char_boundary(usize::from(u16::MAX))];
                 // reason 长度用 u16 足够：断连原因是人读的短文本。
-                let len = u16::try_from(bytes.len()).unwrap_or(u16::MAX);
+                let len = bytes.len() as u16;
                 let mut out = Vec::with_capacity(3 + usize::from(len));
                 out.push(0x05);
                 out.extend_from_slice(&len.to_le_bytes());
-                out.extend_from_slice(&bytes[..usize::from(len)]);
+                out.extend_from_slice(bytes);
                 out
             }
         }
     }
+}
+
+pub(crate) fn encode_single_rect(
+    bounds: [u16; 4],
+    data: &[u8],
+    stride: usize,
+) -> Vec<u8> {
+    let [x, y, width, height] = bounds;
+    let row_bytes = usize::from(width) * 4;
+    let mut out = Vec::with_capacity(11 + row_bytes * usize::from(height));
+    out.extend_from_slice(&[0x02, 1, 0]);
+    for value in bounds {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    let start = usize::from(y) * stride + usize::from(x) * 4;
+    for row in data[start..].chunks(stride).take(usize::from(height)) {
+        out.extend_from_slice(&row[..row_bytes]);
+    }
+    out
+}
+
+#[test]
+fn single_rect_skips_row_padding_and_origin() {
+    let data: Vec<u8> = (0..36).collect();
+    let bytes = encode_single_rect([1, 1, 1, 2], &data, 12);
+    assert_eq!(bytes, [2, 1, 0, 1, 0, 1, 0, 1, 0, 2, 0, 16, 17, 18, 19, 28, 29, 30, 31]);
 }
 
 fn encode_frame(rects: &[DirtyRect]) -> Vec<u8> {
@@ -203,6 +229,14 @@ fn expect_len<'a>(body: &'a [u8], expected: usize, name: &str) -> Result<&'a [u8
 #[cfg(test)]
 mod tests {
     use super::{ClientMessage, DirtyRect, ServerMessage};
+
+    #[test]
+    fn disconnect_preserves_utf8_at_length_limit() {
+        let prefix = "a".repeat(65534);
+        let encoded = ServerMessage::Disconnect(format!("{prefix}断开")).encode();
+        assert_eq!(&encoded[..3], &[5, 254, 255]);
+        assert_eq!(&encoded[3..], prefix.as_bytes());
+    }
 
     #[test]
     fn hello_roundtrip_layout() {

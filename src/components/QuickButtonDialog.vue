@@ -1,4 +1,5 @@
 <script setup>
+import ModalPortal from "./ModalPortal.vue";
 import { computed, reactive, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {
@@ -6,7 +7,6 @@ import {
   DialogContent,
   DialogDescription,
   DialogOverlay,
-  DialogPortal,
   DialogRoot,
   DialogTitle,
 } from "reka-ui";
@@ -72,7 +72,7 @@ function submit() {
     :open="open"
     @update:open="(v) => emit('update:open', v)"
   >
-    <DialogPortal>
+    <ModalPortal>
       <DialogOverlay class="dialog-overlay conn-dialog-overlay" />
       <DialogContent class="dialog-content conn-dialog quick-button-dialog focus:outline-none">
         <header class="conn-dialog-header">
@@ -209,7 +209,7 @@ function submit() {
           </button>
         </footer>
       </DialogContent>
-    </DialogPortal>
+    </ModalPortal>
   </DialogRoot>
 </template>
 

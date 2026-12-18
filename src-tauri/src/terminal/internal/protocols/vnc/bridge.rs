@@ -81,7 +81,7 @@ async fn run_bridge_actor(
     let mut passthrough_handshake_replayed = false;
     // Server bytes read while no frontend client is attached; delivered to the
     // next client after its (replayed) handshake.
-    let mut pending_server_bytes: Vec<u8> = Vec::new();
+    let mut pending_len = 0;
     let mut read_buffer = vec![0_u8; 64 * 1024];
 
     loop {
@@ -101,12 +101,13 @@ async fn run_bridge_actor(
                             match prepare_client(
                                 ws,
                                 &handshake,
-                                &mut pending_server_bytes,
+                                &read_buffer[..pending_len],
                                 passthrough && passthrough_handshake_replayed,
                             )
                             .await
                             {
                                 Ok(next) => {
+                                    pending_len = 0;
                                     passthrough_handshake_replayed = true;
                                     client = Some(next);
                                 }
@@ -123,7 +124,8 @@ async fn run_bridge_actor(
                     }
                 }
             }
-            read = server.read(&mut read_buffer) => {
+            // 前端未接入时最多预读一块，后续通过 TCP 背压等待接入。
+            read = server.read(&mut read_buffer), if pending_len == 0 => {
                 match read {
                     Ok(0) => {
                         let _ = event_tx.send(SessionWorkerEvent::Closed(Some(
@@ -144,7 +146,7 @@ async fn run_bridge_actor(
                                 }
                             }
                         } else {
-                            pending_server_bytes.extend_from_slice(&read_buffer[..size]);
+                            pending_len = size;
                         }
                     }
                     Err(error) => {
@@ -198,7 +200,7 @@ async fn run_bridge_actor(
 async fn prepare_client(
     mut ws: WebSocketStream<TcpStream>,
     handshake: &ServerHandshake,
-    pending_server_bytes: &mut Vec<u8>,
+    pending_server_bytes: &[u8],
     passthrough_reattach: bool,
 ) -> Result<BridgeClient, String> {
     let swallow = match handshake {
@@ -221,7 +223,7 @@ async fn prepare_client(
         }
     };
     if !pending_server_bytes.is_empty() {
-        send_binary(&mut ws, &std::mem::take(pending_server_bytes)).await?;
+        send_binary(&mut ws, pending_server_bytes).await?;
     }
     Ok(BridgeClient { ws, swallow })
 }

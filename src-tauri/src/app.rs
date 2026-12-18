@@ -23,12 +23,7 @@ static APP_SHUTDOWN_STARTED: AtomicBool = AtomicBool::new(false);
 // 的通知，负载以队列为准。
 static PENDING_DEEP_LINKS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-pub(crate) fn is_supported_deeplink(url: &str) -> bool {
-    // RFC 3986 §3.1: schemes are case-insensitive.
-    ["ssh://", "telnet://"]
-        .iter()
-        .any(|scheme| url.len() >= scheme.len() && url[..scheme.len()].eq_ignore_ascii_case(scheme))
-}
+pub(crate) use crate::deep_link::is_supported_deeplink;
 
 pub(crate) fn queue_deep_link<R: tauri::Runtime>(app: &tauri::AppHandle<R>, url: String) {
     PENDING_DEEP_LINKS
@@ -112,6 +107,7 @@ pub fn run() {
     };
 
     let builder = tauri::Builder::default()
+        .manage(ImportDrops::default())
         .manage(AppState::new(store, paths))
         .plugin(
             // The root dispatch stays at Trace so it never blocks records;
@@ -140,8 +136,8 @@ pub fn run() {
         );
         // Linux 上 deep link 经第二实例命令行传入（deep-link 插件的
         // handle_cli_arguments 只覆盖首实例），转发进 pending 队列。
-        for url in args.iter().filter(|arg| is_supported_deeplink(arg)) {
-            queue_deep_link(app, url.clone());
+        for url in args.into_iter().filter(|arg| is_supported_deeplink(arg)) {
+            queue_deep_link(app, url);
         }
         restore_main_window(app);
     }));
@@ -291,6 +287,13 @@ fn show_desktop_error_dialog(_text: &str) {}
 fn configure_builder<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder
         .on_window_event(|window, event| {
+            if let WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                if window.label() == MAIN_WINDOW_LABEL {
+                    if let Ok(mut drops) = window.state::<ImportDrops>().0.lock() {
+                        *drops = paths.clone();
+                    }
+                }
+            }
             if window.label() != MAIN_WINDOW_LABEL {
                 return;
             }
@@ -304,27 +307,6 @@ fn configure_builder<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
             // The log plugin attached itself with max level Trace; restore
             // the persisted level as the real call-site gate.
             log::set_max_level(crate::logging::active_level());
-
-            // 把存量"内容 MD5"凭证 ID 重钥为随机 ID（引用随同事务重写）。
-            // 失败不阻断启动：旧 ID 仍可正常工作，下次启动会继续迁移。
-            match app
-                .state::<AppState>()
-                .store()
-                .migrate_legacy_credential_ids()
-            {
-                Ok(0) => {}
-                Ok(count) => {
-                    crate::logging::event("app.lifecycle", "credentials.legacy_ids.migrated")
-                        .field("count", count)
-                        .warn()
-                }
-                Err(error) => crate::logging::event(
-                    "app.lifecycle",
-                    "credentials.legacy_ids.migration_failed",
-                )
-                .field("error", &error)
-                .warn(),
-            }
 
             #[cfg(windows)]
             crate::single_instance::install_deeplink_subclass(app.handle().clone());
@@ -548,3 +530,20 @@ fn configure_webview_permissions<R: tauri::Runtime>(window: &tauri::WebviewWindo
 
 #[cfg(not(windows))]
 fn configure_webview_permissions<R: tauri::Runtime>(_window: &tauri::WebviewWindow<R>) {}
+
+// Only allow paths from the latest native drop, once per file.
+#[derive(Default)]
+struct ImportDrops(std::sync::Mutex<Vec<std::path::PathBuf>>);
+
+pub(crate) fn take_import_drop(app: &tauri::AppHandle, path: std::path::PathBuf, extension: &str) -> Result<std::path::PathBuf, String> {
+    let state = app.state::<ImportDrops>();
+    let mut paths = state.0.lock().map_err(|_| "drop state unavailable")?;
+    let index = paths.iter().position(|item| item.as_os_str() == path.as_os_str())
+        .ok_or("file was not dropped")?;
+    let path = paths.swap_remove(index);
+    drop(paths);
+    if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(extension)) || !path.is_file() {
+        return Err(format!("expected a .{extension} file"));
+    }
+    Ok(path)
+}

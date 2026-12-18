@@ -810,37 +810,57 @@ async fn send_dirty_rects(
 ) -> Result<(), String> {
     let stride = image.stride();
     let bpp = image.bytes_per_pixel();
-    let mut packed = Vec::with_capacity(rects.len());
-    for rect in rects {
-        if rect.right >= image.width() || rect.bottom >= image.height() {
-            continue;
+    // 计数字段为 u16，按顺序分批，限制每批临时像素缓冲。
+    for batch in rects.chunks(usize::from(u16::MAX)) {
+        let mut packed = Vec::new();
+        for rect in batch {
+            if rect.left > rect.right
+                || rect.top > rect.bottom
+                || rect.right >= image.width()
+                || rect.bottom >= image.height()
+            {
+                continue;
+            }
+            let width = rect.width();
+            let height = rect.height();
+            if batch.len() == 1 && bpp == 4 {
+                let bytes = super::codec::encode_single_rect(
+                    [rect.left, rect.top, width, height],
+                    image.data(),
+                    stride,
+                );
+                send_bytes(client, bytes).await?;
+                continue;
+            }
+            let mut pixels = Vec::with_capacity(usize::from(width) * usize::from(height) * bpp);
+            for row in rect.top..=rect.bottom {
+                let start = usize::from(row) * stride + usize::from(rect.left) * bpp;
+                let end = start + usize::from(width) * bpp;
+                pixels.extend_from_slice(&image.data()[start..end]);
+            }
+            packed.push(DirtyRect {
+                x: rect.left,
+                y: rect.top,
+                width,
+                height,
+                pixels,
+            });
         }
-        let width = rect.width();
-        let height = rect.height();
-        let mut pixels = Vec::with_capacity(usize::from(width) * usize::from(height) * bpp);
-        for row in rect.top..=rect.bottom {
-            let start = usize::from(row) * stride + usize::from(rect.left) * bpp;
-            let end = start + usize::from(width) * bpp;
-            pixels.extend_from_slice(&image.data()[start..end]);
+        if !packed.is_empty() {
+            send_message(client, &ServerMessage::Frame { rects: packed }).await?;
         }
-        packed.push(DirtyRect {
-            x: rect.left,
-            y: rect.top,
-            width,
-            height,
-            pixels,
-        });
     }
-    if packed.is_empty() {
-        return Ok(());
-    }
-    send_message(client, &ServerMessage::Frame { rects: packed }).await
+    Ok(())
 }
 
 async fn send_message(client: &mut RdpClient, message: &ServerMessage) -> Result<(), String> {
+    send_bytes(client, message.encode()).await
+}
+
+async fn send_bytes(client: &mut RdpClient, bytes: Vec<u8>) -> Result<(), String> {
     client
         .ws
-        .send(Message::Binary(Bytes::from(message.encode())))
+        .send(Message::Binary(Bytes::from(bytes)))
         .await
         .map_err(|error| format!("websocket send failed: {error}"))
 }

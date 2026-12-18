@@ -1,4 +1,5 @@
 <script setup>
+import ModalPortal from "./ModalPortal.vue";
 import { computed, ref, useSlots } from "vue";
 import { useI18n } from "vue-i18n";
 import {
@@ -6,7 +7,6 @@ import {
   DialogContent,
   DialogDescription,
   DialogOverlay,
-  DialogPortal,
   DialogRoot,
   DialogTitle,
   DialogTrigger,
@@ -105,7 +105,7 @@ function onConnectionCreated(payload) {
     >
       <slot />
     </DialogTrigger>
-    <DialogPortal>
+    <ModalPortal>
       <DialogOverlay class="dialog-overlay connect-dialog-overlay" />
       <DialogContent class="dialog-content connect-dialog-content focus:outline-none">
         <header class="connect-dialog-header">
@@ -226,6 +226,6 @@ function onConnectionCreated(payload) {
           @save="onConnectionCreated"
         />
       </DialogContent>
-    </DialogPortal>
+    </ModalPortal>
   </DialogRoot>
 </template>

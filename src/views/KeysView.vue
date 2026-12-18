@@ -1,4 +1,5 @@
 <script setup>
+import ModalPortal from "../components/ModalPortal.vue";
 import { ref, computed, nextTick, onBeforeUnmount, onMounted, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
@@ -7,7 +8,6 @@ import {
   DialogContent,
   DialogDescription,
   DialogOverlay,
-  DialogPortal,
   DialogRoot,
   DialogTitle,
   ToggleGroupItem,
@@ -613,7 +613,7 @@ onBeforeUnmount(() => {
       :open="credentialDialogOpen"
       @update:open="onCredentialDialogOpenChange"
     >
-      <DialogPortal>
+      <ModalPortal>
         <DialogOverlay class="dialog-overlay conn-dialog-overlay" />
         <DialogContent class="dialog-content conn-dialog focus:outline-none">
           <header class="conn-dialog-header">
@@ -696,6 +696,7 @@ onBeforeUnmount(() => {
                 <span class="conn-field-label">{{ t("credentials.fields.password") }}</span>
                 <input
                   v-model="passwordForm.password"
+                  :disabled="passwordForm.emptyPassword"
                   type="password"
                   class="ui-input"
                   :name="appFieldNames.password"
@@ -706,6 +707,13 @@ onBeforeUnmount(() => {
                   "
                   :autocomplete="NO_NATIVE_AUTOCOMPLETE"
                 >
+              </label>
+              <label>
+                <input
+                  v-model="passwordForm.emptyPassword"
+                  type="checkbox"
+                >
+                {{ t("credentials.fields.emptyPassword") }}
               </label>
             </template>
 
@@ -786,7 +794,7 @@ onBeforeUnmount(() => {
             </button>
           </footer>
         </DialogContent>
-      </DialogPortal>
+      </ModalPortal>
     </DialogRoot>
 
     <ConfirmDialog

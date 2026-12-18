@@ -12,6 +12,13 @@ const DETAILS_LIMIT = 4000;
 const STYLES = `
 #${OVERLAY_ID} {
   position: fixed;
+  pointer-events: auto;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: 0;
   inset: 0;
   /* 仅比右键菜单（2147483647，见 context-menu.scss）低一档：崩溃反馈仍压过
      包括拖拽幽灵在内的全部界面层，但用户明确要求右键菜单保持最顶。 */
@@ -156,7 +163,7 @@ export function showFatalErrorOverlay(detail = "") {
     return;
   }
 
-  const overlay = h("div");
+  const overlay = h("dialog");
   overlay.id = OVERLAY_ID;
   overlay.setAttribute("role", "alertdialog");
   overlay.setAttribute("aria-modal", "true");
@@ -191,13 +198,19 @@ export function showFatalErrorOverlay(detail = "") {
   }
 
   const onKeydown = (event) => {
-    if (event.key === "Escape") close();
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      close();
+    }
   };
   function close() {
-    document.removeEventListener("keydown", onKeydown, true);
+    window.removeEventListener("keydown", onKeydown, true);
+    overlay.close?.();
     overlay.remove();
   }
-  document.addEventListener("keydown", onKeydown, true);
+  window.addEventListener("keydown", onKeydown, true);
+  overlay.addEventListener("cancel", close);
 
   const closeButton = h("button", "feo-button feo-button-ghost", "关闭 / Close");
   closeButton.addEventListener("click", close);
@@ -209,5 +222,6 @@ export function showFatalErrorOverlay(detail = "") {
 
   overlay.appendChild(card);
   document.body.appendChild(overlay);
+  overlay.showModal?.();
   closeButton.focus();
 }

@@ -113,7 +113,6 @@ pub(super) fn update_record(
     let input = input.base;
     let name = input.name.trim();
     let previous_type = record.cred_type.clone();
-    let previous_password = record.password.clone();
     let previous_private_key = record.private_key.clone();
     let previous_passphrase = record.passphrase.clone();
     if name.is_empty() {
@@ -124,12 +123,7 @@ pub(super) fn update_record(
         "password" => {
             let password = input
                 .password
-                .filter(|v| !v.trim().is_empty())
-                .or_else(|| {
-                    (previous_type == "password")
-                        .then_some(previous_password)
-                        .flatten()
-                })
+                .or_else(|| record.password.take().filter(|_| previous_type == "password"))
                 .ok_or_else(|| "credential password is required".to_string())?;
             record.name = name.to_string();
             record.cred_type = "password".to_string();

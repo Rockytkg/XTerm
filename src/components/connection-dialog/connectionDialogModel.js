@@ -115,6 +115,7 @@ export function createProtocolDraft(protocol, profile = null) {
       ...common,
       user: profile?.user ?? "",
       password: profile?.password ?? "",
+      emptyPassword: profile?.password === "",
       authMethod: details.authMethod || "password",
       savedCredentialId: details.savedCredentialId || "",
       serialPort: profile?.port || profile?.host || "auto",
@@ -134,6 +135,7 @@ export function createProtocolDraft(protocol, profile = null) {
       port: profile?.port ?? PROTOCOL_PORT_DEFAULTS.telnet,
       user: profile?.user ?? "",
       password: profile?.password ?? "",
+      emptyPassword: profile?.password === "",
       authMethod: details.authMethod || "password",
       savedCredentialId: details.savedCredentialId || "",
     };
@@ -146,6 +148,7 @@ export function createProtocolDraft(protocol, profile = null) {
       port: profile?.port ?? PROTOCOL_PORT_DEFAULTS.vnc,
       user: profile?.user ?? "",
       password: profile?.password ?? "",
+      emptyPassword: profile?.password === "",
       authMethod: details.authMethod || "password",
       savedCredentialId: details.savedCredentialId || "",
       viewOnly: details.viewOnly === true,
@@ -165,6 +168,7 @@ export function createProtocolDraft(protocol, profile = null) {
       port: profile?.port ?? PROTOCOL_PORT_DEFAULTS.rdp,
       user: profile?.user ?? "",
       password: profile?.password ?? "",
+      emptyPassword: profile?.password === "",
       authMethod: details.authMethod || "password",
       savedCredentialId: details.savedCredentialId || "",
       domain: details.domain || "",
@@ -180,6 +184,7 @@ export function createProtocolDraft(protocol, profile = null) {
     port: profile?.port ?? PROTOCOL_PORT_DEFAULTS.ssh,
     user: profile?.user ?? "",
     password: profile?.password ?? "",
+      emptyPassword: profile?.password === "",
     privateKey: "",
     keyPassphrase: "",
     authMethod: details.authMethod || "password",
@@ -228,8 +233,8 @@ export function buildConnectionProfile({ id, protocol, form, savedCredentialId }
     protocol,
     name: form.name.trim(),
     options,
-    // 密码原样交给后端加密入库；空串表示清除连接级密码。
-    password: form.password,
+    password: form.emptyPassword ? "" : form.password || undefined,
+    clearPassword: !form.emptyPassword && !form.password,
   };
 
   if (isSerialProtocol(protocol)) {
@@ -313,7 +318,7 @@ export function buildConnectionProfile({ id, protocol, form, savedCredentialId }
     port: String(Number(form.port)),
     user: form.user.trim(),
     // 密钥模式下不保留连接级密码，避免 SSH 解析时密码优先于密钥。
-    password: form.authMethod === "password" ? form.password : "",
+    ...(form.authMethod === "password" ? {} : { password: undefined, clearPassword: true }),
     details: {
       protocol,
       authMethod: form.authMethod,

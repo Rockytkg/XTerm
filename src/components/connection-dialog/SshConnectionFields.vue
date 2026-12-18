@@ -172,7 +172,8 @@ const jumpHostCount = computed(
     >
       <span class="conn-field-label">{{ t("connectionDialog.fields.password") }}</span>
       <input
-        :value="props.form.password"
+        :value="props.form.emptyPassword ? '' : props.form.password"
+        :disabled="props.form.emptyPassword"
         type="password"
         :name="appFieldNames.password"
         class="ui-input ui-fill-inline"
@@ -184,6 +185,14 @@ const jumpHostCount = computed(
           emit('clear-field', 'savedCredentialId');
         "
       >
+      <label>
+        <input
+          type="checkbox"
+          :checked="props.form.emptyPassword"
+          @change="updateField('emptyPassword', $event.target.checked)"
+        >
+        {{ t("credentials.fields.emptyPassword") }}
+      </label>
     </div>
 
     <div

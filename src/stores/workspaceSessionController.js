@@ -387,7 +387,7 @@ export function createWorkspaceSessionController({
     if (!sessionRegistry.getVncBridge(sessionId)?.authPassthrough) return false;
     const connectionId = connectionIdForSession(sessionId);
     if (!connectionId) return false;
-    return sshFlow.handleVncRfbAuthenticated(connectionId);
+    return sshFlow.handleVncRfbAuthenticated(connectionId, sessionId);
   }
 
   function handleBackendSessionEnded(frontendSessionId) {
