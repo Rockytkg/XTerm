@@ -4,7 +4,7 @@
 // @description 自动以 admin/admin 登录并进入特权模式，过滤控制台日志干扰并自动应答设备确认，完成各型号恢复出厂重置（全程无弹窗确认）。
 // @homepage    https://github.com/Rockytkg/XTerm
 // @updateURL   https://raw.githubusercontent.com/Rockytkg/XTerm/main/examples/scripts/%E7%A5%9E%E5%B7%9E%E6%95%B0%E7%A0%81%E7%BD%91%E7%BB%9C%E8%AE%BE%E5%A4%87%E6%81%A2%E5%A4%8D%E9%BB%98%E8%AE%A4.js
-// @version     7.0.1
+// @version     7.1.1
 // ==/XTermScript==
 
 /* global xterm */
@@ -39,8 +39,7 @@ const DEVICES = {
 
 const LOGIN_USER = "admin";
 const LOGIN_PASSWORD = "admin";
-// 默认先尝试 admin；部分设备 Enable 密码为空，失败后再补发空密码。
-const ENABLE_PASSWORDS = ["admin", ""];
+const ENABLE_PASSWORD = "admin";
 const PROMPT_TIMEOUT = 15000;
 const CHANGE_TIMEOUT = 20000;
 const MAX_LOGIN_STEPS = 30;
@@ -50,7 +49,9 @@ const MORE_PATTERN = /-{2,}[ \t]*more[ \t]*-{2,}/i;
 
 // 去掉串口/终端残留控制字符；保留 TAB、CR、LF 供后续按行/列解析。
 function stripControl(value) {
-  const text = String(value ?? "");
+  const text = String(value ?? "")
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
   let result = "";
   for (let index = 0; index < text.length; index += 1) {
     const code = text.charCodeAt(index);
@@ -179,19 +180,22 @@ function matchedLine(text) {
 }
 
 async function waitClean(patterns, timeout, initial) {
+  const deadline = Date.now() + timeout;
   let pending = "";
   let shouldSend = initial !== undefined;
   for (;;) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error("等待有效提示超时");
     let hit;
     if (shouldSend) {
       shouldSend = false;
-      hit = await xterm.sendAndExpect(initial, patterns, timeout);
+      hit = await xterm.sendAndExpect(initial, patterns, remaining);
     } else {
-      hit = await xterm.expectAny(patterns, timeout);
+      hit = await xterm.expectAny(patterns, remaining);
     }
     // 极少数异步日志可能碰巧形如确认提示，把它当噪声吞掉继续等。
     if (isLogLine(matchedLine(hit.text))) {
-      pending += hit.before + hit.text;
+      pending += hit.before;
       continue;
     }
     return { ...hit, before: pending + hit.before };
@@ -204,7 +208,7 @@ function detectState(text) {
     const line = stripControl(lines[index]).trim();
     if (!line) continue;
     if (isLogLine(line)) continue;
-    if (MORE_PATTERN.test(line)) continue;
+    if (MORE_PATTERN.test(line)) return { kind: "unknown" };
     if (SCREEN_USERNAME.test(line)) return { kind: "username" };
     if (SCREEN_PASSWORD.test(line)) return { kind: "password" };
     const match = SCREEN_PROMPT.exec(line);
@@ -232,109 +236,62 @@ async function sendState(input, timeout = PROMPT_TIMEOUT) {
   return state;
 }
 
-function outputSummary(text) {
-  const lines = cleanLines("", text, "");
-  return (findFailure(lines) || lines.slice(-2).join(" | ") || "").slice(0, 200);
-}
-
 async function reachPrivileged() {
   let state = detectState(await xterm.getScreen());
-  const initialDetail = state.token || state.line || "";
+  const initialDetail = state.token || "";
   xterm.log("会话初始状态：", state.kind + (initialDetail ? " " + initialDetail : ""));
 
-  let loginTries = 0;
-  let enableTries = 0;
-  let enablePasswordIndex = 0;
-  let wakeTries = 0;
-  let purpose = null;
-  let lastOutput = "";
+  let sentUsername = false;
+  let sentPassword = false;
+  let sentEnable = false;
+  let sentEnablePassword = false;
+  let woke = false;
 
   for (let step = 0; step < MAX_LOGIN_STEPS; step += 1) {
     if (state.kind === "priv") return state.token;
-
-    if (state.kind === "username") {
-      if (loginTries >= 5) {
-        throw new Error(
-          "自动登录失败，请检查设备账号或控制台状态" + (lastOutput ? "：" + lastOutput : ""),
-        );
-      }
-      loginTries += 1;
-      xterm.log("自动登录：输入用户名", LOGIN_USER);
-      const next = await sendState(LOGIN_USER);
-      lastOutput = outputSummary(next.before) || lastOutput;
-      state = next;
-      purpose = state.kind === "password" ? "login" : null;
-      continue;
-    }
-
-    if (state.kind === "password") {
-      if (purpose === "enable") {
-        if (enablePasswordIndex >= ENABLE_PASSWORDS.length) {
-          throw new Error(
-            "进入特权模式失败，请检查 Enable 密码" + (lastOutput ? "：" + lastOutput : ""),
-          );
+    let input;
+    switch (state.kind) {
+      case "username":
+        if (sentUsername || sentPassword || sentEnable) {
+          throw new Error("设备再次要求用户名，已停止重复输入，请检查登录状态");
         }
-        const password = ENABLE_PASSWORDS[enablePasswordIndex];
-        enablePasswordIndex += 1;
-        xterm.log("特权密码应答：第", enablePasswordIndex, "次尝试");
-        const next = await sendState(password);
-        lastOutput = outputSummary(next.before) || lastOutput;
-        state = next;
-        if (state.kind === "user" || state.kind === "username" || state.kind === "priv") {
-          purpose = null;
+        sentUsername = true;
+        input = LOGIN_USER;
+        break;
+      case "password":
+        if (sentEnable) {
+          if (sentEnablePassword) throw new Error("设备再次要求特权密码，已停止");
+          sentEnablePassword = true;
+          input = ENABLE_PASSWORD;
+        } else {
+          if (sentPassword) throw new Error("设备再次要求登录密码，已停止");
+          sentPassword = true;
+          input = LOGIN_PASSWORD;
         }
-        continue;
-      }
-
-      if (loginTries >= 5) {
-        throw new Error(
-          "自动登录失败，请检查 admin/admin 或控制台状态" + (lastOutput ? "：" + lastOutput : ""),
-        );
-      }
-      loginTries += 1;
-      xterm.log("自动登录：应答密码");
-      const next = await sendState(LOGIN_PASSWORD);
-      lastOutput = outputSummary(next.before) || lastOutput;
-      state = next;
-      purpose = state.kind === "password" ? "login" : null;
-      continue;
+        break;
+      case "user":
+        if (sentEnable) throw new Error("未进入特权模式，已停止");
+        sentEnable = true;
+        input = "enable";
+        break;
+      case "empty":
+      case "press":
+        if (woke || sentUsername || sentPassword || sentEnable) {
+          throw new Error("控制台状态发生变化，已停止发送回车");
+        }
+        woke = true;
+        input = "";
+        break;
+      default:
+        throw new Error("当前行不是可识别的提示符，请检查控制台");
     }
-
-    if (state.kind === "user") {
-      if (enableTries >= 4) {
-        throw new Error(
-          "进入特权模式失败，请检查 enable 命令或密码" + (lastOutput ? "：" + lastOutput : ""),
-        );
-      }
-      enableTries += 1;
-      xterm.log("进入特权模式：执行 enable");
-      const next = await sendState("enable");
-      const failure = findFailure(cleanLines("", next.before, ""));
-      lastOutput = failure || outputSummary(next.before) || lastOutput;
-      state = next;
-      if (failure) throw new Error("enable 失败，" + failure.slice(0, 160));
-      purpose = state.kind === "password" ? "enable" : null;
-      continue;
+    state = await sendState(input);
+    // 回显可能包含敏感输入，只报告阶段，不记录原文。
+    if (findFailure(cleanLines("", state.before))) {
+      throw new Error(sentEnable ? "进入特权模式失败" : "设备返回登录错误，已停止");
     }
-
-    if (wakeTries >= 6) {
-      throw new Error(
-        "无法识别控制台状态" +
-          (state.line ? "：" + state.line : "") +
-          (lastOutput ? "（最近输出：" + lastOutput + "）" : ""),
-      );
-    }
-    wakeTries += 1;
-    if (state.kind === "press") xterm.log("按回车继续启动流程");
-    else if (state.kind === "unknown") xterm.log("忽略非提示行并重试：", state.line);
-    else xterm.log("发送回车唤醒控制台");
-    const next = await sendState("");
-    lastOutput = outputSummary(next.before) || lastOutput;
-    state = next;
-    purpose = state.kind === "password" ? "login" : null;
   }
-
-  throw new Error("自动登录或进入特权模式步骤过多，已停止");
+  throw new Error("登录步骤过多，已停止");
 }
 
 async function query(cmd, expected) {
@@ -354,11 +311,34 @@ async function query(cmd, expected) {
 
 async function identify(expected) {
   const lines = await query("show version", expected);
-  const matches = Object.values(DEVICES).filter((device) =>
-    lines.some((line) => device.patterns.some((pattern) => pattern.test(line))),
-  );
-  if (matches.length !== 1) throw new Error("无法唯一识别型号，请核对 show version 输出");
-  return matches[0];
+  // 型号字段优先。明确列出未知型号时，不能用其它行的版本信息代替。
+  const fields = lines
+    .map((line) =>
+      /^(?:(?:device|product|hardware|system|chassis)\s+)?(?:model(?:\s+(?:name|number|no\.?))?|product name|device type|设备型号|产品型号|型号)\s*[:：=]\s*(.*)$/i.exec(line),
+    )
+    .filter(Boolean);
+  const candidates = fields.length
+    ? fields.map((match) => match[1])
+    : lines.filter((line) => !/\b(?:image|bootfile|filename|hostname|uptime|neighbor|supported)\b/i.test(line));
+  const matches = new Set();
+  for (const line of candidates) {
+    const value = line.replace(/^(?:(?:DCN|Digital China|神州数码)\s+)?(?:(?:switch|router|firewall|AC)\s+)?/i, "");
+    const devices = Object.values(DEVICES).filter((device) =>
+      device.patterns.some((pattern) => {
+        const match = pattern.exec(value);
+        if (match?.index !== 0) return false;
+        const suffix = value.slice(match[0].length);
+        return /^(?:[A-Z]{1,3})?(?:[-_][A-Z0-9]+)*(?=$|[\s,(，])/i.test(suffix);
+      }),
+    );
+    if (fields.length && !devices.length) throw new Error("型号字段无法识别，请核对 show version 输出");
+    if (!devices.length) continue;
+    for (const device of Object.values(DEVICES)) {
+      if (device.patterns.some((pattern) => pattern.test(value))) matches.add(device);
+    }
+  }
+  if (matches.size !== 1) throw new Error("无法唯一识别型号，请核对 show version 输出");
+  return [...matches][0];
 }
 
 function isTimeoutError(error) {
@@ -409,7 +389,7 @@ async function change(cmd, expected, final = false) {
     try {
       hit = await waitClean(patterns, CHANGE_TIMEOUT, answer);
     } catch (error) {
-      if (final && answered && isTimeoutError(error)) {
+      if (final && !save && isTimeoutError(error)) {
         xterm.log("确认后等待提示符超时，设备可能正在重启或已断开");
         return;
       }
@@ -418,52 +398,19 @@ async function change(cmd, expected, final = false) {
   }
 }
 
-const FILE_PERMISSION = /^[-dl][rwxst-]{2,}$/i;
-const SIZE_TOKEN = /^\d+(?:\.\d+)?[KMGTP]?B?$/i;
-const WEEKDAY_OR_MONTH =
-  /^(?:mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)$/i;
-const FILENAME_BODY = /^[A-Za-z0-9_~@()+=-][A-Za-z0-9_.~@()+-]*$/;
-const FILENAME_WITH_EXT = /\.[A-Za-z][A-Za-z0-9_-]*$/;
-
-function normalizeFileName(token) {
-  let name = String(token ?? "")
-    .replace(/^["']|["']$/g, "")
-    .trim();
-  if (!name) return "";
-  name = name.replace(/^.*[\\/]/, "");
-  name = name.replace(/^[A-Za-z][A-Za-z0-9_-]*:(?=[^:\\/])/, "");
-  if (!FILENAME_BODY.test(name)) return "";
-  if (!/[A-Za-z]/.test(name)) return "";
-  if (SIZE_TOKEN.test(name) || WEEKDAY_OR_MONTH.test(name)) return "";
-  if (/^\d{1,4}[-/.:]\d/.test(name)) return "";
-  return name;
-}
-
-// 从 dir/show flash 的表格行中提取真实文件名，避免把权限、大小、日期和描述当文件删除。
+// 只接受完整文件行，避免从目录路径、日志和说明文字中拼出删除目标。
 function extractFileNames(lines) {
-  const result = [];
-  const seen = new Set();
-  const add = (token, allowNoExt) => {
-    const name = normalizeFileName(token);
-    if (!name) return;
-    const hasExt = FILENAME_WITH_EXT.test(name);
-    if (!hasExt && !allowNoExt) return;
-    const key = name.toLowerCase();
-    if (seen.has(key)) return;
-    seen.add(key);
-    result.push(name);
-  };
+  const files = new Set();
   for (const line of lines) {
-    const tokens = String(line).trim().split(/\s+/).filter(Boolean);
-    if (!tokens.length) continue;
-    // 目录条目（d 开头权限）不按普通文件删除。
-    if (/^d[rwxst-]{2,}$/i.test(tokens[0])) continue;
-    if (FILE_PERMISSION.test(tokens[0]) && tokens[1] && SIZE_TOKEN.test(tokens[1])) {
-      if (tokens[2]) add(tokens[2], true);
-    }
-    for (const token of tokens) add(token, false);
+    if (/^(?:[dl][rwxst-]{2,}\s|(?:\d+\s+)?<DIR>\s)/i.test(line)) continue;
+    const row = /^(?:\d+\s+)?(?:-[rwxst-]{2,}\s+)?\d+(?:\.\d+)?[KMGTP]?B?\s+(.+)$/i.exec(line);
+    const name = row ? row[1] : line;
+    if (!row && !/^(?:startup-config|[\w-]+(?:\.[\w-]+)+)$/i.test(name)) continue;
+    if (!/^[A-Za-z0-9_~@][A-Za-z0-9_.~@()+-]*$/.test(name) || !/[a-z]/i.test(name)) continue;
+    if (/^(?:bytes?|files?|free|total|used|available)$/i.test(name)) continue;
+    files.add(name);
   }
-  return result;
+  return [...files];
 }
 
 async function cleanFiles(device, expected) {
@@ -483,12 +430,14 @@ async function cleanFiles(device, expected) {
     if (!lines) throw lastError;
     return lines;
   };
-  const listTokens = async () =>
-    (await listLines())
-      .join(" ")
-      .split(/[\s/\\,;]+/)
-      .map((token) => token.replace(/^["']|["']$/g, "").trim())
-      .filter(Boolean);
+  const listTokens = async () => {
+    const lines = await listLines();
+    const files = extractFileNames(lines);
+    if (!files.length && !lines.some((line) => /^(?:0 files?|no files found)\.?$/i.test(line))) {
+      throw new Error("无法确认目录内容，停止操作");
+    }
+    return files;
+  };
   const findTargets = (tokens) => {
     const found = [];
     for (const target of device.targets) {
@@ -501,8 +450,10 @@ async function cleanFiles(device, expected) {
   if (device.keep?.length) {
     const keep = new Set(device.keep.map((name) => name.toLowerCase()));
     const listRemovable = async () => {
-      const files = extractFileNames(await listLines());
-      if (!files.length) throw new Error("未找到可识别的闪存文件列表，请核对目录");
+      const files = await listTokens();
+      if (!files.some((name) => keep.has(name.toLowerCase()))) {
+        throw new Error("未确认 nos.img 存在，停止操作");
+      }
       return files.filter((name) => !keep.has(name.toLowerCase()));
     };
     const found = await listRemovable();
@@ -537,7 +488,7 @@ async function main() {
     if (device.keep?.length || device.targets.length) await cleanFiles(device, expected);
     await change(device === DEVICES.router ? "reboot" : "reload", expected, true);
   }
-  xterm.log("恢复默认流程已完成：", device.label, expected);
+  xterm.log("恢复默认命令流程结束，设备重置结果待核实：", device.label, expected);
 }
 
 await main();

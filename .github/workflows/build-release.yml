@@ -38,6 +38,11 @@ name: Build & Release
 on:
   pull_request:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'examples/**'
+      - '**.md'
+      - 'LICENSE'
   push:
     tags: ['v*']
     branches: [main]
