@@ -116,10 +116,9 @@ export function useSftpTransfers({
     void refreshCurrentDirectoryIncremental();
   }, 500);
 
-  function updateTransferItem(id, patch) {
+  function updateTransferItem(id, patch, index = transfers.value.findIndex((t) => t.id === id)) {
     // Rebuild the array with a patched copy so the ref change is tracked,
     // but skip no-op patches to avoid useless re-renders and GC pressure
-    const index = transfers.value.findIndex((t) => t.id === id);
     if (index < 0) return;
     const existing = transfers.value[index];
     // Skip no-op patches
@@ -153,7 +152,6 @@ export function useSftpTransfers({
 
   function removeTransferItem(id) {
     pendingProgressPayloads.delete(id);
-    const index = transfers.value.findIndex((t) => t.id === id);
     if (index < 0) return;
     const next = [...transfers.value];
     next.splice(index, 1);
@@ -493,19 +491,9 @@ export function useSftpTransfers({
   }
 
   function applyTransferProgress(payload) {
-    const item = transfers.value.find((transfer) => transfer.id === payload?.transferId);
+    const index = transfers.value.findIndex((transfer) => transfer.id === payload.transferId);
+    const item = transfers.value[index];
     if (!item) return false;
-    logger.debug(
-      "transfer.progress",
-      payload?.transferId,
-      "transferred=",
-      payload?.transferred,
-      "total=",
-      payload?.total,
-      "done=",
-      payload?.done,
-    );
-
     const now = Date.now();
     const total = Number(payload.total ?? 0);
     const transferred = Number(payload.transferred ?? 0);
@@ -531,7 +519,7 @@ export function useSftpTransfers({
       eventRevision: payload.eventRevision || item.eventRevision || 0,
       lastBytes: finalTransferred,
       lastAt: now,
-    });
+    }, index);
     if (done && item.direction === "upload") scheduleIncrementalRefresh();
     return true;
   }

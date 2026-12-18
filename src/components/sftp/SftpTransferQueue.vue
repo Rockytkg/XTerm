@@ -66,6 +66,7 @@ function isControllable(status) {
         <button
           type="button"
           class="sftp-queue-toggle"
+          :aria-expanded="!isCollapsed"
           :aria-label="isCollapsed ? expandLabel : collapseLabel"
           :title="isCollapsed ? expandLabel : collapseLabel"
         >
@@ -220,6 +221,9 @@ function isControllable(status) {
           </div>
           <ProgressRoot
             class="sftp-progress-track"
+            role="progressbar"
+            :aria-label="item.name"
+            :aria-valuenow="item.total ? Math.round(item.progress) : undefined"
             :model-value="Number(item.progress)"
           >
             <ProgressIndicator

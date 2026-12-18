@@ -430,18 +430,19 @@ onBeforeUnmount(() => {
   }
 });
 
-const { dragActive, dropTargetPath, onTableDomDragLeave, onTableDomDragOver, onTableDomDrop } =
+const { resetUploadDrag, dragActive, dropTargetPath, onTableDomDragLeave, onTableDomDragOver, onTableDomDrop } =
   useSftpDragDrop({
     props,
     remotePath,
     remoteParent,
     errorMessage,
     refreshRemote,
+    ownsBrowser: (browser) => !!tableBodyRef.value && browser.contains(tableBodyRef.value),
     uploadLocalPaths: (paths, targetDirectory) => uploadLocalPaths(paths, targetDirectory),
     t,
   });
 
-const { moveDragActive, moveDropTargetPath, onMoveMouseDown, suppressMoveClick, tableBodyRef } =
+const { cancelDrag, moveDestination, moveDropTargetPath, onMoveMouseDown, suppressMoveClick, tableBodyRef } =
   useSftpMoveDrag({
     props,
     remotePath,
@@ -597,6 +598,14 @@ function updateInlineEditValue(value) {
   inlineEdit.value = { ...inlineEdit.value, value };
 }
 
+watch(
+  [() => props.visible, () => props.sessionId, () => props.connection?.id, hasOpenFile],
+  () => {
+    cancelDrag();
+    resetUploadDrag();
+  },
+);
+
 function setTableBodyRef(element) {
   tableBodyRef.value = element;
 }
@@ -610,7 +619,7 @@ function setQueueListRef(element) {
   <div
     class="sftp-root"
     :class="{
-      'is-dragging': dragActive || moveDragActive,
+      'is-dragging': dragActive || !!moveDestination,
       'sftp-root-editor-mode': hasOpenFile,
       'sftp-root-queue-collapsed': queueCollapsed,
     }"
@@ -634,44 +643,48 @@ function setQueueListRef(element) {
 
     <template v-else>
       <SftpToolbar
+        :busy="loading || pathLoading"
         :can-download="canDownload"
-        :download-label="t('sftp.download')"
+        :selected="selectedNames.size"
+        :total="filteredRemoteFiles.length"
         :endpoint-label="endpointLabel"
-        :refresh-label="t('sftp.refresh')"
-        :title="t('sftp.title')"
-        :upload-label="t('sftp.upload')"
         @download="startDownload"
         @refresh="refreshRemote()"
         @upload="chooseAndUpload"
       />
 
-      <SftpPathBar
-        v-model:editable-path="editablePath"
-        v-model:remote-query="remoteQuery"
-        :edit-path-label="t('sftp.editPath')"
-        :editing-path="editingPath"
-        :path-crumbs="pathCrumbs"
-        :path-loading="pathLoading"
-        :remote-parent="remoteParent"
-        :remote-path-label="t('sftp.remotePath')"
-        :search-label="t('sftp.search')"
-        :set-path-input-ref="setPathInputRef"
-        @cancel-path-edit="cancelPathEdit"
-        @edit-path="startPathEdit"
-        @navigate="refreshRemote"
-        @navigate-parent="refreshRemote(remoteParent)"
-        @submit-path-edit="submitPathEdit"
-      />
-
-      <div
-        v-if="errorMessage"
-        class="sftp-inline-error"
-      >
-        <AlertCircle
-          :size="14"
-          stroke-width="1.9"
+      <div class="sftp-navigation">
+        <SftpPathBar
+          v-model:editable-path="editablePath"
+          v-model:remote-query="remoteQuery"
+          :edit-path-label="t('sftp.editPath')"
+          :editing-path="editingPath"
+          :path-crumbs="pathCrumbs"
+          :path-loading="pathLoading"
+          :remote-parent="remoteParent"
+          :remote-path-label="t('sftp.remotePath')"
+          :search-label="t('sftp.search')"
+          :set-path-input-ref="setPathInputRef"
+          @cancel-path-edit="cancelPathEdit"
+          @edit-path="startPathEdit"
+          @navigate="refreshRemote"
+          @navigate-parent="refreshRemote(remoteParent)"
+          @submit-path-edit="submitPathEdit"
         />
-        <span class="min-w-0 truncate">{{ errorMessage }}</span>
+
+        <div
+          v-if="errorMessage"
+          class="sftp-inline-error"
+          role="alert"
+        >
+          <AlertCircle
+            :size="14"
+            stroke-width="1.9"
+          />
+          <span :title="errorMessage">{{ errorMessage }}</span>
+          <button type="button" :aria-label="t('sftp.dismissError')" @click="errorMessage = ''">×</button>
+        </div>
+
       </div>
 
       <SftpFileTable
@@ -679,6 +692,8 @@ function setQueueListRef(element) {
         :commit-inline-edit="commitInlineEdit"
         :creating-entry="creatingEntry"
         :creating-folder="creatingFolder"
+        :drop-action="dragActive ? t('sftp.upload') : t('sftp.moveAction')"
+        :drop-directory="dragActive ? dropTargetPath || remotePath : moveDestination"
         :drop-target-path="dropTargetPath"
         :file-type-label="fileTypeLabel"
         :filtered-remote-files="filteredRemoteFiles"

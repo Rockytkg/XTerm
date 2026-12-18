@@ -106,9 +106,69 @@ test("拖拽 A/B/A 返回当前目录时不在延迟计时器后重复刷新", a
 
   pointAtDirectory("/a");
   navigator.updateFromPoint(0, 0, session);
+  assert.equal(session.destinationDirectory, "/b");
+  assert.equal(session.dropAllowed, true);
+  assert.equal(windowStub.timers.size, 0);
+  navigator.updateFromPoint(10, 10, session);
   assert.equal(windowStub.timers.size, 1);
 
   remotePath.value = "/a";
   await runNextTimer();
   assert.deepEqual(refreshCalls, ["/b"]);
+});
+
+test("离开所属面板时取消悬停导航并拒绝落点", () => {
+  let owned = true;
+  const session = { active: true };
+  const navigator = createSftpDragNavigator({
+    remotePath: ref("/a"),
+    remoteParent: ref("/"),
+    ownsBrowser: () => owned,
+    refreshRemote: async () => true,
+    setDropTargetPath: () => {},
+  });
+  pointAtDirectory("/a/b");
+  navigator.updateFromPoint(10, 10, session);
+  assert.equal(windowStub.timers.size, 1);
+  owned = false;
+  navigator.updateFromPoint(10, 10, session);
+  assert.equal(session.dropAllowed, false);
+  assert.equal(windowStub.timers.size, 0);
+});
+
+test("边缘滚动不触发目录跳转，松手时命中目标并取消滚动", () => {
+  const browser = {
+    contains: () => true,
+    clientHeight: 300,
+    scrollHeight: 900,
+    scrollTop: 0,
+    getBoundingClientRect: () => ({ top: 0, bottom: 300 }),
+  };
+  const row = { dataset: { path: "/a/b" }, classList: { contains: () => false } };
+  document.elementFromPoint = () => ({
+    closest: (selector) => (selector === ".sftp-browser" ? browser : row),
+  });
+  let frame;
+  windowStub.requestAnimationFrame = (callback) => {
+    frame = callback;
+    return 1;
+  };
+  windowStub.cancelAnimationFrame = () => {
+    frame = null;
+  };
+  const session = { active: true };
+  const navigator = createSftpDragNavigator({
+    remotePath: ref("/a"),
+    remoteParent: ref("/"),
+    setDropTargetPath: () => {},
+  });
+  navigator.updateFromPoint(100, 295, session);
+  frame(16);
+  assert.ok(browser.scrollTop > 0);
+  assert.equal(windowStub.timers.size, 0);
+  navigator.updateFromPoint(100, 295, session, { final: true });
+  assert.equal(session.destinationDirectory, "/a/b");
+  assert.equal(frame, null);
+  navigator.reset();
+  assert.equal(windowStub.timers.size, 0);
 });

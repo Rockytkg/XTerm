@@ -346,3 +346,15 @@ test("新左键按下保留 preventDefault、聚焦行并清除残留 suppressCl
   assert.equal(click.defaultPrevented, false);
   assert.equal(click.propagationStopped, false);
 });
+
+test("快速移动立即起拖，Escape 取消后松手不会移动文件", async () => {
+  const { api, row } = createHarness();
+  api.onMoveMouseDown(mouseEvent({ target: row, clientX: 1, clientY: 1 }));
+  windowStub.dispatch("mousemove", mouseEvent({ clientX: 12, clientY: 1 }));
+  assert.equal(api.moveDragActive.value, true);
+  windowStub.dispatch("keydown", { ...mouseEvent(), key: "Escape" });
+  assert.equal(api.moveDragActive.value, false);
+  windowStub.dispatch("mouseup", mouseEvent());
+  await settle();
+  assert.equal(mockSftpState.calls.length, 0);
+});

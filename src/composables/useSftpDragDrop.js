@@ -18,8 +18,8 @@ function pathsFromDrop(event, onUnavailablePath) {
 
 function cssPointFromPhysical(position) {
   return {
-    x: Number(position?.x || 0) / (window.devicePixelRatio || 1),
-    y: Number(position?.y || 0) / (window.devicePixelRatio || 1),
+    x: Number(position?.x) / (window.devicePixelRatio || 1),
+    y: Number(position?.y) / (window.devicePixelRatio || 1),
   };
 }
 
@@ -29,6 +29,7 @@ export function useSftpDragDrop({
   remoteParent,
   errorMessage,
   refreshRemote,
+  ownsBrowser,
   uploadLocalPaths,
   t,
 }) {
@@ -42,6 +43,7 @@ export function useSftpDragDrop({
     remotePath,
     remoteParent,
     refreshRemote,
+    ownsBrowser,
     setDropTargetPath: (path) => {
       dropTargetPath.value = path;
     },
@@ -58,9 +60,13 @@ export function useSftpDragDrop({
     return uploadSession;
   }
 
-  function updateUploadTargetAt(x, y) {
+  function updateUploadTargetAt(x, y, final = false) {
+    if (!props.visible || !Number.isFinite(x) || !Number.isFinite(y)) {
+      resetUploadDrag();
+      return "";
+    }
     const session = ensureUploadSession();
-    const target = navigator.updateFromPoint(x, y, session);
+    const target = navigator.updateFromPoint(x, y, session, { final });
     dragActive.value = target.insideBrowser;
     return session.dropAllowed ? session.destinationDirectory : "";
   }
@@ -79,15 +85,17 @@ export function useSftpDragDrop({
       resetUploadDrag();
       return;
     }
-    const targetDirectory = updateUploadTargetAt(x, y);
+    const targetDirectory = updateUploadTargetAt(x, y, true);
     resetUploadDrag();
     if (targetDirectory) {
-      uploadLocalPaths(paths, targetDirectory);
+      uploadLocalPaths([...new Set(paths)], targetDirectory);
     }
   }
 
   function onTableDomDragOver(event) {
+    if (!Array.from(event.dataTransfer?.types ?? []).includes("Files")) return;
     event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
     scheduleUploadTargetUpdate(event.clientX, event.clientY);
   }
 
@@ -156,6 +164,7 @@ export function useSftpDragDrop({
   });
 
   return {
+    resetUploadDrag,
     dragActive,
     dropTargetPath,
     onTableDomDragLeave,

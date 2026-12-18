@@ -70,14 +70,12 @@ function readRemoteSftpFileBase64(connectionId, sessionId, path) {
 // WKWebView 只走 postMessage+JSON 通道，Raw 响应会退化为数字数组（比 base64 更差）。
 // 首次读取前以空字节命令探测通道能力并缓存，不支持时回退 base64 读取。
 let bytesIpcSupported;
-async function supportsBytesIpc() {
-  if (bytesIpcSupported === undefined) {
-    try {
-      bytesIpcSupported = (await invokeDebugIpc("sftp_ipc_bytes_probe")) instanceof ArrayBuffer;
-    } catch {
-      bytesIpcSupported = false;
-    }
-  }
+function supportsBytesIpc() {
+  // 同时打开多个预览时共享尚未完成的探测。
+  bytesIpcSupported ??= Promise.resolve()
+    .then(() => invokeDebugIpc("sftp_ipc_bytes_probe"))
+    .then((result) => result instanceof ArrayBuffer)
+    .catch(() => false);
   return bytesIpcSupported;
 }
 
@@ -98,8 +96,8 @@ export function writeRemoteSftpFile(connectionId, sessionId, path, content) {
   });
 }
 
-export function statRemoteSftpFile(connectionId, sessionId, path) {
-  return invokeDebugIpc("sftp_stat_file", { request: { connectionId, sessionId, path } });
+export function statRemoteSftpFile(connectionId, sessionId, path, sniff = true) {
+  return invokeDebugIpc("sftp_stat_file", { request: { connectionId, sessionId, path, sniff } });
 }
 
 export function renameRemoteSftp(

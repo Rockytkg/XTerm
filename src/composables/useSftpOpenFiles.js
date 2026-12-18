@@ -1,3 +1,4 @@
+import { createLogger } from "../utils/logger.js";
 import { getCurrentInstance, onBeforeUnmount, shallowRef, watch } from "vue";
 import {
   readRemoteSftpFile,
@@ -20,6 +21,8 @@ function safeMessage(error) {
 }
 
 // 单文件打开模型：openFile 为当前打开的预览/编辑文件，再次打开即替换（替换前做脏检查）。
+const sftpEditorLogger = createLogger("frontend.sftp.editor");
+
 export function useSftpOpenFiles({
   props,
   t,
@@ -33,6 +36,7 @@ export function useSftpOpenFiles({
   const openFile = shallowRef(null);
   const { currentSession, isStaleSession, setDisposed } = createSftpSessionScope(props);
   let nextTabId = 0;
+  let openRequest = 0;
 
   // 异步响应只在对应文件仍打开且会话未切换时生效，避免串文件/串会话写入
   function isCurrent(tab, session) {
@@ -86,7 +90,8 @@ export function useSftpOpenFiles({
 
   async function loadTextContent(path, session, knownStat) {
     const stat =
-      knownStat ?? (await statRemoteSftpFile(session.connectionId, session.sessionId, path));
+      knownStat ?? (await statRemoteSftpFile(session.connectionId, session.sessionId, path, false));
+    if (isStaleSession(session)) throw new Error("SFTP session changed");
     const content = await readRemoteSftpFile(session.connectionId, session.sessionId, path);
     return { content, stat };
   }
@@ -156,14 +161,25 @@ export function useSftpOpenFiles({
 
   // 替换/关闭当前文件前的脏检查：save 保存后继续，discard 直接继续，其余取消
   async function confirmReplace(tab) {
-    if (!tab || tab.mode !== "edit" || tab.content === tab.savedContent) return true;
-    const action = await requestDirtyAction({ kind: "close", tab });
-    if (action === "save") return saveEditor(tab);
-    return action === "discard";
+    if (!tab) return !openFile.value;
+    const session = currentSession();
+    const current = currentTab(tab, session);
+    if (!current) return false;
+    if (current.mode !== "edit" || current.content === current.savedContent) return true;
+
+    const action = await requestDirtyAction({ kind: "close", tab: current });
+    if (currentTab(tab, session) !== current) return false;
+    if (action === "discard") return true;
+    if (action !== "save" || !(await saveEditor(current))) return false;
+    const saved = currentTab(tab, session);
+    return !!saved && !saved.saving && saved.content === saved.savedContent;
   }
 
   async function replaceOpenFile(entry, mode, session) {
-    if (!(await confirmReplace(openFile.value))) return null;
+    const previous = openFile.value;
+    const request = ++openRequest;
+    if (!(await confirmReplace(previous))) return null;
+    if (request !== openRequest || (previous && !currentTab(previous, session))) return null;
     // 脏检查弹窗等待期间会话可能已切换（会话 watch 已清空 openFile）：
     // 此时再挂新 tab 会停在加载态且属于旧会话，直接放弃
     if (isStaleSession(session)) return null;
@@ -189,7 +205,7 @@ export function useSftpOpenFiles({
   }
 
   async function openEditor(entry) {
-    if (!entry || entry.kind === "dir") return;
+    if (!entry?.path || entry.kind === "dir") return;
 
     const existing = openFile.value;
     if (existing?.path === entry.path) {
@@ -278,10 +294,16 @@ export function useSftpOpenFiles({
 
     const session = currentSession();
     if (!session || isStaleSession(session)) return false;
+    if (!isCurrent(tab, session)) return false;
     patchTab(tab, { saving: true, error: "" });
 
     try {
-      const latest = await statRemoteSftpFile(session.connectionId, session.sessionId, tab.path);
+      const latest = await statRemoteSftpFile(
+        session.connectionId,
+        session.sessionId,
+        tab.path,
+        false,
+      );
       let current = currentTab(tab, session);
       if (!current) return false;
       if (
@@ -307,18 +329,22 @@ export function useSftpOpenFiles({
       );
       current = currentTab(tab, session);
       if (!current) return false;
-      await refreshCurrentDirectoryIncremental();
-      current = currentTab(tab, session);
-      if (!current) return false;
       const modified = saved?.modified ?? latest?.modified ?? current.modified;
       patchTab(current, {
         savedContent: content,
+        size: saved?.size ?? current.size,
         modified,
         mtime: modified,
         saving: false,
         error: "",
       });
-      return true;
+      // 写入已经成功，目录刷新失败不能让用户误以为需要再次覆盖远端文件。
+      try {
+        await refreshCurrentDirectoryIncremental();
+      } catch (error) {
+        sftpEditorLogger.warn("directory.refresh.failed", error);
+      }
+      return !!currentTab(tab, session);
     } catch (error) {
       const current = currentTab(tab, session);
       if (!current) return false;
@@ -334,14 +360,16 @@ export function useSftpOpenFiles({
     if (!tab) return false;
     if (!(await confirmReplace(tab))) return false;
     // 保存会经 patchTab 替换对象，因此按稳定 id 关闭；同路径已重开时不得关闭新实例。
-    if (isSameOpenFile(openFile.value, tab)) openFile.value = null;
+    if (!isSameOpenFile(openFile.value, tab)) return false;
+    ++openRequest;
+    openFile.value = null;
     return true;
   }
 
   function updateEditorContent(content) {
     const tab = openFile.value;
     if (!tab || tab.mode !== "edit" || !tab.contentLoaded) return;
-    patchTab(tab, { content });
+    if (tab.content !== content) patchTab(tab, { content });
   }
 
   if (getCurrentInstance()) {

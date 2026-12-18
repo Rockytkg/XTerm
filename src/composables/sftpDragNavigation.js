@@ -42,11 +42,44 @@ export function createSftpDragNavigator({
   remoteParent,
   refreshRemote,
   setDropTargetPath,
+  ownsBrowser = () => true,
 }) {
   let enterDirectoryTimer = 0;
   let pendingEnterDirectory = "";
   let navigating = false;
-  let queuedEnter = null;
+  let lastPoint = null;
+  let enteredAt = null;
+  let scrollFrame = 0;
+  let lastScrollTime = 0;
+
+  function stopScrolling() {
+    if (scrollFrame) window.cancelAnimationFrame(scrollFrame);
+    scrollFrame = 0;
+    lastScrollTime = 0;
+  }
+
+  function scrollAtEdge(browser, y, session, options) {
+    if (navigating || !(browser.scrollHeight > browser.clientHeight)) return false;
+    const { top, bottom } = browser.getBoundingClientRect();
+    const edge = Math.min(48, browser.clientHeight / 4);
+    const distance = Math.min(y - top, bottom - y);
+    if (distance >= edge || !edge) return false;
+    const direction = y - top < bottom - y ? -1 : 1;
+    const max = browser.scrollHeight - browser.clientHeight;
+    if (direction < 0 ? browser.scrollTop <= 0 : browser.scrollTop >= max - 0.5) return false;
+    if (!scrollFrame) {
+      scrollFrame = window.requestAnimationFrame((time) => {
+        scrollFrame = 0;
+        if (!session.active || !lastPoint || !ownsBrowser(browser)) return;
+        const elapsed = lastScrollTime ? Math.min(40, time - lastScrollTime) : 16;
+        lastScrollTime = time;
+        const speed = 0.12 + 0.6 * (1 - distance / edge) ** 2;
+        browser.scrollTop += direction * Math.max(1, speed * elapsed);
+        updateFromPoint(lastPoint.x, lastPoint.y, session, options);
+      });
+    }
+    return true;
+  }
 
   function clearEnterDirectoryTimer() {
     if (enterDirectoryTimer) {
@@ -54,18 +87,32 @@ export function createSftpDragNavigator({
       enterDirectoryTimer = 0;
     }
     pendingEnterDirectory = "";
-    queuedEnter = null;
   }
 
   function reset() {
+    stopScrolling();
+    lastPoint = null;
+    enteredAt = null;
     clearEnterDirectoryTimer();
     setDropTargetPath("");
   }
 
-  function directoryTargetFromPoint(x, y, options = {}) {
+  function directoryTargetFromPoint(x, y, options, session) {
     const { element, browser } = browserFromPoint(x, y);
-    if (!browser) return { insideBrowser: false, rowPath: "", directoryPath: "" };
+    if (!browser || !ownsBrowser(browser)) {
+      stopScrolling();
+      return { insideBrowser: false, rowPath: "", directoryPath: "" };
+    }
 
+    if (enteredAt && Math.abs(x - enteredAt.x) <= 3 && Math.abs(y - enteredAt.y) <= 3) {
+      return { insideBrowser: true, rowPath: "", directoryPath: remotePath.value };
+    }
+    enteredAt = null;
+    // 滚动经过的行不能触发悬停导航。松手时按实际行重新命中。
+    if (!options.final && scrollAtEdge(browser, y, session, options)) {
+      return { insideBrowser: true, rowPath: "", directoryPath: remotePath.value };
+    }
+    stopScrolling();
     const row = element?.closest?.(".sftp-row.is-dir[data-path]");
     if (!row || !browser.contains(row)) {
       return { insideBrowser: true, rowPath: "", directoryPath: remotePath.value };
@@ -82,9 +129,9 @@ export function createSftpDragNavigator({
     const rowPath = row.dataset.path || "";
     if (
       options.sourcePath &&
-      normalizeRemotePath(rowPath) === normalizeRemotePath(options.sourcePath)
+      isSameOrChildPath(rowPath, options.sourcePath)
     ) {
-      return { insideBrowser: true, rowPath: "", directoryPath: remotePath.value };
+      return { insideBrowser: false, rowPath: "", directoryPath: "" };
     }
 
     return { insideBrowser: true, rowPath, directoryPath: rowPath || remotePath.value };
@@ -92,10 +139,7 @@ export function createSftpDragNavigator({
 
   async function enterDirectory(path, session) {
     if (!session?.active) return;
-    if (navigating) {
-      queuedEnter = { path, session };
-      return;
-    }
+    if (navigating) return;
     if (normalizeRemotePath(path) === normalizeRemotePath(remotePath.value)) return;
     navigating = true;
     try {
@@ -104,23 +148,21 @@ export function createSftpDragNavigator({
         preserveEntries: true,
         suppressError: true,
       });
-      if (loaded && session.active) {
+      if (loaded && session.active && session.dropAllowed) {
+        // 列表换页后鼠标下面可能变成“..”或另一目录，移动前保持当前目录为落点。
+        enteredAt = lastPoint;
+        clearEnterDirectoryTimer();
         session.destinationDirectory = remotePath.value;
         setDropTargetPath("");
         await nextTick();
       }
     } finally {
       navigating = false;
-      const nextEnter = queuedEnter;
-      queuedEnter = null;
-      if (nextEnter?.session?.active) {
-        scheduleEnterDirectory(nextEnter.path, nextEnter.session);
-      }
     }
   }
 
   function scheduleEnterDirectory(path, session) {
-    if (!session?.active || !path) return;
+    if (navigating || !session?.active || !path) return;
     const normalizedTarget = normalizeRemotePath(path);
     const normalizedCurrent = normalizeRemotePath(remotePath.value);
     if (normalizedTarget === normalizedCurrent) {
@@ -141,8 +183,10 @@ export function createSftpDragNavigator({
   function updateFromPoint(x, y, session, options = {}) {
     if (!session?.active) return { insideBrowser: false, rowPath: "", directoryPath: "" };
 
-    const target = directoryTargetFromPoint(x, y, options);
+    lastPoint = { x, y };
+    const target = directoryTargetFromPoint(x, y, options, session);
     if (!target.insideBrowser) {
+      enteredAt = null;
       session.dropAllowed = false;
       setDropTargetPath("");
       clearEnterDirectoryTimer();

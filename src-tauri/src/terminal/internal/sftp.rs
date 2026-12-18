@@ -833,7 +833,9 @@ async fn upload_resumable_file(
     local_len: u64,
 ) -> Result<(), String> {
     record.total = local_len;
-    record.transferred = record.transferred.min(local_len);
+    if record.transferred > local_len {
+        return Err("local file shrank during upload".into());
+    }
     if !record.target_initialized {
         resolve_remote_upload_target(sftp, record, local_len).await?;
     }
@@ -1026,71 +1028,18 @@ async fn download_resumable_file(
     local_path: &Path,
     remote_len: u64,
 ) -> Result<(), String> {
-    ensure_local_parent_dir(local_path).await?;
     record.total = remote_len;
-    record.transferred = record.transferred.min(record.total);
+    if record.transferred > remote_len {
+        return Err("remote file shrank during download".into());
+    }
     sftp_transfer_store().lock().update(record);
-
     let mut progress = TransferProgress::new_with_offset(
-        app.clone(),
-        record.transfer_id.clone(),
-        record.total,
-        record.transferred,
+        app.clone(), record.transfer_id.clone(), record.total, record.transferred,
     );
-    let mut input = sftp
-        .open(record.remote_path.clone())
-        .await
-        .map_err(|error| {
-            format!(
-                "failed to open remote file '{}': {error}",
-                record.remote_path
-            )
-        })?;
-    input
-        .seek(SeekFrom::Start(record.transferred))
-        .await
-        .map_err(|error| {
-            format!(
-                "failed to seek remote file '{}': {error}",
-                record.remote_path
-            )
-        })?;
-    let mut output = tokio::fs::OpenOptions::new()
-        .create(true)
-        .truncate(record.transferred == 0)
-        .write(true)
-        .open(&local_path)
-        .await
-        .map_err(|error| {
-            format!(
-                "failed to open local file '{}': {error}",
-                local_path.display()
-            )
-        })?;
-    output.set_len(record.transferred).await.map_err(|error| {
-        format!(
-            "failed to resize local file '{}' for resume: {error}",
-            local_path.display()
-        )
-    })?;
-    output
-        .seek(SeekFrom::Start(record.transferred))
-        .await
-        .map_err(|error| {
-            format!(
-                "failed to seek local file '{}': {error}",
-                local_path.display()
-            )
-        })?;
-
-    copy_stream_with_resume(&mut input, &mut output, &mut progress, record, control).await?;
-    output.shutdown().await.map_err(|error| {
-        format!(
-            "failed to close local file '{}': {error}",
-            local_path.display()
-        )
-    })?;
-    Ok(())
+    let remote_path = record.remote_path.clone();
+    copy_remote_file_to_local(
+        sftp, &remote_path, local_path, record.transferred, &mut progress, record, control,
+    ).await
 }
 
 async fn download_resumable_directory(
@@ -1149,7 +1098,7 @@ async fn download_planned_files(
             completed_before_file = next_completed;
             continue;
         }
-        let file_offset = record.transferred.saturating_sub(completed_before_file);
+        let file_offset = record.transferred.saturating_sub(completed_before_file).min(file.size);
         copy_remote_file_to_local(
             sftp,
             &file.remote_path,
@@ -1226,7 +1175,7 @@ async fn copy_remote_file_to_local(
         .await
         .map_err(|error| format!("failed to seek remote file '{remote_path}': {error}"))?;
     let mut output = tokio::fs::OpenOptions::new()
-        .create(true)
+        .create(offset == 0)
         .truncate(offset == 0)
         .write(true)
         .open(local_path)
@@ -1237,21 +1186,16 @@ async fn copy_remote_file_to_local(
                 local_path.display()
             )
         })?;
-    output.set_len(offset).await.map_err(|error| {
-        format!(
-            "failed to resize local file '{}' for resume: {error}",
-            local_path.display()
-        )
-    })?;
-    output
-        .seek(SeekFrom::Start(offset))
-        .await
-        .map_err(|error| {
-            format!(
-                "failed to seek local file '{}': {error}",
-                local_path.display()
-            )
-        })?;
+    if offset > 0 {
+        let len = output.metadata().await.map_err(|error| format!("failed to stat '{}': {error}", local_path.display()))?.len();
+        if len < offset {
+            return Err(format!("local file '{}' is shorter than the resume offset {offset}", local_path.display()));
+        }
+        if len > offset {
+            output.set_len(offset).await.map_err(|error| format!("failed to truncate '{}': {error}", local_path.display()))?;
+        }
+        output.seek(SeekFrom::Start(offset)).await.map_err(|error| format!("failed to seek '{}': {error}", local_path.display()))?;
+    }
 
     copy_stream_with_resume(&mut input, &mut output, progress, record, control).await?;
     output.shutdown().await.map_err(|error| {
@@ -1621,13 +1565,8 @@ fn local_file_name(path: &Path) -> String {
 }
 
 pub(super) fn sort_sftp_entries(entries: &mut [SftpEntry]) {
-    entries.sort_by(|a, b| {
-        let rank_a = if a.kind == "dir" { 0 } else { 1 };
-        let rank_b = if b.kind == "dir" { 0 } else { 1 };
-        rank_a
-            .cmp(&rank_b)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
+    // 大目录中每个文件名只做一次 Unicode 小写转换，等价键保留服务端顺序。
+    entries.sort_by_cached_key(|entry| (entry.kind != "dir", entry.name.to_lowercase()));
 }
 
 pub(super) fn remote_file_kind(file_type: FileType) -> String {
@@ -1683,7 +1622,7 @@ pub(super) async fn read_remote_file_bytes(
         .open(path.clone())
         .await
         .map_err(|error| format!("failed to open remote file '{path}': {error}"))?;
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
         .await
@@ -1701,28 +1640,62 @@ pub(super) async fn read_remote_file_bytes(
 pub(super) async fn sniff_remote_file_mime(
     sftp: &RusshSftpSession,
     remote_path: &str,
-) -> Result<Option<String>, String> {
+    size: u64,
+) -> Result<String, String> {
     let file = sftp.open(remote_path.to_string()).await.map_err(|error| {
         format!("failed to open remote file '{remote_path}' for sniffing: {error}")
     })?;
-    let mut buffer = Vec::new();
-    file.take(SFTP_SNIFF_MAX_BYTES)
+    let limit = if size == 0 {
+        SFTP_SNIFF_MAX_BYTES
+    } else {
+        size.min(SFTP_SNIFF_MAX_BYTES)
+    };
+    let mut buffer = Vec::with_capacity(limit as usize);
+    file.take(limit)
         .read_to_end(&mut buffer)
         .await
         .map_err(|error| {
             format!("failed to read remote file '{remote_path}' for sniffing: {error}")
         })?;
-    Ok(detect_mime_from_bytes(&buffer))
+    Ok(detect_mime_from_bytes(&buffer, size > limit).into())
 }
 
-fn detect_mime_from_bytes(bytes: &[u8]) -> Option<String> {
+fn detect_mime_from_bytes(bytes: &[u8], truncated: bool) -> &'static str {
     if let Some(kind) = infer::get(bytes) {
-        return Some(kind.mime_type().to_string());
+        return kind.mime_type();
     }
-    if bytes.is_empty() || content_inspector::inspect(bytes).is_text() {
-        return Some("text/plain".to_string());
+    // 编辑器只接受 UTF-8。采样边界可能截断最后一个多字节字符。
+    let valid_prefix = match std::str::from_utf8(bytes) {
+        Ok(_) => true,
+        Err(error) => truncated && error.error_len().is_none(),
+    };
+    if bytes.is_empty()
+        || (valid_prefix && !bytes.contains(&0) && content_inspector::inspect(bytes).is_text())
+    {
+        "text/plain"
+    } else {
+        "application/octet-stream"
     }
-    None
+}
+
+#[cfg(test)]
+mod sniff_tests {
+    use super::*;
+
+    #[test]
+    fn distinguish_binary_from_split_utf8() {
+        let mut sample = vec![b'a'; SFTP_SNIFF_MAX_BYTES as usize];
+        *sample.last_mut().unwrap() = 0xe4;
+        let binary = "application/octet-stream";
+        assert_eq!(detect_mime_from_bytes(&sample, true), "text/plain");
+        assert_eq!(detect_mime_from_bytes(&sample, false), binary);
+        sample[4096] = 0;
+        assert_eq!(detect_mime_from_bytes(&sample, true), binary);
+        assert_eq!(detect_mime_from_bytes(b"abc\xff", false), binary);
+        assert_eq!(detect_mime_from_bytes(b"", false), "text/plain");
+        assert_eq!(detect_mime_from_bytes("配置".as_bytes(), false), "text/plain");
+        assert_eq!(detect_mime_from_bytes(b"%PDF-1.4\n", false), "application/pdf");
+    }
 }
 
 pub(super) fn remote_modified_timestamp(
@@ -1784,6 +1757,9 @@ pub(super) fn join_remote_path(base: &str, name: &str) -> String {
 
 pub(super) fn validate_remote_child_name(name: &str) -> Result<String, String> {
     let trimmed = name.trim();
+    if matches!(trimmed, "." | "..") || trimmed.contains('\0') {
+        return Err("invalid remote entry name".to_string());
+    }
     if trimmed.is_empty() {
         return Err("remote entry name is required".to_string());
     }
@@ -2045,5 +2021,18 @@ mod tests {
         ] {
             assert!(local_child_path(root, name).is_err(), "accepted {name:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod child_path_tests {
+    use super::resolve_remote_child_path;
+
+    #[test]
+    fn reject_special_child_names() {
+        for name in [".", "..", " .. ", "a\0b", "a/b"] {
+            assert!(resolve_remote_child_path("/home/user", name).is_err());
+        }
+        assert_eq!(resolve_remote_child_path("/", ".env").unwrap(), "/.env");
     }
 }

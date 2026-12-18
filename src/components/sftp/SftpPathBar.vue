@@ -1,5 +1,8 @@
 <script setup>
+import { useI18n } from "vue-i18n";
 import { ChevronRight, ChevronUp, LoaderCircle, Search } from "@lucide/vue";
+
+const { t } = useI18n();
 
 defineProps({
   editablePath: { type: String, default: "" },
@@ -31,7 +34,8 @@ defineEmits([
       type="button"
       class="sftp-icon-button"
       :disabled="!remoteParent"
-      :title="remotePathLabel"
+      :title="t('sftp.parentDirectoryLabel')"
+      :aria-label="t('sftp.parentDirectoryLabel')"
       @click="$emit('navigateParent')"
     >
       <ChevronUp
@@ -56,7 +60,7 @@ defineEmits([
           :aria-label="remotePathLabel"
           @input="$emit('update:editablePath', $event.target.value)"
           @click.stop
-          @keyup.esc="$emit('cancelPathEdit')"
+          @keydown.esc.stop.prevent="$emit('cancelPathEdit')"
           @blur="$emit('submitPathEdit')"
         >
       </form>
@@ -73,6 +77,8 @@ defineEmits([
           <button
             type="button"
             class="sftp-crumb"
+            :title="crumb.path"
+            :aria-current="index === pathCrumbs.length - 1 ? 'location' : undefined"
             @click.stop="$emit('navigate', crumb.path)"
           >
             {{ crumb.label }}
@@ -107,7 +113,10 @@ defineEmits([
       <input
         :value="remoteQuery"
         class="ui-fill-block min-w-0 ui-fill-inline border-0 bg-transparent text-[0.7857em] text-text-primary outline-none"
+        type="search"
+        :aria-label="searchLabel"
         :placeholder="searchLabel"
+        @keydown.esc.stop="$emit('update:remoteQuery', '')"
         @input="$emit('update:remoteQuery', $event.target.value)"
       >
     </div>

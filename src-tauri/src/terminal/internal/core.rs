@@ -572,6 +572,7 @@ pub struct SftpWriteFileRequest {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SftpStatFileRequest {
+    pub(super) sniff: Option<bool>,
     pub(super) connection_id: String,
     pub(super) session_id: String,
     pub(super) path: String,

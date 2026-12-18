@@ -1,69 +1,62 @@
 <script setup>
 import { Download, FolderSync, RefreshCw, Upload } from "@lucide/vue";
+import { useI18n } from "vue-i18n";
 
 defineProps({
-  canDownload: { type: Boolean, default: false },
-  downloadLabel: { type: String, required: true },
-  endpointLabel: { type: String, default: "-" },
-  refreshLabel: { type: String, required: true },
-  title: { type: String, required: true },
-  uploadLabel: { type: String, required: true },
+  busy: Boolean,
+  canDownload: Boolean,
+  endpointLabel: { type: String, required: true },
+  selected: { type: Number, required: true },
+  total: { type: Number, required: true },
 });
 
 defineEmits(["download", "refresh", "upload"]);
+const { t } = useI18n();
 </script>
 
 <template>
-  <header class="sftp-toolbar">
+  <header class="sftp-toolbar" :aria-busy="busy">
     <div class="sftp-title">
-      <span class="sftp-title-icon">
-        <FolderSync
-          :size="16"
-          stroke-width="1.9"
-        />
-      </span>
-      <div class="min-w-0 grid gap-[1px]">
-        <strong class="text-[0.9286em] leading-[1.25]">{{ title }}</strong>
-        <span class="truncate text-[0.75em] leading-[1.25] text-text-tertiary">{{
-          endpointLabel
-        }}</span>
+      <span class="sftp-title-icon"><FolderSync :size="17" /></span>
+      <div class="min-w-0 grid">
+        <strong class="truncate" :title="endpointLabel">{{ endpointLabel || t('sftp.title') }}</strong>
+        <small class="truncate text-text-tertiary">
+          {{ t('sftp.title') }} · {{ t(selected ? 'sftp.selectionCount' : 'sftp.visibleCount', { count: selected || total }) }}
+        </small>
       </div>
     </div>
-
     <div class="sftp-toolbar-actions">
       <button
         type="button"
+        class="sftp-icon-button"
+        :aria-label="t('sftp.refresh')"
+        :title="t('sftp.refresh')"
+        :disabled="busy"
+        @click="$emit('refresh')"
+      >
+        <RefreshCw :size="15" :class="{ 'animate-spin': busy }" />
+      </button>
+      <button
+        type="button"
         class="sftp-button"
-        :disabled="!canDownload"
+        :disabled="busy || !canDownload"
+        :aria-label="t('sftp.download')"
+        :title="t('sftp.download')"
         @click="$emit('download')"
       >
-        <Download
-          :size="14"
-          stroke-width="1.9"
-        />
-        <span>{{ downloadLabel }}</span>
+        <Download :size="15" />
+        <span>{{ t('sftp.download') }}</span>
       </button>
       <button
         type="button"
         class="sftp-button sftp-button-primary"
+        :disabled="busy"
+        :aria-label="t('sftp.upload')"
+        :title="t('sftp.upload')"
         @click="$emit('upload')"
       >
-        <Upload
-          :size="14"
-          stroke-width="1.9"
-        />
-        <span>{{ uploadLabel }}</span>
-      </button>
-      <button
-        type="button"
-        class="sftp-icon-button"
-        :title="refreshLabel"
-        @click="$emit('refresh')"
-      >
-        <RefreshCw
-          :size="14"
-          stroke-width="1.9"
-        />
+        <Upload :size="15" />
+        <span>{{ t('sftp.upload') }}</span>
       </button>
     </div>
   </header>

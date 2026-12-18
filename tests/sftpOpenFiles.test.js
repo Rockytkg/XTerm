@@ -704,3 +704,34 @@ test("SFTP 能力失效后丢弃打开文件", async () => {
 
   assert.equal(api.openFile.value, null);
 });
+
+test("关闭时选择保存，写入期间继续输入应保留编辑器", async () => {
+  const writePending = createDeferred();
+  const writeStarted = createDeferred();
+  const refreshPending = createDeferred();
+  const refreshStarted = createDeferred();
+  mockSftpState.handlers.writeRemoteSftpFile = () => {
+    writeStarted.resolve();
+    return writePending.promise;
+  };
+  const api = createApi({
+    requestDirtyAction: async () => "save",
+    refreshCurrentDirectoryIncremental: () => {
+      refreshStarted.resolve();
+      return refreshPending.promise;
+    },
+  });
+  await api.openEditor(fileEntry("b.txt"));
+  api.updateEditorContent("snapshot");
+
+  const saving = api.closeEditor();
+  await writeStarted.promise;
+  api.updateEditorContent("typed during write");
+  writePending.resolve({ modified: 1700000001 });
+  await refreshStarted.promise;
+  api.updateEditorContent("typed during refresh");
+  refreshPending.resolve();
+  assert.equal(await saving, false);
+  assert.equal(api.openFile.value.content, "typed during refresh");
+  assert.notEqual(api.openFile.value.savedContent, api.openFile.value.content);
+});

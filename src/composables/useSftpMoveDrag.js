@@ -9,6 +9,7 @@ import { renameRemoteSftp } from "../services/sftp";
 import { createRafThrottle } from "../utils/schedulers";
 
 const LEFT_MOUSE_BUTTON = 0;
+const DRAG_THRESHOLD = 5;
 const LONG_PRESS_MS = 180;
 const GHOST_OFFSET = 12;
 
@@ -35,6 +36,7 @@ export function useSftpMoveDrag({
 }) {
   const tableBodyRef = ref(null);
   const moveDragActive = ref(false);
+  const moveDestination = ref("");
   const moveDropTargetPath = ref("");
 
   let pendingPress = null;
@@ -44,11 +46,12 @@ export function useSftpMoveDrag({
   let suppressClick = false;
   let disposed = false;
 
-  const updateActiveDragFromPointer = createRafThrottle((x, y) => {
+  const updateActiveDragFromPointer = createRafThrottle((x, y, final = false) => {
     if (!activeDrag) return;
     positionGhost(x, y);
     navigator.updateFromPoint(x, y, activeDrag, {
       sourcePath: activeDrag.entry.path,
+      final,
     });
   });
 
@@ -56,8 +59,13 @@ export function useSftpMoveDrag({
     remotePath,
     remoteParent,
     refreshRemote,
+    ownsBrowser: (browser) => !!tableBodyRef.value && browser.contains(tableBodyRef.value),
     setDropTargetPath: (path) => {
       moveDropTargetPath.value = path;
+      moveDestination.value = activeDrag?.dropAllowed &&
+        activeDrag.destinationDirectory !== activeDrag.sourceDirectory
+        ? activeDrag.destinationDirectory
+        : "";
     },
   });
 
@@ -105,9 +113,10 @@ export function useSftpMoveDrag({
   function clearPendingPress() {
     clearLongPressTimer();
     pendingPress = null;
+    window.removeEventListener("keydown", onDragKey, true);
     window.removeEventListener("mousemove", onPendingMouseMove, true);
     window.removeEventListener("mouseup", onPendingMouseUp, true);
-    window.removeEventListener("blur", cancelDrag, true);
+    window.removeEventListener("blur", cancelDrag);
   }
 
   function resetDragState() {
@@ -117,11 +126,12 @@ export function useSftpMoveDrag({
     updateActiveDragFromPointer.cancel();
     removeGhost();
     activeDrag = null;
+    moveDestination.value = "";
     moveDragActive.value = false;
     document.body.classList.remove("sftp-move-dragging");
     window.removeEventListener("mousemove", onActiveMouseMove, true);
     window.removeEventListener("mouseup", onActiveMouseUp, true);
-    window.removeEventListener("blur", cancelDrag, true);
+    window.removeEventListener("blur", cancelDrag);
   }
 
   function sessionSnapshot() {
@@ -134,11 +144,19 @@ export function useSftpMoveDrag({
   function isStaleSession(session) {
     return (
       disposed ||
+      !props.visible ||
       !session.connectionId ||
       !session.sessionId ||
       props.connection?.id !== session.connectionId ||
       props.sessionId !== session.sessionId
     );
+  }
+
+  function onDragKey(event) {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    cancelDrag();
   }
 
   function cancelDrag() {
@@ -215,6 +233,8 @@ export function useSftpMoveDrag({
     if (!pendingPress) return;
     const { entry, row, session, sourceDirectory, x, y } = pendingPress;
     if (
+      !tableBodyRef.value?.contains(row) ||
+      row.dataset.path !== entry.path ||
       isStaleSession(session) ||
       normalizeRemotePath(sourceDirectory) !== normalizeRemotePath(remotePath.value)
     ) {
@@ -240,7 +260,9 @@ export function useSftpMoveDrag({
 
     window.addEventListener("mousemove", onActiveMouseMove, true);
     window.addEventListener("mouseup", onActiveMouseUp, true);
-    window.addEventListener("blur", cancelDrag, true);
+    // 切目录移除焦点行时也会触发 blur，只监听窗口自身失焦。
+    window.addEventListener("blur", cancelDrag);
+    window.addEventListener("keydown", onDragKey, true);
   }
 
   function onPendingMouseMove(event) {
@@ -249,8 +271,15 @@ export function useSftpMoveDrag({
       return;
     }
     event.preventDefault();
+    if (event.buttons === 0) return cancelDrag();
+    const dx = event.clientX - pendingPress.startX;
+    const dy = event.clientY - pendingPress.startY;
     pendingPress.x = event.clientX;
     pendingPress.y = event.clientY;
+    if (dx * dx + dy * dy >= DRAG_THRESHOLD ** 2) {
+      beginDrag();
+      if (activeDrag) updateActiveDragFromPointer(event.clientX, event.clientY);
+    }
   }
 
   function onPendingMouseUp(event) {
@@ -263,6 +292,7 @@ export function useSftpMoveDrag({
       finishDrag();
       return;
     }
+    if (event.buttons === 0 || isStaleSession(activeDrag.session)) return cancelDrag();
     event.preventDefault();
     event.stopPropagation();
     updateActiveDragFromPointer(event.clientX, event.clientY);
@@ -272,7 +302,7 @@ export function useSftpMoveDrag({
     if (event.button !== LEFT_MOUSE_BUTTON) return;
     event.preventDefault();
     event.stopPropagation();
-    updateActiveDragFromPointer(event.clientX, event.clientY);
+    updateActiveDragFromPointer(event.clientX, event.clientY, true);
     updateActiveDragFromPointer.flush();
     finishDrag();
   }
@@ -280,6 +310,7 @@ export function useSftpMoveDrag({
   function onMoveMouseDown(event) {
     if (event.button !== LEFT_MOUSE_BUTTON) return;
     suppressClick = false;
+    if (event.shiftKey || event.ctrlKey || event.metaKey || activeDrag) return;
     if (!props.visible || loading.value || inlineEdit.value.active) return;
     const row = event.target?.closest?.(".sftp-move-draggable");
     if (!row || !tableBodyRef.value?.contains(row)) return;
@@ -295,13 +326,17 @@ export function useSftpMoveDrag({
       row,
       session: sessionSnapshot(),
       sourceDirectory: remotePath.value,
+      startX: event.clientX,
+      startY: event.clientY,
       x: event.clientX,
       y: event.clientY,
     };
     longPressTimer = window.setTimeout(beginDrag, LONG_PRESS_MS);
     window.addEventListener("mousemove", onPendingMouseMove, true);
     window.addEventListener("mouseup", onPendingMouseUp, true);
-    window.addEventListener("blur", cancelDrag, true);
+    // 切目录移除焦点行时也会触发 blur，只监听窗口自身失焦。
+    window.addEventListener("blur", cancelDrag);
+    window.addEventListener("keydown", onDragKey, true);
   }
 
   function suppressMoveClick(event) {
@@ -317,6 +352,8 @@ export function useSftpMoveDrag({
   });
 
   return {
+    cancelDrag,
+    moveDestination,
     moveDragActive,
     moveDropTargetPath,
     onMoveMouseDown,

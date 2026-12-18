@@ -15,6 +15,8 @@ const props = defineProps({
   commitInlineEdit: { type: Function, required: true },
   creatingEntry: { type: Boolean, default: false },
   creatingFolder: { type: Boolean, default: false },
+  dropDirectory: { type: String, default: "" },
+  dropAction: { type: String, default: "" },
   dropTargetPath: { type: String, default: "" },
   fileTypeLabel: { type: Function, required: true },
   filteredRemoteFiles: { type: Array, default: () => [] },
@@ -129,6 +131,10 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="sftp-browser-shell">
+    <div v-if="dropDirectory" class="sftp-drop-hint" role="status">
+      <strong>{{ dropAction }}</strong>
+      <span dir="rtl"><bdi>{{ dropDirectory }}</bdi></span>
+    </div>
     <main
       :ref="setBrowserRef"
       class="sftp-browser"

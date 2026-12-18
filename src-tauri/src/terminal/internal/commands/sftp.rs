@@ -295,6 +295,9 @@ pub(crate) async fn sftp_write_file(
         .field("path", &request.path)
         .field("bytes", request.content.len())
         .info();
+    if request.content.len() as u64 > SFTP_EDIT_MAX_BYTES {
+        return Err("remote file exceeds the 5 MiB editor limit".into());
+    }
     let sftp_session =
         get_or_create_sftp_session(state.inner(), &request.connection_id, &request.session_id)
             .await?;
@@ -340,9 +343,12 @@ pub(crate) async fn sftp_stat_file(
                     .await
                     .map_err(|error| format!("failed to stat remote file '{path}': {error}"))?;
                 // 内容嗅探只为辅助预览分类，失败时静默降级为 None，不影响 stat 本身
-                let mime = if metadata.file_type().is_file() {
-                    match sniff_remote_file_mime(sftp, &path).await {
-                        Ok(mime) => mime,
+                let mime = if request.sniff.unwrap_or(true)
+                    && metadata.file_type().is_file()
+                    && metadata.len() <= SFTP_PREVIEW_MAX_BYTES
+                {
+                    match sniff_remote_file_mime(sftp, &path, metadata.len()).await {
+                        Ok(mime) => Some(mime),
                         Err(error) => {
                             logging::event("terminal.sftp", "sftp.stat_file.sniff_failed")
                                 .field("path", &path)
