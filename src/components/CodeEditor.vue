@@ -58,6 +58,7 @@ const phrasesCompartment = new Compartment();
 const themeCompartment = new Compartment();
 
 let view = null;
+let scrollFrame = 0;
 let languageLoadToken = 0;
 // 最近一次 emit 给父组件的内容。父组件（v-model 写法）会把同一字符串写回 content prop，
 // watch 中做引用比较即可 O(1) 跳过这种回写，避免每次按键全量 toString 比较。
@@ -124,13 +125,21 @@ async function formatContent() {
   if (!view || formatting.value || !props.formattingEnabled || props.readonly || props.loading) {
     return;
   }
+  const doc = view.state.doc;
+  const path = props.path;
+  const isCurrent = () =>
+    view?.state.doc === doc &&
+    props.path === path &&
+    props.formattingEnabled &&
+    !props.readonly &&
+    !props.loading;
   formatting.value = true;
   try {
-    const original = view.state.doc.toString();
+    const original = doc.toString();
     const result = await formatScriptWithCursor(original, view.state.selection.main.head, {
       tabWidth: props.tabSize,
     });
-    if (view.state.doc.toString() !== original) return;
+    if (!isCurrent()) return;
     const changed = result.formatted !== original;
     if (changed) {
       view.dispatch({
@@ -141,7 +150,7 @@ async function formatContent() {
     }
     emit("formatted", changed);
   } catch (error) {
-    emit("format-error", error);
+    if (isCurrent()) emit("format-error", error);
   } finally {
     formatting.value = false;
   }
@@ -286,7 +295,8 @@ function reconfigureEditorTheme(theme) {
   view.dispatch({
     effects: themeCompartment.reconfigure(editorThemeExtension(theme)),
   });
-  requestAnimationFrame(() => {
+  cancelAnimationFrame(scrollFrame);
+  scrollFrame = requestAnimationFrame(() => {
     scrollDom.scrollLeft = scroll.left;
     scrollDom.scrollTop = scroll.top;
   });
@@ -370,6 +380,7 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  cancelAnimationFrame(scrollFrame);
   view?.destroy();
   view = null;
 });

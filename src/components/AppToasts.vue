@@ -4,7 +4,7 @@ import { AlertTriangle, CheckCircle2, CircleX, Info, LoaderCircle, X } from "@lu
 import { useToasts } from "../composables/useToasts";
 import "../styles/toast.scss";
 
-const { dismissToast, toasts } = useToasts();
+const { setPaused, dismissToast, toasts } = useToasts();
 
 // 与 ConfirmDialog 的 tone 语义对齐：三角感叹号归 warning，error 用 CircleX 区分。
 const icons = {
@@ -18,7 +18,7 @@ const icons = {
 
 <template>
   <ToastViewport class="toast-viewport">
-    <!-- duration 固定 0（禁用 reka 内建关闭定时器）：倒计时由 useToasts 单一持有，
+    <!-- duration 固定 Infinity（禁用 reka 内建关闭定时器）：倒计时由 useToasts 单一持有，
          因为 updateToast 需要在时长不变时也重新计时（如 loading→success 同默认时长），
          库内定时器只在 duration 变化时重排，无法表达该语义；此前双计时并存还会在
          悬停时互相矛盾（库暂停、手写照常引爆）。open 为受控属性，关闭统一经
@@ -29,7 +29,9 @@ const icons = {
       :open="toast.open"
       class="toast-root"
       :class="`toast-${toast.type}`"
-      :duration="0"
+      :duration="Infinity"
+      @pause="setPaused(true)"
+      @resume="setPaused(false)"
       @update:open="
         (value) => {
           if (!value) dismissToast(toast.id);

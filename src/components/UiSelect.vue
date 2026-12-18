@@ -1,5 +1,6 @@
 <script setup>
 import "../styles/ui-select.scss";
+import { selectTriggerAttrs } from "../utils/selectTriggerAttrs.js";
 import {
   SelectContent,
   SelectIcon,
@@ -48,6 +49,7 @@ function updateValue(value) {
   <div
     class="ui-select-custom"
     :class="$attrs.class"
+    :style="$attrs.style"
   >
     <SelectRoot
       :model-value="modelValue"
@@ -55,6 +57,8 @@ function updateValue(value) {
       @update:model-value="updateValue"
     >
       <SelectTrigger
+        :aria-invalid="invalid || undefined"
+        v-bind="selectTriggerAttrs($attrs)"
         class="ui-select-trigger"
         :class="{ 'conn-input-error': invalid }"
       >
@@ -82,8 +86,9 @@ function updateValue(value) {
           <SelectViewport>
             <SelectItem
               v-for="option in normalizedOptions"
-              :key="`${option.value}:${option.label}`"
+              :key="option.value"
               :value="option.value"
+              :disabled="option.disabled === true"
               :text-value="String(option.label ?? option.value ?? '')"
               class="ui-select-option"
             >

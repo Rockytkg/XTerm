@@ -1,4 +1,5 @@
 <script setup>
+import { shouldCommitEnter } from "../utils/keyboardComposition.js";
 import { onBeforeUnmount, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { PopoverAnchor, PopoverContent, PopoverRoot } from "reka-ui";
@@ -88,7 +89,7 @@ onBeforeUnmount(() => {
             :placeholder="t('terminal.searchPlaceholder')"
             autofocus
             @input="handleInput"
-            @keydown.enter.prevent.stop="runNow($event.shiftKey)"
+            @keydown.enter.stop="shouldCommitEnter($event) && runNow($event.shiftKey)"
           >
         </div>
         <span

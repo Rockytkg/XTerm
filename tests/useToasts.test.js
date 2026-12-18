@@ -79,3 +79,27 @@ test("showToast evicts the oldest non-loading toast beyond the cap", () => {
   assert.ok(remaining.includes(loadingId));
   assert.ok(remaining.includes(ids[4]));
 });
+
+test("new errors remain visible when every slot is loading", () => {
+  clearAllToasts();
+  const ids = Array.from({ length: 5 }, () => showToast({ type: "loading" }));
+  const error = showToast({ type: "error" });
+  assert.equal(findToast(ids[0]), undefined);
+  assert.equal(findToast(error).open, true);
+  assert.equal(useToasts().toasts.value.length, 5);
+});
+
+test("a result arriving during pause gets its full duration after resume", () => {
+  clearAllToasts();
+  const id = showToast({ type: "loading" });
+  const { setPaused, updateToast } = useToasts();
+  setPaused(true);
+  updateToast(id, { type: "success", duration: 500 });
+  mock.timers.tick(1000);
+  assert.equal(findToast(id).open, true);
+  setPaused(false);
+  mock.timers.tick(499);
+  assert.equal(findToast(id).open, true);
+  mock.timers.tick(1);
+  assert.equal(findToast(id).open, false);
+});

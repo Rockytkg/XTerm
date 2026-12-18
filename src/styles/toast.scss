@@ -4,13 +4,19 @@
   .toast-viewport {
     position: fixed;
     z-index: 80;
-    top: 18px;
+    top: 6px;
     left: 50%;
     display: grid;
-    inline-size: min(380px, calc(var(--viewport-min-inline) - 32px));
+    inline-size: min(380px, calc(100vw - 32px));
+    grid-auto-rows: max-content;
+    max-block-size: calc(100vh - 36px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     gap: 7px;
     margin: 0;
-    padding: 0;
+    padding: 12px 16px;
+    box-sizing: content-box;
+    pointer-events: none;
     list-style: none;
     outline: none;
     transform: translateX(-50%);
@@ -27,7 +33,7 @@
     --toast-tone: var(--accent);
     --toast-tone-bg: var(--accent-light);
 
-    position: relative;
+    pointer-events: auto;
     display: grid;
 
     @include grid-icon-label-action;
@@ -35,17 +41,15 @@
     align-items: center;
     gap: 9px;
     min-height: 52px;
-    padding: 10px 10px 10px 13px;
+    padding: 10px;
     overflow: hidden;
     border: 1px solid color-mix(in oklch, var(--border) 84%, transparent);
+    border-inline-start: 3px solid var(--toast-tone);
     border-radius: var(--radius-lg);
-    background: color-mix(in oklch, var(--bg-secondary) 97%, transparent);
+    background: var(--bg-secondary);
     box-shadow:
       0 10px 30px oklch(0% 0 0deg / 14%),
       0 1px 0 oklch(100% 0 0deg / 4%) inset;
-    /* stylelint-disable-next-line property-no-vendor-prefix */
-    -webkit-backdrop-filter: blur(18px);
-    backdrop-filter: blur(18px);
     color: var(--text-primary);
   }
 
@@ -60,24 +64,17 @@
     animation: motion-toast-out var(--motion-duration-quick) var(--motion-ease-exit) both;
   }
 
-  .toast-root::before {
-    content: "";
-    position: absolute;
-    left: 0;
-    top: 0;
-    bottom: 0;
-    inline-size: 3px;
-    background: var(--toast-tone);
+  .toast-icon,
+  .toast-close {
+    display: inline-grid;
+    place-items: center;
+    border-radius: var(--radius-md);
   }
 
   .toast-icon {
     width: 30px;
     height: 30px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
     border: 1px solid color-mix(in oklch, var(--toast-tone) 22%, transparent);
-    border-radius: 7px;
     background: color-mix(in oklch, var(--toast-tone-bg) 78%, var(--bg-primary));
     color: var(--toast-tone);
   }
@@ -104,7 +101,9 @@
 
   .toast-body {
     min-width: 0;
-    align-self: center;
+    overflow-wrap: anywhere;
+    max-height: 28vh;
+    overflow-y: auto;
   }
 
   .toast-title {
@@ -115,23 +114,27 @@
   }
 
   .toast-desc {
-    margin: 2px 0 0;
+    margin: 0;
     color: var(--text-secondary);
     font-size: var(--font-size-sm);
     line-height: 1.45;
   }
 
+  .toast-title + .toast-desc {
+    margin-top: 2px;
+  }
+
   .toast-close {
     width: 24px;
     height: 24px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
+    padding: 0;
     border: none;
-    border-radius: var(--radius-md);
     background: transparent;
     color: var(--text-tertiary);
-    align-self: center;
+  }
+
+  .toast-close:focus-visible {
+    outline: 2px solid var(--accent);
   }
 
   .toast-close:hover {

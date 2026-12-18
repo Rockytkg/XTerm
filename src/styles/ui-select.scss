@@ -132,7 +132,8 @@
     cursor: inherit;
   }
 
-  .ui-multiselect-trigger:disabled {
+  .ui-select-trigger:disabled,
+  .ui-select-option[data-disabled] {
     cursor: not-allowed;
     opacity: 0.5;
   }

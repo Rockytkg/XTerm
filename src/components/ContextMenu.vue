@@ -3,7 +3,6 @@ import { computed, nextTick, ref, watch } from "vue";
 import {
   activateContextMenuItem,
   contextMenuState,
-  dismissContextMenu,
 } from "../services/contextMenu";
 import ContextMenuPanel from "./ContextMenuPanel.vue";
 
@@ -26,7 +25,10 @@ watch(
       previousActiveElement =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
       if (contextMenuState.preserveFocus) return;
-      void nextTick(() => menuRef.value?.focus?.());
+      void nextTick(() => {
+        if (contextMenuState.visible && !contextMenuState.preserveFocus &&
+            document.activeElement === previousActiveElement) menuRef.value?.focus();
+      });
       return;
     }
     if (previousActiveElement && menuRef.value?.containsFocusedElement?.()) {
@@ -50,7 +52,6 @@ watch(
       :items="contextMenuState.items"
       :style="panelStyle"
       @contextmenu.stop.prevent
-      @keydown.escape.stop.prevent="dismissContextMenu()"
       @activate="activateContextMenuItem($event.id)"
     />
   </Teleport>

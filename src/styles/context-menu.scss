@@ -1,75 +1,20 @@
 @layer components {
   .context-menu-surface {
-    --context-menu-surface: oklch(100% 0 0deg / 96.5%);
-    --context-menu-surface-soft: oklch(97.4% 0.004 260deg / 94%);
-    --context-menu-border: oklch(24% 0.016 260deg / 14%);
-    --context-menu-divider: oklch(24% 0.016 260deg / 10%);
-    --context-menu-text: oklch(31% 0.02 260deg);
-    --context-menu-muted: oklch(58% 0.018 260deg);
-    --context-menu-icon: oklch(34% 0.024 260deg);
-    --context-menu-hover-bg: oklch(94.8% 0.032 258deg);
-    --context-menu-hover-border: oklch(62% 0.18 258deg / 24%);
-    --context-menu-hover-text: oklch(34% 0.125 258deg);
-    --context-menu-danger-bg: oklch(94.5% 0.045 25deg);
-    --context-menu-danger-border: oklch(68% 0.19 25deg / 30%);
-    --context-menu-danger-text: oklch(50% 0.18 25deg);
-    --context-menu-shadow:
-      0 18px 46px oklch(16% 0.026 260deg / 16%), 0 5px 16px oklch(16% 0.026 260deg / 10%),
-      0 1px 0 oklch(100% 0 0deg / 82%) inset;
-
+    max-inline-size: calc(100vw - 16px);
     box-sizing: border-box;
     inline-size: var(--context-menu-panel-width);
-    max-block-size: var(--context-menu-max-height);
-    min-block-size: 44px;
+    max-block-size: min(var(--context-menu-max-height), calc(100vh - 16px));
     padding: 5px;
     overflow-y: auto;
     overscroll-behavior: contain;
-    border: 1px solid var(--context-menu-border);
+    border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     outline: none;
-    background: linear-gradient(
-      180deg,
-      var(--context-menu-surface) 0%,
-      var(--context-menu-surface-soft) 100%
-    );
-    box-shadow: var(--context-menu-shadow);
-    color: var(--context-menu-text);
+    background: var(--bg-secondary);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 16%);
+    color: var(--text-primary);
   }
 
-  @mixin context-menu-dark-tokens {
-    --context-menu-surface: oklch(20% 0.014 260deg / 97%);
-    --context-menu-surface-soft: oklch(25% 0.017 260deg / 95%);
-    --context-menu-border: oklch(96% 0.005 260deg / 13%);
-    --context-menu-divider: oklch(96% 0.005 260deg / 10%);
-    --context-menu-text: oklch(86% 0.01 260deg);
-    --context-menu-muted: oklch(62% 0.016 260deg);
-    --context-menu-icon: oklch(89% 0.008 260deg);
-    --context-menu-hover-bg: oklch(32% 0.058 254deg / 94%);
-    --context-menu-hover-border: oklch(72% 0.145 254deg / 32%);
-    --context-menu-hover-text: oklch(91% 0.04 254deg);
-    --context-menu-danger-bg: oklch(34% 0.08 25deg / 94%);
-    --context-menu-danger-border: oklch(82% 0.12 25deg / 42%);
-    --context-menu-danger-text: oklch(86% 0.13 25deg);
-    --context-menu-shadow:
-      0 18px 46px oklch(0% 0 0deg / 32%), 0 5px 16px oklch(0% 0 0deg / 22%),
-      0 1px 0 oklch(100% 0 0deg / 4.5%) inset;
-  }
-
-  :root[data-theme="dark"] .context-menu-surface {
-    @include context-menu-dark-tokens;
-  }
-
-  @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) .context-menu-surface {
-      @include context-menu-dark-tokens;
-    }
-  }
-
-  /* 菜单面板直接定位在视口内（无遮罩层），菜单外点击穿透到下层元素并
-     触发关闭。模态框开启时 reka-ui 会让 body 暂时失去指针事件，菜单是
-     独立的 Teleport 内容，必须在自己的边界上恢复事件。层级取 int32 最大值，
-     压过应用内全部蒙层（对话框/toast）、open-file-viewer 预览内部状态层
-     （最高 800）与致命错误浮层（2147483646，见 fatalErrorOverlay.js）。 */
   .context-menu-panel {
     position: fixed;
     inset-block-start: var(--context-menu-y, 0);
@@ -80,24 +25,20 @@
 
   .ui-context-menu-item {
     display: grid;
-    grid-template-columns: 28px minmax(0, 1fr) auto;
+    grid-template-columns: 24px minmax(0, 1fr) fit-content(45%);
     align-items: center;
     inline-size: 100%;
     block-size: 32px;
-    gap: 7px;
+    column-gap: 6px;
     padding: 0 9px 0 4px;
     border: 0;
     border-radius: var(--radius-md);
     background: transparent;
-    color: var(--context-menu-text);
+    color: var(--text-primary);
     cursor: pointer;
     font-size: var(--font-size-base);
     line-height: 1;
     text-align: left;
-    transition:
-      background-color var(--motion-duration-quick) var(--ease-default),
-      box-shadow var(--motion-duration-quick) var(--ease-default),
-      color var(--motion-duration-quick) var(--ease-default);
     user-select: none;
   }
 
@@ -105,14 +46,11 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    inline-size: 26px;
-    block-size: 26px;
-    border-radius: var(--radius-md);
-    color: var(--context-menu-icon);
-    transition: color var(--motion-duration-quick) var(--ease-default);
+    color: var(--text-secondary);
   }
 
-  .ui-context-menu-label {
+  .ui-context-menu-label,
+  .ui-context-menu-shortcut {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -120,49 +58,40 @@
   }
 
   .ui-context-menu-shortcut {
-    min-inline-size: max-content;
     padding: 0;
     border: 0;
     background: transparent;
-    color: var(--context-menu-muted);
+    color: var(--text-tertiary);
     font-size: 0.75em;
     font-family: inherit;
     line-height: 1;
-    transition: color var(--motion-duration-quick) var(--ease-default);
   }
 
   .ui-context-menu-separator {
     block-size: 1px;
     margin: 4px 8px;
-    background: var(--context-menu-divider);
+    background: var(--border);
   }
 
-  .ui-context-menu-item:not(.is-danger):is([data-highlighted], :hover:not(:disabled)) {
-    background: var(--context-menu-hover-bg);
-    color: var(--context-menu-hover-text);
-    box-shadow: 0 0 0 1px var(--context-menu-hover-border) inset;
-    outline: none;
+  .ui-context-menu-item[data-highlighted] {
+    background: var(--accent-light);
+    box-shadow: inset 0 0 0 1px var(--accent);
   }
 
-  .ui-context-menu-item.is-danger:is([data-highlighted], :hover:not(:disabled)) {
-    background: var(--context-menu-danger-bg);
-    color: var(--context-menu-danger-text);
-    box-shadow: 0 0 0 1px var(--context-menu-danger-border) inset;
-    outline: none;
-  }
-
-  .ui-context-menu-item:is([data-highlighted], :hover:not(:disabled))
-    :is(.ui-context-menu-icon, .ui-context-menu-shortcut) {
-    color: currentcolor;
+  .ui-context-menu-item.is-danger[data-highlighted] {
+    background: var(--danger-bg);
+    color: var(--danger);
+    box-shadow: inset 0 0 0 1px currentcolor;
   }
 
   .ui-context-menu-item:disabled {
-    color: var(--context-menu-muted);
+    color: var(--text-tertiary);
     cursor: default;
-    opacity: 0.46;
+    opacity: 0.75;
   }
 
-  .ui-context-menu-item:disabled :is(.ui-context-menu-icon, .ui-context-menu-shortcut) {
-    color: currentcolor;
+  .ui-context-menu-item:is([data-highlighted], :disabled)
+    :is(.ui-context-menu-icon, .ui-context-menu-shortcut) {
+    color: inherit;
   }
 }

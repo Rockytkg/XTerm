@@ -1,5 +1,6 @@
 <script setup>
 import "../styles/ui-select.scss";
+import { selectTriggerAttrs } from "../utils/selectTriggerAttrs.js";
 import { computed, ref } from "vue";
 import { Check, ChevronDown, Search } from "@lucide/vue";
 import {
@@ -32,12 +33,14 @@ const searchTerm = ref("");
 
 const selectedValues = computed(() => (Array.isArray(props.modelValue) ? props.modelValue : []));
 
-const selectedLabel = computed(() =>
-  props.options
-    .filter((option) => selectedValues.value.includes(option.value))
+const selectedLabel = computed(() => {
+  const selected = new Set(selectedValues.value);
+  if (!selected.size) return "";
+  return props.options
+    .filter((option) => selected.has(option.value))
     .map((option) => option.label)
-    .join("、"),
-);
+    .join("、");
+});
 
 const filteredOptions = computed(() => {
   const term = searchTerm.value.trim().toLowerCase();
@@ -46,6 +49,7 @@ const filteredOptions = computed(() => {
 });
 
 function updateValue(value) {
+  if (props.disabled) return;
   emit("update:modelValue", Array.isArray(value) ? value : []);
 }
 
@@ -59,12 +63,14 @@ function onPopoverOpenChange(open) {
   <div
     class="ui-select-custom"
     :class="$attrs.class"
+    :style="$attrs.style"
   >
     <PopoverRoot @update:open="onPopoverOpenChange">
       <PopoverTrigger as-child>
         <button
+          v-bind="selectTriggerAttrs($attrs)"
           type="button"
-          class="ui-select-trigger ui-multiselect-trigger"
+          class="ui-select-trigger"
           :disabled="disabled"
         >
           <span
@@ -95,6 +101,7 @@ function onPopoverOpenChange(open) {
           :collision-padding="8"
         >
           <ListboxRoot
+            :disabled="disabled"
             :model-value="selectedValues"
             multiple
             selection-behavior="toggle"
@@ -130,6 +137,7 @@ function onPopoverOpenChange(open) {
                 :estimate-size="34"
               >
                 <ListboxItem
+                  :disabled="option.disabled === true"
                   :value="option.value"
                   class="ui-select-option"
                 >

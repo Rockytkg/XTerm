@@ -12,6 +12,8 @@ const MAX_TOASTS = 5;
 
 const toasts = ref([]);
 const dismissTimers = new Map();
+let paused = false;
+const remaining = new Map();
 const removalTimers = new Map();
 
 function clearTimer(map, id) {
@@ -26,20 +28,32 @@ function resolveDuration({ type, duration }) {
 
 function scheduleDismiss(id, duration) {
   clearTimer(dismissTimers, id);
+  remaining.delete(id);
   if (!Number.isFinite(duration) || duration <= 0) return;
-  dismissTimers.set(
-    id,
-    window.setTimeout(() => dismissToast(id), duration),
-  );
+  remaining.set(id, paused ? duration : performance.now() + duration);
+  if (!paused) dismissTimers.set(id, window.setTimeout(() => dismissToast(id), duration));
 }
 
-function evictOverflowToasts() {
-  while (toasts.value.length > MAX_TOASTS) {
-    const victim = toasts.value.find((toast) => toast.type !== "loading") ?? toasts.value[0];
-    clearTimer(dismissTimers, victim.id);
-    clearTimer(removalTimers, victim.id);
-    toasts.value = toasts.value.filter((toast) => toast.id !== victim.id);
+function setPaused(value) {
+  if (paused === value) return;
+  paused = value;
+  const now = performance.now();
+  for (const [id, time] of [...remaining]) {
+    if (paused) {
+      clearTimer(dismissTimers, id);
+      remaining.set(id, Math.max(1, time - now));
+    } else {
+      scheduleDismiss(id, time);
+    }
   }
+}
+
+function removeToast(id) {
+  remaining.delete(id);
+  clearTimer(dismissTimers, id);
+  clearTimer(removalTimers, id);
+  toasts.value = toasts.value.filter((item) => item.id !== id);
+  if (!toasts.value.length) paused = false;
 }
 
 export function showToast(options) {
@@ -55,7 +69,12 @@ export function showToast(options) {
   };
 
   toasts.value = [...toasts.value.filter((item) => item.id !== id), toast];
-  evictOverflowToasts();
+  if (toasts.value.length > MAX_TOASTS) {
+    const older = toasts.value.slice(0, -1);
+    const victim = older.find((item) => !item.open) ??
+      older.find((item) => item.type !== "loading") ?? older[0];
+    removeToast(victim.id);
+  }
   scheduleDismiss(id, toast.duration);
   return id;
 }
@@ -79,6 +98,7 @@ function updateToast(id, patch) {
 }
 
 function dismissToast(id) {
+  remaining.delete(id);
   clearTimer(dismissTimers, id);
   const toast = toasts.value.find((item) => item.id === id);
   if (!toast || !toast.open) return;
@@ -86,10 +106,7 @@ function dismissToast(id) {
   clearTimer(removalTimers, id);
   removalTimers.set(
     id,
-    window.setTimeout(() => {
-      removalTimers.delete(id);
-      toasts.value = toasts.value.filter((item) => item.id !== id);
-    }, REMOVAL_DELAY_MS),
+    window.setTimeout(() => removeToast(id), REMOVAL_DELAY_MS),
   );
 }
 
@@ -97,6 +114,7 @@ if (import.meta.hot) {
   import.meta.hot.dispose(() => {
     for (const timer of dismissTimers.values()) window.clearTimeout(timer);
     for (const timer of removalTimers.values()) window.clearTimeout(timer);
+    remaining.clear();
     dismissTimers.clear();
     removalTimers.clear();
     toasts.value = [];
@@ -105,6 +123,7 @@ if (import.meta.hot) {
 
 export function useToasts() {
   return {
+    setPaused,
     dismissToast,
     showToast,
     toasts,

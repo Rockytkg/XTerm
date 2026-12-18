@@ -120,13 +120,21 @@ function notifyInput(target) {
 }
 
 function insertTextIntoTarget(target, text, context) {
-  if (!target) return;
+  if (!target?.isConnected || editableTargetFrom(target) !== target) return;
 
   if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
     const start = context.selection?.selectionStart ?? target.selectionStart ?? target.value.length;
     const end = context.selection?.selectionEnd ?? target.selectionEnd ?? start;
     target.focus();
-    target.setRangeText(text, start, end, "end");
+    if (target.selectionStart === null) {
+      if (target.value || !["number", "email"].includes(target.type)) return;
+      const probe = target.cloneNode();
+      probe.value = text;
+      if (!probe.value || !probe.validity.valid) return;
+      target.value = probe.value;
+    } else {
+      target.setRangeText(text, start, end, "end");
+    }
     notifyInput(target);
     return;
   }
@@ -136,6 +144,7 @@ function insertTextIntoTarget(target, text, context) {
     const selection = window.getSelection?.();
     if (!selection || !selection.rangeCount) return;
     const range = selection.getRangeAt(0);
+    if (!target.contains(range.commonAncestorContainer)) return;
     range.deleteContents();
     range.insertNode(document.createTextNode(text));
     range.collapse(false);
@@ -303,7 +312,8 @@ function defaultEditItems(context) {
       id: "global-paste",
       labelKey: "contextMenu.paste",
       icon: "paste",
-      enabled: canEdit,
+      enabled: canEdit && (context.editableTarget.selectionStart !== null ||
+        (!context.editableTarget.value && ["number", "email"].includes(context.editableTarget.type))),
       shortcut: `${shortcutPrefix}V`,
       action: () => pasteIntoTarget(context),
     },
@@ -319,7 +329,7 @@ function defaultEditItems(context) {
       id: "global-select-all",
       labelKey: "contextMenu.selectAll",
       icon: "selectAll",
-      enabled: canEdit || !!document.body?.innerText,
+      enabled: canEdit || !!document.body,
       shortcut: `${shortcutPrefix}A`,
       action: () => selectAll(context),
     },
@@ -387,7 +397,6 @@ function dismissMenu() {
  * 与收拢规则见 contextMenuPosition。
  */
 function openMenu(items, context, nativeEvent, preserveFocus) {
-  dismissMenu();
   activeMenuActions = menuActionMap(items, context);
   const width = MENU_WIDTH;
   const height = contextMenuHeight(items);
@@ -436,7 +445,18 @@ export function initializeContextMenuService() {
     addDomListener(
       document,
       "keydown",
-      () => {
+      (event) => {
+        if (!contextMenuState.visible) return;
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          dismissMenu();
+          return;
+        }
+        if (event.key === "Tab") {
+          dismissMenu();
+          return;
+        }
         if (
           shouldDismissContextMenuForKeyboardInput({
             menuVisible: contextMenuState.visible,
@@ -478,6 +498,10 @@ export function initializeContextMenuService() {
   // 在 document 冒泡阶段隔离菜单事件，避免模态框误判为点击外部而关闭。
   asyncListeners.add(addDomListener(document, "pointerdown", preserveModalForMenuInteraction));
   asyncListeners.add(addDomListener(document, "click", preserveModalForMenuInteraction));
+
+  asyncListeners.add(addDomListener(window, "blur", () => {
+    if (contextMenuState.visible) dismissMenu();
+  }));
 
   // 与原生菜单一致：视口缩放或菜单外滚动时收起（菜单自身滚动除外）。
   asyncListeners.add(
@@ -527,22 +551,19 @@ export async function openContextMenu(
 
   nativeEvent?.preventDefault?.();
   nativeEvent?.stopPropagation?.();
-  // 新的右键请求立即收起旧菜单：剪贴板读取是异步 IPC，期间旧菜单不应残留。
   dismissMenu();
-
-  // “粘贴”的可用态取决于剪贴板是否真有文本：读取是异步 IPC，读取期间
-  // 菜单被关闭或出现新的右键请求（openToken 变化）时放弃本次打开。
-  const pasteItem = nextItems.find((item) => item.id === "global-paste" && item.enabled);
-  if (pasteItem) {
-    const token = ++openToken;
-    const clipboardText = await readClipboardText().catch((error) => {
-      // 读取失败时按无文本处理（禁用“粘贴”），只记录日志不打断菜单打开。
-      logger.warn("context-menu.clipboard.read.failed", error);
-      return "";
-    });
-    if (token !== openToken) return;
-    pasteItem.enabled = !!clipboardText;
-  }
-
+  // 先渲染菜单，剪贴板 IPC 只更新粘贴项，不阻塞其他动作。
+  const index = nextItems.findIndex((item) => item.id === "global-paste" && item.enabled);
+  if (index >= 0) nextItems[index].enabled = false;
   openMenu(nextItems, context, nativeEvent, preserveFocus);
+  if (index < 0) return;
+
+  const token = openToken;
+  const text = await readClipboardText().catch((error) => {
+    logger.warn("context-menu.clipboard.read.failed", error);
+    return "";
+  });
+  if (token !== openToken || !text) return;
+  contextMenuState.items[index].enabled = true;
+  activeMenuActions.get("global-paste").enabled = true;
 }

@@ -1,5 +1,5 @@
 <script setup>
-import { nextTick, ref, watch } from "vue";
+import { ref, useId, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { contextMenuIconFor } from "./contextMenuIcons";
 import {
@@ -21,6 +21,7 @@ const props = defineProps({
 
 const emit = defineEmits(["activate"]);
 
+const prefix = useId();
 const menuRef = ref(null);
 const { t } = useI18n();
 
@@ -32,6 +33,7 @@ watch(
   () => props.items,
   () => {
     activeIndex.value = -1;
+    if (menuRef.value) menuRef.value.scrollTop = 0;
   },
 );
 
@@ -55,12 +57,7 @@ function clearActive() {
 function moveActive(index) {
   if (index < 0 || index === activeIndex.value) return;
   activeIndex.value = index;
-  // 键盘导航到可视区外时滚动跟随；悬停时已可见则 scrollIntoView 无副作用。
-  void nextTick(() => {
-    menuRef.value
-      ?.querySelector(`[data-menu-index="${index}"]`)
-      ?.scrollIntoView({ block: "nearest" });
-  });
+  menuRef.value?.children[index]?.scrollIntoView({ block: "nearest" });
 }
 
 function activateItem(item) {
@@ -109,8 +106,9 @@ defineExpose({ focus, containsFocusedElement });
     class="context-menu-surface"
     aria-label="Context menu"
     role="menu"
+    :aria-activedescendant="activeIndex >= 0 ? prefix + activeIndex : undefined"
     tabindex="-1"
-    @keydown="onKeydown"
+    @keydown.stop="onKeydown"
     @pointerleave="clearActive"
   >
     <template
@@ -121,6 +119,7 @@ defineExpose({ focus, containsFocusedElement });
         v-if="item.type === 'separator'"
         class="ui-context-menu-separator"
         role="separator"
+        @pointermove="clearActive"
       />
       <button
         v-else
@@ -129,11 +128,12 @@ defineExpose({ focus, containsFocusedElement });
         :class="{ 'is-danger': isContextMenuDangerItem(item) }"
         :disabled="!item.enabled"
         :data-highlighted="index === activeIndex && item.enabled ? '' : undefined"
-        :data-menu-index="index"
+        :id="prefix + index"
+        :title="itemLabel(item)"
         tabindex="-1"
         role="menuitem"
         @mousedown.prevent
-        @pointerenter="item.enabled && moveActive(index)"
+        @pointermove="activeIndex = item.enabled ? index : -1"
         @click="activateItem(item)"
       >
         <span

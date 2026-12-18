@@ -1,4 +1,5 @@
 <script setup>
+import { shouldCommitEnter } from "../../utils/keyboardComposition.js";
 import { computed, onBeforeUnmount, ref } from "vue";
 import { File, Folder } from "@lucide/vue";
 import MarqueeText from "../MarqueeText.vue";
@@ -307,7 +308,7 @@ onBeforeUnmount(() => {
                       @click.stop
                       @dblclick.stop
                       @input="$emit('updateInlineEditValue', $event.target.value)"
-                      @keydown.enter.prevent.stop="commitInlineEdit"
+                      @keydown.enter.stop="shouldCommitEnter($event) && commitInlineEdit($event)"
                       @keydown.esc.prevent="cancelInlineEdit"
                       @blur="commitInlineEdit"
                     >
@@ -367,7 +368,7 @@ onBeforeUnmount(() => {
                       @click.stop
                       @dblclick.stop
                       @input="$emit('updateInlineEditValue', $event.target.value)"
-                      @keydown.enter.prevent.stop="commitInlineEdit"
+                      @keydown.enter.stop="shouldCommitEnter($event) && commitInlineEdit($event)"
                       @keydown.esc.prevent="cancelInlineEdit"
                       @blur="commitInlineEdit"
                     >
