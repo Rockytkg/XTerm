@@ -7,13 +7,11 @@ import { useWorkspaceStore } from "../../stores/workspaceStore";
 import FontPicker from "../../components/FontPicker.vue";
 import UiSelect from "../../components/UiSelect.vue";
 import UiSwitch from "../../components/UiSwitch.vue";
-import { useSystemFonts } from "../../composables/useSystemFonts";
 import { normalizeEditorThemeMode } from "../../utils/editorTheme";
 import { normalizeNumberPreference } from "../../utils/numberPreference";
 
 const { t } = useI18n();
 const { preferences } = storeToRefs(useWorkspaceStore());
-const { systemFonts } = useSystemFonts(() => preferences.value.editorFontFamily);
 
 const editorThemeModeOptions = computed(() => [
   { label: t("settings.editor.themeModes.follow"), value: "follow" },
@@ -58,7 +56,6 @@ function normalizeEditorThemePreference() {
         <span class="settings-label">{{ t("settings.editor.fontFamily") }}</span>
         <FontPicker
           v-model="preferences.editorFontFamily"
-          :fonts="systemFonts"
           :placeholder="t('settings.editor.fontFamilyPlaceholder')"
           :no-results-text="t('settings.editor.noFontsFound')"
         />

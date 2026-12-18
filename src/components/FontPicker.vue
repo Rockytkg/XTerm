@@ -1,9 +1,11 @@
 <script setup>
+import { computed, ref } from "vue";
+import { useSystemFonts } from "../composables/useSystemFonts";
 import "../styles/font-picker.scss";
 import {
   ComboboxAnchor,
   ComboboxContent,
-  ComboboxEmpty,
+  ComboboxVirtualizer,
   ComboboxInput,
   ComboboxItem,
   ComboboxItemIndicator,
@@ -16,12 +18,34 @@ import { Check, ChevronDown, Type } from "@lucide/vue";
 
 const props = defineProps({
   modelValue: { type: String, default: "" },
-  fonts: { type: Array, default: () => [] },
   placeholder: { type: String, default: "Select font..." },
   noResultsText: { type: String, default: "No fonts found" },
 });
 
 const emit = defineEmits(["update:modelValue"]);
+
+const { fonts, setOpen } = useSystemFonts();
+const query = ref("");
+function searchKey(name) {
+  return name.normalize("NFKC").toLowerCase();
+}
+
+const keys = computed(() => fonts.value.map(searchKey));
+const filtered = computed(() => {
+  const term = searchKey(query.value.trim());
+  if (!term) return fonts.value;
+  const index = keys.value;
+  return fonts.value.filter((_, i) => index[i].includes(term));
+});
+
+function onOpenChange(open) {
+  if (!open) query.value = "";
+  void setOpen(open);
+}
+
+function sampleFont(name) {
+  return name === "monospace" ? name : `"${name.replace(/["\\]/g, "\\$&")}", monospace`;
+}
 
 function displayFont(value) {
   return typeof value === "string" ? value : "";
@@ -37,6 +61,8 @@ function updateFont(value) {
 <template>
   <ComboboxRoot
     :model-value="modelValue"
+    ignore-filter
+    @update:open="onOpenChange"
     open-on-click
     open-on-focus
     reset-search-term-on-blur
@@ -51,10 +77,12 @@ function updateFont(value) {
         />
         <ComboboxInput
           class="font-picker-input"
+          :aria-label="placeholder"
+          @input="query = $event.target.value"
           :display-value="displayFont"
           :placeholder="props.placeholder"
         />
-        <ComboboxTrigger class="font-picker-chevron-button">
+        <ComboboxTrigger :aria-label="placeholder" class="font-picker-chevron-button">
           <ChevronDown
             :size="14"
             stroke-width="1.8"
@@ -73,28 +101,34 @@ function updateFont(value) {
         :collision-padding="10"
       >
         <ComboboxViewport class="font-picker-list">
-          <ComboboxItem
-            v-for="font in fonts"
-            :key="font"
-            :value="font"
-            :text-value="font"
-            class="font-picker-option"
+          <ComboboxVirtualizer
+            v-if="filtered.length"
+            v-slot="{ option }"
+            :options="filtered"
+            :estimate-size="36"
           >
-            <span
-              class="font-picker-sample"
-              :style="{ '--font-picker-sample-font': `'${font}', monospace` }"
-            >Aa</span>
-            <span class="font-picker-name">{{ font }}</span>
-            <ComboboxItemIndicator class="font-picker-check">
-              <Check
-                :size="13"
-                stroke-width="2"
-              />
-            </ComboboxItemIndicator>
-          </ComboboxItem>
-          <ComboboxEmpty class="font-picker-empty">
+            <ComboboxItem
+              :key="option"
+              :value="option"
+              :text-value="option"
+              class="font-picker-option"
+            >
+              <span
+                class="font-picker-sample"
+                :style="{ '--font-picker-sample-font': sampleFont(option) }"
+              >Aa</span>
+              <span class="font-picker-name">{{ option }}</span>
+              <ComboboxItemIndicator class="font-picker-check">
+                <Check
+                  :size="13"
+                  stroke-width="2"
+                />
+              </ComboboxItemIndicator>
+            </ComboboxItem>
+          </ComboboxVirtualizer>
+          <div v-else class="font-picker-empty">
             {{ noResultsText }}
-          </ComboboxEmpty>
+          </div>
         </ComboboxViewport>
       </ComboboxContent>
     </ComboboxPortal>

@@ -7,7 +7,6 @@ import { useWorkspaceStore } from "../../stores/workspaceStore";
 import UiSelect from "../../components/UiSelect.vue";
 import UiSwitch from "../../components/UiSwitch.vue";
 import FontPicker from "../../components/FontPicker.vue";
-import { useSystemFonts } from "../../composables/useSystemFonts";
 import { normalizeNumberPreference } from "../../utils/numberPreference";
 import { TERMINAL_TYPE_OPTIONS } from "../../utils/terminalSessionOptions";
 import { TERMINAL_THEME_NAMES } from "../../utils/terminalColors";
@@ -36,7 +35,6 @@ const terminalToggleItems = [
 
 const { t } = useI18n();
 const { preferences } = storeToRefs(useWorkspaceStore());
-const { systemFonts } = useSystemFonts(() => preferences.value.terminalFontFamily);
 
 const terminalThemeOptions = computed(() =>
   TERMINAL_THEME_NAMES.map((value) => ({
@@ -129,7 +127,6 @@ function normalizeTerminalScrollback() {
         <span class="settings-label">{{ t("settings.terminal.fontFamily") }}</span>
         <FontPicker
           v-model="preferences.terminalFontFamily"
-          :fonts="systemFonts"
           :placeholder="t('settings.terminal.fontFamilyPlaceholder')"
           :no-results-text="t('settings.terminal.noFontsFound')"
         />
