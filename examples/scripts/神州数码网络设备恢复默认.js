@@ -1,10 +1,10 @@
 // ==XTermScript==
 // @name        网络设备恢复出厂重置
 // @author      网络运维组
-// @description 自动以 admin/admin 登录并进入特权模式，过滤控制台日志干扰并自动应答设备确认，完成各型号恢复出厂重置（全程无弹窗确认）。
+// @description 自动以 admin/admin 登录并进入特权模式，回车刷新提示符并自动应答设备确认，完成各型号恢复出厂重置（全程无弹窗确认）。
 // @homepage    https://github.com/Rockytkg/XTerm
 // @updateURL   https://raw.githubusercontent.com/Rockytkg/XTerm/main/examples/scripts/%E7%A5%9E%E5%B7%9E%E6%95%B0%E7%A0%81%E7%BD%91%E7%BB%9C%E8%AE%BE%E5%A4%87%E6%81%A2%E5%A4%8D%E9%BB%98%E8%AE%A4.js
-// @version     7.1.1
+// @version     7.2.0
 // ==/XTermScript==
 
 /* global xterm */
@@ -107,38 +107,14 @@ const SCREEN_PASSWORD =
 const SCREEN_PROMPT = /^([A-Za-z0-9_][A-Za-z0-9_.:/-]*)([#>])$/;
 const SCREEN_PRESS = /^(?:please[ \t]+)?press[ \t]+(?:any[ \t]+key|enter|return)/i;
 
-const LOG_LINE_PATTERNS = [
-  /^<\d{1,3}>/,
-  /^\*?(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[ \t]+\d{1,2}[ \t]+(?:\d{4}[ \t]+)?\d{1,2}:\d{2}:\d{2}/i,
-  /^\[?\d{4}[-/.]\d{1,2}[-/.]\d{1,2}[ T]\d{1,2}:\d{2}:\d{2}/,
-  /^\[?\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?\]?(?:[ \t:]|$)/,
-  /^%+[A-Za-z][A-Za-z0-9_.-]*-\d-[A-Za-z0-9_.-]+:/,
-  /^%[A-Z][A-Z0-9_-]*:/,
-  /^[A-Z][A-Z0-9_.-]*-\d-[A-Z0-9_.-]+:/,
-  /^\[(?:TRACE|DEBUG|INFO|NOTICE|WARN|WARNING|ERROR|FATAL|CRIT|ALERT|EMERG)\]/i,
-];
-
-const LOG_OR_ERROR_PREFIX =
-  /^%+\s*(?:error|invalid|incomplete|unrecognized|unknown|ambiguous|failed|failure|denied|sorry|wrong|bad|not[ \t]+|no[ \t]+|cannot|can't|unable|aborted|cancel|permission|access|command|syntax|missing|unsupported)/i;
-
 const FAILURE_START =
   /^(?:%+\s*)?(?:error\b|fail(?:ed|ure)?\b|denied\b|invalid\b|incomplete\b|unrecognized\b|ambiguous\b|unknown\b|wrong\b|bad\b|sorry\b|aborted\b|cancell?ed\b|not[ \t]+found\b|no[ \t]+such\b|cannot\b|unable\b|permission[ \t]+denied\b|access[ \t]+denied\b)/i;
 const FAILURE_PHRASE =
   /\b(?:unrecognized|incomplete|ambiguous|invalid)[ \t]+(?:command|input|syntax|parameter|argument|option|keyword|interface|value|file)\b|\b(?:command|operation|execution|request|config(?:uration)?|file|write|save|delete|reload|reboot|reset|login|authentication)[ \t]+[A-Za-z0-9_ -]{0,24}?(?:failed|failure|rejected|denied|not[ \t]+allowed|not[ \t]+supported)\b|\b(?:failed|unable)[ \t]+to[ \t]+\w+|\b(?:permission|access)[ \t]+denied\b|\b(?:not[ \t]+found|no[ \t]+such[ \t]+file|does[ \t]+not[ \t]+exist|not[ \t]+permitted)\b|错误|失败|无效|不支持|不存在|拒绝/i;
 
+// 只在解析命令结果和确认问题时排除明显的日志，保留 % Invalid 等设备报错。
 function isLogLine(line) {
-  const s = stripControl(line).trim();
-  if (!s) return false;
-  // "% Error" / "% Invalid" 是命令报错，不是异步日志。
-  if (LOG_OR_ERROR_PREFIX.test(s)) return false;
-  if (LOG_LINE_PATTERNS.some((pattern) => pattern.test(s))) return true;
-  if (/^%+\s*/.test(s)) {
-    const rest = s.replace(/^%+\s*/, "");
-    if (LOG_LINE_PATTERNS.some((pattern) => pattern.test(rest))) return true;
-    // DCN 控制台异步日志常以 % 开头；已排除上面的 % Error/% Invalid 等命令报错。
-    return true;
-  }
-  return false;
+  return /^(?:<\d{1,3}>|%+[A-Z][\w.-]*-\d-[\w.-]+:|\[(?:INFO|DEBUG|WARN|NOTICE)\])/i.test(line);
 }
 
 function findFailure(lines) {
@@ -172,53 +148,21 @@ function checked(cmd, output, expected) {
 }
 
 function matchedLine(text) {
-  const parts = String(text ?? "")
-    .split(/\r\n|\r|\n/)
-    .map((line) => stripControl(line).trim())
-    .filter(Boolean);
-  return parts[parts.length - 1] || "";
-}
-
-async function waitClean(patterns, timeout, initial) {
-  const deadline = Date.now() + timeout;
-  let pending = "";
-  let shouldSend = initial !== undefined;
-  for (;;) {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) throw new Error("等待有效提示超时");
-    let hit;
-    if (shouldSend) {
-      shouldSend = false;
-      hit = await xterm.sendAndExpect(initial, patterns, remaining);
-    } else {
-      hit = await xterm.expectAny(patterns, remaining);
-    }
-    // 极少数异步日志可能碰巧形如确认提示，把它当噪声吞掉继续等。
-    if (isLogLine(matchedLine(hit.text))) {
-      pending += hit.before;
-      continue;
-    }
-    return { ...hit, before: pending + hit.before };
-  }
+  return stripControl(text).trimEnd().split(/\r\n|\r|\n/).pop().trim();
 }
 
 function detectState(text) {
-  const lines = String(text ?? "").split(/\r\n|\r|\n/);
-  for (let index = lines.length - 1; index >= 0; index -= 1) {
-    const line = stripControl(lines[index]).trim();
-    if (!line) continue;
-    if (isLogLine(line)) continue;
-    if (MORE_PATTERN.test(line)) return { kind: "unknown" };
-    if (SCREEN_USERNAME.test(line)) return { kind: "username" };
-    if (SCREEN_PASSWORD.test(line)) return { kind: "password" };
-    const match = SCREEN_PROMPT.exec(line);
-    if (match) {
-      return { kind: match[2] === "#" ? "priv" : "user", token: match[1] + match[2] };
-    }
-    if (SCREEN_PRESS.test(line)) return { kind: "press" };
-    return { kind: "unknown", line: line.slice(0, 120) };
+  // 日志上方的提示符可能属于上一条命令，只信任当前行。
+  const line = matchedLine(text);
+  if (MORE_PATTERN.test(line) || YES_NO_QUESTION.test(line) || CONFIRM_QUESTION.test(line)) {
+    throw new Error("控制台正在等待翻页或确认，请先处理当前交互");
   }
-  return { kind: "empty" };
+  if (SCREEN_USERNAME.test(line)) return { kind: "username" };
+  if (SCREEN_PASSWORD.test(line)) return { kind: "password" };
+  const match = SCREEN_PROMPT.exec(line);
+  if (match) return { kind: match[2] === "#" ? "priv" : "user", token: line };
+  if (SCREEN_PRESS.test(line)) return { kind: "press" };
+  return { kind: "refresh" };
 }
 
 function stateFromHit(hit) {
@@ -230,7 +174,7 @@ function stateFromHit(hit) {
 }
 
 async function sendState(input, timeout = PROMPT_TIMEOUT) {
-  const hit = await waitClean(STATE_PATTERNS, timeout, input);
+  const hit = await xterm.sendAndExpect(input, STATE_PATTERNS, { timeout, retryDelays: [0] });
   const state = stateFromHit(hit);
   state.before = hit.before;
   return state;
@@ -274,7 +218,7 @@ async function reachPrivileged() {
         sentEnable = true;
         input = "enable";
         break;
-      case "empty":
+      case "refresh":
       case "press":
         if (woke || sentUsername || sentPassword || sentEnable) {
           throw new Error("控制台状态发生变化，已停止发送回车");
@@ -300,6 +244,7 @@ async function query(cmd, expected) {
     more: MORE_PATTERN,
     moreInput: " ",
     maxPages: 100,
+    retryDelays: [0],
     timeout: PROMPT_TIMEOUT,
   });
   const matched = result.groups?.[0] || result.text.replace(/^[\r\n]+/, "").trim();
@@ -359,7 +304,17 @@ function answerForQuestion(kind, questionLine, save) {
 async function change(cmd, expected, final = false) {
   const patterns = [promptPattern(expected), YES_NO_QUESTION, CONFIRM_QUESTION];
   xterm.log("→", cmd);
-  let hit = await waitClean(patterns, CHANGE_TIMEOUT, cmd);
+  async function exchange(input) {
+    const hit = await xterm.sendAndExpect(input, patterns, {
+      timeout: CHANGE_TIMEOUT,
+      retryDelays: [0],
+    });
+    if (hit.index !== 0 && isLogLine(matchedLine(hit.text))) {
+      throw new Error("无法确定设备确认提示，请检查控制台");
+    }
+    return hit;
+  }
+  let hit = await exchange(cmd);
   let answered = false;
 
   for (let round = 0; ; round += 1) {
@@ -387,7 +342,7 @@ async function change(cmd, expected, final = false) {
 
     answered = true;
     try {
-      hit = await waitClean(patterns, CHANGE_TIMEOUT, answer);
+      hit = await exchange(answer);
     } catch (error) {
       if (final && !save && isTimeoutError(error)) {
         xterm.log("确认后等待提示符超时，设备可能正在重启或已断开");

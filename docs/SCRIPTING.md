@@ -218,6 +218,8 @@ if (branch.index === 1) {
 
 #### 超时重试
 
+默认情况下，首次超时后自动发送一次回车，再等待相同的超时时长。传入 `retryDelays: []` 可关闭重试，适用于回车会确认操作的提示。
+
 `waitFor` / `waitForAny` / `expect` / `expectAny` 的第二参数也可以传选项对象。`retryDelays` 指定每轮超时后的等待间隔，`retryInput` 指定延迟后发送的探针（默认回车 `\r`，传 `null` 可只等待、不发送）：
 
 ```js

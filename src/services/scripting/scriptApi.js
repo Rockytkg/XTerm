@@ -65,13 +65,13 @@ function normalizeWaitOptions(timeoutOrOptions, message) {
     return {
       timeoutMs: timeoutOrOptions,
       message: String(message ?? ""),
-      retryDelays: [],
+      retryDelays: [0],
       retryInput: "\r",
     };
   }
 
   const options = timeoutOrOptions;
-  const retryDelays = options.retryDelays === undefined ? [] : options.retryDelays;
+  const retryDelays = options.retryDelays === undefined ? [0] : options.retryDelays;
   if (!Array.isArray(retryDelays)) {
     throw new TypeError("retryDelays must be an array of non-negative millisecond values");
   }
@@ -298,7 +298,14 @@ export function createScriptApi({ run, context, lifecycle, trackTask, log }) {
       }
 
       const delay = options.retryDelays[attempt];
-      await sleep(delay);
+      // 延迟期间仍接收输出，迟到的提示符应取消本轮回车。
+      if (delay > 0) {
+        try {
+          return await waitOnOutput(entryBase, delay, options.message);
+        } catch (error) {
+          if (!(error instanceof ScriptWaitTimeoutError)) throw error;
+        }
+      }
       if (options.retryInput !== null) await send(options.retryInput);
     }
   }

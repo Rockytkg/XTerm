@@ -4,7 +4,7 @@
 // @description 从 VRP 用户视图设置主机名、创建 VLAN，可选保存
 // @homepage    https://github.com/Rockytkg/XTerm
 // @updateURL   https://raw.githubusercontent.com/Rockytkg/XTerm/main/examples/scripts/switch-provisioning.js
-// @version     1.2.1
+// @version     1.3.0
 // ==/XTermScript==
 
 /* global xterm */
@@ -36,9 +36,22 @@ if (!/^[1-9]\d{0,3}$/.test(vlan) || Number(vlan) > 4094) {
 
 const summary = "主机名 " + hostname + "，VLAN " + vlan;
 if (await xterm.confirm(summary + (values.save ? "，保存全部当前配置？" : "，仅修改运行配置？"))) {
+  const userView = /^<[^<>\r\n]+>[ \t]*$/;
+  const lastLine = (await xterm.getScreen()).trimEnd().split(/[\r\n]/).pop().trim();
+  if (!userView.test(lastLine)) {
+    await xterm.sendAndExpect("", [/(?:^|[\r\n])<[^<>\r\n]+>[ \t]*(?=[\r\n]|$)/], {
+      timeout: 3000,
+      retryDelays: [0],
+      message: "未检测到用户视图提示符，请检查设备状态",
+    });
+  }
+
   async function command(line, prompt) {
-    await xterm.sendLine(line);
-    await xterm.waitFor(prompt, 8000, line + " 后未收到预期提示符，请检查设备状态");
+    await xterm.sendAndExpect(line, [prompt], {
+      timeout: 8000,
+      retryDelays: [0],
+      message: line + " 后未收到预期提示符，请检查设备状态",
+    });
   }
 
   const system = "[" + hostname + "]";
