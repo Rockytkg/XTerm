@@ -15,6 +15,10 @@ export default {
     save: "Save",
   },
   common: {
+    dropFiles: "Drop to import {ext} files ({count})",
+    dropInvalid: "Only {ext} files are supported",
+    dropSkipped: "Other files to skip: {count}",
+    importedScript: "Imported script “{name}”",
     collapse: "Collapse",
     expand: "Expand",
   },
@@ -293,7 +297,7 @@ export default {
   scripts: {
     title: "Script Library",
     description:
-      "Manage automation scripts. Script info lives in the ==XTermScript== header block (userscript style).",
+      "Drop .js files to import scripts. Metadata comes from the ==XTermScript== header.",
     add: "Add script",
     import: "Import",
     export: "Export",
@@ -613,7 +617,7 @@ export default {
       terminalType: "Remote terminal type",
       highlightTitle: "Keyword highlighting",
       highlightHint:
-        "Manage rules and active themes by scheme. Each theme can belong to only one scheme; rules are rendered only in the visible viewport.",
+        "Drop .json files to import schemes. Each theme can belong to only one scheme; rules are rendered only in the visible viewport.",
       highlightUntitled: "Untitled scheme",
       highlightNewScheme: "New highlight scheme",
       highlightAddScheme: "New scheme",

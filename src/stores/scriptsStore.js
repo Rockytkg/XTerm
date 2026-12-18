@@ -139,7 +139,7 @@ export const useScriptsStore = defineStore("scripts", () => {
       updatedAt: Date.now(),
     });
     if (!next) return null;
-    scripts.value = scripts.value.map((script, i) => (i === index ? next : script));
+    scripts.value[index] = next;
     scriptsPersistence.schedulePersist();
     return next;
   }
@@ -148,39 +148,34 @@ export const useScriptsStore = defineStore("scripts", () => {
     const index = scripts.value.findIndex((script) => script.id === id);
     if (index < 0) return null;
     const next = { ...scripts.value[index], ...patch };
-    scripts.value = scripts.value.map((script, i) => (i === index ? next : script));
+    scripts.value[index] = next;
     scriptsPersistence.schedulePersist();
     return next;
   }
 
-  // 新建脚本：按作者信息生成 ==XTermScript== 头 + 模板正文。
-  function createScript(metadata = {}) {
-    const script = normalizeScript({
-      id: createRuntimeId(),
-      code: `${buildScriptHeader(metadata)}\n\n${DEFAULT_SCRIPT_BODY}`,
-      createdAt: Date.now(),
-    });
+  function insertScript(code, name = "") {
+    const script = normalizeScript({ code, name });
+    if (!script) return null;
     scripts.value = [script, ...scripts.value];
     scriptsPersistence.schedulePersist();
     return script;
   }
 
-  // 导入脚本：元数据从头块解析，缺省时回退到文件名。
+  function createScript(metadata = {}) {
+    return insertScript(`${buildScriptHeader(metadata)}\n\n${DEFAULT_SCRIPT_BODY}`);
+  }
+
   function importScript(fileName, code) {
-    const header = parseScriptMetadata(code);
-    const script = normalizeScript({
-      id: createRuntimeId(),
-      code,
-      name: header.name || String(fileName || "").replace(/\.js$/i, ""),
-      createdAt: Date.now(),
-    });
-    scripts.value = [script, ...scripts.value];
-    scriptsPersistence.schedulePersist();
-    return script;
+    return insertScript(code, String(fileName || "").replace(/\.js$/i, ""));
   }
 
   function updateScript(id, patch) {
-    return replaceScript(id, (script) => ({ ...script, ...patch }));
+    return replaceScript(id, (script) => ({
+      id,
+      name: script.name,
+      createdAt: script.createdAt,
+      ...patch,
+    }));
   }
 
   function removeScript(id) {
@@ -202,7 +197,9 @@ export const useScriptsStore = defineStore("scripts", () => {
       const current = getScript(script.id);
       if (!current || current.updateUrl !== script.updateUrl) return { status: "stale" };
       if (compareScriptVersions(remote.version, current.version) > 0) {
-        patchScriptState(current.id, { updateAvailableVersion: remote.version });
+        if (current.updateAvailableVersion !== remote.version) {
+          patchScriptState(current.id, { updateAvailableVersion: remote.version });
+        }
         return { status: "available", version: remote.version };
       }
       if (current.updateAvailableVersion) {
@@ -240,8 +237,12 @@ export const useScriptsStore = defineStore("scripts", () => {
     const updateUrl = script.updateUrl;
     const remoteCode = await fetchScriptText(updateUrl);
     const current = getScript(id);
-    if (!current || current.updateUrl !== updateUrl) {
+    if (!current || current.updateUrl !== updateUrl || current.code !== script.code) {
       throw new Error("script changed while the update was downloading");
+    }
+    const remote = parseScriptMetadata(remoteCode);
+    if (!remote.version || compareScriptVersions(remote.version, current.version) <= 0) {
+      throw new Error("downloaded script has no newer version");
     }
     return replaceScript(id, (current) => ({
       ...current,

@@ -28,17 +28,17 @@ const EMPTY_SCRIPT_METADATA = Object.freeze({
 export function parseScriptMetadata(code) {
   const metadata = { ...EMPTY_SCRIPT_METADATA };
   const text = String(code || "");
-  const openIndex = text.indexOf(SCRIPT_HEADER_OPEN);
-  if (openIndex < 0) return metadata;
-  const closeIndex = text.indexOf(SCRIPT_HEADER_CLOSE, openIndex + SCRIPT_HEADER_OPEN.length);
-  if (closeIndex < 0) return metadata;
+  const open = /^[^\S\r\n]*\/\/[ \t]*==[ \t]*XTermScript[ \t]*==[ \t]*$/im.exec(text);
+  if (!open) return metadata;
+  const body = text.slice(open.index + open[0].length);
+  const end = body.search(/^[ \t]*\/\/[ \t]*==[ \t]*\/XTermScript[ \t]*==[ \t]*$/im);
+  if (end < 0) return metadata;
 
-  const block = text.slice(openIndex + SCRIPT_HEADER_OPEN.length, closeIndex);
-  for (const line of block.split(/\r?\n/)) {
+  for (const line of body.slice(0, end).split(/[\r\n]+/)) {
     const match = HEADER_LINE_RE.exec(line.trim());
     if (!match) continue;
     const key = HEADER_KEYS[match[1].toLowerCase()];
-    if (key) metadata[key] = match[2].trim();
+    if (typeof key === "string") metadata[key] = match[2].trim();
   }
   return metadata;
 }
@@ -47,7 +47,7 @@ export function buildScriptHeader(metadata = {}) {
   const lines = [SCRIPT_HEADER_OPEN];
   const push = (key, value) => {
     const text = String(value || "").trim();
-    if (text) lines.push(`// @${key.padEnd(11)}${text}`);
+    if (text) lines.push(`// @${key.padEnd(11)} ${text}`);
   };
   push("name", metadata.name);
   push("author", metadata.author);

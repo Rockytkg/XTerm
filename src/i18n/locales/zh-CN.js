@@ -15,6 +15,10 @@ export default {
     save: "保存",
   },
   common: {
+    dropFiles: "松开导入 {count} 个 {ext} 文件",
+    dropInvalid: "仅支持 {ext} 文件",
+    dropSkipped: "将跳过 {count} 个其他格式的文件",
+    importedScript: "已导入脚本「{name}」",
     collapse: "收起",
     expand: "展开",
   },
@@ -281,7 +285,7 @@ export default {
   },
   scripts: {
     title: "脚本库",
-    description: "管理自动化脚本，脚本信息写在 ==XTermScript== 头块中（油猴风格）。",
+    description: "拖入 .js 文件即可导入脚本，脚本信息取自 ==XTermScript== 头块。",
     add: "添加脚本",
     import: "导入",
     export: "导出",
@@ -601,7 +605,7 @@ export default {
       themeDarkMode: "暗色模式主题",
       terminalType: "远程终端类型",
       highlightTitle: "关键字高亮",
-      highlightHint: "按方案管理规则与生效主题；每个主题只能归属一个方案，规则仅渲染可见区域。",
+      highlightHint: "拖入 .json 文件即可导入方案。每个主题只能归属一个方案，规则仅渲染可见区域。",
       highlightUntitled: "未命名方案",
       highlightNewScheme: "新高亮方案",
       highlightAddScheme: "新建方案",

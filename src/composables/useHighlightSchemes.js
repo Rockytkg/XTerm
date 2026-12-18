@@ -38,14 +38,16 @@ export function useHighlightSchemes() {
     })),
   );
 
-  function updateSchemes(mutator) {
-    const next = schemes.value.map((scheme) => ({
-      ...scheme,
-      themes: Array.isArray(scheme.themes) ? [...scheme.themes] : [],
-      rules: Array.isArray(scheme.rules) ? scheme.rules.map((rule) => ({ ...rule })) : [],
-    }));
-    mutator(next);
+  function editRules(id, edit) {
+    const index = schemes.value.findIndex((scheme) => scheme.id === id);
+    if (index < 0) return false;
+    const scheme = schemes.value[index];
+    const rules = Array.isArray(scheme.rules) ? scheme.rules.slice() : [];
+    if (edit(rules) === false) return false;
+    const next = schemes.value.slice();
+    next[index] = { ...scheme, rules };
     schemes.value = next;
+    return true;
   }
 
   function createUniqueSchemeName() {
@@ -64,13 +66,7 @@ export function useHighlightSchemes() {
   function addScheme({ name, themes } = {}) {
     const id = createRuntimeId();
     const finalName = String(name || "").trim() || createUniqueSchemeName();
-    const wanted = Array.isArray(themes) ? [...new Set(themes)] : [];
-    updateSchemes((list) => {
-      for (const scheme of list) {
-        scheme.themes = scheme.themes.filter((theme) => !wanted.includes(theme));
-      }
-      list.push({ id, name: finalName, themes: wanted, rules: [] });
-    });
+    updateScheme(id, { name: finalName, themes }, true);
     showToast({
       type: "success",
       title: t("notifications.highlightSchemeCreated", { name: finalName }),
@@ -110,13 +106,9 @@ export function useHighlightSchemes() {
   }
 
   function removeScheme(id) {
-    let removedName = "";
-    updateSchemes((list) => {
-      const index = list.findIndex((scheme) => scheme.id === id);
-      if (index < 0) return;
-      removedName = list[index].name || t("settings.terminal.highlightUntitled");
-      list.splice(index, 1);
-    });
+    const removed = schemes.value.find((scheme) => scheme.id === id);
+    const removedName = removed && (removed.name || t("settings.terminal.highlightUntitled"));
+    if (removed) schemes.value = schemes.value.filter((scheme) => scheme.id !== id);
     showToast({
       type: removedName ? "success" : "error",
       title: removedName
@@ -125,28 +117,22 @@ export function useHighlightSchemes() {
     });
   }
 
-  function updateScheme(id, patch) {
-    updateSchemes((list) => {
-      const scheme = list.find((item) => item.id === id);
-      if (scheme) Object.assign(scheme, patch);
+  function updateScheme(id, { name, themes }, create = false) {
+    const index = schemes.value.findIndex((scheme) => scheme.id === id);
+    if (!create && index < 0) return;
+    const wanted = new Set(Array.isArray(themes) ? themes : []);
+    const next = schemes.value.map((scheme, i) => {
+      if (i === index) return { ...scheme, name, themes: [...wanted] };
+      if (!scheme.themes?.some((theme) => wanted.has(theme))) return scheme;
+      return { ...scheme, themes: scheme.themes.filter((theme) => !wanted.has(theme)) };
     });
-  }
-
-  function setSchemeThemes(id, themes) {
-    const wanted = Array.isArray(themes) ? [...new Set(themes)] : [];
-    updateSchemes((list) => {
-      for (const scheme of list) {
-        scheme.themes =
-          scheme.id === id ? [...wanted] : scheme.themes.filter((theme) => !wanted.includes(theme));
-      }
-    });
+    if (create) next.push({ id, name, themes: [...wanted], rules: [] });
+    schemes.value = next;
   }
 
   function addRule(id) {
-    updateSchemes((list) => {
-      const scheme = list.find((item) => item.id === id);
-      if (!scheme) return;
-      scheme.rules.push({
+    editRules(id, (rules) => {
+      rules.push({
         matchType: "text",
         pattern: "",
         caseSensitive: false,
@@ -157,13 +143,9 @@ export function useHighlightSchemes() {
   }
 
   function removeRule(id, ruleIndex) {
-    let removed = false;
-    updateSchemes((list) => {
-      const scheme = list.find((item) => item.id === id);
-      if (!scheme) return;
-      if (ruleIndex < 0 || ruleIndex >= scheme.rules.length) return;
-      scheme.rules.splice(ruleIndex, 1);
-      removed = true;
+    const removed = editRules(id, (rules) => {
+      if (!Number.isInteger(ruleIndex) || !rules[ruleIndex]) return false;
+      rules.splice(ruleIndex, 1);
     });
     showToast({
       type: removed ? "success" : "error",
@@ -174,9 +156,10 @@ export function useHighlightSchemes() {
   }
 
   function updateRule(id, ruleIndex, patch) {
-    updateSchemes((list) => {
-      const rule = list.find((scheme) => scheme.id === id)?.rules[ruleIndex];
-      if (rule) Object.assign(rule, patch);
+    editRules(id, (rules) => {
+      const rule = rules[ruleIndex];
+      if (!rule || Object.keys(patch).every((key) => rule[key] === patch[key])) return false;
+      rules[ruleIndex] = { ...rule, ...patch };
     });
   }
 
@@ -246,7 +229,6 @@ export function useHighlightSchemes() {
     exportScheme,
     removeScheme,
     updateScheme,
-    setSchemeThemes,
     addRule,
     removeRule,
     updateRule,

@@ -1,5 +1,6 @@
 <script setup>
 import ModalPortal from "../../components/ModalPortal.vue";
+import ImportDropOverlay from "../../components/ImportDropOverlay.vue";
 import { useImportDrop } from "../../composables/useImportDrop";
 import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -38,7 +39,6 @@ const {
   exportScheme,
   removeScheme,
   updateScheme,
-  setSchemeThemes,
 } = useHighlightSchemes();
 
 const editingSchemeId = ref("");
@@ -95,8 +95,7 @@ function confirmSchemeDialog() {
   if (dialog.mode === "create") {
     editingSchemeId.value = addScheme({ name, themes });
   } else {
-    updateScheme(dialog.id, { name });
-    setSchemeThemes(dialog.id, themes);
+    updateScheme(dialog.id, { name, themes });
   }
   schemeDialog.value = null;
 }
@@ -113,7 +112,7 @@ function getSchemeMeta(scheme) {
   });
 }
 
-const importRoot = useImportDrop(
+const { importRoot, preview } = useImportDrop(
   ".json",
   importSchemes,
   () => !editingScheme.value && !schemeDialog.value && !deleteTarget.value,
@@ -123,8 +122,9 @@ const importRoot = useImportDrop(
 <template>
   <section
     ref="importRoot"
-    class="settings-section highlight-settings-section"
+    class="relative settings-section highlight-settings-section"
   >
+    <ImportDropOverlay :preview="preview" />
     <KeywordHighlightSchemeEditor
       v-if="editingScheme"
       :scheme="editingScheme"

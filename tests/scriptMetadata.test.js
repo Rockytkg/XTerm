@@ -48,3 +48,14 @@ test("compareScriptVersions orders dotted numeric versions", () => {
   assert.equal(compareScriptVersions("0.9", "1.0"), -1);
   assert.equal(compareScriptVersions("", "0.0.1"), -1);
 });
+
+test("exported headers preserve every field on reimport", () => {
+  const fields = parseScriptMetadata(SAMPLE);
+  assert.deepEqual(parseScriptMetadata(buildScriptHeader(fields)), fields);
+});
+
+test("import accepts BOM, CRLF and compact markers, ignoring text outside the block", () => {
+  const code = "\uFEFF//==XTermScript==\r\n//@name 交换机\r\n//  ==/XTermScript==\r\n// @name wrong";
+  assert.equal(parseScriptMetadata(code).name, "交换机");
+  assert.equal(parseScriptMetadata(code.split("//  ==")[0]).name, "");
+});

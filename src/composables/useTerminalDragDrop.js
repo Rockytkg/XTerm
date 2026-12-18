@@ -1,12 +1,13 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { createAsyncListenerLifecycle } from "../utils/asyncListeners";
 
-export function useTerminalDragDrop({ logger, shouldListen, handleDrop }) {
+export function useTerminalDragDrop({ logger, shouldListen, handleDrop, onDrag }) {
   const dragDropListener = createAsyncListenerLifecycle({
     canAttach: shouldListen,
     subscribe: () =>
       getCurrentWindow().onDragDropEvent((event) => {
         const payload = event.payload;
+        onDrag?.(payload);
         // attach 后开关可能被关掉，drop 时复查一次，避免禁用后仍触发上传
         if (payload.type === "drop" && payload.paths?.length && shouldListen()) {
           handleDrop(payload.paths, payload.position);

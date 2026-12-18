@@ -1,4 +1,5 @@
 <script setup>
+import ImportDropOverlay from "../components/ImportDropOverlay.vue";
 import { useImportDrop } from "../composables/useImportDrop";
 import "../styles/scripts-view.scss";
 
@@ -103,9 +104,13 @@ async function saveScriptsNow() {
   if (!editingScript.value || editorSaving.value) return false;
   editorSaving.value = true;
   try {
-    scriptsStore.updateScript(editingScript.value.id, { code: editorContent.value });
+    const id = editingId.value;
+    const code = editorContent.value;
+    if (!scriptsStore.updateScript(id, { code })) return false;
     await scriptsStore.persistNow();
-    savedEditorContent.value = editorContent.value;
+    if (editingId.value !== id) return false;
+    savedEditorContent.value = code;
+    if (editorDirty.value) return false;
     showToast({ type: "success", title: t("notifications.scriptSaved") });
     return true;
   } catch (error) {
@@ -172,7 +177,8 @@ async function importScript(droppedPath = null) {
   try {
     const file = await pickScriptFile(fileDialogLabels("scripts.fileDialog.pickTitle"), droppedPath);
     if (!file) return;
-    scriptsStore.importScript(file.name, file.code);
+    const script = scriptsStore.importScript(file.name, file.code);
+    if (script) showToast({ type: "success", title: t("common.importedScript", { name: script.name }) });
   } catch (error) {
     logger.error("scripts.import.failed", error);
     showToast({
@@ -257,7 +263,7 @@ onBeforeRouteLeave(async () => {
   return action === "discard";
 });
 
-const importRoot = useImportDrop(
+const { importRoot, preview } = useImportDrop(
   ".js",
   importScript,
   () => !editingScript.value && !createDialogOpen.value && !deleteTarget.value,
@@ -267,8 +273,9 @@ const importRoot = useImportDrop(
 <template>
   <div
     ref="importRoot"
-    class="scripts-root"
+    class="relative scripts-root"
   >
+    <ImportDropOverlay :preview="preview" />
     <template v-if="!editingScript">
       <div class="ui-page-header">
         <div class="ui-page-header-main">
