@@ -74,7 +74,7 @@ impl<'a> ProxyService<'a> {
             return Ok(snapshot);
         }
 
-        self.restart(new_port, bind_ip).await
+        self.apply(new_port, bind_ip).await
     }
 
     pub(crate) async fn update_bind_ip(&self, bind_ip: String) -> Result<ProxyConfig, String> {
@@ -85,7 +85,9 @@ impl<'a> ProxyService<'a> {
 
         let (port, was_running) = {
             let mut manager = self.state.proxy();
-            manager.config.bind_ip = bind_ip.clone();
+            if manager.runtime.is_none() {
+                manager.config.bind_ip = bind_ip.clone();
+            }
             (manager.config.port, manager.runtime.is_some())
         };
 
@@ -93,31 +95,30 @@ impl<'a> ProxyService<'a> {
             return Ok(self.state.proxy().config_snapshot());
         }
 
-        self.restart(port, bind_ip).await
-    }
-
-    async fn restart(&self, port: u16, bind_ip: String) -> Result<ProxyConfig, String> {
-        if let Err(error) = self.stop_runtime().await {
-            log::warn!(
-                target: "proxy.service",
-                "failed to stop proxy runtime before restart: {error}"
-            );
-        }
         self.apply(port, bind_ip).await
     }
 
     async fn apply(&self, port: u16, bind_ip: String) -> Result<ProxyConfig, String> {
+        crate::firewall::restarting(self.apply_inner(port, bind_ip)).await
+    }
+
+    async fn apply_inner(&self, port: u16, bind_ip: String) -> Result<ProxyConfig, String> {
         validate_port(port)?;
         validate_bind_ip(&bind_ip)?;
         self.persist_settings(Some(port), Some(&bind_ip))?;
 
-        if self.state.proxy().runtime.is_some() {
-            if let Err(error) = self.stop_runtime().await {
-                log::warn!(
-                    target: "proxy.service",
-                    "failed to stop existing proxy runtime: {error}"
-                );
+        {
+            let manager = self.state.proxy();
+            if manager.runtime.is_some()
+                && manager.config.port == port
+                && manager.config.bind_ip == bind_ip
+                && manager.config_snapshot().running
+            {
+                return Ok(manager.config_snapshot());
             }
+        }
+        if self.state.proxy().runtime.is_some() {
+            self.stop_runtime().await?;
         }
 
         let runtime = match start_runtime(self.app.clone(), port, bind_ip.clone()).await {

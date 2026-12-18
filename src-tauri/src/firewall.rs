@@ -18,9 +18,17 @@ pub(crate) fn stage_elevated_executable() -> Result<std::path::PathBuf, std::io:
         std::process::id(),
         rand::random::<u64>()
     ));
-    std::fs::copy(source, &target)?;
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700))?;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut input = std::fs::File::open(source)?;
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .open(&target)?;
+    if let Err(error) = std::io::copy(&mut input, &mut output) {
+        let _ = std::fs::remove_file(&target);
+        return Err(error);
+    }
     Ok(target)
 }
 
@@ -66,6 +74,7 @@ impl FirewallCommandError {
 }
 
 struct FirewallTaskRequest {
+    previous: Option<PreviousRule>,
     prefix: &'static str,
     action: &'static str,
     operation: FirewallOperation,
@@ -83,13 +92,14 @@ impl FirewallTaskRequest {
         ports: Vec<u16>,
         all_ports: bool,
     ) -> Result<Self, FirewallCommandError> {
-        if ports.is_empty() {
+        if ports.is_empty() || ports.contains(&0) {
             return Err(FirewallCommandError::new(
-                "The firewall port list cannot be empty.",
-                "empty port list",
+                "Specify at least one valid firewall port.",
+                "empty port list or zero port",
             ));
         }
         Ok(Self {
+            previous: None,
             prefix,
             action,
             operation,
@@ -100,24 +110,81 @@ impl FirewallTaskRequest {
     }
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PreviousRule {
+    prefix: String,
+    ports: Vec<u16>,
+    protocol: FirewallProtocol,
+}
+
+impl PreviousRule {
+    pub(crate) fn valid(&self) -> bool {
+        valid_service(&self.prefix, self.protocol)
+            && !self.ports.is_empty()
+            && !self.ports.contains(&0)
+    }
+}
+
+tokio::task_local! {
+    static RESTART: std::cell::RefCell<Option<PreviousRule>>;
+}
+
+pub(crate) fn take_previous() -> Option<PreviousRule> {
+    RESTART.try_with(|slot| slot.take()).ok().flatten()
+}
+
+// 只在一次重启的 future 内延迟删除。绑定失败时仍须清理已停止的服务。
+pub(crate) async fn restarting<T>(
+    operation: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    RESTART.scope(std::cell::RefCell::new(None), async {
+        let result = operation.await;
+        if let Some(old) = take_previous() {
+            let prefix = match old.prefix.as_str() {
+                "XTerm FTP" => "XTerm FTP",
+                "XTerm SFTP" => "XTerm SFTP",
+                "XTerm TFTP" => "XTerm TFTP",
+                "XTerm Proxy" => "XTerm Proxy",
+                _ => return Err("Unknown firewall service".into()),
+            };
+            remove_batch(prefix, "firewall.restart.cleanup", old.ports, old.protocol)
+                .await
+                .map_err(|error| error.user_message)?;
+        }
+        result
+    }).await
+}
+
+pub(crate) fn replace_rules(
+    previous: Option<&PreviousRule>,
+    prefix: &str,
+    ports: &[u16],
+    protocol: FirewallProtocol,
+) -> Result<(), FirewallCommandError> {
+    if let Some(old) = previous {
+        if old.prefix == prefix && old.ports == ports {
+            return Ok(());
+        }
+        remove_ports_rule_impl(&old.prefix, &old.ports, old.protocol)?;
+    }
+    allow_ports_impl(prefix, ports, protocol)
+}
+
 pub(crate) async fn allow_service_ports(
     prefix: &'static str,
     action: &'static str,
     ports: Vec<u16>,
     protocol: FirewallProtocol,
 ) -> Result<(), FirewallCommandError> {
-    let task_ports = ports.clone();
-    run_firewall_task(
-        FirewallTaskRequest::new(
-            prefix,
-            action,
-            FirewallOperation::Allow,
-            protocol,
-            ports,
-            false,
-        )?,
-        move || allow_ports_impl(prefix, &task_ports, protocol),
-    )
+    let mut request = FirewallTaskRequest::new(
+        prefix, action, FirewallOperation::Allow, protocol, ports, false,
+    )?;
+    request.previous = take_previous();
+    let previous = request.previous.clone();
+    let task_ports = request.ports.clone();
+    run_firewall_task(request, move || {
+        replace_rules(previous.as_ref(), prefix, &task_ports, protocol)
+    })
     .await
 }
 
@@ -126,33 +193,7 @@ pub(crate) async fn allow_service_port_and_all_udp_ports_for_current_app(
     action: &'static str,
     port: u16,
 ) -> Result<(), FirewallCommandError> {
-    // Windows / Linux / macOS all need the service port plus a blanket UDP
-    // allow rule: TFTP picks ephemeral transfer IDs, so the negotiated data
-    // ports cannot be enumerated up front.
-    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-    {
-        let task_prefix = prefix;
-        return run_firewall_task(
-            FirewallTaskRequest::new(
-                prefix,
-                action,
-                FirewallOperation::Allow,
-                FirewallProtocol::Udp,
-                vec![port],
-                true,
-            )?,
-            move || {
-                allow_port_impl(task_prefix, port, FirewallProtocol::Udp)?;
-                allow_all_udp_ports_for_current_app_impl(task_prefix)
-            },
-        )
-        .await;
-    }
-
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    {
-        allow_service_ports(prefix, action, vec![port], FirewallProtocol::Udp).await
-    }
+    allow_service_ports(prefix, action, vec![port], FirewallProtocol::Udp).await
 }
 
 pub(crate) async fn remove_service_port_rule(
@@ -165,6 +206,20 @@ pub(crate) async fn remove_service_port_rule(
 }
 
 pub(crate) async fn remove_service_ports_rule(
+    prefix: &'static str,
+    action: &'static str,
+    ports: Vec<u16>,
+    protocol: FirewallProtocol,
+) -> Result<(), FirewallCommandError> {
+    if RESTART.try_with(|slot| {
+        slot.replace(Some(PreviousRule { prefix: prefix.into(), ports: ports.clone(), protocol }));
+    }).is_ok() {
+        return Ok(());
+    }
+    remove_batch(prefix, action, ports, protocol).await
+}
+
+async fn remove_batch(
     prefix: &'static str,
     action: &'static str,
     ports: Vec<u16>,
@@ -190,30 +245,7 @@ pub(crate) async fn remove_service_port_and_all_udp_ports_for_current_app_rule(
     action: &'static str,
     port: u16,
 ) -> Result<(), FirewallCommandError> {
-    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-    {
-        let task_prefix = prefix;
-        return run_firewall_task(
-            FirewallTaskRequest::new(
-                prefix,
-                action,
-                FirewallOperation::Remove,
-                FirewallProtocol::Udp,
-                vec![port],
-                true,
-            )?,
-            move || {
-                remove_all_udp_ports_for_current_app_rule_impl(task_prefix)?;
-                remove_port_rule_impl(task_prefix, port, FirewallProtocol::Udp)
-            },
-        )
-        .await;
-    }
-
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    {
-        remove_service_port_rule(prefix, action, port, FirewallProtocol::Udp).await
-    }
+    remove_service_port_rule(prefix, action, port, FirewallProtocol::Udp).await
 }
 
 async fn run_firewall_task<F>(
@@ -241,6 +273,7 @@ where
                     request.operation,
                     request.protocol,
                     request.all_ports,
+                    request.previous,
                 )
             })
             .await
@@ -284,21 +317,29 @@ fn firewall_error_requires_elevation(detail: &str) -> bool {
         || lower.contains("authorization failed")
 }
 
+#[cfg(windows)]
 fn allow_ports_impl(
-    prefix: &'static str,
+    prefix: &str,
     ports: &[u16],
     protocol: FirewallProtocol,
 ) -> Result<(), FirewallCommandError> {
+    if prefix == "XTerm TFTP" {
+        remove_windows_rule("XTerm TFTP UDP Data Ports")?;
+    }
     ports
         .iter()
         .try_for_each(|port| allow_port_impl(prefix, *port, protocol))
 }
 
+#[cfg(windows)]
 fn remove_ports_rule_impl(
-    prefix: &'static str,
+    prefix: &str,
     ports: &[u16],
     protocol: FirewallProtocol,
 ) -> Result<(), FirewallCommandError> {
+    if prefix == "XTerm TFTP" {
+        remove_windows_rule("XTerm TFTP UDP Data Ports")?;
+    }
     ports
         .iter()
         .try_for_each(|port| remove_port_rule_impl(prefix, *port, protocol))
@@ -342,6 +383,7 @@ struct FirewallRuleSpec {
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ElevatedFirewallRequest {
+    previous: Option<PreviousRule>,
     operation: FirewallOperation,
     rule: FirewallRuleSpec,
     reply: ElevatedFirewallReplyEndpoint,
@@ -384,29 +426,10 @@ pub(crate) fn handle_elevated_helper() -> bool {
         process::exit(2);
     };
 
+    let rule = &request.rule;
     let result = match request.operation {
-        FirewallOperation::Allow if request.rule.all_ports => request
-            .rule
-            .ports
-            .iter()
-            .try_for_each(|port| {
-                allow_port_impl(&request.rule.prefix, *port, request.rule.protocol)
-            })
-            .and_then(|_| allow_all_udp_ports_for_current_app_impl(&request.rule.prefix)),
-        FirewallOperation::Allow => request.rule.ports.iter().try_for_each(|port| {
-            allow_port_impl(&request.rule.prefix, *port, request.rule.protocol)
-        }),
-        FirewallOperation::Remove if request.rule.all_ports => request
-            .rule
-            .ports
-            .iter()
-            .try_for_each(|port| {
-                remove_port_rule_impl(&request.rule.prefix, *port, request.rule.protocol)
-            })
-            .and_then(|_| remove_all_udp_ports_for_current_app_rule_impl(&request.rule.prefix)),
-        FirewallOperation::Remove => request.rule.ports.iter().try_for_each(|port| {
-            remove_port_rule_impl(&request.rule.prefix, *port, request.rule.protocol)
-        }),
+        FirewallOperation::Allow => replace_rules(request.previous.as_ref(), &rule.prefix, &rule.ports, rule.protocol),
+        FirewallOperation::Remove => remove_ports_rule_impl(&rule.prefix, &rule.ports, rule.protocol),
     };
     let ok = result.is_ok();
     let response = ElevatedFirewallResponse {
@@ -428,6 +451,7 @@ fn run_elevated_firewall_task(
     operation: FirewallOperation,
     protocol: FirewallProtocol,
     all_ports: bool,
+    previous: Option<PreviousRule>,
 ) -> Result<(), FirewallCommandError> {
     #[cfg(not(target_os = "linux"))]
     let exe_path = std::env::current_exe().map_err(|error| {
@@ -450,8 +474,9 @@ fn run_elevated_firewall_task(
             error.to_string(),
         )
     })?;
-    let nonce = elevated_nonce(local_addr.port());
+    let nonce = elevated_nonce();
     let request = ElevatedFirewallRequest {
+        previous,
         operation,
         rule: FirewallRuleSpec {
             prefix: prefix.to_string(),
@@ -479,27 +504,23 @@ fn run_elevated_firewall_task(
         .arg(ELEVATED_FIREWALL_FLAG)
         .arg(encode_elevated_request(&request));
 
-    let output = elevated_command::Command::new(command)
-        .output()
+    let output = elevated_command::Command::new(command).output();
+    #[cfg(target_os = "linux")]
+    let _ = std::fs::remove_file(cleanup_path);
+    let output = output
         .map_err(|error| {
             FirewallCommandError::new(
                 "Unable to request administrator approval for the firewall change.",
                 error.to_string(),
             )
         })?;
-
-    #[cfg(target_os = "linux")]
-    let _ = std::fs::remove_file(cleanup_path);
-    let response = match wait_for_elevated_response(listener, &nonce) {
-        Ok(response) => response,
-        Err(error) if !elevated_command_started(&output) => {
-            return Err(FirewallCommandError::new(
-                "Administrator approval was denied, so the firewall rule was not changed.",
-                format!("{}; {}", elevated_status_detail(&output), error.detail),
-            ));
-        }
-        Err(error) => return Err(error),
-    };
+    if !elevated_command_started(&output) {
+        return Err(FirewallCommandError::new(
+            "Administrator approval was cancelled or the firewall helper could not start.",
+            elevated_status_detail(&output),
+        ));
+    }
+    let response = wait_for_elevated_response(listener, &nonce)?;
     if response.ok {
         return Ok(());
     }
@@ -524,7 +545,7 @@ fn elevated_command_started(output: &std::process::Output) -> bool {
 
 #[cfg(not(windows))]
 fn elevated_command_started(output: &std::process::Output) -> bool {
-    output.status.success()
+    matches!(output.status.code(), Some(0 | 1))
 }
 
 fn elevated_status_detail(output: &std::process::Output) -> String {
@@ -567,10 +588,12 @@ fn parse_elevated_request(
 
 #[cfg(any(windows, unix))]
 fn validate_elevated_request(request: ElevatedFirewallRequest) -> Option<ElevatedFirewallRequest> {
-    if request.rule.ports.is_empty() || request.rule.ports.contains(&0) {
+    if request.previous.as_ref().is_some_and(|old| !old.valid()) || request.rule.ports.is_empty() || request.rule.ports.contains(&0) {
         return None;
     }
-    if !request.rule.prefix.starts_with("XTerm ") {
+    if !valid_service(&request.rule.prefix, request.rule.protocol)
+        || request.rule.all_ports
+    {
         return None;
     }
     if !request.reply.host.is_loopback()
@@ -583,15 +606,17 @@ fn validate_elevated_request(request: ElevatedFirewallRequest) -> Option<Elevate
 }
 
 #[cfg(any(windows, unix))]
-fn elevated_nonce(port: u16) -> String {
+fn elevated_nonce() -> String {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-    use std::time::{SystemTime, UNIX_EPOCH};
+    URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
+}
 
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    URL_SAFE_NO_PAD.encode(format!("{}:{port}:{now}", std::process::id()))
+pub(crate) fn valid_service(prefix: &str, protocol: FirewallProtocol) -> bool {
+    matches!(
+        (prefix, protocol),
+        ("XTerm TFTP", FirewallProtocol::Udp)
+            | ("XTerm FTP" | "XTerm SFTP" | "XTerm Proxy", FirewallProtocol::Tcp)
+    )
 }
 
 #[cfg(any(windows, unix))]
@@ -751,133 +776,27 @@ fn allow_port_impl(
         .map_err(|error| map_windows_error("Unable to add the Windows Firewall rule.", error))
 }
 
-#[cfg(any(windows, target_os = "macos"))]
-fn all_udp_ports_rule_name(prefix: &str) -> String {
-    format!("{prefix} UDP Data Ports")
-}
-
-#[cfg(windows)]
-fn allow_all_udp_ports_for_current_app_impl(prefix: &str) -> Result<(), FirewallCommandError> {
-    use windows_firewall::{
-        add_rule_or_update, remove_rule, rule_exists, Action, Direction, FirewallRule, Port,
-        Profile, Protocol,
-    };
-
-    let name = all_udp_ports_rule_name(prefix);
-    let rule = FirewallRule::builder()
-        .name(name.clone())
-        .description(format!(
-            "Allow inbound UDP data traffic for {prefix}. TFTP uses ephemeral transfer IDs."
-        ))
-        .grouping(prefix)
-        .direction(Direction::In)
-        .enabled(true)
-        .action(Action::Allow)
-        .protocol(Protocol::Udp)
-        .local_ports([Port::Any])
-        .profiles(Profile::All)
-        .build();
-
-    if rule_exists(&name).map_err(|error| {
-        map_windows_error("Unable to inspect the Windows Firewall rules.", error)
-    })? {
-        remove_rule(&name).map_err(|error| {
-            map_windows_error("Unable to replace the Windows Firewall rule.", error)
-        })?;
-    }
-
-    add_rule_or_update(&rule)
-        .map(|_| ())
-        .map_err(|error| map_windows_error("Unable to add the Windows Firewall rule.", error))
-}
-
 #[cfg(windows)]
 fn remove_port_rule_impl(
     prefix: &str,
     port: u16,
     _protocol: FirewallProtocol,
 ) -> Result<(), FirewallCommandError> {
-    use windows_firewall::{remove_rule, rule_exists};
-
-    let name = rule_name(prefix, port);
-    if !rule_exists(&name).map_err(|error| {
-        map_windows_error("Unable to inspect the Windows Firewall rules.", error)
-    })? {
-        return Ok(());
-    }
-
-    remove_rule(&name)
-        .map_err(|error| map_windows_error("Unable to remove the Windows Firewall rule.", error))
+    remove_windows_rule(&rule_name(prefix, port))
 }
 
 #[cfg(windows)]
-fn remove_all_udp_ports_for_current_app_rule_impl(
-    prefix: &str,
-) -> Result<(), FirewallCommandError> {
+fn remove_windows_rule(name: &str) -> Result<(), FirewallCommandError> {
     use windows_firewall::{remove_rule, rule_exists};
 
-    let name = all_udp_ports_rule_name(prefix);
-    if !rule_exists(&name).map_err(|error| {
+    if !rule_exists(name).map_err(|error| {
         map_windows_error("Unable to inspect the Windows Firewall rules.", error)
     })? {
         return Ok(());
     }
 
-    remove_rule(&name)
+    remove_rule(name)
         .map_err(|error| map_windows_error("Unable to remove the Windows Firewall rule.", error))
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn allow_all_udp_ports_for_current_app_impl(
-    prefix: &str,
-) -> Result<(), FirewallCommandError> {
-    let ipt = iptables::new(false).map_err(|error| {
-        FirewallCommandError::new(
-            "Unable to initialize the Linux firewall integration.",
-            error.to_string(),
-        )
-    })?;
-    let chain = linux_chain_name(prefix);
-    ensure_linux_chain(&ipt, &chain, FirewallProtocol::Udp)?;
-    append_rule_if_absent(&ipt, &chain, &accept_all_udp_rule(prefix))
-}
-
-#[cfg(target_os = "linux")]
-fn remove_all_udp_ports_for_current_app_rule_impl(
-    prefix: &str,
-) -> Result<(), FirewallCommandError> {
-    // 同上：非 root 无法可靠判断规则是否存在，直接声明需要提权。
-    if !elevated_command::Command::is_elevated() {
-        return Err(FirewallCommandError::new(
-            "Administrator permission is required to remove the Linux firewall rule.",
-            "permission denied",
-        ));
-    }
-
-    let ipt = iptables::new(false).map_err(|error| {
-        FirewallCommandError::new(
-            "Unable to initialize the Linux firewall integration.",
-            error.to_string(),
-        )
-    })?;
-    let chain = linux_chain_name(prefix);
-    let rule = accept_all_udp_rule(prefix);
-    match ipt.exists("filter", &chain, &rule) {
-        Ok(true) => ipt.delete("filter", &chain, &rule).map_err(|error| {
-            FirewallCommandError::new(
-                "Unable to remove the Linux firewall rule.",
-                error.to_string(),
-            )
-        })?,
-        Ok(false) => {}
-        Err(error) => {
-            return Err(FirewallCommandError::new(
-                "Unable to inspect the Linux firewall rule.",
-                error.to_string(),
-            ));
-        }
-    }
-    Ok(())
 }
 
 #[cfg(windows)]
@@ -916,64 +835,45 @@ fn append_rule_if_absent(
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn allow_port_impl(
+pub(crate) fn allow_ports_impl(
     prefix: &str,
-    port: u16,
+    ports: &[u16],
     protocol: FirewallProtocol,
 ) -> Result<(), FirewallCommandError> {
-    let ipt = iptables::new(false).map_err(|error| {
-        FirewallCommandError::new(
-            "Unable to initialize the Linux firewall integration.",
-            error.to_string(),
-        )
-    })?;
-
+    let ipt = linux_table()?;
     let chain = linux_chain_name(prefix);
     ensure_linux_chain(&ipt, &chain, protocol)?;
-    append_rule_if_absent(&ipt, &chain, &accept_rule(prefix, port, protocol))
+    for (start, end) in port_ranges(ports) {
+        let rule = accept_rule(prefix, start, end, protocol);
+        append_rule_if_absent(&ipt, &chain, &rule)?;
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
-fn remove_port_rule_impl(
-    prefix: &str,
-    port: u16,
-    protocol: FirewallProtocol,
-) -> Result<(), FirewallCommandError> {
-    // 非 root 下 `iptables -C`/`-L` 会把权限错误吞成“不存在”，导致删除被
-    // 静默跳过、规则残留；这里提前声明需要提权，交给 elevated helper 完成。
+fn linux_table() -> Result<iptables::IPTables, FirewallCommandError> {
     if !elevated_command::Command::is_elevated() {
         return Err(FirewallCommandError::new(
-            "Administrator permission is required to remove the Linux firewall rule.",
+            "Administrator permission is required to update the Linux firewall.",
             "permission denied",
         ));
     }
-
-    let ipt = iptables::new(false).map_err(|error| {
+    iptables::new(false).map_err(|error| {
         FirewallCommandError::new(
             "Unable to initialize the Linux firewall integration.",
             error.to_string(),
         )
-    })?;
+    })
+}
 
-    let chain = linux_chain_name(prefix);
-    let rule = accept_rule(prefix, port, protocol);
-    match ipt.exists("filter", &chain, &rule) {
-        Ok(true) => ipt.delete("filter", &chain, &rule).map_err(|error| {
-            FirewallCommandError::new(
-                "Unable to remove the Linux firewall rule.",
-                error.to_string(),
-            )
-        })?,
-        Ok(false) => {}
-        Err(error) => {
-            return Err(FirewallCommandError::new(
-                "Unable to inspect the Linux firewall rule.",
-                error.to_string(),
-            ));
-        }
-    }
-
-    cleanup_linux_chain(&ipt, &chain, protocol)
+#[cfg(target_os = "linux")]
+fn remove_ports_rule_impl(
+    prefix: &str,
+    _ports: &[u16],
+    protocol: FirewallProtocol,
+) -> Result<(), FirewallCommandError> {
+    // Each service owns its chain, including any legacy TFTP UDP exception.
+    cleanup_linux_chain(&linux_table()?, &linux_chain_name(prefix), protocol)
 }
 
 #[cfg(target_os = "linux")]
@@ -1023,7 +923,9 @@ fn cleanup_linux_chain(
     protocol: FirewallProtocol,
 ) -> Result<(), FirewallCommandError> {
     let jump_rule = linux_jump_rule(chain, protocol);
-    if matches!(ipt.exists("filter", "INPUT", &jump_rule), Ok(true)) {
+    if ipt.exists("filter", "INPUT", &jump_rule).map_err(|error| {
+        FirewallCommandError::new("Unable to inspect the Linux firewall hook.", error.to_string())
+    })? {
         ipt.delete("filter", "INPUT", &jump_rule).map_err(|error| {
             FirewallCommandError::new(
                 "Unable to detach the Linux firewall chain from INPUT.",
@@ -1032,7 +934,9 @@ fn cleanup_linux_chain(
         })?;
     }
 
-    if matches!(ipt.chain_exists("filter", chain), Ok(true)) {
+    if ipt.chain_exists("filter", chain).map_err(|error| {
+        FirewallCommandError::new("Unable to inspect the Linux firewall chain.", error.to_string())
+    })? {
         ipt.flush_chain("filter", chain).map_err(|error| {
             FirewallCommandError::new(
                 "Unable to clear the Linux firewall chain.",
@@ -1073,22 +977,36 @@ fn linux_jump_rule(chain: &str, protocol: FirewallProtocol) -> String {
 }
 
 #[cfg(target_os = "linux")]
-fn accept_rule(prefix: &str, port: u16, protocol: FirewallProtocol) -> String {
+fn port_ranges(ports: &[u16]) -> Vec<(u16, u16)> {
+    let mut sorted = ports.to_vec();
+    sorted.sort_unstable();
+    let mut ranges = Vec::new();
+    for port in sorted {
+        match ranges.last_mut() {
+            Some((_, end)) if port <= u16::saturating_add(*end, 1) => *end = port,
+            _ => ranges.push((port, port)),
+        }
+    }
+    ranges
+}
+
+#[cfg(target_os = "linux")]
+fn accept_rule(prefix: &str, start: u16, end: u16, protocol: FirewallProtocol) -> String {
+    let port = if start == end {
+        start.to_string()
+    } else {
+        format!("{start}:{end}")
+    };
     format!(
         "-p {} --dport {port} -m comment --comment \"{prefix}\" -j ACCEPT",
         linux_protocol(protocol)
     )
 }
 
-#[cfg(target_os = "linux")]
-fn accept_all_udp_rule(prefix: &str) -> String {
-    format!("-p udp -m comment --comment \"{prefix} ephemeral\" -j ACCEPT")
-}
-
 #[cfg(target_os = "macos")]
-fn allow_port_impl(
+fn allow_ports_impl(
     prefix: &str,
-    port: u16,
+    ports: &[u16],
     protocol: FirewallProtocol,
 ) -> Result<(), FirewallCommandError> {
     use pfctl::{
@@ -1108,98 +1026,45 @@ fn allow_port_impl(
             "Unable to refresh the macOS firewall rules.",
         ))?;
 
-    let pf_protocol = match protocol {
-        FirewallProtocol::Tcp => Proto::Tcp,
-        FirewallProtocol::Udp => Proto::Udp,
-    };
-    let rule = FilterRuleBuilder::default()
-        .action(FilterRuleAction::Pass)
-        .quick(true)
-        .proto(pf_protocol)
-        .to(Endpoint::new(pfctl::Ip::Any, Port::from(port)))
-        .label(rule_name(prefix, port))
-        .build()
-        .map_err(|error| {
-            FirewallCommandError::new(
-                "Unable to prepare the macOS firewall rule.",
-                error.to_string(),
-            )
-        })?;
+    ports.iter().try_for_each(|&port| {
+        let pf_protocol = match protocol {
+            FirewallProtocol::Tcp => Proto::Tcp,
+            FirewallProtocol::Udp => Proto::Udp,
+        };
+        let rule = FilterRuleBuilder::default()
+            .action(FilterRuleAction::Pass)
+            .quick(true)
+            .proto(pf_protocol)
+            .to(Endpoint::new(pfctl::Ip::Any, Port::from(port)))
+            .label(rule_name(prefix, port))
+            .build()
+            .map_err(|error| {
+                FirewallCommandError::new(
+                    "Unable to prepare the macOS firewall rule.",
+                    error.to_string(),
+                )
+            })?;
 
-    pf.add_rule(prefix, &rule).map_err(map_pfctl_runtime_error(
-        "Unable to add the macOS firewall rule.",
-    ))
+        pf.add_rule(prefix, &rule).map_err(map_pfctl_runtime_error(
+            "Unable to add the macOS firewall rule.",
+        ))
+    })
 }
 
 #[cfg(target_os = "macos")]
-fn remove_port_rule_impl(
+fn remove_ports_rule_impl(
     prefix: &str,
-    _port: u16,
+    _ports: &[u16],
     _protocol: FirewallProtocol,
 ) -> Result<(), FirewallCommandError> {
     use pfctl::{AnchorKind, PfCtl, RulesetKind};
 
     let mut pf = PfCtl::new().map_err(map_pfctl_init_error)?;
-    if let Err(error) = pf.flush_rules(prefix, RulesetKind::Filter) {
-        log::warn!(
-            target: "firewall",
-            "failed to flush macOS firewall rules for anchor '{prefix}': {error}"
-        );
-        return Ok(());
-    }
-    if let Err(error) = pf.try_remove_anchor(prefix, AnchorKind::Filter) {
-        log::warn!(
-            target: "firewall",
-            "failed to remove macOS firewall anchor '{prefix}': {error}"
-        );
-    }
+    pf.flush_rules(prefix, RulesetKind::Filter)
+        .map_err(map_pfctl_runtime_error("Unable to clear the macOS firewall rules."))?;
+    pf.try_remove_anchor(prefix, AnchorKind::Filter)
+        .map_err(map_pfctl_runtime_error("Unable to remove the macOS firewall anchor."))?;
     Ok(())
-}
-
-// TFTP negotiates ephemeral UDP transfer IDs, so a single-port rule is not
-// enough. Mirrors the Windows/Linux behaviour by appending a blanket inbound
-// UDP allow rule to the service anchor.
-#[cfg(target_os = "macos")]
-fn allow_all_udp_ports_for_current_app_impl(prefix: &str) -> Result<(), FirewallCommandError> {
-    use pfctl::{AnchorKind, Endpoint, FilterRuleAction, FilterRuleBuilder, PfCtl, Port, Proto};
-
-    let mut pf = PfCtl::new().map_err(map_pfctl_init_error)?;
-    pf.try_enable().map_err(map_pfctl_runtime_error(
-        "Unable to enable Packet Filter for the firewall rule.",
-    ))?;
-    // Do not flush here: the service-port rule for the same anchor was added
-    // by `allow_port_impl` right before this call.
-    pf.try_add_anchor(prefix, AnchorKind::Filter)
-        .map_err(map_pfctl_runtime_error(
-            "Unable to create the macOS firewall anchor.",
-        ))?;
-
-    let rule = FilterRuleBuilder::default()
-        .action(FilterRuleAction::Pass)
-        .quick(true)
-        .proto(Proto::Udp)
-        .to(Endpoint::new(pfctl::Ip::Any, Port::Any))
-        .label(all_udp_ports_rule_name(prefix))
-        .build()
-        .map_err(|error| {
-            FirewallCommandError::new(
-                "Unable to prepare the macOS firewall rule.",
-                error.to_string(),
-            )
-        })?;
-
-    pf.add_rule(prefix, &rule).map_err(map_pfctl_runtime_error(
-        "Unable to add the macOS firewall rule.",
-    ))
-}
-
-// PF anchors cannot drop a single labelled rule; the anchor is per-service,
-// so flushing it removes the blanket UDP rule together with the port rule.
-#[cfg(target_os = "macos")]
-fn remove_all_udp_ports_for_current_app_rule_impl(
-    prefix: &str,
-) -> Result<(), FirewallCommandError> {
-    remove_port_rule_impl(prefix, 0, FirewallProtocol::Udp)
 }
 
 #[cfg(target_os = "macos")]
@@ -1229,9 +1094,9 @@ fn map_pfctl_runtime_error(
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn allow_port_impl(
+fn allow_ports_impl(
     _prefix: &str,
-    _port: u16,
+    _ports: &[u16],
     _protocol: FirewallProtocol,
 ) -> Result<(), FirewallCommandError> {
     Err(FirewallCommandError::new(
@@ -1241,9 +1106,9 @@ fn allow_port_impl(
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn remove_port_rule_impl(
+fn remove_ports_rule_impl(
     _prefix: &str,
-    _port: u16,
+    _ports: &[u16],
     _protocol: FirewallProtocol,
 ) -> Result<(), FirewallCommandError> {
     Err(FirewallCommandError::new(
@@ -1256,9 +1121,26 @@ fn remove_port_rule_impl(
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn passive_ranges_preserve_gaps_and_handle_max_port() {
+        assert_eq!(
+            port_ranges(&[65535, 21, 50001, 50000, 21, 65534, 65535]),
+            [(21, 21), (50000, 50001), (65534, 65535)]
+        );
+    }
+
+    #[test]
+    fn service_protocol_is_restricted() {
+        assert!(valid_service("XTerm TFTP", FirewallProtocol::Udp));
+        assert!(!valid_service("XTerm FTP", FirewallProtocol::Udp));
+        assert!(!valid_service("XTerm Other", FirewallProtocol::Tcp));
+    }
+
     #[test]
     fn elevated_request_token_round_trips_space_containing_rule() {
         let request = ElevatedFirewallRequest {
+            previous: None,
             operation: FirewallOperation::Allow,
             rule: FirewallRuleSpec {
                 prefix: "XTerm Proxy".to_string(),

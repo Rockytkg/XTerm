@@ -214,10 +214,10 @@ const ELEVATED_BIND_FLAG: &str = "--bind-elevated";
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ElevatedBindRequest {
+    previous: Option<firewall::PreviousRule>,
     prefix: String,
     firewall_ports: Vec<u16>,
     firewall_protocol: FirewallProtocol,
-    all_udp: bool,
     binds: Vec<BindSpec>,
     fallback: Option<BindSpec>,
     reply: ElevatedBindReply,
@@ -271,10 +271,10 @@ async fn bind_elevated(
     fallback: Option<&BindSpec>,
 ) -> Result<Vec<BoundSocket>, String> {
     let request = ElevatedBindRequest {
+        previous: firewall::take_previous(),
         prefix: rule.prefix.to_string(),
         firewall_ports: rule.ports.clone(),
         firewall_protocol: rule.protocol,
-        all_udp: rule.all_udp,
         binds: binds.to_vec(),
         fallback: fallback.cloned(),
         reply: ElevatedBindReply {
@@ -327,16 +327,15 @@ fn run_elevated_bind(
     command
         .arg(ELEVATED_BIND_FLAG)
         .arg(encode_elevated_token(&request));
-    let output = elevated_command::Command::new(command)
-        .output()
+    let output = elevated_command::Command::new(command).output();
+    let _ = std::fs::remove_file(cleanup_path);
+    let output = output
         .map_err(|error| {
             FirewallCommandError::new(
                 "Unable to request administrator approval for the service listener.",
                 error.to_string(),
             )
         })?;
-
-    let _ = std::fs::remove_file(cleanup_path);
 
     // helper 约定：成功 exit 0、校验失败 exit 2、执行失败但已回报 exit 1；
     // 其余状态（126/127）是 pkexec 拒绝或未能启动。
@@ -650,13 +649,6 @@ pub(crate) fn handle_elevated_bind_helper() -> bool {
 fn run_bind_helper(
     request: &ElevatedBindRequest,
 ) -> Result<Vec<BoundSocket>, FirewallCommandError> {
-    for port in &request.firewall_ports {
-        firewall::allow_port_impl(&request.prefix, *port, request.firewall_protocol)?;
-    }
-    if request.all_udp {
-        firewall::allow_all_udp_ports_for_current_app_impl(&request.prefix)?;
-    }
-
     let mut sockets = Vec::new();
     for spec in &request.binds {
         match bind_one(spec) {
@@ -674,7 +666,7 @@ fn run_bind_helper(
         }
     }
     if sockets.is_empty() {
-        return match &request.fallback {
+        sockets = match &request.fallback {
             Some(spec) => bind_one(spec).map(|socket| vec![socket]).map_err(|error| {
                 FirewallCommandError::new(
                     format!(
@@ -688,8 +680,14 @@ fn run_bind_helper(
                 "The service could not bind to any interface after administrator approval.",
                 "all optional bind addresses failed",
             )),
-        };
+        }?;
     }
+    firewall::replace_rules(
+        request.previous.as_ref(),
+        &request.prefix,
+        &request.firewall_ports,
+        request.firewall_protocol,
+    )?;
     Ok(sockets)
 }
 
@@ -699,10 +697,10 @@ fn run_bind_helper(
 #[cfg(target_os = "linux")]
 fn validate_elevated_bind_request(request: ElevatedBindRequest) -> Option<ElevatedBindRequest> {
     let privileged = |spec: &BindSpec| spec.addr.port() > 0 && spec.addr.port() < 1024;
-    if !request.prefix.starts_with("XTerm ") {
+    if request.previous.as_ref().is_some_and(|old| !old.valid()) {
         return None;
     }
-    if request.firewall_ports.is_empty() || request.firewall_ports.contains(&0) {
+    if !firewall::valid_service(&request.prefix, request.firewall_protocol) || request.firewall_ports.is_empty() || request.firewall_ports.contains(&0) {
         return None;
     }
     if request.binds.len() > 32
@@ -767,10 +765,10 @@ mod tests {
 
     fn request(prefix: &str, port: u16, reply_path: &str) -> ElevatedBindRequest {
         ElevatedBindRequest {
+            previous: None,
             prefix: prefix.to_string(),
             firewall_ports: vec![port],
             firewall_protocol: FirewallProtocol::Tcp,
-            all_udp: false,
             binds: vec![BindSpec::tcp(SocketAddr::new(
                 IpAddr::V4(Ipv4Addr::LOCALHOST),
                 port,
@@ -798,10 +796,10 @@ mod tests {
         // 高端口服务（如代理）只提权放行防火墙、不绑定端口：空 binds + 无
         // fallback 的「仅防火墙」请求必须被接受。
         let request = ElevatedBindRequest {
+            previous: None,
             prefix: "XTerm Proxy".to_string(),
             firewall_ports: vec![3128],
             firewall_protocol: FirewallProtocol::Tcp,
-            all_udp: false,
             binds: Vec::new(),
             fallback: None,
             reply: ElevatedBindReply {

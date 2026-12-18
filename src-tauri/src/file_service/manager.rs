@@ -195,6 +195,14 @@ impl<'a> FileServiceService<'a> {
         config: FileServiceConfig,
         protocol: FileServiceProtocol,
     ) -> Result<FileServiceConfig, String> {
+        crate::firewall::restarting(self.apply_protocol_inner(config, protocol)).await
+    }
+
+    async fn apply_protocol_inner(
+        &self,
+        config: FileServiceConfig,
+        protocol: FileServiceProtocol,
+    ) -> Result<FileServiceConfig, String> {
         validate_file_service_config(&config).await?;
         self.persist(&config)?;
         if self.state.file_service().has_runtime() {

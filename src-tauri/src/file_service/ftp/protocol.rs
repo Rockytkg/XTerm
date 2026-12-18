@@ -33,6 +33,7 @@ const FTP_IDLE_SESSION_TIMEOUT_SECS: u64 = 300;
 
 pub(crate) struct FtpRuntimeHandle {
     shutdown_tx: watch::Sender<bool>,
+    cleanup: Arc<tokio::sync::OnceCell<Result<(), String>>>,
     pub(crate) accept_task: tauri::async_runtime::JoinHandle<()>,
     passive_ports: RangeInclusive<u16>,
 }
@@ -189,6 +190,9 @@ pub(crate) async fn start_runtime(
         all_udp: false,
     })
     .await?;
+    // 异常退出与手动停止可能重叠。共享清理结果，取消授权也不自动重试。
+    let cleanup = Arc::new(tokio::sync::OnceCell::new());
+    let task_cleanup = cleanup.clone();
     let task_port = config.port;
     let task_passive_ports = passive_ports.clone();
     let stopped_config = config.clone();
@@ -202,7 +206,9 @@ pub(crate) async fn start_runtime(
             if !*shutdown_observer.borrow() {
                 // 非主动停机时没有调用方负责清理防火墙。
                 if let Err(cleanup_error) =
-                    firewall::remove_ftp_ports(task_port, task_passive_ports).await
+                    task_cleanup
+                        .get_or_init(|| firewall::remove_ftp_ports(task_port, task_passive_ports))
+                        .await
                 {
                     logging::event("ftp.runtime", "ftp.firewall.cleanup_failed")
                         .field("error", cleanup_error)
@@ -219,6 +225,7 @@ pub(crate) async fn start_runtime(
         .field("passive_end", DEFAULT_FTP_PASSIVE_END)
         .info();
     Ok(FtpRuntimeHandle {
+        cleanup,
         shutdown_tx,
         accept_task,
         passive_ports,
@@ -228,7 +235,11 @@ pub(crate) async fn start_runtime(
 pub(crate) async fn stop_runtime(runtime: FtpRuntimeHandle, port: u16) -> Result<(), String> {
     let _ = runtime.shutdown_tx.send(true);
     let task_result = await_runtime_task("FTP", FTP_TASK_DRAIN_TIMEOUT, runtime.accept_task).await;
-    let firewall_result = firewall::remove_ftp_ports(port, runtime.passive_ports).await;
+    let firewall_result = runtime
+        .cleanup
+        .get_or_init(|| firewall::remove_ftp_ports(port, runtime.passive_ports))
+        .await
+        .clone();
     // 两个清理步骤相互独立：任一失败都要上报，不能让先到的 `?` 吞掉另一个错误。
     let errors = [task_result, firewall_result]
         .into_iter()
