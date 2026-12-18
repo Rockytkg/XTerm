@@ -24,8 +24,6 @@ pub(crate) struct ServiceRule {
     pub(crate) action: &'static str,
     pub(crate) protocol: FirewallProtocol,
     pub(crate) ports: Vec<u16>,
-    /// TFTP 的传输 ID 是临时端口，除服务端口外还需要整段 UDP 放行规则。
-    pub(crate) all_udp: bool,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -93,10 +91,13 @@ struct BindFailure {
 /// 先尝试直接 bind 全部监听点，成功后放行防火墙；Linux 下若因权限不足
 /// 失败且目标都是特权端口，则走 pkexec helper 一并完成放行与绑定。
 pub(crate) async fn bind_service_sockets(
-    rule: ServiceRule,
+    mut rule: ServiceRule,
     binds: Vec<BindSpec>,
     fallback: Option<BindSpec>,
 ) -> Result<Vec<BoundSocket>, String> {
+    let address = binds.first().or(fallback.as_ref())
+        .ok_or_else(|| "Missing service bind address".to_string())?.addr;
+    rule.prefix = firewall::service_prefix(rule.prefix, Some(address.is_ipv6()));
     match bind_direct(&binds, fallback.as_ref()) {
         Ok(sockets) => {
             allow_service_rule(&rule).await?;
@@ -119,22 +120,14 @@ pub(crate) async fn bind_service_sockets(
     }
 }
 
-/// 放行服务端口的统一入口，全平台行为一致：按规则应用防火墙放行（TFTP 等
-/// 服务附带整段 UDP 放行），权限不足时由 firewall 模块内部完成提权。需要
-/// 模块代为 bind 的服务走 [`bind_service_sockets`]；自行 bind 的服务（FTP
-/// 由 libunftp 监听）只调用本函数。防火墙失败的日志统一在此记录。
 pub(crate) async fn allow_service_rule(rule: &ServiceRule) -> Result<(), String> {
-    let result = if rule.all_udp {
-        firewall::allow_service_port_and_all_udp_ports_for_current_app(
-            rule.prefix,
-            rule.action,
-            rule.ports[0],
-        )
-        .await
-    } else {
-        firewall::allow_service_ports(rule.prefix, rule.action, rule.ports.clone(), rule.protocol)
-            .await
-    };
+    let result = firewall::allow_service_ports(
+        rule.prefix,
+        rule.action,
+        rule.ports.clone(),
+        rule.protocol,
+    )
+    .await;
     result.map_err(|error| {
         logging::event("firewall", "firewall.allow.failed")
             .field("prefix", rule.prefix)

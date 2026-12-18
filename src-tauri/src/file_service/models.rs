@@ -177,9 +177,7 @@ fn setting_value_or(store: &impl SettingsRepository, key: &str) -> Option<String
 
 impl FileServiceSettings {
     pub(crate) fn from_store(store: &impl SettingsRepository) -> Self {
-        let bind_ip = setting_value_or(store, FILE_SERVICE_BIND_IP_KEY)
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_FILE_SERVICE_BIND_IP.to_string());
+        let bind_ip = crate::network_interface::load_bind_ip(store, FILE_SERVICE_BIND_IP_KEY);
         let protocol = setting_value_or(store, FILE_SERVICE_PROTOCOL_KEY)
             .filter(|value| value == "tftp" || value == "ftp" || value == "sftp")
             .unwrap_or_else(|| "tftp".to_string());

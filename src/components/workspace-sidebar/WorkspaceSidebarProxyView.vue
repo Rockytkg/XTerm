@@ -6,10 +6,6 @@ import { Shield } from "@lucide/vue";
 import NetworkInterfaceField from "./NetworkInterfaceField.vue";
 import UiSwitch from "../UiSwitch.vue";
 import { useToasts } from "../../composables/useToasts";
-import {
-  useNetworkInterfaceOptions,
-  useProxyInterfaceRefresh,
-} from "../../composables/useNetworkInterfaceOptions";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { createLogger } from "../../utils/logger";
 import { formatBytes, formatRate } from "../../utils/formatBytes";
@@ -17,18 +13,16 @@ import { formatBytes, formatRate } from "../../utils/formatBytes";
 const { t } = useI18n();
 const logger = createLogger("frontend.workspace.proxy");
 const workspace = useWorkspaceStore();
-const { proxyConfig, proxyInterfaces, proxyStats } = storeToRefs(workspace);
+const { proxyConfig, proxyStats } = storeToRefs(workspace);
+const endpoint = computed(() => {
+  const { bindIp, port } = proxyConfig.value;
+  return bindIp.includes(":") ? "[" + bindIp + "]:" + port : bindIp + ":" + port;
+});
 const { showToast } = useToasts();
 
 const savingBindIp = ref(false);
 const togglingPower = ref(false);
 
-const { interfaceOptions } = useNetworkInterfaceOptions({
-  interfaces: proxyInterfaces,
-  bindIp: computed(() => proxyConfig.value.bindIp),
-  staleLabel: computed(() => t("sidebar.proxy.staleInterface")),
-});
-const { refreshingInterfaces, refreshInterfaces } = useProxyInterfaceRefresh({ workspace });
 
 const powerValue = computed({
   get: () => !!proxyConfig.value.running,
@@ -62,7 +56,7 @@ async function togglePower(enabled) {
       showToast({
         type: "success",
         title: t("notifications.proxyStarted"),
-        message: `${proxyConfig.value.bindIp}:${proxyConfig.value.port}`,
+        message: endpoint.value,
       });
     } else {
       await workspace.stopProxyServer();
@@ -133,7 +127,7 @@ async function updateBindIp(bindIp) {
       </div>
 
       <div class="workspace-sidebar-endpoint">
-        {{ proxyConfig.bindIp }}:{{ proxyConfig.port }}
+        {{ endpoint }}
       </div>
 
       <div class="workspace-sidebar-metric-grid">
@@ -168,13 +162,6 @@ async function updateBindIp(bindIp) {
         <NetworkInterfaceField
           :bind-ip="proxyConfig.bindIp"
           :disabled="savingBindIp || togglingPower"
-          :hint="t('sidebar.proxy.bindIpHint')"
-          :label="t('sidebar.proxy.bindIp')"
-          :options="interfaceOptions"
-          :refresh-disabled="refreshingInterfaces"
-          :refresh-label="t('sidebar.proxy.refreshInterfaces')"
-          :refreshing="refreshingInterfaces"
-          @refresh="refreshInterfaces"
           @update:bind-ip="updateBindIp"
         />
       </div>

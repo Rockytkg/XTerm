@@ -129,6 +129,31 @@ tokio::task_local! {
     static RESTART: std::cell::RefCell<Option<PreviousRule>>;
 }
 
+// Keep the installed family until shutdown, including cleanup from a background task.
+// Each service serializes its own start and stop operations.
+#[cfg(target_os = "linux")]
+static SERVICES: [(&str, &str, std::sync::atomic::AtomicBool); 4] = [
+    ("XTerm Proxy", "XTerm Proxy IPv6", std::sync::atomic::AtomicBool::new(false)),
+    ("XTerm FTP", "XTerm FTP IPv6", std::sync::atomic::AtomicBool::new(false)),
+    ("XTerm SFTP", "XTerm SFTP IPv6", std::sync::atomic::AtomicBool::new(false)),
+    ("XTerm TFTP", "XTerm TFTP IPv6", std::sync::atomic::AtomicBool::new(false)),
+];
+
+pub(crate) fn service_prefix(prefix: &'static str, family: Option<bool>) -> &'static str {
+    #[cfg(target_os = "linux")]
+    for (v4, v6, active) in &SERVICES {
+        if *v4 == prefix {
+            if let Some(ipv6) = family {
+                active.store(ipv6, std::sync::atomic::Ordering::Release);
+            }
+            return if active.load(std::sync::atomic::Ordering::Acquire) { v6 } else { v4 };
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = family;
+    prefix
+}
+
 pub(crate) fn take_previous() -> Option<PreviousRule> {
     RESTART.try_with(|slot| slot.take()).ok().flatten()
 }
@@ -141,18 +166,41 @@ pub(crate) async fn restarting<T>(
         let result = operation.await;
         if let Some(old) = take_previous() {
             let prefix = match old.prefix.as_str() {
+                "XTerm Proxy IPv6" => "XTerm Proxy IPv6",
+                "XTerm FTP IPv6" => "XTerm FTP IPv6",
+                "XTerm SFTP IPv6" => "XTerm SFTP IPv6",
+                "XTerm TFTP IPv6" => "XTerm TFTP IPv6",
                 "XTerm FTP" => "XTerm FTP",
                 "XTerm SFTP" => "XTerm SFTP",
                 "XTerm TFTP" => "XTerm TFTP",
                 "XTerm Proxy" => "XTerm Proxy",
                 _ => return Err("Unknown firewall service".into()),
             };
-            remove_batch(prefix, "firewall.restart.cleanup", old.ports, old.protocol)
-                .await
-                .map_err(|error| error.user_message)?;
+            if let Err(cleanup) =
+                remove_batch(prefix, "firewall.restart.cleanup", old.ports, old.protocol).await
+            {
+                return Err(match result {
+                    Err(cause) => format!("{cause}. Firewall cleanup failed: {}", cleanup.user_message),
+                    Ok(_) => cleanup.user_message,
+                });
+            }
         }
         result
     }).await
+}
+
+// FTP control and passive ranges may overlap or arrive in a different order.
+fn same_ports(left: &[u16], right: &[u16]) -> bool {
+    if left == right {
+        return true;
+    }
+    fn normalized(ports: &[u16]) -> Vec<u16> {
+        let mut ports = ports.to_vec();
+        ports.sort_unstable();
+        ports.dedup();
+        ports
+    }
+    normalized(left) == normalized(right)
 }
 
 pub(crate) fn replace_rules(
@@ -162,7 +210,7 @@ pub(crate) fn replace_rules(
     protocol: FirewallProtocol,
 ) -> Result<(), FirewallCommandError> {
     if let Some(old) = previous {
-        if old.prefix == prefix && old.ports == ports {
+        if old.prefix == prefix && same_ports(&old.ports, ports) {
             return Ok(());
         }
         remove_ports_rule_impl(&old.prefix, &old.ports, old.protocol)?;
@@ -180,20 +228,15 @@ pub(crate) async fn allow_service_ports(
         prefix, action, FirewallOperation::Allow, protocol, ports, false,
     )?;
     request.previous = take_previous();
+    if request.previous.as_ref().is_some_and(|old| old.prefix == prefix && same_ports(&old.ports, &request.ports)) {
+        return Ok(());
+    }
     let previous = request.previous.clone();
     let task_ports = request.ports.clone();
     run_firewall_task(request, move || {
         replace_rules(previous.as_ref(), prefix, &task_ports, protocol)
     })
     .await
-}
-
-pub(crate) async fn allow_service_port_and_all_udp_ports_for_current_app(
-    prefix: &'static str,
-    action: &'static str,
-    port: u16,
-) -> Result<(), FirewallCommandError> {
-    allow_service_ports(prefix, action, vec![port], FirewallProtocol::Udp).await
 }
 
 pub(crate) async fn remove_service_port_rule(
@@ -211,6 +254,7 @@ pub(crate) async fn remove_service_ports_rule(
     ports: Vec<u16>,
     protocol: FirewallProtocol,
 ) -> Result<(), FirewallCommandError> {
+    let prefix = service_prefix(prefix, None);
     if RESTART.try_with(|slot| {
         slot.replace(Some(PreviousRule { prefix: prefix.into(), ports: ports.clone(), protocol }));
     }).is_ok() {
@@ -612,6 +656,8 @@ fn elevated_nonce() -> String {
 }
 
 pub(crate) fn valid_service(prefix: &str, protocol: FirewallProtocol) -> bool {
+    #[cfg(target_os = "linux")]
+    let prefix = prefix.strip_suffix(" IPv6").unwrap_or(prefix);
     matches!(
         (prefix, protocol),
         ("XTerm TFTP", FirewallProtocol::Udp)
@@ -840,7 +886,7 @@ pub(crate) fn allow_ports_impl(
     ports: &[u16],
     protocol: FirewallProtocol,
 ) -> Result<(), FirewallCommandError> {
-    let ipt = linux_table()?;
+    let ipt = linux_table(prefix)?;
     let chain = linux_chain_name(prefix);
     ensure_linux_chain(&ipt, &chain, protocol)?;
     for (start, end) in port_ranges(ports) {
@@ -851,14 +897,14 @@ pub(crate) fn allow_ports_impl(
 }
 
 #[cfg(target_os = "linux")]
-fn linux_table() -> Result<iptables::IPTables, FirewallCommandError> {
+fn linux_table(prefix: &str) -> Result<iptables::IPTables, FirewallCommandError> {
     if !elevated_command::Command::is_elevated() {
         return Err(FirewallCommandError::new(
             "Administrator permission is required to update the Linux firewall.",
             "permission denied",
         ));
     }
-    iptables::new(false).map_err(|error| {
+    iptables::new(prefix.ends_with(" IPv6")).map_err(|error| {
         FirewallCommandError::new(
             "Unable to initialize the Linux firewall integration.",
             error.to_string(),
@@ -873,7 +919,7 @@ fn remove_ports_rule_impl(
     protocol: FirewallProtocol,
 ) -> Result<(), FirewallCommandError> {
     // Each service owns its chain, including any legacy TFTP UDP exception.
-    cleanup_linux_chain(&linux_table()?, &linux_chain_name(prefix), protocol)
+    cleanup_linux_chain(&linux_table(prefix)?, &linux_chain_name(prefix), protocol)
 }
 
 #[cfg(target_os = "linux")]
@@ -1215,5 +1261,14 @@ mod tests {
         sender.join().unwrap().expect("send");
 
         assert!(error.detail.contains("nonce"));
+    }
+}
+
+#[cfg(test)]
+mod restart_tests {
+    #[test]
+    fn equivalent_ftp_rules_skip_reauthorization() {
+        assert!(super::same_ports(&[21, 50000, 50001], &[50001, 21, 50000, 21]));
+        assert!(!super::same_ports(&[21, 50000], &[21, 50001]));
     }
 }

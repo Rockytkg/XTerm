@@ -9,75 +9,65 @@ pub(crate) const DEFAULT_WILDCARD_BIND_IP: &str = "0.0.0.0";
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NetworkInterface {
     pub name: String,
-    pub label: String,
     pub ip: String,
     pub is_loopback: bool,
-    pub is_wildcard: bool,
 }
 
 pub(crate) fn resolve_network_interfaces() -> Result<Vec<NetworkInterface>, String> {
-    let mut interfaces = vec![NetworkInterface {
-        name: "all".to_string(),
-        label: format!("All interfaces ({DEFAULT_WILDCARD_BIND_IP})"),
-        ip: DEFAULT_WILDCARD_BIND_IP.to_string(),
-        is_loopback: false,
-        is_wildcard: true,
-    }];
-
+    let mut addresses = std::collections::BTreeMap::<IpAddr, std::collections::BTreeSet<String>>::new();
     for interface in get_if_addrs().map_err(|error| format!("failed to enumerate NICs: {error}"))? {
         let ip = interface.ip();
-        if ip.is_unspecified() {
+        // SocketAddr built from IpAddr cannot carry a link-local scope ID.
+        if ip.is_unspecified() || ip.is_multicast()
+            || matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local())
+        {
             continue;
         }
-        interfaces.push(NetworkInterface {
-            label: format!("{} ({ip})", interface.name),
-            name: interface.name,
+        addresses.entry(ip).or_default().insert(interface.name);
+    }
+    Ok(addresses
+        .into_iter()
+        .map(|(ip, names)| NetworkInterface {
+            name: names.into_iter().collect::<Vec<_>>().join(", "),
             ip: ip.to_string(),
             is_loopback: ip.is_loopback(),
-            is_wildcard: false,
-        });
-    }
-
-    interfaces.sort_by(|left, right| {
-        left.is_wildcard
-            .cmp(&right.is_wildcard)
-            .reverse()
-            .then_with(|| left.name.cmp(&right.name))
-            .then_with(|| left.ip.cmp(&right.ip))
-    });
-
-    Ok(interfaces)
+        })
+        .collect())
 }
 
+// A saved address can temporarily disappear. Only bind() can establish availability.
 pub(crate) fn validate_bind_ip(bind_ip: &str) -> Result<(), String> {
-    let normalized = bind_ip.trim();
-    if normalized.eq(DEFAULT_WILDCARD_BIND_IP) {
-        return Ok(());
-    }
-
-    let ip = normalized
+    bind_ip
         .parse::<IpAddr>()
-        .map_err(|_| format!("invalid bind IP address '{bind_ip}'"))?;
-    // NIC presence is advisory only: a saved config must keep loading when
-    // its interface is temporarily gone (cable unplugged, VPN down), and the
-    // real bind() reports the honest OS error when the address is truly
-    // unusable.  Compared by value so non-canonical forms (0::1) still match.
-    match resolve_network_interfaces() {
-        Ok(interfaces)
-            if interfaces
-                .iter()
-                .any(|interface| interface.ip.parse::<IpAddr>() == Ok(ip)) => {}
-        Ok(_) => {
-            crate::logging::event("network_interface", "bind_ip.not_on_nic")
-                .field("bind_ip", normalized)
-                .warn();
-        }
-        Err(error) => {
-            crate::logging::event("network_interface", "bind_ip.enum_failed")
-                .field("bind_ip", normalized)
-                .field("error", &error)
-                .warn();
+        .map(|_| ())
+        .map_err(|_| format!("invalid bind IP address '{bind_ip}'"))
+}
+
+pub(crate) fn effective_bind_ip(value: &str) -> String {
+    let Ok(ip) = value.trim().parse::<IpAddr>() else {
+        return DEFAULT_WILDCARD_BIND_IP.into();
+    };
+    let ip = ip.to_canonical();
+    if ip.is_unspecified() || ip.is_loopback() {
+        return ip.to_string();
+    }
+    if ip.is_multicast() || matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local())
+        || get_if_addrs().is_ok_and(|list| !list.iter().any(|nic| nic.ip() == ip))
+    {
+        return DEFAULT_WILDCARD_BIND_IP.into();
+    }
+    ip.to_string()
+}
+
+pub(crate) fn load_bind_ip(store: &impl crate::storage::repository::SettingsRepository, key: &str) -> String {
+    let Ok(Some(saved)) = store.setting_value(key) else {
+        return DEFAULT_WILDCARD_BIND_IP.into();
+    };
+    let address = effective_bind_ip(&saved);
+    if address != saved {
+        if let Err(error) = store.set_setting(key, &address) {
+            log::warn!(target: "network_interface", "Failed to repair {key}: {error}");
         }
     }
-    Ok(())
+    address
 }

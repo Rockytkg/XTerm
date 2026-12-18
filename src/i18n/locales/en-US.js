@@ -442,6 +442,16 @@ export default {
     performanceUnavailableTitle: "No live performance data",
     performanceUnavailableDesc:
       "Only SSH sessions stream CPU, memory, disk, and load metrics continuously.",
+    network: {
+      allV6: "All IPv6 interfaces (::)",
+      bindIp: "Network interface",
+      bindIpHint: "Listen only on the selected local network interface.",
+      staleInterface: "Configured interface unavailable",
+      refreshInterfaces: "Refresh interfaces",
+      all: "All IPv4 interfaces (0.0.0.0)",
+      local: "Local only",
+      failed: "Refresh failed. Some addresses may be missing. Try again.",
+    },
     proxy: {
       kicker: "Forward proxy",
       title: "HTTP / HTTPS Proxy",
@@ -449,10 +459,6 @@ export default {
       stopped: "Stopped",
       power: "Proxy service",
       powerHint: "Start or stop the proxy service.",
-      bindIp: "Network interface",
-      bindIpHint: "Listen only on the selected local network interface.",
-      staleInterface: "Configured interface unavailable",
-      refreshInterfaces: "Refresh interfaces",
       stats: {
         downloadRate: "Download",
         uploadRate: "Upload",
@@ -471,10 +477,6 @@ export default {
       stopped: "Stopped",
       power: "File service",
       powerHint: "Start or stop the file service.",
-      bindIp: "Network interface",
-      bindIpHint: "Listen only on the selected local network interface.",
-      staleInterface: "Configured interface unavailable",
-      refreshInterfaces: "Refresh interfaces",
       transfers: "Transfers",
       noTransfersHint: "Upload and download progress appears here.",
       clearHistory: "Clear history",

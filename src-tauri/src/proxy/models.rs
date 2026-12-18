@@ -70,12 +70,7 @@ pub(crate) struct ProxyManager {
 
 impl ProxyManager {
     pub(crate) fn from_store(store: &impl SettingsRepository) -> Self {
-        let bind_ip = store
-            .setting_value(PROXY_BIND_IP_KEY)
-            .ok()
-            .flatten()
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_PROXY_BIND_IP.to_string());
+        let bind_ip = crate::network_interface::load_bind_ip(store, PROXY_BIND_IP_KEY);
         let port = store
             .setting_value(PROXY_PORT_KEY)
             .ok()

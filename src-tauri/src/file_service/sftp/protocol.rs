@@ -67,7 +67,6 @@ pub(crate) async fn start_runtime(
             action: "sftp.firewall.allow",
             protocol: crate::firewall::FirewallProtocol::Tcp,
             ports: vec![config.port],
-            all_udp: false,
         },
         vec![BindSpec::tcp(bind_addr)],
         None,

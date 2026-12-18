@@ -6,10 +6,6 @@ import { Files, FolderOpen, Server, Trash2 } from "@lucide/vue";
 import NetworkInterfaceField from "./NetworkInterfaceField.vue";
 import UiSwitch from "../UiSwitch.vue";
 import { useToasts } from "../../composables/useToasts";
-import {
-  useNetworkInterfaceOptions,
-  useProxyInterfaceRefresh,
-} from "../../composables/useNetworkInterfaceOptions";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { chooseSharedDirectory } from "../../services/fileService";
 import { formatBytes } from "../../utils/formatBytes";
@@ -18,7 +14,11 @@ import { createLogger } from "../../utils/logger";
 const { t } = useI18n();
 const logger = createLogger("frontend.workspace.file_service_view");
 const workspace = useWorkspaceStore();
-const { proxyInterfaces, fileServiceConfig, fileServiceTransfers } = storeToRefs(workspace);
+const { fileServiceConfig, fileServiceTransfers } = storeToRefs(workspace);
+const endpoint = computed(() => {
+  const { bindIp, port } = fileServiceConfig.value;
+  return bindIp.includes(":") ? "[" + bindIp + "]:" + port : bindIp + ":" + port;
+});
 const { showToast } = useToasts();
 const busy = ref(false);
 const savingBindIp = ref(false);
@@ -39,12 +39,6 @@ watch(
   { immediate: true },
 );
 
-const { interfaceOptions } = useNetworkInterfaceOptions({
-  interfaces: proxyInterfaces,
-  bindIp: computed(() => fileServiceConfig.value.bindIp),
-  staleLabel: computed(() => t("sidebar.fileService.staleInterface")),
-});
-const { refreshingInterfaces, refreshInterfaces } = useProxyInterfaceRefresh({ workspace });
 const historyTransfers = computed(() =>
   fileServiceTransfers.value.filter((item) => item.done || item.error),
 );
@@ -169,9 +163,9 @@ async function browseDirectory() {
       </div>
       <div
         class="workspace-sidebar-endpoint"
-        :title="`${fileServiceConfig.bindIp}:${fileServiceConfig.port}`"
+        :title="endpoint"
       >
-        {{ fileServiceConfig.bindIp }}:{{ fileServiceConfig.port }}
+        {{ endpoint }}
       </div>
     </section>
 
@@ -223,13 +217,6 @@ async function browseDirectory() {
         <NetworkInterfaceField
           :bind-ip="fileServiceConfig.bindIp"
           :disabled="busy || savingBindIp"
-          :hint="t('sidebar.fileService.bindIpHint')"
-          :label="t('sidebar.fileService.bindIp')"
-          :options="interfaceOptions"
-          :refresh-disabled="refreshingInterfaces"
-          :refresh-label="t('sidebar.fileService.refreshInterfaces')"
-          :refreshing="refreshingInterfaces"
-          @refresh="refreshInterfaces"
           @update:bind-ip="updateBindIp"
         />
 

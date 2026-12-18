@@ -95,7 +95,6 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     uploadBytesPerSec: 0,
     downloadBytesPerSec: 0,
   });
-  const proxyInterfaces = ref([]);
   const fileServiceConfig = ref({
     protocol: "tftp",
     bindIp: "0.0.0.0",
@@ -110,13 +109,12 @@ export const useWorkspaceStore = defineStore("workspace", () => {
 
   const {
     hydrateProxy,
-    refreshProxyInterfaces,
     startObserving: observeProxy,
     startProxyServer,
     stopProxyServer,
     updateProxyServerBindIp,
     updateProxyServerPort,
-  } = createWorkspaceProxyModule({ proxyConfig, proxyStats, proxyInterfaces });
+  } = createWorkspaceProxyModule({ proxyConfig, proxyStats });
   const {
     clearFileTransfers,
     hydrateFileService,
@@ -597,9 +595,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     preferences,
     resolvedTheme,
     proxyConfig,
-    proxyInterfaces,
     proxyStats,
-    refreshProxyInterfaces,
     fileServiceConfig,
     fileServiceTransfers,
     recordTerminalChunk,

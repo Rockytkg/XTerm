@@ -10,7 +10,7 @@ use crate::{
         },
         password, sftp, tftp, FileServiceProtocol,
     },
-    network_interface::validate_bind_ip,
+    network_interface::effective_bind_ip,
     state::AppState,
     storage::repository::SettingsRepository,
 };
@@ -171,13 +171,14 @@ impl<'a> FileServiceService<'a> {
     }
 
     async fn apply_or_save(&self, config: FileServiceConfig) -> Result<FileServiceConfig, String> {
-        validate_bind_ip(&config.bind_ip)?;
         if self.state.file_service().is_running() {
             self.apply(config).await
         } else {
             if self.state.file_service().has_runtime() {
                 self.stop_runtime().await?;
             }
+            let mut config = config;
+            config.bind_ip = effective_bind_ip(&config.bind_ip);
             self.persist(&config)?;
             let mut manager = self.state.file_service();
             manager.settings.config = config;
@@ -203,6 +204,8 @@ impl<'a> FileServiceService<'a> {
         config: FileServiceConfig,
         protocol: FileServiceProtocol,
     ) -> Result<FileServiceConfig, String> {
+        let mut config = config;
+        config.bind_ip = effective_bind_ip(&config.bind_ip);
         validate_file_service_config(&config).await?;
         self.persist(&config)?;
         if self.state.file_service().has_runtime() {

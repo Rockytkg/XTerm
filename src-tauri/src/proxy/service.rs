@@ -1,7 +1,7 @@
 use tauri::AppHandle;
 
 use crate::{
-    network_interface::{resolve_network_interfaces, validate_bind_ip, NetworkInterface},
+    network_interface::effective_bind_ip,
     proxy::{
         models::{
             emit_proxy_stats, ProxyConfig, ProxyStatsSnapshot, PROXY_BIND_IP_KEY, PROXY_PORT_KEY,
@@ -28,10 +28,6 @@ impl<'a> ProxyService<'a> {
 
     pub(crate) fn stats(&self) -> ProxyStatsSnapshot {
         self.state.proxy().stats_snapshot()
-    }
-
-    pub(crate) fn network_interfaces(&self) -> Result<Vec<NetworkInterface>, String> {
-        resolve_network_interfaces()
     }
 
     pub(crate) async fn start(&self, port: u16, bind_ip: String) -> Result<ProxyConfig, String> {
@@ -80,21 +76,15 @@ impl<'a> ProxyService<'a> {
     pub(crate) async fn update_bind_ip(&self, bind_ip: String) -> Result<ProxyConfig, String> {
         let operation_lock = self.state.proxy_operation_lock();
         let _guard = operation_lock.lock().await;
-        validate_bind_ip(&bind_ip)?;
-        self.persist_settings(None, Some(&bind_ip))?;
-
-        let (port, was_running) = {
-            let mut manager = self.state.proxy();
-            if manager.runtime.is_none() {
-                manager.config.bind_ip = bind_ip.clone();
-            }
-            (manager.config.port, manager.runtime.is_some())
-        };
-
-        if !was_running {
-            return Ok(self.state.proxy().config_snapshot());
+        let config = self.config();
+        if !config.running {
+            let bind_ip = effective_bind_ip(&bind_ip);
+            self.persist_settings(None, Some(&bind_ip))?;
+            self.state.proxy().config.bind_ip = bind_ip;
+            let snapshot = self.config();
+            return Ok(snapshot);
         }
-
+        let port = config.port;
         self.apply(port, bind_ip).await
     }
 
@@ -104,7 +94,7 @@ impl<'a> ProxyService<'a> {
 
     async fn apply_inner(&self, port: u16, bind_ip: String) -> Result<ProxyConfig, String> {
         validate_port(port)?;
-        validate_bind_ip(&bind_ip)?;
+        let bind_ip = effective_bind_ip(&bind_ip);
         self.persist_settings(Some(port), Some(&bind_ip))?;
 
         {

@@ -37,7 +37,6 @@ use crate::{
     elevated::{self, BindSpec, BoundSocket, ServiceRule},
     firewall::{self, FirewallProtocol},
     logging,
-    network_interface::validate_bind_ip,
     proxy::models::{emit_proxy_stats, ProxyConfig, ProxySharedState},
     state::AppState,
 };
@@ -110,7 +109,6 @@ pub(crate) async fn start_runtime(
     port: u16,
     bind_ip: String,
 ) -> Result<ProxyRuntimeHandle, String> {
-    validate_bind_ip(&bind_ip)?;
     let bind_addr = parse_bind_address(&bind_ip, port)?;
     let listener = match elevated::bind_service_sockets(
         ServiceRule {
@@ -118,7 +116,6 @@ pub(crate) async fn start_runtime(
             action: "proxy.firewall.allow",
             protocol: FirewallProtocol::Tcp,
             ports: vec![port],
-            all_udp: false,
         },
         vec![BindSpec::tcp(bind_addr)],
         None,

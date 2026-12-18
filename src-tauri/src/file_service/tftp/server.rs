@@ -65,7 +65,6 @@ pub(crate) async fn start_runtime(
             action: "tftp.firewall.allow",
             protocol: crate::firewall::FirewallProtocol::Udp,
             ports: vec![config.port],
-            all_udp: true,
         },
         bind_specs,
         Some(BindSpec::udp(bind_addr, false)),

@@ -29,12 +29,10 @@ pub(crate) fn get_proxy_stats(
 }
 
 #[tauri::command]
-pub(crate) fn get_network_interfaces(
-    app: AppHandle,
-    state: tauri::State<'_, AppState>,
-) -> Result<Vec<NetworkInterface>, String> {
-    logging::event("proxy.commands", "proxy.interfaces.get").trace();
-    ProxyService::new(app, state.inner()).network_interfaces()
+pub(crate) async fn get_network_interfaces() -> Result<Vec<NetworkInterface>, String> {
+    tauri::async_runtime::spawn_blocking(crate::network_interface::resolve_network_interfaces)
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

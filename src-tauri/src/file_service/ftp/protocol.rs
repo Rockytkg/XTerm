@@ -181,13 +181,12 @@ pub(crate) async fn start_runtime(
     let server = build_server(root, auth, passive_ports.clone(), listener, shutdown_indicator)?;
     let listening = bind_server(server, bind_addr).await?;
     elevated::allow_service_rule(&ServiceRule {
-        prefix: FTP_RULE_PREFIX,
+        prefix: crate::firewall::service_prefix(FTP_RULE_PREFIX, Some(bind_addr.is_ipv6())),
         action: "ftp.firewall.allow",
         protocol: crate::firewall::FirewallProtocol::Tcp,
         ports: std::iter::once(config.port)
             .chain(passive_ports.clone())
             .collect(),
-        all_udp: false,
     })
     .await?;
     // 异常退出与手动停止可能重叠。共享清理结果，取消授权也不自动重试。
