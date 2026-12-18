@@ -147,9 +147,15 @@ pub(super) fn decode_backend_bytes_with_raw(
         return decode_chunk(codec, bytes, false, raw_mode);
     }
 
-    codec.raw_buffer.extend_from_slice(bytes);
-    let combined = take_undecoded_bytes(codec);
-    decode_chunk(codec, &combined, false, raw_mode)
+    // 直接把新块接到未完成的字符后面，避免先复制到 raw_buffer 再合并。
+    let mut combined = take_undecoded_bytes(codec);
+    combined.extend_from_slice(bytes);
+    let result = decode_chunk(codec, &combined, false, raw_mode);
+    if codec.raw_buffer.is_empty() && combined.capacity() <= CODEC_RAW_BUFFER_CAPACITY {
+        combined.clear();
+        codec.raw_buffer = combined;
+    }
+    result
 }
 
 #[cfg(test)]
@@ -192,6 +198,7 @@ fn decode_chunk(
                 && codec.backend_encoding.is_none()
                 && codec.detected_encoding.is_none()
                 && codec.realtime_detection_enabled
+                && chunk.len() < DETECTION_SAMPLE_MAX_BYTES
                 && has_incomplete_legacy_tail(chunk)
             {
                 stash_undecoded_bytes(codec, chunk);
@@ -231,7 +238,8 @@ fn decode_chunk(
         };
     };
 
-    codec.pending_tail = chunk[complete_len..].to_vec();
+    codec.pending_tail.clear();
+    codec.pending_tail.extend_from_slice(&chunk[complete_len..]);
     apply_decode_feedback(
         codec,
         encoding,
@@ -333,7 +341,9 @@ fn apply_decode_feedback(
     codec.consecutive_errors = 0;
     if codec.realtime_detection_enabled && should_commit_detected_encoding(decoded_len, confidence)
     {
-        codec.detected_encoding = Some(encoding_label(encoding));
+        if codec.detected_encoding_handle != Some(encoding) {
+            codec.detected_encoding = Some(encoding_label(encoding));
+        }
         codec.detected_encoding_handle = Some(encoding);
         codec.detected_confidence = confidence.max(codec.detected_confidence);
         codec.detection_history.clear();
@@ -366,8 +376,7 @@ fn empty_utf8_hold_result() -> ConnectionReadResult {
 
 /// Returns the valid prefix when the only UTF-8 error is a truncated tail.
 /// Invalid interior bytes remain eligible for legacy-encoding detection.
-fn split_truncated_utf8_prefix(bytes: &[u8]) -> Option<(&str, usize)> {
-    let error = std::str::from_utf8(bytes).err()?;
+fn split_truncated_utf8_prefix(bytes: &[u8], error: std::str::Utf8Error) -> Option<(&str, usize)> {
     if error.error_len().is_some() {
         return None;
     }
@@ -384,7 +393,7 @@ enum PrecheckUtf8 {
     Delivered(ConnectionReadResult),
     /// 整块只有一个撕裂的 UTF-8 尾部字符：交调用方落缓冲等待。
     Held,
-    /// 内部存在非法字节：进入 legacy 检测路径。
+    /// 当前块或历史样本存在非法字节，进入 legacy 检测路径。
     Invalid,
 }
 
@@ -402,6 +411,11 @@ fn precheck_utf8(
         return PrecheckUtf8::Skipped;
     }
 
+    // 尚未锁定时也要尊重已经积累的非 UTF-8 证据。
+    if !codec.detection_history.is_empty() && !bytes.is_ascii() {
+        return PrecheckUtf8::Invalid;
+    }
+
     match std::str::from_utf8(bytes) {
         Ok(text) => {
             // Keep the existing ASCII fast path and its fixed confidence.
@@ -413,12 +427,19 @@ fn precheck_utf8(
                     confidence: 0.98,
                 });
             }
-            match valid_utf8_unsettled_result(codec, bytes, text, raw_mode) {
-                Some(result) => PrecheckUtf8::Delivered(result),
-                None => PrecheckUtf8::Skipped,
-            }
+            // 采样窗口可能从续字节开始，向前推进到下一个字符边界。
+            let start = text.ceil_char_boundary(text.len().saturating_sub(DETECTION_SAMPLE_MAX_BYTES));
+            let sample = &text[start..];
+            let confidence = utf8_sample_confidence(sample.as_bytes(), sample);
+            apply_decode_feedback(codec, UTF_8, confidence, true, false, bytes.len());
+            PrecheckUtf8::Delivered(ConnectionReadResult {
+                data: text.to_owned(),
+                raw_bytes: raw_mode.select(bytes),
+                encoding: encoding_label(UTF_8),
+                confidence,
+            })
         }
-        Err(_) => match split_truncated_utf8_prefix(bytes) {
+        Err(error) => match split_truncated_utf8_prefix(bytes, error) {
             None => PrecheckUtf8::Invalid,
             Some((_, 0)) => PrecheckUtf8::Held,
             Some((prefix, complete_len)) => {
@@ -444,42 +465,6 @@ fn precheck_utf8(
     }
 }
 
-/// 检测未定型（无固定/已锁定编码且实时检测开启）时，合法非 ASCII UTF-8 的
-/// 直发路径：只做置信度簿记，不触碰缓冲。采样窗口拒绝落在 UTF-8 Continuation
-/// 上的切片（返回 None，交回统一解码路径），与改造前行为一致。
-fn valid_utf8_unsettled_result(
-    codec: &mut CodecState,
-    bytes: &[u8],
-    text: &str,
-    raw_mode: RawBytesMode,
-) -> Option<ConnectionReadResult> {
-    if codec.backend_encoding.is_some()
-        || codec.detected_encoding.is_some()
-        || !codec.realtime_detection_enabled
-    {
-        return None;
-    }
-    let sample_start = bytes.len().saturating_sub(DETECTION_SAMPLE_MAX_BYTES);
-    let sample = &bytes[sample_start..];
-    let sample_text = if sample_start == 0 {
-        text
-    } else {
-        std::str::from_utf8(sample).ok()?
-    };
-    let confidence = utf8_sample_confidence(sample, sample_text);
-
-    codec.raw_buffer.clear();
-    codec.pending_tail.clear();
-    apply_decode_feedback(codec, UTF_8, confidence, true, false, bytes.len());
-
-    Some(ConnectionReadResult {
-        data: text.to_owned(),
-        raw_bytes: raw_mode.select(bytes),
-        encoding: encoding_label(UTF_8),
-        confidence,
-    })
-}
-
 fn decode_utf8_candidate_for_auto_detected_legacy(
     codec: &mut CodecState,
     bytes: &[u8],
@@ -496,12 +481,16 @@ fn decode_utf8_candidate_for_auto_detected_legacy(
         return None;
     }
 
-    if let Ok(text) = std::str::from_utf8(bytes) {
-        if text.is_ascii() {
+    if bytes.is_ascii() {
+        return None;
+    }
+    let candidate = std::str::from_utf8(bytes);
+    if let Ok(text) = candidate {
+        if !has_utf8_switch_evidence(text) {
             return None;
         }
         let confidence = utf8_sample_confidence(bytes, text);
-        if !should_switch_auto_detected_to_utf8(bytes.len(), confidence) {
+        if confidence < 0.90 {
             return None;
         }
         codec.raw_buffer.clear();
@@ -519,7 +508,11 @@ fn decode_utf8_candidate_for_auto_detected_legacy(
         });
     }
 
-    let (prefix, complete_len) = split_truncated_utf8_prefix(bytes)?;
+    let (prefix, complete_len) = split_truncated_utf8_prefix(bytes, candidate.unwrap_err())?;
+    // 不能按 UTF-8 拆出歧义前缀，否则会在传统编码字符内部切断字节流。
+    if !prefix.is_ascii() && !has_utf8_switch_evidence(prefix) {
+        return None;
+    }
     codec.raw_buffer.clear();
     codec.pending_tail = bytes[complete_len..].to_vec();
     if complete_len == 0 {
@@ -534,8 +527,17 @@ fn decode_utf8_candidate_for_auto_detected_legacy(
     })
 }
 
-fn should_switch_auto_detected_to_utf8(sample_len: usize, confidence: f32) -> bool {
-    sample_len >= 3 && confidence >= 0.90
+// GBK 的“通知”也是合法 UTF-8，命令名和空格会抬高可打印率。
+// 只计算多字节字符的证据，两个三字节字符或四个双字节字符即可进入评分。
+fn has_utf8_switch_evidence(text: &str) -> bool {
+    let mut evidence = 0;
+    for ch in text.chars() {
+        evidence += ch.len_utf8() - 1;
+        if evidence >= 4 {
+            return true;
+        }
+    }
+    false
 }
 
 fn should_commit_detected_encoding(sample_len: usize, confidence: f32) -> bool {
@@ -557,11 +559,8 @@ fn take_undecoded_bytes(codec: &mut CodecState) -> Vec<u8> {
         return std::mem::take(&mut codec.raw_buffer);
     }
 
-    let mut combined = Vec::with_capacity(codec.pending_tail.len() + codec.raw_buffer.len());
-    combined.extend_from_slice(&codec.pending_tail);
-    combined.extend_from_slice(&codec.raw_buffer);
-    codec.pending_tail.clear();
-    codec.raw_buffer.clear();
+    let mut combined = std::mem::take(&mut codec.raw_buffer);
+    combined.splice(..0, codec.pending_tail.drain(..));
     combined
 }
 
@@ -696,6 +695,8 @@ fn record_detection_evidence(
         return;
     }
 
+    let start = decoded_bytes.len().saturating_sub(DETECTION_HISTORY_MAX_BYTES);
+    let decoded_bytes = &decoded_bytes[start..];
     let overflow = codec.detection_history.len() + decoded_bytes.len();
     if overflow > DETECTION_HISTORY_MAX_BYTES {
         codec
@@ -1613,6 +1614,103 @@ mod tests {
         assert_eq!(decoded.data, sample);
         assert_ne!(decoded.data, "  inspection  Arp쇱꿎\r\n");
         assert!(matches!(decoded.encoding.as_str(), "gbk" | "gb18030"));
+    }
+
+    #[test]
+    fn large_utf8_window_inside_multibyte_character() {
+        for suffix in ["", "a", "ab", "abc"] {
+            let text = format!("{}{suffix}", "设备🌐".repeat(1000));
+            let mut codec = CodecState::new(None, true);
+            let result = decode_backend_bytes(text.as_bytes(), &mut codec);
+            assert_eq!(result.encoding, "utf-8");
+            assert_eq!(result.data, text);
+            assert_eq!(result.raw_bytes, text.as_bytes());
+        }
+    }
+
+    #[test]
+    fn manual_multibyte_streams_round_trip_at_every_boundary() {
+        for (label, text) in [
+            ("gb18030", "设备𠀀正常"),
+            ("big5", "網路設備"),
+            ("shift_jis", "接続テスト"),
+            ("euc-kr", "연결 상태"),
+            ("utf-8", "终端🌐"),
+        ] {
+            let encoding = Encoding::for_label(label.as_bytes()).unwrap();
+            let (bytes, _, errors) = encoding.encode(text);
+            assert!(!errors);
+            for width in 1..=bytes.len() {
+                let mut codec = CodecState::new(Some(label.into()), true);
+                let mut output = String::new();
+                let mut raw = Vec::new();
+                for part in bytes.chunks(width) {
+                    let result = decode_backend_bytes(part, &mut codec);
+                    output.push_str(&result.data);
+                    raw.extend(result.raw_bytes);
+                }
+                assert_eq!(output, text, "{label} width {width}");
+                assert_eq!(raw.as_slice(), bytes.as_ref());
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_switch_help_survives_fragmentation() {
+        let help = concat!(
+            "cpu-rx-limitnotify 收包协议限速通知\r\n",
+            "cpu-rx-ratelimit CPU收包速率限制\r\n",
+            "dcp 动态CPU防护\r\ndns 域名解析\r\n",
+            "end 结束当前模式并转换到EXEC模式\r\n",
+            "erps 以太网环保护切换\r\nerps-ring 运行G.8032协议的以太网环\r\n",
+            "fanspeed 设置风扇转速模式\r\nfib FIB信息\r\n",
+            "firewall 配置防火墙\r\nforce 强制\r\nl2overgre l2overgre协议\r\n",
+            "l3 三层\r\nl3-station-move 配置l3-station-move\r\n",
+            "maximum-paths 设置安装到FIB中的支持多路径数目\r\n",
+            "mls 配置多层交换机\r\nmonitor 监控配置\r\nmpls 配置MPLS指定属性\r\n",
+            "no 取消某命令或配置交换机缺省值\r\nsflow SFlow协议全局配置\r\n",
+        );
+        let (bytes, _, _) = encoding_rs::GBK.encode(help);
+        for size in 1..=128 {
+            let mut codec = CodecState::new(None, true);
+            assert_eq!(decode_backend_bytes(&bytes, &mut codec).data, help);
+            let mut output = String::new();
+            for chunk in bytes.chunks(size) {
+                output.push_str(&decode_backend_bytes(chunk, &mut codec).data);
+            }
+            assert_eq!(output, help, "chunk size {size}");
+        }
+    }
+
+    #[test]
+    fn ambiguous_gbk_fragments_preserve_text_and_raw_bytes() {
+        let mut codec = CodecState::new(None, true);
+        let seed = "中文命令提示> ".repeat(24);
+        let (bytes, _, _) = encoding_rs::GBK.encode(&seed);
+        assert_eq!(decode_backend_bytes(&bytes, &mut codec).data, seed);
+        assert!(codec.detected_encoding.is_some());
+
+        for line in [
+            "cpu-rx-limitnotify      通知\r\n",
+            "cpu-rx-ratelimit CPU收包速率限制\r\n",
+            "end EXEC模式\r\n",
+            "l2overgre l2overgre协议\r\n",
+            "maximum-paths   目\r\n",
+            "no 取消某命令或配置交换机缺省值\r\n",
+        ] {
+            let (bytes, _, _) = encoding_rs::GBK.encode(line);
+            for at in 1..bytes.len() {
+                let mut data = String::new();
+                let mut raw = Vec::new();
+                for chunk in [&bytes[..at], &bytes[at..]] {
+                    let result = decode_backend_bytes(chunk, &mut codec);
+                    data.push_str(&result.data);
+                    raw.extend(result.raw_bytes);
+                }
+                assert_eq!(data, line, "split at {at}");
+                assert_eq!(raw.as_slice(), bytes.as_ref());
+            }
+        }
     }
 
     #[test]
