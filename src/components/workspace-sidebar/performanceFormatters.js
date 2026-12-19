@@ -28,3 +28,17 @@ export function formatDuration(value) {
   const minutes = Math.floor((seconds % 3600) / 60);
   return `${hours}h ${minutes}m`;
 }
+
+export function formatNetworkRate(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return "—";
+  if (bytes > 0 && bytes < 1) return "<1 B/s";
+  const units = ["B/s", "KB/s", "MB/s", "GB/s", "TB/s"];
+  let index = 0;
+  let rate = bytes;
+  while (Math.round(rate) >= 1024 && index < units.length - 1) {
+    rate /= 1024;
+    index++;
+  }
+  const digits = index === 0 || rate >= 100 ? 0 : 1;
+  return `${rate.toFixed(digits)} ${units[index]}`;
+}

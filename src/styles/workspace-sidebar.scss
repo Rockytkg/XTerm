@@ -208,6 +208,39 @@
     padding: 12px;
   }
 
+  .perf-network {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 96px), 1fr));
+    gap: 6px 12px;
+
+    > .perf-stat-head {
+      grid-column: 1 / -1;
+    }
+  }
+
+  .perf-network-chart {
+    grid-column: 1 / -1;
+    width: 100%;
+    height: 32px;
+    border-radius: 4px;
+    background: repeating-linear-gradient(
+      to top,
+      var(--border-light) 0 1px,
+      transparent 1px 10px
+    );
+  }
+
+  .perf-network-rate {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 10px;
+
+    .perf-stat-value {
+      white-space: nowrap;
+    }
+  }
+
   .perf-detail-title {
     overflow: hidden;
     color: var(--text-primary);

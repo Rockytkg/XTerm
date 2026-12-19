@@ -1,6 +1,6 @@
 <script setup>
 import { useI18n } from "vue-i18n";
-import { Activity, Gauge } from "@lucide/vue";
+import { Activity, Gauge, Network } from "@lucide/vue";
 import { formatLatency } from "./performanceFormatters";
 import { usePerformanceMetrics } from "./usePerformanceMetrics";
 import { connectionCan } from "../../utils/connectionCapabilities";
@@ -11,7 +11,8 @@ const props = defineProps({
 });
 
 const { t } = useI18n();
-const { detailRows, latencyMs, runtimeUnavailable, statCards } = usePerformanceMetrics(props, t);
+const { detailRows, latencyMs, networkRates, runtimeUnavailable, statCards } =
+  usePerformanceMetrics(props, t);
 </script>
 
 <template>
@@ -68,7 +69,6 @@ const { detailRows, latencyMs, runtimeUnavailable, statCards } = usePerformanceM
               {{ card.value }}
             </div>
             <div
-              v-if="card.id !== 'network'"
               aria-hidden="true"
               class="perf-meter"
             >
@@ -76,6 +76,51 @@ const { detailRows, latencyMs, runtimeUnavailable, statCards } = usePerformanceM
             </div>
             <div class="perf-stat-hint">
               {{ card.hint }}
+            </div>
+          </div>
+          <div class="perf-stat-card perf-network perf-tone-info">
+            <div class="perf-stat-head">
+              <span class="perf-stat-icon">
+                <Network :size="14" />
+              </span>
+              {{ t("overview.runtime.network") }}
+            </div>
+            <svg
+              class="perf-network-chart"
+              viewBox="0 0 300 32"
+              preserveAspectRatio="none"
+              aria-hidden="true"
+            >
+              <path
+                v-for="rate in networkRates"
+                :key="rate.tone"
+                :class="`perf-tone-${rate.tone}`"
+                :d="rate.path"
+                fill="none"
+                stroke="var(--perf-tone)"
+                stroke-width="1.8"
+                stroke-linejoin="round"
+                stroke-linecap="round"
+                vector-effect="non-scaling-stroke"
+              />
+            </svg>
+            <div
+              v-for="rate in networkRates"
+              :key="rate.tone"
+              class="perf-network-rate"
+              :class="`perf-tone-${rate.tone}`"
+            >
+              <span class="perf-stat-head">
+                <span class="perf-stat-icon">
+                  <component
+                    :is="rate.icon"
+                    :size="14"
+                    aria-hidden="true"
+                  />
+                </span>
+                {{ rate.label }}
+              </span>
+              <strong class="perf-stat-value">{{ rate.value }}</strong>
             </div>
           </div>
         </section>

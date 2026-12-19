@@ -422,6 +422,8 @@ export default {
       load: "Load",
       memory: "Memory",
       network: "Network",
+      receive: "Receive",
+      send: "Send",
       diskIo: "Disk I/O",
       details: "System details",
       iowait: "I/O wait",

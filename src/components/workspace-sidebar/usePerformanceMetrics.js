@@ -1,10 +1,11 @@
-import { computed } from "vue";
-import { Cpu, HardDrive, MemoryStick, Network } from "@lucide/vue";
+import { computed, ref, watch } from "vue";
+import { ArrowDown, ArrowUp, Cpu, HardDrive, MemoryStick } from "@lucide/vue";
 import { formatBytes, formatRate as byteRate } from "../../utils/formatBytes";
 import {
   boundedPercent,
   formatDuration,
   formatInteger,
+  formatNetworkRate,
   formatPercent,
 } from "./performanceFormatters";
 
@@ -59,17 +60,60 @@ export function usePerformanceMetrics(props, t) {
         meter: diskPercent.value,
         hint: usageText(metrics.diskUsed, metrics.diskTotal),
       },
-      {
-        id: "network",
-        icon: Network,
-        tone: "info",
-        label: t("overview.runtime.network"),
-        value: `↓ ${formatRate(metrics.networkRxRate)}`,
-        meter: null,
-        hint: `↑ ${formatRate(metrics.networkTxRate)}`,
-      },
     ];
   });
+
+  const samples = ref([]);
+  watch(
+    [() => props.activeConnection?.id, () => props.runtimeMetrics],
+    ([id, metrics], [previousId]) => {
+      if (id !== previousId || !metrics || metrics.unavailable) samples.value = [];
+      if (!metrics || metrics.unavailable) return;
+      const pair = [metrics.networkRxRate, metrics.networkTxRate];
+      if (pair.every((rate) => rate == null)) {
+        samples.value = [];
+        return;
+      }
+      samples.value = [...samples.value.slice(-29), pair];
+    },
+    { immediate: true },
+  );
+
+  // 两个方向共用最近 30 次采样的峰值刻度，便于比较实际吞吐量。
+  const peak = computed(() => Math.max(1, ...samples.value.flat().filter(Number.isFinite)));
+  function trend(direction) {
+    let command = "M";
+    let path = "";
+    samples.value.forEach((pair, index) => {
+      const rate = pair[direction];
+      if (!Number.isFinite(rate) || rate < 0) {
+        command = "M";
+        return;
+      }
+      const x = 298 - (samples.value.length - index - 1) * 10;
+      const y = 29 - (rate / peak.value) * 26;
+      path += `${command}${x} ${y}h0.1`;
+      command = "L";
+    });
+    return path;
+  }
+
+  const networkRates = computed(() => [
+    {
+      label: t("overview.runtime.receive"),
+      icon: ArrowDown,
+      path: trend(0),
+      tone: "success",
+      value: formatNetworkRate(props.runtimeMetrics?.networkRxRate),
+    },
+    {
+      label: t("overview.runtime.send"),
+      icon: ArrowUp,
+      path: trend(1),
+      tone: "info",
+      value: formatNetworkRate(props.runtimeMetrics?.networkTxRate),
+    },
+  ]);
 
   const detailRows = computed(() => {
     const metrics = props.runtimeMetrics || {};
@@ -100,6 +144,7 @@ export function usePerformanceMetrics(props, t) {
   return {
     detailRows,
     latencyMs,
+    networkRates,
     runtimeUnavailable,
     statCards,
   };

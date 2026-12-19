@@ -408,6 +408,8 @@ export default {
       load: "负载",
       memory: "内存",
       network: "网络",
+      receive: "接收",
+      send: "发送",
       diskIo: "磁盘 I/O",
       details: "系统详情",
       iowait: "I/O 等待",
