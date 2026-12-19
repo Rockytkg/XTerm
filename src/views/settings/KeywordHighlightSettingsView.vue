@@ -281,7 +281,7 @@ const { importRoot, preview } = useImportDrop(
       <ModalPortal>
         <DialogOverlay class="dialog-overlay conn-dialog-overlay" />
         <DialogContent
-          class="dialog-content conn-dialog highlight-scheme-dialog focus:outline-none"
+          class="dialog-content conn-dialog dialog-reader highlight-scheme-dialog"
           @open-auto-focus="focusSchemeNameInput"
         >
           <header class="conn-dialog-header">

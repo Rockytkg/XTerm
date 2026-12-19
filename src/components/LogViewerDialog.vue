@@ -166,7 +166,7 @@ watch(
   >
     <ModalPortal>
       <DialogOverlay class="dialog-overlay conn-dialog-overlay" />
-      <DialogContent class="dialog-content conn-dialog focus:outline-none">
+      <DialogContent class="dialog-content conn-dialog dialog-logs">
         <header class="conn-dialog-header">
           <div
             class="conn-dialog-header-icon"
@@ -222,7 +222,8 @@ watch(
           </div>
           <pre
             v-else
-            class="flex-1 min-h-[240px] max-h-[46vh] overflow-auto m-0 px-[10px] py-[8px] rounded-[6px] bg-[var(--bg-secondary)] font-mono text-[11px] leading-[1.6] whitespace-pre-wrap break-all select-text"
+            class="dialog-log-output"
+            tabindex="0"
           >{{ content || t("settings.general.logViewer.emptyContent") }}</pre>
         </div>
 

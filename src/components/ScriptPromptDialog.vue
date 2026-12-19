@@ -144,7 +144,7 @@ function submit() {
   >
     <ModalPortal>
       <DialogOverlay class="dialog-overlay conn-dialog-overlay" />
-      <DialogContent class="dialog-content conn-dialog script-prompt-dialog focus:outline-none">
+      <DialogContent class="dialog-content conn-dialog dialog-compact script-prompt-dialog">
         <header class="conn-dialog-header">
           <div
             class="conn-dialog-header-icon"

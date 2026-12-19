@@ -30,6 +30,7 @@ import {
 import { createLogger } from "../utils/logger";
 import ConnectionProtocolPicker from "./connection-dialog/ConnectionProtocolPicker.vue";
 import ConnectionSessionOptions from "./connection-dialog/ConnectionSessionOptions.vue";
+import { validateJumpHosts } from "./connection-dialog/jumpHosts.js";
 import JumpHostEditorDialog from "./connection-dialog/JumpHostEditorDialog.vue";
 import RdpConnectionFields from "./connection-dialog/RdpConnectionFields.vue";
 import SerialConnectionFields from "./connection-dialog/SerialConnectionFields.vue";
@@ -69,8 +70,7 @@ const dialogReady = ref(false);
 const loadedEditProfile = ref(null);
 let dialogLoadToken = 0;
 
-const { pickPrivateKey, keepDialogOpen: keepDialogOpenForPrivateKeyPicker } =
-  usePrivateKeyPicker();
+const { pickPrivateKey, keepDialogOpen: keepDialogOpenForPrivateKeyPicker } = usePrivateKeyPicker();
 const { scheduleExitTeardown, cancelExitTeardown } = useDialogExitTeardown();
 
 const protocolDrafts = reactive({
@@ -263,7 +263,6 @@ async function loadCredentialsForProtocol(protocol, token) {
     const value = await loadCredentials();
     if (!isCurrentDialogLoad(token) || activeProtocol.value !== protocol) return;
     credentials.value = Array.isArray(value) ? value : [];
-    selectDefaultCredentialIfAvailable();
   } catch (error) {
     if (!isCurrentDialogLoad(token) || activeProtocol.value !== protocol) return;
     credentials.value = [];
@@ -323,45 +322,13 @@ function validateConnection(commitErrors = true) {
         props.editConnection?.id ||
         ""
       ).trim();
-      const availableJumpConnectionIds = new Set(
-        props.connections
-          .filter((connection) => requiresHostKeyVerification(connection.protocol))
-          .map((connection) => connection.id)
-          .filter((id) => id && id !== currentConnectionId),
+      const issue = validateJumpHosts(
+        jumpHosts,
+        props.connections,
+        currentConnectionId,
+        credentials.value,
       );
-      for (const hop of jumpHosts) {
-        const source = hop?.source || (hop?.connectionId ? "connection" : "manual");
-        const connectionId = hop?.connectionId?.trim?.() || "";
-        const hopHost = hop?.host?.trim?.() || "";
-        if (source === "connection") {
-          if (!connectionId) {
-            nextErrors.jumpHosts = t("connectionDialog.validation.jumpHostSelectionRequired");
-            break;
-          }
-          if (connectionId === currentConnectionId) {
-            nextErrors.jumpHosts = t("connectionDialog.validation.jumpHostSelfReference");
-            break;
-          }
-          if (props.connections.length && !availableJumpConnectionIds.has(connectionId)) {
-            nextErrors.jumpHosts = t("connectionDialog.validation.jumpHostSelectionRequired");
-            break;
-          }
-        } else if (!hopHost) {
-          nextErrors.jumpHosts = t("connectionDialog.validation.jumpHostsRequired");
-          break;
-        } else if (!hop?.user?.trim?.()) {
-          nextErrors.jumpHosts = t("connectionDialog.validation.jumpHostUsernameRequired");
-          break;
-        } else if (!hop?.savedCredentialId?.trim?.()) {
-          const authMethod = hop?.authMethod || "password";
-          if (authMethod === "key") {
-            if (!hop?.privateKey?.trim?.()) {
-              nextErrors.jumpHosts = t("connectionDialog.validation.jumpHostCredentialRequired");
-              break;
-            }
-          }
-        }
-      }
+      if (issue) nextErrors.jumpHosts = t("connectionDialog.validation." + issue.key);
       if (form.authMethod === "key" && !form.savedCredentialId && !form.privateKey.trim()) {
         nextErrors.savedCredentialId = t("connectionDialog.validation.keyRequired");
       }
@@ -378,15 +345,6 @@ function validateConnection(commitErrors = true) {
 
 function clearFieldError(field) {
   delete activeErrors.value[field];
-}
-
-function selectDefaultCredentialIfAvailable() {
-  if (!isSSH.value || activeForm.value.savedCredentialId) return;
-  if (activeForm.value.emptyPassword || activeForm.value.password || activeForm.value.privateKey) return;
-  const credential = filteredCredentials.value[0];
-  if (credential) {
-    onCredentialSelect(credential.id);
-  }
 }
 
 function updateActiveField(field, value) {
@@ -424,7 +382,6 @@ function onAuthMethodChange(method) {
   form.savedCredentialId = "";
   if (methodChanged) {
     form.password = "";
-    form.emptyPassword = false;
     form.privateKey = "";
     form.keyPassphrase = "";
   }
@@ -517,7 +474,7 @@ async function saveConnection() {
     <ModalPortal>
       <DialogOverlay class="dialog-overlay conn-dialog-overlay" />
       <DialogContent
-        class="dialog-content conn-dialog focus:outline-none"
+        class="dialog-content conn-dialog"
         :data-dialog-loading="!dialogReady"
         @pointer-down-outside="keepDialogOpenForPrivateKeyPicker"
         @interact-outside="keepDialogOpenForPrivateKeyPicker"
@@ -662,7 +619,6 @@ async function saveConnection() {
           :connections="props.connections"
           :credentials="credentials"
           :current-connection-id="loadedEditProfile?.id || props.editConnection?.id || ''"
-          :error="activeErrors.jumpHosts"
           @update:open="jumpHostEditorOpen = $event"
           @update:jump-hosts="updateActiveField('jumpHosts', $event)"
         />

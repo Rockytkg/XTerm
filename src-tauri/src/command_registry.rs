@@ -38,6 +38,7 @@ macro_rules! app_invoke_handler {
             crate::terminal::internal::trzsz::trzsz_read_file_chunk,
             crate::terminal::internal::trzsz::trzsz_write_download_chunk,
             crate::terminal::internal::ssh_host_keys::ssh_host_key_delete,
+            crate::terminal::internal::ssh::jump::ssh_jump_answer,
             crate::deep_link::terminal_resolve_uri,
             crate::terminal::api::commands::terminal_connection_open,
             crate::terminal::api::commands::terminal_connection_authenticate,

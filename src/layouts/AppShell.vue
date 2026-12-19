@@ -1,5 +1,6 @@
 <script setup>
-import { onBeforeUnmount, onMounted } from "vue";
+import { answerJump, listenForJumpPrompts } from "../services/jumpPrompts";
+import { computed, ref, onBeforeUnmount, onMounted } from "vue";
 import { useRouter } from "vue-router";
 import { storeToRefs } from "pinia";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -110,6 +111,49 @@ function dismissTransientFocus() {
   });
 }
 
+const jumpQueue = ref([]);
+const jump = computed(() => jumpQueue.value[0]);
+const activeKey = computed(() =>
+  jump.value?.fingerprint ? jump.value : jump.value ? null : hostKeyPrompt.value,
+);
+const activeCredential = computed(() =>
+  jump.value
+    ? {
+        connection: { ...jump.value, protocol: "ssh" },
+        saveAllowed: false,
+        reason: jump.value.missing ? "missing" : "rejected",
+      }
+    : sshCredentialPrompt.value,
+);
+
+const listeners = listenForJumpPrompts(
+  (prompt) => jumpQueue.value.push(prompt),
+  (token) => {
+    jumpQueue.value = jumpQueue.value.filter((item) => item.token !== token);
+  },
+);
+onBeforeUnmount(() => listeners.then((stop) => stop()));
+
+// Capture the displayed request so a late submit cannot answer the next hop.
+const responses = computed(() => {
+  const request = jump.value;
+  if (!request) {
+    return {
+      key: workspace.answerHostKeyPrompt,
+      submit: workspace.answerSshCredentialPrompt,
+      cancel: workspace.cancelSshCredentialPrompt,
+    };
+  }
+  const send = (answer) => {
+    if (jump.value === request) return answerJump(request.token, answer);
+  };
+  return {
+    key: (mode) => send({ mode }),
+    submit: (input) => send({ ...input, mode: input.authMethod }),
+    cancel: () => send({ mode: "cancel" }),
+  };
+});
+
 onMounted(() => {
   globalShortcuts.attach(document);
   asyncListeners.register(
@@ -144,39 +188,41 @@ onBeforeUnmount(() => {
         :right-sidebar-width="rightSidebarWidth"
         :tabbar-side-buttons="tabbarSideButtons"
       />
-      <div
-        class="shell-right-edge"
-        aria-hidden="true"
-      />
+      <div class="shell-right-edge" aria-hidden="true" />
     </div>
 
     <ShellStatusBar />
 
     <HostKeyDialog
-      v-if="hostKeyPrompt"
-      :prompt="hostKeyPrompt"
-      :title="t('hostKeyPrompt.title')"
-      :description="
-        t('hostKeyPrompt.description', { host: hostKeyPrompt.host, port: hostKeyPrompt.port })
+      v-if="activeKey"
+      :key="activeKey.token"
+      :prompt="activeKey"
+      :title="
+        jump
+          ? t('connectionDialog.fields.jumpHop', jump) +
+            ' · ' +
+            t(jump.changed ? 'hostKeyPrompt.changed' : 'hostKeyPrompt.title')
+          : t('hostKeyPrompt.title')
       "
+      :description="t('hostKeyPrompt.description', { host: activeKey.host, port: activeKey.port })"
       :algorithm-label="t('hostKeyPrompt.algorithm')"
       :fingerprint-label="t('hostKeyPrompt.fingerprint')"
       :cancel-label="t('hostKeyPrompt.cancel')"
       :once-label="t('hostKeyPrompt.once')"
       :save-label="t('hostKeyPrompt.save')"
-      @answer="workspace.answerHostKeyPrompt"
+      v-on="{ answer: responses.key }"
     />
 
     <SshCredentialPromptDialog
-      v-if="sshCredentialPrompt"
-      :prompt="sshCredentialPrompt"
-      @cancel="workspace.cancelSshCredentialPrompt"
-      @submit="workspace.answerSshCredentialPrompt"
+      v-else-if="activeCredential"
+      :key="jump?.token"
+      :prompt="activeCredential"
+      v-on="{ cancel: responses.cancel, submit: responses.submit }"
     />
 
     <!-- 保存凭证询问永远最后弹出：host-key / 凭证输入弹窗打开时让位，待其关闭后自动浮现。 -->
     <PasswordSavePromptDialog
-      v-if="passwordSavePrompt && !hostKeyPrompt && !sshCredentialPrompt"
+      v-else-if="passwordSavePrompt"
       :prompt="passwordSavePrompt"
       @save="workspace.saveConnectionCredential"
       @keep-local="workspace.keepConnectionCredentialLocal"

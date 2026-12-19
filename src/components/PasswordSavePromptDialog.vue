@@ -47,20 +47,21 @@ function submit() {
 <template>
   <DialogRoot :open="true">
     <ModalPortal>
-      <DialogOverlay class="dialog-overlay host-key-dialog-overlay" />
+      <DialogOverlay class="dialog-overlay auth-dialog-overlay" />
       <DialogContent
-        class="dialog-content host-key-dialog"
+        class="dialog-content auth-dialog"
         @escape-key-down.prevent
         @pointer-down-outside.prevent
         @interact-outside.prevent
       >
         <form
+          class="auth-dialog-form"
           :autocomplete="NO_NATIVE_AUTOCOMPLETE"
           @submit.prevent="submit"
         >
-          <header class="host-key-dialog-header">
+          <header class="auth-dialog-header">
             <div
-              class="host-key-dialog-icon ssh-credential-dialog-icon"
+              class="auth-dialog-icon ssh-credential-dialog-icon"
               aria-hidden="true"
             >
               <component
@@ -70,10 +71,10 @@ function submit() {
               />
             </div>
             <div>
-              <DialogTitle class="host-key-dialog-title">
+              <DialogTitle class="auth-dialog-title">
                 {{ t(isKeyPrompt ? "passwordSavePrompt.titleKey" : "passwordSavePrompt.title") }}
               </DialogTitle>
-              <DialogDescription class="host-key-dialog-desc">
+              <DialogDescription class="auth-dialog-desc">
                 {{
                   t(isKeyPrompt ? "passwordSavePrompt.descriptionKey" : "passwordSavePrompt.description")
                 }}
@@ -81,33 +82,34 @@ function submit() {
             </div>
           </header>
 
-          <div class="ssh-credential-scroll">
-            <div class="ssh-credential-form">
+          <div class="auth-dialog-body">
+            <div class="auth-dialog-fields">
               <label>
                 <span class="conn-field-label">{{ t("credentials.fields.name") }}</span>
                 <input
                   v-model="credentialName"
-                  class="w-full"
+                  class="ui-input ui-fill-inline"
                   :name="appFieldNames.credentialName"
                   :autocomplete="NO_NATIVE_AUTOCOMPLETE"
                   :placeholder="t('credentials.fields.namePlaceholder')"
                   :disabled="busy"
                 >
               </label>
-              <div class="conn-toggle-row">
+              <div class="conn-toggle-row auth-dialog-preference">
                 <div>
                   <span class="conn-field-label">{{ t("passwordSavePrompt.dontAskAgain") }}</span>
                   <span class="conn-field-hint">{{ t("passwordSavePrompt.dontAskAgainHint") }}</span>
                 </div>
                 <UiSwitch
                   v-model="dontAskAgain"
+                  :aria-label="t('passwordSavePrompt.dontAskAgain')"
                   :disabled="busy"
                 />
               </div>
             </div>
           </div>
 
-          <footer class="host-key-dialog-actions">
+          <footer class="auth-dialog-actions">
             <button
               type="button"
               class="ui-button-secondary"
@@ -122,7 +124,7 @@ function submit() {
             </button>
             <button
               type="submit"
-              class="ui-button-primary host-key-save"
+              class="ui-button-primary auth-dialog-primary"
               :disabled="busy"
             >
               <Save

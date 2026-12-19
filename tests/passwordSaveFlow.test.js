@@ -178,17 +178,13 @@ test("ssh key mode never keeps a connection password", () => {
   assert.equal(profile.clearPassword, true);
 });
 
-test("connection forms distinguish clearing, explicit empty and whitespace passwords", () => {
+test("connection forms clear blank passwords and preserve whitespace", () => {
   for (const protocol of ["ssh", "telnet", "serial", "vnc", "rdp"]) {
     const form = { ...createProtocolDraft(protocol), name: "lab", host: "host", user: "admin" };
     const build = () => buildConnectionProfile({ id: "conn", protocol, form });
     form.password = "";
     assert.equal(build().clearPassword, true);
     assert.equal(build().password, undefined);
-    form.emptyPassword = true;
-    assert.equal(build().password, "");
-    assert.equal(build().clearPassword, false);
-    form.emptyPassword = false;
     form.password = "  ";
     assert.equal(build().password, "  ");
   }
@@ -460,7 +456,8 @@ test("a temporarily retried key is offered and saved as a key credential", async
   const update = await nextPending("connection_update");
   assert.equal(update.payload.profile.details.authMethod, "key");
   assert.equal(update.payload.profile.details.savedCredentialId, "cred-1");
-  assert.equal(update.payload.profile.password, "");
+  assert.equal(update.payload.profile.password, undefined);
+  assert.equal(update.payload.profile.clearPassword, true);
   resolveNext("connection_update", null);
 
   assert.equal(await answering, true);
@@ -484,7 +481,8 @@ test("a proven temporary password replaces the stale stored password on save", a
   assert.equal(create.payload.credential.password, "new-secret");
   resolveNext("credentials_create", { id: "cred-1" });
   const update = await nextPending("connection_update");
-  assert.equal(update.payload.profile.password, "");
+  assert.equal(update.payload.profile.password, undefined);
+  assert.equal(update.payload.profile.clearPassword, true);
   resolveNext("connection_update", null);
 
   assert.equal(await answering, true);
@@ -554,7 +552,8 @@ test("VNC passthrough offers the password typed into the RFB session", async () 
   resolveNext("credentials_create", { id: "cred-1" });
   const update = await nextPending("connection_update");
   assert.equal(update.payload.profile.details.savedCredentialId, "cred-1");
-  assert.equal(update.payload.profile.password, "");
+  assert.equal(update.payload.profile.password, undefined);
+  assert.equal(update.payload.profile.clearPassword, true);
   resolveNext("connection_update", null);
 
   assert.equal(await answering, true);

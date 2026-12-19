@@ -101,6 +101,7 @@ test("VNC and RDP prompts retain protocol-specific credential requirements", () 
     controller.setPromptForError("rdp-connection", { code: "rdp_username_required" }),
     true,
   );
+  assert.equal(controller.answerPrompt().connectionId, "vnc-connection");
   assert.equal(controller.sshCredentialPrompt.value.usernameRequired, true);
   assert.equal(controller.sshCredentialPrompt.value.connection.port, "3389");
 });

@@ -26,16 +26,16 @@ const emit = defineEmits(["answer"]);
 <template>
   <DialogRoot :open="true">
     <ModalPortal>
-      <DialogOverlay class="dialog-overlay host-key-dialog-overlay" />
+      <DialogOverlay class="dialog-overlay auth-dialog-overlay" />
       <DialogContent
-        class="dialog-content host-key-dialog"
+        class="dialog-content auth-dialog"
         @escape-key-down.prevent
         @pointer-down-outside.prevent
         @interact-outside.prevent
       >
-        <header class="host-key-dialog-header">
+        <header class="auth-dialog-header">
           <div
-            class="host-key-dialog-icon"
+            class="auth-dialog-icon"
             aria-hidden="true"
           >
             <ShieldQuestion
@@ -44,25 +44,25 @@ const emit = defineEmits(["answer"]);
             />
           </div>
           <div>
-            <DialogTitle class="host-key-dialog-title">
+            <DialogTitle class="auth-dialog-title">
               {{ title }}
             </DialogTitle>
-            <DialogDescription class="host-key-dialog-desc">
+            <DialogDescription class="auth-dialog-desc">
               {{ description }}
             </DialogDescription>
           </div>
         </header>
-        <dl class="host-key-details">
+        <dl class="auth-dialog-body host-key-details">
           <div>
             <dt>{{ algorithmLabel }}</dt>
             <dd>{{ prompt.algorithm }}</dd>
           </div>
           <div>
             <dt>{{ fingerprintLabel }}</dt>
-            <dd>{{ prompt.fingerprint }}</dd>
+            <dd class="host-key-fingerprint" dir="ltr">{{ prompt.fingerprint }}</dd>
           </div>
         </dl>
-        <footer class="host-key-dialog-actions">
+        <footer class="auth-dialog-actions">
           <button
             type="button"
             class="ui-button-secondary"
@@ -79,7 +79,7 @@ const emit = defineEmits(["answer"]);
           </button>
           <button
             type="button"
-            class="ui-button-primary host-key-save"
+            class="ui-button-primary auth-dialog-primary"
             @click="emit('answer', 'save')"
           >
             <ShieldCheck

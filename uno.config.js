@@ -206,7 +206,7 @@ export default defineConfig({
     "conn-dialog":
       "grid grid-rows-[auto_minmax(0,1fr)_auto] [inline-size:min(560px,calc(var(--viewport-min-inline)-var(--space-6)))] [max-block-size:calc(var(--viewport-min-block)-var(--space-6))] overflow-hidden rounded-[14px] border border-border bg-bg-secondary shadow-[0_24px_70px_oklch(0_0_0/0.2),0_6px_18px_oklch(0_0_0/0.12)]",
     "conn-dialog-header":
-      "flex items-start gap-[12px] border-b border-border-light px-[20px] pb-[15px] pt-[18px]",
+      "flex items-start",
     "conn-dialog-header-icon":
       "mt-[1px] flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-[8px] bg-accent-light text-accent",
     "conn-dialog-title": "m-0 text-[1em] font-600 leading-[1.4]",
@@ -214,7 +214,7 @@ export default defineConfig({
     "conn-dialog-body":
       "min-h-0 flex flex-col gap-[12px] overflow-y-auto px-[20px] pt-[18px] pb-[16px] [scroll-padding-block-end:var(--space-4)]",
     "conn-dialog-footer":
-      "flex items-center justify-end gap-[8px] border-t border-border-light px-[20px] pb-[16px] pt-[12px]",
+      "flex items-center justify-end",
     "conn-field-group": "min-w-0 flex flex-col gap-[6px]",
     "conn-field-label": "text-[0.8214em] font-600 text-text-secondary",
     "conn-field-heading": "flex items-center justify-between gap-[10px]",
@@ -243,10 +243,10 @@ export default defineConfig({
     "conn-jump-dialog":
       "grid grid-rows-[auto_minmax(0,1fr)_auto] [inline-size:min(920px,calc(var(--viewport-min-inline)-var(--space-6)))] [block-size:min(680px,calc(var(--viewport-min-block)-var(--space-6)))] overflow-hidden rounded-[14px] border border-border bg-bg-secondary shadow-[0_24px_70px_oklch(0_0_0/0.2),0_6px_18px_oklch(0_0_0/0.12)]",
     "conn-jump-dialog-header":
-      "flex items-start gap-[12px] border-b border-border-light px-[20px] pb-[15px] pt-[18px]",
+      "flex items-start",
     "conn-jump-dialog-body": "min-h-0 grid grid-cols-[280px_minmax(0,1fr)] overflow-hidden",
     "conn-jump-dialog-footer":
-      "flex items-center justify-end gap-[8px] border-t border-border-light px-[20px] pb-[16px] pt-[12px]",
+      "flex items-center justify-end",
     "conn-jump-chain-pane":
       "min-h-0 min-w-0 border-r border-border-light bg-bg-primary grid grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]",
     "conn-jump-chain-heading":

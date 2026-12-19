@@ -22,7 +22,7 @@ function credentialPayload(type, passwordForm, keyForm) {
     return {
       credType: "password",
       name: passwordForm.name.trim(),
-      password: passwordForm.emptyPassword ? "" : passwordForm.password || undefined,
+      password: passwordForm.password,
     };
   }
 
@@ -46,9 +46,7 @@ export function useCredentialEditor({ t, showToast }) {
 
   const canSave = computed(() => {
     if (addingType.value === "password") {
-      const form = passwordForm.value;
-      return Boolean(form.name.trim() && (form.emptyPassword || form.password ||
-        (editingId.value && editingCredential.value?.credType === "password")));
+      return Boolean(passwordForm.value.name.trim());
     }
     if (addingType.value === "key") {
       return (
@@ -93,7 +91,7 @@ export function useCredentialEditor({ t, showToast }) {
     credentialDialogOpen.value = true;
     passwordForm.value = {
       name: credential.name || "",
-      password: "",
+      password: credential.credType === "password" ? undefined : "",
     };
     keyForm.value = {
       name: credential.name || "",

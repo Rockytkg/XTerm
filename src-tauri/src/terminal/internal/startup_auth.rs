@@ -46,7 +46,9 @@ enum StartupAuthPhase {
 }
 
 impl StartupAuthState {
-    pub(super) fn new(auth: StartupPasswordAuth) -> Self {
+    pub(super) fn new(mut auth: StartupPasswordAuth) -> Self {
+        // Telnet 和串口留空时由用户接管密码提示，避免自动发送回车。
+        auth.password = auth.password.filter(|password| !password.is_empty());
         Self {
             auth,
             phase: StartupAuthPhase::AwaitPrompt,
@@ -75,7 +77,6 @@ impl StartupAuthState {
         prompt.make_ascii_lowercase();
         let prompt = prompt.trim();
         if looks_like_password_prompt(prompt) {
-            // 未配置密码时将提示交给用户，显式空密码只提交行结束符。
             self.phase = StartupAuthPhase::Done;
             return Some(credential_line(self.auth.password.as_deref()?, self.auth.line_ending));
         }
@@ -414,14 +415,16 @@ mod tests {
     }
 
     #[test]
-    fn missing_empty_and_space_passwords_are_distinct() {
+    fn blank_password_skips_prompt_but_spaces_are_sent() {
         let mut username_only = auth(Some("admin"), "");
         username_only.password = None;
         let mut state = StartupAuthState::new(username_only);
         assert_eq!(state.observe("Login:"), Some(b"admin\r".to_vec()));
         assert!(state.is_finished());
         assert_eq!(state.observe("Password:"), None);
-        for value in ["", "  ", " a+b "] {
+        let mut blank = StartupAuthState::new(auth(None, ""));
+        assert_eq!(blank.observe("Password:"), None);
+        for value in ["  ", " a+b "] {
             let mut state = StartupAuthState::new(auth(None, value));
             assert_eq!(state.observe("Password:"), Some(format!("{value}\r").into_bytes()));
         }

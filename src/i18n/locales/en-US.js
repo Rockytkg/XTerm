@@ -120,12 +120,17 @@ export default {
       manageJumpHosts: "Configure",
     },
     jumpHostsEditor: {
+      blank: "Leave blank for an empty password",
+      noMatches: "No matching connections",
+      search: "Search by name, address or user",
+      remove: "Remove hop",
+      down: "Move down",
+      up: "Move up",
       title: "Jump server chain",
       description: "Choose a reusable SSH profile or configure a manual host for each hop.",
       chain: "Chain",
       emptyChain: "No jump servers.",
       emptyDetail: "Add a hop to build the access chain.",
-      detailHint: "Each jump server is established in order before connecting to the target.",
       existingConnection: "Existing SSH connection",
       chooseConnection: "Choose SSH connection",
       manualHost: "Manual host",
@@ -134,7 +139,7 @@ export default {
       inheritsConnection:
         "This hop inherits the host, user, credential, and jump chain from the selected SSH connection.",
       manualCredentialHint:
-        "Choose a saved credential or enter a password/key to save with this jump host.",
+        "Add private keys in Credentials before selecting them here.",
     },
     serialParity: {
       none: "None",
@@ -219,7 +224,7 @@ export default {
       jumpHostSelectionRequired:
         "Choose an SSH connection for each connection-based jump hop, or remove the blank hop.",
       jumpHostCredentialRequired:
-        "Choose a saved credential or enter a password/key for each manual jump host.",
+        "Choose a valid credential or switch to password authentication.",
       jumpHostUsernameRequired: "Enter an SSH username for each manual jump host.",
       jumpHostSelfReference: "A connection cannot use itself as a jump server.",
       serialPortRequired: "Select a serial port.",
@@ -238,6 +243,8 @@ export default {
     closeWindow: "Close window",
   },
   hostKeyPrompt: {
+    changed: "Host key changed. Verify with your administrator.",
+    invalidKey: "Check key and passphrase",
     title: "Confirm SSH host key",
     description:
       "This is the first connection to {host}:{port}. Confirm whether to trust this server host key.",
@@ -1118,6 +1125,11 @@ export default {
     host_key_error: "SSH host key verification failed. Confirm the target host identity.",
     internal_error: "The backend failed while opening the connection. Check the logs for details.",
     io_error: "Network or device I/O failed. Check the address, port, cable, or device state.",
+    jump_port_invalid: "Invalid port for {host}. Use 1–65535.",
+    jump_auth_rejected: "Hop {index} ({host}:{port}) rejected authentication for {user}. Check the hop or referenced SSH profile credentials and retry.",
+    jump_key_invalid: "Hop {index} ({host}:{port}) could not decode the key. Check the key and passphrase.",
+    jump_trust_failed: "Cannot read or save jump host fingerprint.",
+    jump_auth_failed: "Authentication interrupted at hop {index} ({host}:{port}). Check connectivity.",
     jump_host_auth_invalid: "The saved jump host credential cannot be used for SSH authentication.",
     jump_host_credential_lookup_failed: "Failed to read the jump host credential.",
     jump_host_credential_not_found:
@@ -1258,7 +1270,8 @@ export default {
       usernamePlaceholder: "Enter username",
       password: "Password",
       passwordPlaceholder: "Enter password",
-      emptyPassword: "Use an empty password",
+      keepPassword: "Keep current password. Press Backspace or Delete to clear.",
+      blankPassword: "Leave blank to save an empty password",
       keepSecretPlaceholder: "Leave blank to keep unchanged",
       privateKey: "Private key",
       choosePrivateKeyTitle: "Choose SSH private key",

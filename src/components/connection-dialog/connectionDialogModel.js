@@ -86,6 +86,8 @@ function normalizeJumpHost(hop = {}) {
     authMethod: hop?.authMethod || "password",
     savedCredentialId: hop?.savedCredentialId || "",
     password: hop?.password ?? "",
+    privateKey: hop?.privateKey ?? "",
+    keyPassphrase: hop?.keyPassphrase ?? "",
   };
 }
 
@@ -115,7 +117,6 @@ export function createProtocolDraft(protocol, profile = null) {
       ...common,
       user: profile?.user ?? "",
       password: profile?.password ?? "",
-      emptyPassword: profile?.password === "",
       authMethod: details.authMethod || "password",
       savedCredentialId: details.savedCredentialId || "",
       serialPort: profile?.port || profile?.host || "auto",
@@ -135,7 +136,6 @@ export function createProtocolDraft(protocol, profile = null) {
       port: profile?.port ?? PROTOCOL_PORT_DEFAULTS.telnet,
       user: profile?.user ?? "",
       password: profile?.password ?? "",
-      emptyPassword: profile?.password === "",
       authMethod: details.authMethod || "password",
       savedCredentialId: details.savedCredentialId || "",
     };
@@ -148,7 +148,6 @@ export function createProtocolDraft(protocol, profile = null) {
       port: profile?.port ?? PROTOCOL_PORT_DEFAULTS.vnc,
       user: profile?.user ?? "",
       password: profile?.password ?? "",
-      emptyPassword: profile?.password === "",
       authMethod: details.authMethod || "password",
       savedCredentialId: details.savedCredentialId || "",
       viewOnly: details.viewOnly === true,
@@ -168,7 +167,6 @@ export function createProtocolDraft(protocol, profile = null) {
       port: profile?.port ?? PROTOCOL_PORT_DEFAULTS.rdp,
       user: profile?.user ?? "",
       password: profile?.password ?? "",
-      emptyPassword: profile?.password === "",
       authMethod: details.authMethod || "password",
       savedCredentialId: details.savedCredentialId || "",
       domain: details.domain || "",
@@ -184,7 +182,6 @@ export function createProtocolDraft(protocol, profile = null) {
     port: profile?.port ?? PROTOCOL_PORT_DEFAULTS.ssh,
     user: profile?.user ?? "",
     password: profile?.password ?? "",
-      emptyPassword: profile?.password === "",
     privateKey: "",
     keyPassphrase: "",
     authMethod: details.authMethod || "password",
@@ -228,13 +225,15 @@ export function buildConnectionProfile({ id, protocol, form, savedCredentialId }
     terminalMorePromptCleanup: form.terminalMorePromptCleanup === true ? true : undefined,
     runtimeMetrics: form.runtimeMetrics === false ? false : undefined,
   };
+  const password =
+    savedCredentialId || form.authMethod === "key" ? undefined : form.password || undefined;
   const commonProfile = {
     id,
     protocol,
     name: form.name.trim(),
     options,
-    password: form.emptyPassword ? "" : form.password || undefined,
-    clearPassword: !form.emptyPassword && !form.password,
+    password,
+    clearPassword: !password,
   };
 
   if (isSerialProtocol(protocol)) {
@@ -318,7 +317,6 @@ export function buildConnectionProfile({ id, protocol, form, savedCredentialId }
     port: String(Number(form.port)),
     user: form.user.trim(),
     // 密钥模式下不保留连接级密码，避免 SSH 解析时密码优先于密钥。
-    ...(form.authMethod === "password" ? {} : { password: undefined, clearPassword: true }),
     details: {
       protocol,
       authMethod: form.authMethod,
@@ -340,7 +338,14 @@ export function buildConnectionProfile({ id, protocol, form, savedCredentialId }
                 authMethod: hop.authMethod || undefined,
                 savedCredentialId: hop.savedCredentialId || undefined,
                 // 跳板密码仅随连接保存（不进凭证库），原样透传（含空串）。
-                password: hop.password,
+                password:
+                  !hop.savedCredentialId && hop.authMethod !== "key" ? hop.password : undefined,
+                privateKey:
+                  !hop.savedCredentialId && hop.authMethod === "key" ? hop.privateKey : undefined,
+                keyPassphrase:
+                  !hop.savedCredentialId && hop.authMethod === "key"
+                    ? hop.keyPassphrase || undefined
+                    : undefined,
               };
             })
             .filter((hop) => hop.connectionId || hop.host)

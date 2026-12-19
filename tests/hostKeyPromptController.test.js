@@ -18,3 +18,14 @@ test("host-key prompts require the open request session identity", () => {
   );
   assert.equal(controller.hostKeyPrompt.value.sessionId, "pending-session-1");
 });
+
+test("parallel host key prompts survive cancellation of a queued session", () => {
+  const controller = createHostKeyPromptController();
+  for (const sessionId of ["one", "two", "three"]) {
+    controller.setPrompt({ connectionId: "server", sessionId });
+  }
+  assert.equal(controller.cancelPromptForConnection("server", "two"), true);
+  assert.equal(controller.answerPrompt("once").prompt.sessionId, "one");
+  assert.equal(controller.answerPrompt("cancel").prompt.sessionId, "three");
+  assert.equal(controller.hostKeyPrompt.value, null);
+});

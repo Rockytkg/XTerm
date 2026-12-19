@@ -42,13 +42,18 @@
     background: var(--accent-light);
     box-shadow: inset 3px 0 0 var(--accent);
 
-    .conn-jump-chain-actions .ui-row-action {
-      border-color: color-mix(in oklch, var(--accent) 34%, transparent);
-      color: var(--accent);
+    .conn-jump-chain-step {
+      background: var(--accent);
+      color: white;
+    }
+  }
 
-      &:hover {
-        border-color: var(--accent);
-      }
+  .conn-jump-chain-item {
+    cursor: pointer;
+
+    &:hover,
+    &:focus-visible {
+      border-color: var(--accent);
     }
   }
 

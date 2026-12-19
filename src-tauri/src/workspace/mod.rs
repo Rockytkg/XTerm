@@ -27,6 +27,10 @@ pub struct JumpHostHop {
     /// 连接级跳板密码（明文仅存在于内存；落盘时为加密串，随连接删除）。
     #[serde(default)]
     pub password: Option<String>,
+    #[serde(default)]
+    pub private_key: Option<String>,
+    #[serde(default)]
+    pub key_passphrase: Option<String>,
 }
 
 /// Protocol-agnostic options shared by all connection kinds. Kept separate
@@ -1189,6 +1193,8 @@ fn parse_jump_hosts(jump_hosts: Option<String>) -> Option<Vec<JumpHostHop>> {
                         .filter(|v| !v.is_empty()),
                     // 密码不做任何修剪，密文损坏按未设置处理（连接仍可用）。
                     password: decrypt_hop_password(hop.password),
+                    private_key: decrypt_hop_password(hop.private_key),
+                    key_passphrase: decrypt_hop_password(hop.key_passphrase),
                 })
                 .filter(|hop| hop.connection_id.is_some() || !hop.host.is_empty())
                 .collect::<Vec<_>>();
@@ -1236,6 +1242,8 @@ fn serialize_jump_hosts(jump_hosts: Option<&Vec<JumpHostHop>>) -> Result<Option<
                     .filter(|v| !v.is_empty()),
                 // 密码原样加密入库（含空串）：空密码跳板机免登。
                 password: hop.password.as_deref().map(encrypt_secret).transpose()?,
+                private_key: hop.private_key.as_deref().map(encrypt_secret).transpose()?,
+                key_passphrase: hop.key_passphrase.as_deref().map(encrypt_secret).transpose()?,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;

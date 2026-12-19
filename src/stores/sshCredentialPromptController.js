@@ -1,4 +1,4 @@
-import { ref } from "vue";
+import { createSessionPromptQueue } from "./sessionPromptQueue.js";
 
 const CREDENTIAL_PROMPT_CODES = {
   ssh: new Set([
@@ -35,7 +35,7 @@ export function isCredentialPromptError(error, protocol) {
 }
 
 export function createSshCredentialPromptController({ getConnection }) {
-  const sshCredentialPrompt = ref(null);
+  const queue = createSessionPromptQueue();
 
   function buildPrompt(connectionId, error, context = {}) {
     const connection = getConnection?.(connectionId);
@@ -71,35 +71,14 @@ export function createSshCredentialPromptController({ getConnection }) {
 
   function setPromptForError(connectionId, error, context = {}) {
     const prompt = buildPrompt(connectionId, error, context);
-    if (!prompt) return false;
-    sshCredentialPrompt.value = prompt;
-    return true;
-  }
-
-  function answerPrompt() {
-    const prompt = sshCredentialPrompt.value;
-    sshCredentialPrompt.value = null;
-    return prompt;
-  }
-
-  function updatePrompt(patch) {
-    if (!sshCredentialPrompt.value && !patch?.connectionId) return false;
-    sshCredentialPrompt.value = { ...(sshCredentialPrompt.value || {}), ...patch };
-    return true;
-  }
-
-  function cancelPromptForConnection(connectionId, sessionId = "") {
-    if (sshCredentialPrompt.value?.connectionId !== connectionId) return false;
-    if (sessionId && sshCredentialPrompt.value?.sessionId !== sessionId) return false;
-    sshCredentialPrompt.value = null;
-    return true;
+    return !!prompt && queue.enqueue(prompt);
   }
 
   return {
-    answerPrompt,
-    cancelPromptForConnection,
+    answerPrompt: queue.take,
+    cancelPromptForConnection: queue.cancel,
     setPromptForError,
-    sshCredentialPrompt,
-    updatePrompt,
+    sshCredentialPrompt: queue.current,
+    updatePrompt: queue.enqueue,
   };
 }

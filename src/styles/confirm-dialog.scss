@@ -5,13 +5,9 @@
     --dialog-content-z: 71;
 
     container: confirm-dialog / inline-size;
-    inline-size: min(480px, calc(var(--viewport-min-inline) - var(--space-6)));
-    overflow: hidden;
-    border: 1px solid color-mix(in oklch, var(--border) 84%, transparent);
-    border-radius: 10px;
-    background: var(--bg-secondary);
-    box-shadow: 0 18px 48px oklch(0% 0 0deg / 18%);
-    outline: none;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
   }
 
   .confirm-dialog-tone-danger {
@@ -51,7 +47,9 @@
 
     align-items: start;
     gap: 14px;
-    padding: 22px 24px 16px;
+    padding: var(--dialog-gutter);
+    overflow-y: auto;
+    min-block-size: 0;
   }
 
   .confirm-dialog-tone-icon {
@@ -93,8 +91,7 @@
     justify-content: flex-end;
     gap: var(--space-3);
     flex-wrap: wrap;
-    background: var(--bg-secondary);
-    padding: 2px 24px 20px 80px;
+    flex-shrink: 0;
   }
 
   .confirm-dialog-action {

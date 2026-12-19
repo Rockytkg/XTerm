@@ -172,7 +172,7 @@ onBeforeUnmount(clearCloseTimer);
         class="dialog-overlay confirm-dialog-overlay z-[70] bg-[color-mix(in_oklch,var(--overlay-bg)_90%,transparent)]"
       />
       <AlertDialogContent
-        class="dialog-content confirm-dialog-content focus:outline-none"
+        class="dialog-content confirm-dialog-content"
         :class="toneClass"
         @escape-key-down="preventCloseWhileLoading"
         @open-auto-focus="focusInitialAction"

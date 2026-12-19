@@ -615,7 +615,7 @@ onBeforeUnmount(() => {
     >
       <ModalPortal>
         <DialogOverlay class="dialog-overlay conn-dialog-overlay" />
-        <DialogContent class="dialog-content conn-dialog focus:outline-none">
+        <DialogContent class="dialog-content conn-dialog dialog-editor">
           <header class="conn-dialog-header">
             <div
               class="conn-dialog-header-icon"
@@ -696,24 +696,17 @@ onBeforeUnmount(() => {
                 <span class="conn-field-label">{{ t("credentials.fields.password") }}</span>
                 <input
                   v-model="passwordForm.password"
-                  :disabled="passwordForm.emptyPassword"
+                  @keydown.delete="passwordForm.password ??= ''"
                   type="password"
                   class="ui-input"
                   :name="appFieldNames.password"
                   :placeholder="
-                    editingId
-                      ? t('credentials.fields.keepSecretPlaceholder')
-                      : t('credentials.fields.passwordPlaceholder')
+                    passwordForm.password === undefined
+                      ? t('credentials.fields.keepPassword')
+                      : t('credentials.fields.blankPassword')
                   "
                   :autocomplete="NO_NATIVE_AUTOCOMPLETE"
                 >
-              </label>
-              <label>
-                <input
-                  v-model="passwordForm.emptyPassword"
-                  type="checkbox"
-                >
-                {{ t("credentials.fields.emptyPassword") }}
               </label>
             </template>
 

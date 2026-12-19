@@ -33,14 +33,14 @@ pub(super) fn resolve_ssh_auth(
     }
 
     // Fall back to saved credential lookup.
-    let credential_id = request
+    let Some(credential_id) = request
         .saved_credential_id
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            "SSH connections require a saved credential or inline password/key".to_string()
-        })?;
+    else {
+        return Ok(SshAuth::Password(String::new()));
+    };
 
     let secret = credential_secret_by_id(state, credential_id)?
         .ok_or_else(|| format!("selected credential '{credential_id}' does not exist"))?;

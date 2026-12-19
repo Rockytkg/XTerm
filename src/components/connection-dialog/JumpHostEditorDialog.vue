@@ -1,4 +1,5 @@
 <script setup>
+import { usePrivateKeyPicker } from "../../composables/usePrivateKeyPicker";
 import ModalPortal from "../ModalPortal.vue";
 import "../../styles/connection-dialog.scss";
 import { computed, ref, watch } from "vue";
@@ -20,7 +21,6 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
-  FileKey,
   KeyRound,
   Network,
   Plus,
@@ -28,11 +28,11 @@ import {
   Trash2,
   X,
 } from "@lucide/vue";
-import { usePrivateKeyPicker } from "../../composables/usePrivateKeyPicker";
 import { appFieldNames, NO_NATIVE_AUTOCOMPLETE } from "../../utils/autocomplete";
 import { requiresHostKeyVerification } from "../../utils/connectionProtocols";
 import UiSelect from "../UiSelect.vue";
 import CredentialModeTabs from "./CredentialModeTabs.vue";
+import { validateJumpHosts } from "./jumpHosts.js";
 import { toCredentialOptions } from "./connectionDialogModel";
 
 const props = defineProps({
@@ -41,32 +41,34 @@ const props = defineProps({
   connections: { type: Array, default: () => [] },
   credentials: { type: Array, default: () => [] },
   currentConnectionId: { type: String, default: "" },
-  error: { type: String, default: "" },
 });
 
 const emit = defineEmits(["update:open", "update:jumpHosts"]);
 const { t } = useI18n();
 const selectedIndex = ref(0);
-const { pickPrivateKey, keepDialogOpen: keepDialogOpenForPrivateKeyPicker } =
-  usePrivateKeyPicker();
-
-const hops = computed(() => (Array.isArray(props.jumpHosts) ? props.jumpHosts : []));
-
-// moveHop 保持 hop 对象身份做数组重排，按对象分配稳定 key，避免 v-for 用 index 作 key
-// 在上下移动后复用错误的列表项 DOM；编辑产生的替换对象会自然获得新 key。
-const hopKeys = new WeakMap();
-let nextHopKey = 0;
-
-function hopKey(hop, index) {
-  if (!hop || typeof hop !== "object") return -1 - index;
-  let key = hopKeys.get(hop);
-  if (key === undefined) {
-    nextHopKey += 1;
-    key = nextHopKey;
-    hopKeys.set(hop, key);
-  }
-  return key;
+const hops = ref([]);
+const { pickPrivateKey, keepDialogOpen } = usePrivateKeyPicker();
+async function readKey() {
+  const hop = selectedHop.value;
+  const key = await pickPrivateKey(t("credentials.fields.choosePrivateKeyTitle"));
+  if (key && hop === selectedHop.value && hop.authMethod === "key" && !hop.savedCredentialId)
+    hop.privateKey = key;
 }
+const query = ref("");
+const submitted = ref(false);
+let sequence = 0;
+
+watch(
+  () => props.open,
+  (open) => {
+    selectedIndex.value = 0;
+    submitted.value = false;
+    query.value = "";
+    hops.value = open ? props.jumpHosts.map((hop) => ({ ...hop, uid: ++sequence })) : [];
+  },
+  { immediate: true },
+);
+
 const sshConnections = computed(() =>
   props.connections.filter((connection) => {
     const protocol = (connection.protocol || "ssh").toLowerCase();
@@ -77,21 +79,31 @@ const selectedHop = computed(() => hops.value[selectedIndex.value] ?? null);
 const selectedConnection = computed(() => connectionById(selectedHop.value?.connectionId));
 const hasCredentials = computed(() => props.credentials.length > 0);
 const credentialOptions = computed(() => toCredentialOptions(props.credentials, t));
-const manualAuthMode = computed(() => {
-  if (selectedHop.value?.savedCredentialId) return "saved";
-  return selectedHop.value?.authMethod || "password";
+const filteredConnections = computed(() => {
+  const term = query.value.trim().toLowerCase();
+  return sshConnections.value.filter((c) =>
+    [c.name, connectionSummary(c)].join(" ").toLowerCase().includes(term),
+  );
 });
-
-watch(
-  () => hops.value.length,
-  (length) => {
-    if (!length) {
-      selectedIndex.value = 0;
-    } else if (selectedIndex.value >= length) {
-      selectedIndex.value = length - 1;
-    }
-  },
+watch(selectedHop, () => {
+  query.value = "";
+});
+const issue = computed(() =>
+  validateJumpHosts(hops.value, props.connections, props.currentConnectionId, props.credentials),
 );
+
+function apply() {
+  submitted.value = true;
+  if (issue.value) {
+    selectedIndex.value = issue.value.index;
+    return;
+  }
+  emit(
+    "update:jumpHosts",
+    hops.value.map(({ uid: _uid, ...hop }) => hop),
+  );
+  emit("update:open", false);
+}
 
 function connectionById(id) {
   if (!id) return null;
@@ -139,152 +151,95 @@ function hopSubtitle(hop) {
   return credential ? `${user}${host}${port} · ${credential.name}` : `${user}${host}${port}`;
 }
 
-function emitHops(next) {
-  emit("update:jumpHosts", next);
-}
-
-function newHop() {
-  return {
-    source: "connection",
+function addHop() {
+  hops.value.push({
+    uid: ++sequence,
+    source: sshConnections.value.length ? "connection" : "manual",
     connectionId: "",
     host: "",
-    port: "",
     user: "",
-    authMethod: "",
-    savedCredentialId: "",
-    password: "",
+    port: "",
+    authMethod: "password",
     privateKey: "",
     keyPassphrase: "",
-  };
+    password: "",
+    savedCredentialId: "",
+  });
+  selectedIndex.value = hops.value.length - 1;
 }
 
-function addHop() {
-  const next = [...hops.value, newHop()];
-  emitHops(next);
-  selectedIndex.value = next.length - 1;
-}
-
-function updateHop(index, patch) {
-  emitHops(hops.value.map((hop, hopIndex) => (hopIndex === index ? { ...hop, ...patch } : hop)));
-}
-
-function setHopSource(index, source) {
-  if (!source) return;
-  if (source === "connection") {
-    updateHop(index, {
-      source,
-      connectionId: "",
-      host: "",
-      port: "",
-      user: "",
-      authMethod: "",
-      savedCredentialId: "",
-      password: "",
-      privateKey: "",
-      keyPassphrase: "",
-    });
-    return;
-  }
-  updateHop(index, {
+function changeSource(source) {
+  if (!source || source === selectedHop.value.source) return;
+  Object.assign(selectedHop.value, {
     source,
     connectionId: "",
-    authMethod: "password",
-    savedCredentialId: "",
-    password: "",
-    privateKey: "",
-    keyPassphrase: "",
-  });
-}
-
-function selectConnection(index, connectionId) {
-  updateHop(index, {
-    source: "connection",
-    connectionId,
     host: "",
     port: "",
     user: "",
-    authMethod: "",
+    authMethod: "password",
     savedCredentialId: "",
-    password: "",
     privateKey: "",
     keyPassphrase: "",
+    password: "",
   });
 }
 
-function selectCredential(index, credential) {
-  if (!credential) return;
-  updateHop(index, {
-    savedCredentialId: credential.id,
-    authMethod: credential.credType,
-    password: "",
-    privateKey: "",
-    keyPassphrase: "",
-  });
-}
-
-function setManualAuthMethod(index, method) {
+function changeAuth(method) {
   if (!method) return;
-  const hop = hops.value[index];
-  if (!hop) return;
-  const methodChanged = hop.authMethod !== method;
-  updateHop(index, {
+  Object.assign(selectedHop.value, {
     authMethod: method,
     savedCredentialId: "",
-    password: methodChanged ? "" : hop.password || "",
-    privateKey: methodChanged ? "" : hop.privateKey || "",
-    keyPassphrase: methodChanged ? "" : hop.keyPassphrase || "",
+    privateKey: "",
+    keyPassphrase: "",
+    password: "",
   });
 }
 
-function removeHop(index) {
-  const next = hops.value.filter((_, hopIndex) => hopIndex !== index);
-  emitHops(next);
-  selectedIndex.value = Math.min(index, Math.max(next.length - 1, 0));
+function selectCredential(id) {
+  const credential = props.credentials.find((item) => item.id === id);
+  if (credential)
+    Object.assign(selectedHop.value, {
+      savedCredentialId: id,
+      authMethod: credential.credType,
+      privateKey: "",
+      keyPassphrase: "",
+      password: "",
+    });
 }
 
-function moveHop(index, offset) {
+function removeHop() {
+  hops.value.splice(selectedIndex.value, 1);
+  selectedIndex.value = Math.max(0, Math.min(selectedIndex.value, hops.value.length - 1));
+}
+
+function moveHop(offset) {
+  const index = selectedIndex.value;
   const target = index + offset;
-  if (target < 0 || target >= hops.value.length) return;
-  const next = hops.value.slice();
-  [next[index], next[target]] = [next[target], next[index]];
-  emitHops(next);
+  if (!hops.value[target]) return;
+  const [hop] = hops.value.splice(index, 1);
+  hops.value.splice(target, 0, hop);
   selectedIndex.value = target;
-}
-
-async function pickPrivateKeyFile(index) {
-  const privateKey = await pickPrivateKey(t("credentials.fields.choosePrivateKeyTitle"));
-  if (privateKey) {
-    updateHop(index, { privateKey });
-  }
 }
 </script>
 
 <template>
-  <DialogRoot
-    :open="open"
-    @update:open="emit('update:open', $event)"
-  >
+  <DialogRoot :open="open" @update:open="emit('update:open', $event)">
     <ModalPortal>
       <DialogOverlay class="dialog-overlay conn-jump-dialog-overlay" />
       <DialogContent
-        class="dialog-content conn-jump-dialog focus:outline-none"
-        @pointer-down-outside="keepDialogOpenForPrivateKeyPicker"
-        @interact-outside="keepDialogOpenForPrivateKeyPicker"
+        @pointer-down-outside="keepDialogOpen"
+        @interact-outside="keepDialogOpen"
+        class="dialog-content conn-jump-dialog"
       >
         <form
           class="contents"
           :autocomplete="NO_NATIVE_AUTOCOMPLETE"
-          @submit.prevent
+          novalidate
+          @submit.prevent="apply"
         >
           <header class="conn-jump-dialog-header">
-            <div
-              class="conn-dialog-header-icon"
-              aria-hidden="true"
-            >
-              <Network
-                :size="16"
-                stroke-width="1.8"
-              />
+            <div class="conn-dialog-header-icon" aria-hidden="true">
+              <Network :size="16" stroke-width="1.8" />
             </div>
             <div class="min-w-0 flex-1">
               <DialogTitle class="conn-dialog-title">
@@ -295,15 +250,8 @@ async function pickPrivateKeyFile(index) {
               </DialogDescription>
             </div>
             <DialogClose as-child>
-              <button
-                type="button"
-                class="ui-icon-button"
-                :aria-label="t('actions.closeDialog')"
-              >
-                <X
-                  :size="15"
-                  stroke-width="1.8"
-                />
+              <button type="button" class="ui-icon-button" :aria-label="t('actions.closeDialog')">
+                <X :size="15" stroke-width="1.8" />
               </button>
             </DialogClose>
           </header>
@@ -312,38 +260,25 @@ async function pickPrivateKeyFile(index) {
             <aside class="conn-jump-chain-pane">
               <div class="conn-jump-chain-heading">
                 <span>{{ t("connectionDialog.jumpHostsEditor.chain") }}</span>
-                <button
-                  type="button"
-                  class="ui-row-action"
-                  @click="addHop"
-                >
-                  <Plus
-                    :size="13"
-                    stroke-width="1.8"
-                  />
+                <button type="button" class="ui-row-action" @click="addHop">
+                  <Plus :size="13" stroke-width="1.8" />
                   {{ t("actions.add") }}
                 </button>
               </div>
 
-              <div
-                v-if="!hops.length"
-                class="conn-jump-editor-empty"
-              >
+              <div v-if="!hops.length" class="conn-jump-editor-empty">
                 {{ t("connectionDialog.jumpHostsEditor.emptyChain") }}
               </div>
 
-              <ListboxRoot
-                v-else
-                :model-value="selectedIndex"
-                selection-behavior="replace"
-                class="conn-jump-chain-list"
-                @update:model-value="selectedIndex = Number($event)"
-              >
-                <ListboxItem
+              <div v-else class="conn-jump-chain-list">
+                <button
                   v-for="(hop, index) in hops"
-                  :key="hopKey(hop, index)"
-                  :value="index"
+                  :key="hop.uid"
+                  type="button"
                   class="conn-jump-chain-item"
+                  :data-state="index === selectedIndex ? 'checked' : undefined"
+                  :aria-pressed="index === selectedIndex"
+                  @click="selectedIndex = index"
                 >
                   <div class="conn-jump-chain-select">
                     <span class="conn-jump-chain-step">{{ index + 1 }}</span>
@@ -352,42 +287,8 @@ async function pickPrivateKeyFile(index) {
                       <span class="conn-jump-chain-subtitle">{{ hopSubtitle(hop) }}</span>
                     </span>
                   </div>
-                  <div class="conn-jump-chain-actions">
-                    <button
-                      type="button"
-                      class="ui-row-action"
-                      :disabled="index === 0"
-                      @click.stop="moveHop(index, -1)"
-                    >
-                      <ChevronUp
-                        :size="13"
-                        stroke-width="1.8"
-                      />
-                    </button>
-                    <button
-                      type="button"
-                      class="ui-row-action"
-                      :disabled="index === hops.length - 1"
-                      @click.stop="moveHop(index, 1)"
-                    >
-                      <ChevronDown
-                        :size="13"
-                        stroke-width="1.8"
-                      />
-                    </button>
-                    <button
-                      type="button"
-                      class="ui-row-action ui-row-action-danger"
-                      @click.stop="removeHop(index)"
-                    >
-                      <Trash2
-                        :size="13"
-                        stroke-width="1.8"
-                      />
-                    </button>
-                  </div>
-                </ListboxItem>
-              </ListboxRoot>
+                </button>
+              </div>
             </aside>
 
             <section class="conn-jump-detail-pane">
@@ -397,56 +298,83 @@ async function pickPrivateKeyFile(index) {
                     <span class="conn-field-label">
                       {{ t("connectionDialog.fields.jumpHop", { index: selectedIndex + 1 }) }}
                     </span>
-                    <span class="conn-field-hint">
-                      {{ t("connectionDialog.jumpHostsEditor.detailHint") }}
-                    </span>
+                  </div>
+                  <div class="conn-jump-chain-actions">
+                    <button
+                      type="button"
+                      :title="t('connectionDialog.jumpHostsEditor.up')"
+                      :aria-label="t('connectionDialog.jumpHostsEditor.up')"
+                      class="ui-row-action"
+                      :disabled="selectedIndex === 0"
+                      @click.stop="moveHop(-1)"
+                    >
+                      <ChevronUp :size="13" stroke-width="1.8" />
+                    </button>
+                    <button
+                      type="button"
+                      :title="t('connectionDialog.jumpHostsEditor.down')"
+                      :aria-label="t('connectionDialog.jumpHostsEditor.down')"
+                      class="ui-row-action"
+                      :disabled="selectedIndex === hops.length - 1"
+                      @click.stop="moveHop(1)"
+                    >
+                      <ChevronDown :size="13" stroke-width="1.8" />
+                    </button>
+                    <button
+                      type="button"
+                      :title="t('connectionDialog.jumpHostsEditor.remove')"
+                      :aria-label="t('connectionDialog.jumpHostsEditor.remove')"
+                      class="ui-row-action ui-row-action-danger"
+                      @click.stop="removeHop()"
+                    >
+                      <Trash2 :size="13" stroke-width="1.8" />
+                    </button>
                   </div>
                 </div>
-
                 <ToggleGroupRoot
                   :model-value="hopMode(selectedHop)"
                   type="single"
                   class="conn-seg-tabs"
-                  @update:model-value="setHopSource(selectedIndex, $event)"
+                  @update:model-value="changeSource($event)"
                 >
-                  <ToggleGroupItem
-                    value="connection"
-                    class="conn-seg-tab"
-                  >
-                    <Server
-                      :size="11"
-                      stroke-width="2"
-                    />
+                  <ToggleGroupItem value="connection" class="conn-seg-tab">
+                    <Server :size="11" stroke-width="2" />
                     {{ t("connectionDialog.jumpHostsEditor.existingConnection") }}
                   </ToggleGroupItem>
-                  <ToggleGroupItem
-                    value="manual"
-                    class="conn-seg-tab"
-                  >
-                    <KeyRound
-                      :size="11"
-                      stroke-width="2"
-                    />
+                  <ToggleGroupItem value="manual" class="conn-seg-tab">
+                    <KeyRound :size="11" stroke-width="2" />
                     {{ t("connectionDialog.jumpHostsEditor.manualHost") }}
                   </ToggleGroupItem>
                 </ToggleGroupRoot>
 
                 <template v-if="hopMode(selectedHop) === 'connection'">
-                  <div
-                    v-if="!sshConnections.length"
-                    class="conn-jump-editor-empty"
-                  >
+                  <div v-if="!sshConnections.length" class="conn-jump-editor-empty">
                     {{ t("connectionDialog.jumpHostsEditor.noConnections") }}
                   </div>
-                  <ListboxRoot
+                  <input
                     v-else
+                    v-model="query"
+                    type="search"
+                    class="ui-input ui-fill-inline"
+                    :placeholder="t('connectionDialog.jumpHostsEditor.search')"
+                    :aria-label="t('connectionDialog.jumpHostsEditor.search')"
+                    @keydown.enter.prevent
+                  />
+                  <div
+                    v-if="sshConnections.length && !filteredConnections.length"
+                    class="conn-jump-editor-empty"
+                  >
+                    {{ t("connectionDialog.jumpHostsEditor.noMatches") }}
+                  </div>
+                  <ListboxRoot
+                    v-if="filteredConnections.length"
                     :model-value="selectedHop.connectionId"
                     selection-behavior="replace"
                     class="conn-jump-picker-list"
-                    @update:model-value="selectConnection(selectedIndex, $event)"
+                    @update:model-value="selectedHop.connectionId = $event"
                   >
                     <ListboxItem
-                      v-for="connection in sshConnections"
+                      v-for="connection in filteredConnections"
                       :key="connection.id"
                       :value="connection.id"
                       as="button"
@@ -454,10 +382,7 @@ async function pickPrivateKeyFile(index) {
                       class="conn-jump-picker-card"
                     >
                       <span class="conn-jump-picker-icon">
-                        <Server
-                          :size="16"
-                          stroke-width="1.8"
-                        />
+                        <Server :size="16" stroke-width="1.8" />
                       </span>
                       <span class="conn-jump-picker-main">
                         <span class="conn-jump-picker-name">{{ connection.name }}</span>
@@ -466,17 +391,11 @@ async function pickPrivateKeyFile(index) {
                         }}</span>
                       </span>
                       <ListboxItemIndicator class="shrink-0 text-accent">
-                        <Check
-                          :size="14"
-                          stroke-width="2"
-                        />
+                        <Check :size="14" stroke-width="2" />
                       </ListboxItemIndicator>
                     </ListboxItem>
                   </ListboxRoot>
-                  <div
-                    v-if="selectedConnection"
-                    class="conn-jump-selected-note"
-                  >
+                  <div v-if="selectedConnection" class="conn-jump-selected-note">
                     {{ t("connectionDialog.jumpHostsEditor.inheritsConnection") }}
                   </div>
                 </template>
@@ -488,27 +407,21 @@ async function pickPrivateKeyFile(index) {
                         t("connectionDialog.fields.jumpHost")
                       }}</span>
                       <input
-                        :value="selectedHop.host"
+                        v-model="selectedHop.host"
                         class="ui-input ui-fill-inline"
                         placeholder="bastion.example.com"
-                        @input="updateHop(selectedIndex, { host: $event.target.value })"
-                      >
+                      />
                     </div>
                     <div class="conn-field-group conn-port-col">
                       <span class="conn-field-label">{{ t("connectionDialog.fields.port") }}</span>
                       <input
-                        :value="selectedHop.port"
+                        v-model="selectedHop.port"
                         inputmode="numeric"
                         pattern="[0-9]*"
                         class="ui-input ui-input-port ui-fill-inline"
                         placeholder="22"
                         autocomplete="off"
-                        @input="
-                          updateHop(selectedIndex, {
-                            port: $event.target.value.replace(/\D/g, '').slice(0, 5),
-                          })
-                        "
-                      >
+                      />
                     </div>
                   </div>
 
@@ -517,31 +430,28 @@ async function pickPrivateKeyFile(index) {
                       t("connectionDialog.fields.authMethod")
                     }}</span>
                     <CredentialModeTabs
-                      :model-value="manualAuthMode"
-                      :show-saved="hasCredentials"
-                      :methods="['password', 'key']"
-                      @select="
-                        $event === 'saved'
-                          ? selectCredential(selectedIndex, credentials[0])
-                          : setManualAuthMethod(selectedIndex, $event)
+                      :model-value="
+                        selectedHop.savedCredentialId ? 'saved' : selectedHop.authMethod
                       "
+                      :methods="['password', 'key']"
+                      :show-saved="hasCredentials"
+                      @select="changeAuth"
                     />
                   </div>
 
                   <div class="conn-field-group">
                     <span class="conn-field-label">{{ t("connectionDialog.fields.user") }}</span>
                     <input
-                      :value="selectedHop.user"
+                      v-model="selectedHop.user"
                       class="ui-input ui-fill-inline"
                       :name="appFieldNames.user"
                       :placeholder="t('credentials.fields.usernamePlaceholder')"
                       :autocomplete="NO_NATIVE_AUTOCOMPLETE"
-                      @input="updateHop(selectedIndex, { user: $event.target.value })"
-                    >
+                    />
                   </div>
 
                   <div
-                    v-if="manualAuthMode === 'saved'"
+                    v-if="selectedHop.savedCredentialId || selectedHop.authMethod === 'saved'"
                     class="conn-field-group"
                   >
                     <span class="conn-field-label">{{
@@ -552,102 +462,75 @@ async function pickPrivateKeyFile(index) {
                       :model-value="selectedHop.savedCredentialId"
                       class="ui-fill-inline"
                       :options="credentialOptions"
-                      @update:model-value="
-                        selectCredential(
-                          selectedIndex,
-                          credentials.find((credential) => credential.id === $event),
-                        )
-                      "
+                      @update:model-value="selectCredential"
                     />
-                    <span class="conn-field-hint">
-                      {{ t("connectionDialog.jumpHostsEditor.manualCredentialHint") }}
-                    </span>
                   </div>
-
-                  <div
-                    v-if="manualAuthMode === 'password'"
-                    class="conn-field-group"
-                  >
-                    <span class="conn-field-label">{{
-                      t("connectionDialog.fields.password")
-                    }}</span>
-                    <input
-                      :value="selectedHop.password"
-                      type="password"
-                      :name="appFieldNames.password"
-                      class="ui-input ui-fill-inline"
-                      :placeholder="t('credentials.fields.passwordPlaceholder')"
-                      :autocomplete="NO_NATIVE_AUTOCOMPLETE"
-                      @input="updateHop(selectedIndex, { password: $event.target.value })"
-                    >
-                  </div>
-
-                  <template v-if="manualAuthMode === 'key'">
-                    <div class="conn-field-group">
-                      <span class="conn-field-label">{{
-                        t("connectionDialog.fields.keyPassphrase")
-                      }}</span>
-                      <input
-                        :value="selectedHop.keyPassphrase"
-                        type="password"
-                        :name="appFieldNames.keyPassphrase"
-                        class="ui-input ui-fill-inline"
-                        :placeholder="t('connectionDialog.fields.keyPassphrasePlaceholder')"
-                        :autocomplete="NO_NATIVE_AUTOCOMPLETE"
-                        @input="updateHop(selectedIndex, { keyPassphrase: $event.target.value })"
-                      >
-                    </div>
+                  <template v-else-if="selectedHop.authMethod === 'key'">
                     <div class="conn-field-group">
                       <div class="conn-field-heading">
-                        <span class="conn-field-label">{{
+                        <label for="jump-key" class="conn-field-label">{{
                           t("credentials.fields.privateKey")
-                        }}</span>
-                        <button
-                          type="button"
-                          class="conn-browse-btn"
-                          @click.stop="pickPrivateKeyFile(selectedIndex)"
-                        >
-                          <FileKey
-                            :size="12"
-                            stroke-width="1.8"
-                          />
+                        }}</label>
+                        <button type="button" class="conn-browse-btn" @click="readKey">
                           {{ t("credentials.fields.readPrivateKeyFile") }}
                         </button>
                       </div>
                       <textarea
-                        :value="selectedHop.privateKey"
+                        id="jump-key"
+                        v-model="selectedHop.privateKey"
+                        rows="5"
+                        spellcheck="false"
                         class="ui-input conn-textarea ui-fill-inline"
                         :placeholder="t('credentials.fields.privateKeyPlaceholder')"
-                        rows="4"
-                        @input="updateHop(selectedIndex, { privateKey: $event.target.value })"
                       />
                     </div>
+                    <label class="conn-field-group"
+                      ><span class="conn-field-label">{{
+                        t("connectionDialog.fields.keyPassphrase")
+                      }}</span>
+                      <input
+                        v-model="selectedHop.keyPassphrase"
+                        type="password"
+                        class="ui-input ui-fill-inline"
+                        :autocomplete="NO_NATIVE_AUTOCOMPLETE"
+                        :placeholder="t('connectionDialog.fields.keyPassphrasePlaceholder')"
+                    /></label>
                   </template>
+                  <div v-else class="conn-field-group">
+                    <span class="conn-field-label">{{
+                      t("connectionDialog.fields.password")
+                    }}</span>
+                    <input
+                      v-model="selectedHop.password"
+                      type="password"
+                      :name="appFieldNames.password"
+                      class="ui-input ui-fill-inline"
+                      :placeholder="t('connectionDialog.jumpHostsEditor.blank')"
+                      :autocomplete="NO_NATIVE_AUTOCOMPLETE"
+                    />
+                  </div>
                 </template>
               </template>
 
-              <div
-                v-else
-                class="conn-jump-editor-empty conn-jump-detail-empty"
-              >
+              <div v-else class="conn-jump-editor-empty conn-jump-detail-empty">
                 {{ t("connectionDialog.jumpHostsEditor.emptyDetail") }}
               </div>
             </section>
           </div>
 
           <footer class="conn-jump-dialog-footer">
-            <span
-              v-if="error"
-              class="conn-field-error mr-auto"
-            >{{ error }}</span>
+            <span v-if="submitted && issue" role="alert" class="conn-field-error mr-auto"
+              >{{ t("connectionDialog.fields.jumpHop", { index: issue.index + 1 }) }} ·
+              {{ t("connectionDialog.validation." + issue.key) }}</span
+            >
             <DialogClose as-child>
-              <button
-                type="button"
-                class="ui-button-primary"
-              >
-                {{ t("actions.done") }}
+              <button type="button" class="ui-button">
+                {{ t("actions.cancel") }}
               </button>
             </DialogClose>
+            <button type="submit" class="ui-button-primary">
+              {{ t("actions.done") }}
+            </button>
           </footer>
         </form>
       </DialogContent>

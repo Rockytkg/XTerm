@@ -52,7 +52,7 @@ function handleDownload() {
   >
     <ModalPortal>
       <DialogOverlay class="dialog-overlay conn-dialog-overlay" />
-      <DialogContent class="dialog-content conn-dialog focus:outline-none">
+      <DialogContent class="dialog-content conn-dialog dialog-reader">
         <header class="conn-dialog-header">
           <div
             class="conn-dialog-header-icon"

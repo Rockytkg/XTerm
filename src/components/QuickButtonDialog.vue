@@ -74,7 +74,7 @@ function submit() {
   >
     <ModalPortal>
       <DialogOverlay class="dialog-overlay conn-dialog-overlay" />
-      <DialogContent class="dialog-content conn-dialog quick-button-dialog focus:outline-none">
+      <DialogContent class="dialog-content conn-dialog dialog-editor quick-button-dialog">
         <header class="conn-dialog-header">
           <div
             class="conn-dialog-header-icon"

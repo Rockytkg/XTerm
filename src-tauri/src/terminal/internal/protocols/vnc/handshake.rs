@@ -80,19 +80,11 @@ pub(super) async fn probe_server_handshake(
     // the server itself declared passwordless access acceptable, and a list
     // tampered mid-flight cannot forge a DES answer anyway.
     if vnc_auth_offered && (!none_offered || password.is_some_and(|p| !p.is_empty())) {
-        let Some(password) = password else {
-            return Err(ConnectionError::with_args(
-                "vnc_auth_required",
-                format!("target={target}; server requires VNC authentication"),
-                serde_json::json!({ "target": target }),
-                true,
-            ));
-        };
         return complete_terminated_handshake(
             stream,
             minor,
             SECURITY_VNC_AUTH,
-            Some(password),
+            password,
             shared,
             target,
         )

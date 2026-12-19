@@ -107,7 +107,7 @@ function onConnectionCreated(payload) {
     </DialogTrigger>
     <ModalPortal>
       <DialogOverlay class="dialog-overlay connect-dialog-overlay" />
-      <DialogContent class="dialog-content connect-dialog-content focus:outline-none">
+      <DialogContent class="dialog-content connect-dialog-content">
         <header class="connect-dialog-header">
           <div
             class="connect-dialog-header-icon"

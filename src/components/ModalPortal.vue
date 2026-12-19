@@ -38,13 +38,17 @@ watch(
     if (previous === id && open.value && container.value?.contains(document.activeElement)) {
       lastFocus = document.activeElement;
     }
-    if (previous === id && !open.value) lastFocus = null;
     if (current === id && lastFocus) {
       const target = lastFocus;
       lastFocus = null;
       nextTick(() => {
-        if (active.value === id && container.value?.contains(target))
-          target.focus({ preventScroll: true });
+        if (active.value !== id || !open.value) return;
+        const root = container.value;
+        if (!root || root.contains(document.activeElement)) return;
+        // 子弹窗可能删除了原来的列表项，焦点应留在父弹窗内。
+        const fallback = root.querySelector('[role="dialog"], [role="alertdialog"]');
+        const canRestore = root.contains(target) && !target.matches(":disabled") && target.getClientRects().length;
+        (canRestore ? target : fallback)?.focus({ preventScroll: true });
       });
     }
   },

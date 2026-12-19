@@ -88,6 +88,8 @@ async function loadCredentialChangeContext(credentialId) {
 export function connectionPatchForCredential(profile, input, credentialId) {
   return {
     ...profile,
+    password: undefined,
+    clearPassword: true,
     user: input.username,
     details: {
       ...profile.details,
@@ -266,7 +268,6 @@ export function createSshConnectionFlow({
         { username: input.username || profile.user, authMethod: input.authMethod },
         credential.id,
       );
-      patch.password = "";
       await updateConnectionProfile(prompt.connectionId, patch);
       return true;
     });

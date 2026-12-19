@@ -15,7 +15,7 @@ mod serial_transport;
 mod sftp;
 mod sftp_dialogs;
 #[path = "protocols/ssh/mod.rs"]
-mod ssh;
+pub(crate) mod ssh;
 #[path = "protocols/ssh/auth.rs"]
 mod ssh_auth;
 #[path = "protocols/ssh/auxiliary.rs"]
