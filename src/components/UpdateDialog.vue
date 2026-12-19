@@ -1,7 +1,7 @@
 <script setup>
 import { DialogContent } from "./ModalContent.js";
 import ModalPortal from "./ModalPortal.vue";
-import { computed } from "vue";
+import { computed, defineAsyncComponent } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   DialogDescription,
@@ -17,6 +17,8 @@ import {
   skipUpdateVersion,
   useUpdateChecker,
 } from "../composables/useUpdateChecker";
+
+const ReleaseNotes = defineAsyncComponent(() => import("./ReleaseNotes.vue"));
 
 const { t } = useI18n();
 const { status, dialogOpen } = useUpdateChecker();
@@ -80,9 +82,15 @@ function handleDownload() {
           <span class="text-[0.8571em] font-medium text-[var(--text-primary)]">
             {{ t("settings.about.update.dialog.notes") }}
           </span>
-          <pre
-            class="min-h-[120px] max-h-[46vh] overflow-auto m-0 px-[12px] py-[10px] rounded-[6px] bg-[var(--bg-secondary)] text-[var(--text-secondary)] text-[0.8571em] leading-[1.7] whitespace-pre-wrap break-words select-text [font-family:var(--font-sans)]"
-          >{{ releaseNotes || t("settings.about.update.dialog.noNotes") }}</pre>
+          <div class="min-h-[120px] max-h-[46vh] overflow-auto rounded-[6px] bg-[var(--bg-secondary)] px-[16px] py-[14px] text-[0.9286em] leading-[1.7] text-[var(--text-secondary)] select-text">
+            <ReleaseNotes
+              v-if="releaseNotes"
+              :source="releaseNotes"
+            />
+            <template v-else>
+              {{ t("settings.about.update.dialog.noNotes") }}
+            </template>
+          </div>
         </div>
 
         <footer class="conn-dialog-footer">
