@@ -1,22 +1,26 @@
+function numeric(value) {
+  return value == null ? NaN : Number(value);
+}
+
 export function boundedPercent(value) {
-  const number = Number(value);
+  const number = numeric(value);
   return Number.isFinite(number) ? Math.min(100, Math.max(0, number)) : null;
 }
 
 export function formatLatency(value) {
-  return Number.isFinite(Number(value)) ? `${Number(value).toFixed(1)} ms` : "-";
+  return Number.isFinite(numeric(value)) ? `${numeric(value).toFixed(1)} ms` : "-";
 }
 
 export function formatPercent(value) {
-  return Number.isFinite(Number(value)) ? `${Number(value).toFixed(1)}%` : "-";
+  return Number.isFinite(numeric(value)) ? `${numeric(value).toFixed(1)}%` : "-";
 }
 
 export function formatInteger(value) {
-  return Number.isFinite(Number(value)) ? Number(value).toLocaleString() : "-";
+  return Number.isFinite(numeric(value)) ? numeric(value).toLocaleString() : "-";
 }
 
 export function formatDuration(value) {
-  const seconds = Number(value);
+  const seconds = numeric(value);
   if (!Number.isFinite(seconds) || seconds < 0) return "-";
   const days = Math.floor(seconds / 86400);
   const hours = Math.floor((seconds % 86400) / 3600);

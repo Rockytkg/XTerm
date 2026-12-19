@@ -34,7 +34,7 @@ const { detailRows, latencyMs, runtimeUnavailable, statCards } = usePerformanceM
         </div>
       </div>
       <div
-        v-if="connectionCan(activeConnection, 'metrics') && !runtimeUnavailable"
+        v-if="connectionCan(activeConnection, 'metrics') && !runtimeUnavailable && latencyMs != null"
         class="perf-live-pill"
       >
         <span class="perf-live-dot" />
@@ -58,7 +58,7 @@ const { detailRows, latencyMs, runtimeUnavailable, statCards } = usePerformanceM
               <span class="perf-stat-icon">
                 <component
                   :is="card.icon"
-                  :size="12"
+                  :size="14"
                   stroke-width="1.8"
                 />
               </span>
@@ -68,10 +68,11 @@ const { detailRows, latencyMs, runtimeUnavailable, statCards } = usePerformanceM
               {{ card.value }}
             </div>
             <div
-              v-if="card.meter != null"
+              v-if="card.id !== 'network'"
+              aria-hidden="true"
               class="perf-meter"
             >
-              <span :style="{ '--perf-meter-value': `${card.meter}%` }" />
+              <span :style="{ '--perf-meter-value': `${card.meter ?? 0}%` }" />
             </div>
             <div class="perf-stat-hint">
               {{ card.hint }}

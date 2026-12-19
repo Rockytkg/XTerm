@@ -1,23 +1,7 @@
-//! 远端运行时指标采样脚本（单通道流式协议）。
-//!
-//! 主流 agentless 监控（Termius、ServerCat、electerm 等）的远端采集都遵循
-//! "一条长生命周期 exec 通道 + 远端进程自循环推送"的模型，本脚本即该模型的实现：
-//! 远端只启动一个 `sh` 进程，进入 `采样 → 输出分隔符 → sleep` 的循环，
-//! Rust 侧按 [`SAMPLE_BLOCK_DELIMITER`] 增量切分采样块。
-//!
-//! 相比"每次采样新开一条 exec 通道"的旧实现：
-//! - 采样周期不再包含通道/PAM/shell 启动开销，间隔精确等于 [`SAMPLE_INTERVAL_SECONDS`]；
-//! - 弱设备（单通道交换机、嵌入式 busybox）只承受一次 exec 探测；
-//! - sshd 日志（`/var/log/auth.log`、`lastlog`）不再每 2 秒新增一条 session 记录。
-//!
-//! 脚本必须是 POSIX sh 兼容（busybox ash / dash / 交换机 CLI 受限 shell），
-//! 且不得包含单引号（整体经 `sh -lc '...'` 投递）。
+//! 单条 SSH exec 通道循环采样，脚本由单引号包裹，内部使用 POSIX sh 双引号。
 
-/// 采样间隔（秒），通过环境变量注入远端脚本，Rust 侧是唯一事实来源。
-/// 1s 是主流实时监控的通用档位（btop / Windows 任务管理器默认档）：
-/// 单次采样只是几次 /proc 读取加一次 awk 聚合，远端 CPU 开销可忽略。
 pub(super) const SAMPLE_INTERVAL_SECONDS: u64 = 1;
-/// 每 N 个采样块附带一次高成本明细（inode、进程/线程数）。
+/// 每 N 个采样块附带一次高成本明细（磁盘容量、inode、进程数）。
 pub(super) const DETAIL_SAMPLE_EVERY: u32 = 5;
 /// 采样块结束分隔符。取值保证不会出现在任何 key=value 输出行里，
 /// Rust 侧按它切分流；若远端输出被截断，残余块会因缺少分隔符而被丢弃。
@@ -25,7 +9,7 @@ pub(super) const SAMPLE_BLOCK_DELIMITER: &str = "@@xterm-metrics-block-end@@";
 
 pub(super) fn runtime_metrics_stream_command() -> String {
     format!(
-        "XTERM_METRICS_INTERVAL={} XTERM_METRICS_DETAIL_EVERY={} XTERM_METRICS_DELIMITER='{}' LC_ALL=C sh -lc '{}'",
+        "XTERM_METRICS_INTERVAL={} XTERM_METRICS_DETAIL_EVERY={} XTERM_METRICS_DELIMITER='{}' LC_ALL=C sh -c '{}'",
         SAMPLE_INTERVAL_SECONDS,
         DETAIL_SAMPLE_EVERY,
         SAMPLE_BLOCK_DELIMITER,
@@ -34,7 +18,7 @@ pub(super) fn runtime_metrics_stream_command() -> String {
 }
 
 pub(super) fn runtime_metrics_script_version() -> &'static str {
-    "2026-09-18.3"
+    "2026-12-19.1"
 }
 
 const RUNTIME_METRICS_STREAM_SCRIPT: &str = r#"
@@ -59,7 +43,12 @@ xterm_metrics_sample() {
       echo "cpu_idle=$5"
     fi
   fi
-  if [ -r /proc/meminfo ]; then
+  # 同一 awk 处理所有可读文件。显式输出十进制整数，避免大计数器被转成科学计数法。
+  set --
+  for file in /proc/meminfo /proc/loadavg /proc/uptime /proc/net/dev /proc/diskstats; do
+    if [ -r "$file" ]; then set -- "$@" "$file"; fi
+  done
+  if [ "$#" -gt 0 ]; then
     awk "
       /^MemTotal:/ { print \"memory_total_kib=\" \$2 }
       /^MemFree:/ { print \"memory_free_kib=\" \$2 }
@@ -69,60 +58,63 @@ xterm_metrics_sample() {
       /^MemAvailable:/ { print \"memory_available_kib=\" \$2 }
       /^SwapTotal:/ { print \"swap_total_kib=\" \$2 }
       /^SwapFree:/ { print \"swap_free_kib=\" \$2 }
-    " /proc/meminfo
-  elif command -v free >/dev/null 2>&1; then
-    free -b 2>/dev/null | awk "/^Mem:/ { print \"memory_total=\" \$2; print \"memory_used=\" \$3; exit }"
-  else
-    vm_stat 2>/dev/null | awk "
-      /page size of/ { print \"vm_page_size=\" \$8 }
-      /Pages free/ { gsub(/\\./, \"\", \$3); print \"vm_pages_free=\" \$3 }
-      /Pages active/ { gsub(/\\./, \"\", \$3); print \"vm_pages_active=\" \$3 }
-      /Pages inactive/ { gsub(/\\./, \"\", \$3); print \"vm_pages_inactive=\" \$3 }
-      /Pages speculative/ { gsub(/\\./, \"\", \$3); print \"vm_pages_speculative=\" \$3 }
-      /Pages wired/ { gsub(/\\./, \"\", \$4); print \"vm_pages_wired=\" \$4 }"
+      FILENAME == \"/proc/loadavg\" {
+        print \"load=\" \$1 \" \" \$2 \" \" \$3
+        if (split(\$4, tasks, \"/\") == 2) print \"thread_count=\" tasks[2]
+      }
+      FILENAME == \"/proc/uptime\" { print \"uptime_seconds=\" int(\$1) }
+      FILENAME == \"/proc/net/dev\" && FNR > 2 && \$0 !~ /^[[:space:]]*lo:/ {
+        sub(/^.*:/, \"\", \$0)
+        if (NF >= 16) { rx += \$1; tx += \$9; net = 1 }
+      }
+      FILENAME == \"/proc/diskstats\" && \$3 ~ /^(sd[a-z]+|hd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme[0-9]+n[0-9]+|mmcblk[0-9]+|md[0-9]+)$/ {
+        r += \$6; w += \$10; disk = 1
+      }
+      END {
+        if (net) printf \"network_rx_bytes=%.0f\\nnetwork_tx_bytes=%.0f\\n\", rx, tx
+        if (disk) printf \"disk_read_sectors=%.0f\\ndisk_write_sectors=%.0f\\n\", r, w
+      }
+    " "$@" 2>/dev/null
   fi
-  df -Pk / 2>/dev/null | awk "NR==2 { print \"disk_total_kib=\" \$2; print \"disk_used_kib=\" \$3; print \"disk_available_kib=\" \$4; exit }"
-  # 磁盘 I/O 只统计整盘设备（剔除分区，避免与整盘重复计数），与 node_exporter 口径一致。
-  # sector 固定 512 字节，速率由 Rust 侧对相邻样本差分得出。BSD/macOS 暂无等价
-  # 低开销接口，缺省时前端显示 "-"（与 thread_count 的降级策略相同）。
-  if [ -r /proc/diskstats ]; then
-    awk "\$3 ~ /^(sd[a-z]+|hd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme[0-9]+n[0-9]+|mmcblk[0-9]+|md[0-9]+)$/ { r += \$6; w += \$10 } END { print \"disk_read_sectors=\" r + 0; print \"disk_write_sectors=\" w + 0 }" /proc/diskstats
+  if [ ! -r /proc/meminfo ]; then
+    if command -v free >/dev/null 2>&1; then
+      free -b 2>/dev/null | awk "/^Mem:/ { print \"memory_total=\" \$2; print \"memory_used=\" \$3; exit }"
+    else
+      vm_stat 2>/dev/null | awk "
+        /page size of/ { print \"vm_page_size=\" \$8 }
+        /Pages free/ { gsub(/\\./, \"\", \$3); print \"vm_pages_free=\" \$3 }
+        /Pages active/ { gsub(/\\./, \"\", \$3); print \"vm_pages_active=\" \$3 }
+        /Pages inactive/ { gsub(/\\./, \"\", \$3); print \"vm_pages_inactive=\" \$3 }
+        /Pages speculative/ { gsub(/\\./, \"\", \$3); print \"vm_pages_speculative=\" \$3 }
+        /Pages wired/ { gsub(/\\./, \"\", \$4); print \"vm_pages_wired=\" \$4 }"
+    fi
   fi
-  if [ -r /proc/loadavg ]; then
-    awk "{ print \"load=\" \$1 \" \" \$2 \" \" \$3 }" /proc/loadavg
-  else
+  if [ ! -r /proc/loadavg ]; then
     uptime 2>/dev/null | sed -n "s/.*load average[s]*: /load=/p"
   fi
-  if [ -r /proc/net/dev ]; then
-    awk -F "[: ]+" "\$2 != \"lo\" && NR > 2 { rx += \$3; tx += \$11 } END { print \"network_rx_bytes=\" rx + 0; print \"network_tx_bytes=\" tx + 0 }" /proc/net/dev
-  elif command -v netstat >/dev/null 2>&1; then
+  if [ ! -r /proc/net/dev ] && command -v netstat >/dev/null 2>&1; then
     netstat -ibn 2>/dev/null | awk "NR > 1 && \$1 !~ /^lo/ { rx += \$7; tx += \$10 } END { print \"network_rx_bytes=\" rx + 0; print \"network_tx_bytes=\" tx + 0 }"
   fi
-  if [ -r /proc/uptime ]; then
-    awk "{ print \"uptime_seconds=\" int(\$1) }" /proc/uptime 2>/dev/null
-  else
+  if [ ! -r /proc/uptime ]; then
     sysctl -n kern.boottime 2>/dev/null | sed -n "s/.*sec = \\([0-9][0-9]*\\).*/\\1/p" | awk "{ print \"uptime_seconds=\" systime() - \$1 }"
   fi
-  if [ "$XTERM_METRICS_DETAIL" = "1" ]; then
+  if [ $((xterm_metrics_i % XTERM_METRICS_DETAIL_EVERY)) -eq 0 ]; then
+    capacity=$(df -Pk / 2>/dev/null | awk "NR==2 { print \"disk_total_kib=\" \$2; print \"disk_used_kib=\" \$3; print \"disk_available_kib=\" \$4 }")
     df -Pi / 2>/dev/null | awk "NR==2 { gsub(/%/, \"\", \$5); print \"disk_inode_percent=\" \$5; exit }"
     if [ -d /proc ]; then
-      find /proc -maxdepth 1 -type d -name "[0-9]*" 2>/dev/null | wc -l | awk "{ print \"process_count=\" \$1 }"
-      awk "/^Threads:/ { threads += \$2 } END { print \"thread_count=\" threads + 0 }" /proc/[0-9]*/status 2>/dev/null
+      set -- /proc/[0-9]*
+      if [ -d "$1" ]; then echo "process_count=$#"; fi
     else
       ps -ax 2>/dev/null | awk "NR > 1 { count++ } END { print \"process_count=\" count + 0 }"
     fi
   fi
+  printf "%s\n" "$capacity"
 }
 xterm_metrics_i=0
 while true; do
-  if [ $((xterm_metrics_i % ${XTERM_METRICS_DETAIL_EVERY:-5})) -eq 0 ]; then
-    XTERM_METRICS_DETAIL=1
-  else
-    XTERM_METRICS_DETAIL=0
-  fi
   xterm_metrics_sample
-  echo "$XTERM_METRICS_DELIMITER"
+  echo "$XTERM_METRICS_DELIMITER" || break
   xterm_metrics_i=$((xterm_metrics_i + 1))
-  sleep "${XTERM_METRICS_INTERVAL:-2}"
+  sleep "${XTERM_METRICS_INTERVAL:-1}" || break
 done
 "#;

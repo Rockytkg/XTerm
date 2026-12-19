@@ -31,7 +31,6 @@ const showServiceView = computed(
     class="workspace-sidebar-panel"
     :class="{
       'workspace-sidebar-panel-performance': activeView === 'performance',
-      'workspace-sidebar-panel-file-service': activeView === 'file-service',
     }"
   >
     <div

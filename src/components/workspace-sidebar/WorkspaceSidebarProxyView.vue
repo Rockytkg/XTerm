@@ -2,9 +2,10 @@
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { storeToRefs } from "pinia";
-import { Shield } from "@lucide/vue";
+import { Shield, ArrowDown, ArrowUp, Activity } from "@lucide/vue";
 import NetworkInterfaceField from "./NetworkInterfaceField.vue";
-import UiSwitch from "../UiSwitch.vue";
+import ServiceHeader from "./ServiceHeader.vue";
+import { serviceEndpoint } from "./serviceEndpoint";
 import { useToasts } from "../../composables/useToasts";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { createLogger } from "../../utils/logger";
@@ -14,42 +15,23 @@ const { t } = useI18n();
 const logger = createLogger("frontend.workspace.proxy");
 const workspace = useWorkspaceStore();
 const { proxyConfig, proxyStats } = storeToRefs(workspace);
-const endpoint = computed(() => {
-  const { bindIp, port } = proxyConfig.value;
-  return bindIp.includes(":") ? "[" + bindIp + "]:" + port : bindIp + ":" + port;
-});
 const { showToast } = useToasts();
 
-const savingBindIp = ref(false);
-const togglingPower = ref(false);
-
-
-const powerValue = computed({
-  get: () => !!proxyConfig.value.running,
-  set: (value) => {
-    void togglePower(Boolean(value));
-  },
-});
-
-const statusTone = computed(() => {
-  if (proxyConfig.value.running) return "workspace-sidebar-status-online";
-  return "";
-});
+const busy = ref(false);
+const endpoint = computed(() => serviceEndpoint(proxyConfig.value));
 
 const totalTraffic = computed(
   () =>
     (Number(proxyStats.value?.uploadBytesTotal) || 0) +
     (Number(proxyStats.value?.downloadBytesTotal) || 0),
 );
-const downloadRateLabel = computed(() =>
-  formatRate(proxyStats.value?.downloadBytesPerSec || 0),
-);
+const downloadRateLabel = computed(() => formatRate(proxyStats.value?.downloadBytesPerSec || 0));
 const uploadRateLabel = computed(() => formatRate(proxyStats.value?.uploadBytesPerSec || 0));
 const totalTrafficLabel = computed(() => formatBytes(totalTraffic.value));
 
 async function togglePower(enabled) {
-  if (togglingPower.value) return;
-  togglingPower.value = true;
+  if (busy.value) return;
+  busy.value = true;
   try {
     if (enabled) {
       await workspace.startProxyServer(proxyConfig.value.port, proxyConfig.value.bindIp);
@@ -73,13 +55,13 @@ async function togglePower(enabled) {
       message: String(error),
     });
   } finally {
-    togglingPower.value = false;
+    busy.value = false;
   }
 }
 
 async function updateBindIp(bindIp) {
-  if (!bindIp || bindIp === proxyConfig.value.bindIp || savingBindIp.value) return;
-  savingBindIp.value = true;
+  if (!bindIp || bindIp === proxyConfig.value.bindIp || busy.value) return;
+  busy.value = true;
   try {
     await workspace.updateProxyServerBindIp(bindIp);
     showToast({
@@ -95,76 +77,42 @@ async function updateBindIp(bindIp) {
       message: String(error),
     });
   } finally {
-    savingBindIp.value = false;
+    busy.value = false;
   }
 }
 </script>
 
 <template>
-  <div class="workspace-sidebar-pane">
-    <section class="workspace-sidebar-section">
-      <div class="workspace-sidebar-section-head">
-        <div class="workspace-sidebar-section-icon">
-          <Shield
-            :size="16"
-            stroke-width="1.8"
-          />
-        </div>
-        <div class="min-w-0">
-          <div class="workspace-sidebar-section-kicker">
-            {{ t("sidebar.proxy.kicker") }}
-          </div>
-          <div class="workspace-sidebar-section-title">
-            {{ t("sidebar.proxy.title") }}
-          </div>
-        </div>
-        <span
-          class="workspace-sidebar-status-pill"
-          :class="statusTone"
-        >
-          {{ proxyConfig.running ? t("sidebar.proxy.running") : t("sidebar.proxy.stopped") }}
-        </span>
+  <div class="workspace-sidebar-pane service-pane">
+    <ServiceHeader
+      service="proxy"
+      :running="proxyConfig.running"
+      :busy="busy"
+      :endpoint="endpoint"
+      @toggle="togglePower"
+    >
+      <Shield :size="18" />
+    </ServiceHeader>
+    <div class="workspace-sidebar-pref-list">
+      <NetworkInterfaceField
+        :bind-ip="proxyConfig.bindIp"
+        :disabled="busy"
+        @update:bind-ip="updateBindIp"
+      />
+    </div>
+    <dl class="workspace-sidebar-pref-list proxy-traffic">
+      <div class="workspace-sidebar-pref-row">
+        <dt><ArrowDown :size="15" />{{ t("sidebar.proxy.stats.downloadRate") }}</dt>
+        <dd>{{ downloadRateLabel }}</dd>
       </div>
-
-      <div class="workspace-sidebar-endpoint">
-        {{ endpoint }}
+      <div class="workspace-sidebar-pref-row">
+        <dt><ArrowUp :size="15" />{{ t("sidebar.proxy.stats.uploadRate") }}</dt>
+        <dd>{{ uploadRateLabel }}</dd>
       </div>
-
-      <div class="workspace-sidebar-metric-grid">
-        <div class="workspace-sidebar-metric">
-          <span>{{ t("sidebar.proxy.stats.downloadRate") }}</span>
-          <strong>{{ downloadRateLabel }}</strong>
-        </div>
-        <div class="workspace-sidebar-metric">
-          <span>{{ t("sidebar.proxy.stats.uploadRate") }}</span>
-          <strong>{{ uploadRateLabel }}</strong>
-        </div>
-        <div class="workspace-sidebar-metric">
-          <span>{{ t("sidebar.proxy.stats.bytes") }}</span>
-          <strong>{{ totalTrafficLabel }}</strong>
-        </div>
+      <div class="workspace-sidebar-pref-row">
+        <dt><Activity :size="15" />{{ t("sidebar.proxy.stats.bytes") }}</dt>
+        <dd>{{ totalTrafficLabel }}</dd>
       </div>
-    </section>
-
-    <section class="workspace-sidebar-section">
-      <div class="workspace-sidebar-pref-list">
-        <div class="workspace-sidebar-pref-row">
-          <div class="workspace-sidebar-pref-text">
-            <span class="workspace-sidebar-pref-label">{{ t("sidebar.proxy.power") }}</span>
-            <span class="workspace-sidebar-pref-hint">{{ t("sidebar.proxy.powerHint") }}</span>
-          </div>
-          <UiSwitch
-            v-model="powerValue"
-            :disabled="togglingPower"
-          />
-        </div>
-
-        <NetworkInterfaceField
-          :bind-ip="proxyConfig.bindIp"
-          :disabled="savingBindIp || togglingPower"
-          @update:bind-ip="updateBindIp"
-        />
-      </div>
-    </section>
+    </dl>
   </div>
 </template>

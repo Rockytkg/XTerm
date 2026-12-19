@@ -105,11 +105,10 @@ pub(crate) async fn get_or_create_sftp_session(
 async fn measure_ssh_protocol_latency(session: &SharedSshSession) -> Option<f32> {
     const LATENCY_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
+    // 会话正在创建其他通道时跳过本轮探测，避免把排队时间算进 RTT。
+    let session = session.try_lock().ok()?;
     let started_at = Instant::now();
-    let result = {
-        let session = session.lock().await;
-        tokio::time::timeout(LATENCY_PROBE_TIMEOUT, session.send_ping()).await
-    };
+    let result = tokio::time::timeout(LATENCY_PROBE_TIMEOUT, session.send_ping()).await;
     match result {
         Ok(Ok(())) => Some((started_at.elapsed().as_secs_f64() * 1000.0) as f32),
         Ok(Err(error)) => {
@@ -208,7 +207,6 @@ impl MetricsDiffState {
 struct MetricsMonitorContext<'a> {
     app: &'a AppHandle,
     state: &'a AppState,
-    session: &'a SharedSshSession,
     connection_id: &'a str,
     session_id: &'a str,
     guard: &'a MonitorTaskGuard,
@@ -258,7 +256,12 @@ async fn open_metrics_stream(
     Ok(channel)
 }
 
-async fn process_sample(ctx: &MetricsMonitorContext<'_>, diff: &mut MetricsDiffState, block: &str) {
+fn process_sample(
+    ctx: &MetricsMonitorContext<'_>,
+    diff: &mut MetricsDiffState,
+    block: &str,
+    latency_ms: Option<f32>,
+) {
     let mut metrics = match parse_runtime_metrics(block) {
         Ok(metrics) => metrics,
         Err(error) => {
@@ -275,8 +278,7 @@ async fn process_sample(ctx: &MetricsMonitorContext<'_>, diff: &mut MetricsDiffS
     diff.complete(&mut metrics, Instant::now());
     metrics.connection_id = ctx.connection_id.to_string();
     metrics.session_id = ctx.session_id.to_string();
-    metrics.latency_ms = measure_ssh_protocol_latency(ctx.session).await;
-    // 延迟探测最长 3s，期间用户可能已关闭监控，落点处再校验一次避免发出过期样本。
+    metrics.latency_ms = latency_ms;
     if !ctx.is_active() {
         return;
     }
@@ -303,7 +305,6 @@ pub(crate) async fn run_runtime_metrics_monitor(
     let ctx = MetricsMonitorContext {
         app: &app,
         state,
-        session: &session,
         connection_id: &connection_id,
         session_id: &session_id,
         guard: &guard,
@@ -314,7 +315,11 @@ pub(crate) async fn run_runtime_metrics_monitor(
     let mut attempt = 0_u32;
     let mut channel = loop {
         attempt += 1;
-        match open_metrics_stream(&session).await {
+        let opened = tokio::select! {
+            _ = guard.stopped() => return Ok(()),
+            result = open_metrics_stream(&session) => result,
+        };
+        match opened {
             Ok(channel) => break channel,
             Err(error) => {
                 log::warn!(
@@ -337,6 +342,16 @@ pub(crate) async fn run_runtime_metrics_monitor(
         }
     };
 
+    // 将探测放在同一个 select 循环里，慢响应不会阻塞样本读取或停止操作。
+    // 任一时刻最多一次探测，退出时随监控任务取消。
+    let mut latency_ms = None;
+    let probe_session = &session;
+    let probe = |delay| async move {
+        tokio::time::sleep(delay).await;
+        measure_ssh_protocol_latency(probe_session).await
+    };
+    let latency_probe = probe(Duration::ZERO);
+    let mut latency_probe = Box::pin(latency_probe);
     let mut diff = MetricsDiffState::default();
     let mut buffer = String::new();
     let mut stream_error: Option<String> = None;
@@ -345,6 +360,11 @@ pub(crate) async fn run_runtime_metrics_monitor(
             break;
         }
         let message = tokio::select! {
+            result = &mut latency_probe => {
+                latency_ms = result;
+                latency_probe.set(probe(Duration::from_secs(5)));
+                continue;
+            }
             message = channel.wait() => message,
             _ = guard.stopped() => None,
         };
@@ -356,19 +376,25 @@ pub(crate) async fn run_runtime_metrics_monitor(
             break;
         };
         match message {
-            russh::ChannelMsg::Data { data } | russh::ChannelMsg::ExtendedData { data, .. } => {
+            russh::ChannelMsg::Data { data } => {
+                // 受限 shell 可能持续输出非协议内容，避免无分隔符时缓冲无限增长。
+                if buffer.len() + data.len() > 64 * 1024 {
+                    stream_error = Some("runtime metrics block too large".to_string());
+                    break;
+                }
                 buffer.push_str(&String::from_utf8_lossy(&data));
                 while ctx.is_active() {
                     let Some(block) = take_sample_block(&mut buffer) else {
                         break;
                     };
-                    process_sample(&ctx, &mut diff, &block).await;
+                    process_sample(&ctx, &mut diff, &block, latency_ms);
                 }
             }
             russh::ChannelMsg::Eof | russh::ChannelMsg::Close => {}
             _ => {}
         }
     }
+    drop(latency_probe);
     // 主动关闭通道，让远端采样循环立即退出，而不是等下一次写时才收到 SIGPIPE。
     let _ = channel.close().await;
     if let Some(error) = stream_error {

@@ -1,6 +1,6 @@
 import { computed } from "vue";
 import { Cpu, HardDrive, MemoryStick, Network } from "@lucide/vue";
-import { formatBytes, formatRate } from "../../utils/formatBytes";
+import { formatBytes, formatRate as byteRate } from "../../utils/formatBytes";
 import {
   boundedPercent,
   formatDuration,
@@ -8,17 +8,18 @@ import {
   formatPercent,
 } from "./performanceFormatters";
 
+function formatRate(value) {
+  return value == null ? "-" : byteRate(value);
+}
+
 function usageText(used, total) {
-  return total ? `${formatBytes(used)} / ${formatBytes(total)}` : "-";
+  return total && used != null ? `${formatBytes(used)} / ${formatBytes(total)}` : "-";
 }
 
 export function usePerformanceMetrics(props, t) {
   const runtimeUnavailable = computed(() => !!props.runtimeMetrics?.unavailable);
 
-  const latencyMs = computed(() => {
-    const value = Number(props.runtimeMetrics?.latencyMs);
-    return Number.isFinite(value) ? value : null;
-  });
+  const latencyMs = computed(() => props.runtimeMetrics?.latencyMs);
 
   const cpuPercent = computed(() =>
     props.runtimeMetrics?.cpuReady === false
@@ -79,7 +80,7 @@ export function usePerformanceMetrics(props, t) {
       [t("overview.runtime.uptime"), formatDuration(metrics.uptimeSeconds)],
       [t("overview.runtime.processes"), formatInteger(metrics.processCount)],
       [t("overview.runtime.threads"), formatInteger(metrics.threadCount)],
-      [t("overview.runtime.available"), formatBytes(metrics.memoryAvailable)],
+      [t("overview.runtime.available"), metrics.memoryAvailable == null ? "-" : formatBytes(metrics.memoryAvailable)],
       [
         t("overview.runtime.swap"),
         metrics.swapTotal ? usageText(metrics.swapUsed, metrics.swapTotal) : "-",
