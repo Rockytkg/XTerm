@@ -9,7 +9,7 @@ use tauri_plugin_opener::OpenerExt;
 
 use super::{
     level::{log_level_name, parse_log_level, persisted_log_level, set_active_level},
-    retention::prune_daily_logs,
+    retention::clear_old_daily_logs,
 };
 use crate::{state::AppState, storage::SettingsRepository};
 
@@ -125,9 +125,11 @@ pub fn log_file_tail(
 }
 
 #[tauri::command]
-pub fn log_files_prune(state: State<'_, AppState>) -> Result<usize, String> {
+pub async fn log_files_prune(state: State<'_, AppState>) -> Result<usize, String> {
     let dir = log_dir(&state);
-    let removed = prune_daily_logs(&dir)?;
+    let removed = tauri::async_runtime::spawn_blocking(move || clear_old_daily_logs(&dir))
+        .await
+        .map_err(|error| error.to_string())??;
     super::event("logging.retention", "log-files.prune")
         .field("removed", removed)
         .info();

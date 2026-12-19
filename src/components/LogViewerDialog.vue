@@ -1,9 +1,9 @@
 <script setup>
+import { DialogContent } from "./ModalContent.js";
 import ModalPortal from "./ModalPortal.vue";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {
-  DialogContent,
   DialogDescription,
   DialogOverlay,
   DialogRoot,
@@ -44,6 +44,11 @@ const fileOptions = computed(() =>
 const selectedFileMeta = computed(
   () => files.value.find((file) => file.name === selectedFile.value) || null,
 );
+
+// Presence 卸载后再释放日志，快速重开时不能清掉新请求的结果。
+function releaseLogContent() {
+  if (!props.open) content.value = "";
+}
 
 function setOpen(value) {
   emit("update:open", value);
@@ -131,11 +136,12 @@ async function pruneOldLogs() {
       title: t("notifications.logsPruned"),
       message: t("notifications.logsPrunedCount", { count: removed }),
     });
-    await refreshFiles();
   } catch (error) {
     logger.error("log-files.prune.failed", error);
     showToast({ type: "error", title: t("notifications.logPruneFailed"), message: String(error) });
   } finally {
+    // 部分删除失败时也要同步实际剩余文件。
+    await refreshFiles();
     pruning.value = false;
   }
 }
@@ -144,6 +150,7 @@ watch(
   () => props.open,
   (open, _, onCleanup) => {
     if (!open) return;
+    content.value = "";
     visible = true;
     onCleanup(() => {
       visible = false;
@@ -151,7 +158,6 @@ watch(
       ++tailVersion;
       loading.value = false;
       pruneConfirmOpen.value = false;
-      content.value = "";
     });
     void refreshFiles();
   },
@@ -187,7 +193,10 @@ watch(
           </div>
         </header>
 
-        <div class="conn-dialog-body flex flex-col gap-[10px] min-h-0">
+        <div
+          class="conn-dialog-body flex flex-col gap-[10px] min-h-0"
+          @vue:unmounted="releaseLogContent"
+        >
           <div class="flex items-center gap-[8px]">
             <UiSelect
               :model-value="selectedFile"

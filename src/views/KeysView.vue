@@ -1,11 +1,11 @@
 <script setup>
+import { DialogContent } from "../components/ModalContent.js";
 import ModalPortal from "../components/ModalPortal.vue";
 import { ref, computed, nextTick, onBeforeUnmount, onMounted, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 import {
   DialogClose,
-  DialogContent,
   DialogDescription,
   DialogOverlay,
   DialogRoot,

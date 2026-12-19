@@ -1,7 +1,7 @@
 <script setup>
+import { DialogContent } from "./ModalContent.js";
 import ModalPortal from "./ModalPortal.vue";
 import {
-  DialogContent,
   DialogDescription,
   DialogOverlay,
   DialogRoot,

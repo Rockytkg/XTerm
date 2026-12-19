@@ -1,18 +1,17 @@
 <script setup>
+import { AlertDialogContent } from "./ModalContent.js";
 import ModalPortal from "./ModalPortal.vue";
 import "../styles/confirm-dialog.scss";
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   AlertDialogCancel,
-  AlertDialogContent,
   AlertDialogDescription,
   AlertDialogOverlay,
   AlertDialogRoot,
   AlertDialogTitle,
 } from "reka-ui";
 import { AlertTriangle, CheckCircle2, Info, LoaderCircle } from "@lucide/vue";
-import { DIALOG_EXIT_MS } from "../composables/useDialogExitTeardown";
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -44,44 +43,8 @@ const fallbackIcons = {
   success: CheckCircle2,
 };
 
-// 关闭动画期间冻结渲染内容。典型调用方在关闭的同时就清空触发数据
-// （pendingDelete = null 之类），若模板直接响应 props，标题/描述会先于
-// 弹壳消失，留下一个空框完成退出动画。因此打开期间把内容 props 快照到
-// latchedContent，关闭后直到下次打开前都沿用这份快照。
-const latchedContent = ref(null);
-
-function snapshotContent() {
-  return {
-    title: props.title,
-    description: props.description,
-    confirmText: props.confirmText,
-    cancelText: props.cancelText,
-    secondaryText: props.secondaryText,
-    showCancel: props.showCancel,
-    tone: props.tone,
-    icon: props.icon,
-    confirmIcon: props.confirmIcon,
-  };
-}
-
-watch(
-  () => [
-    props.open,
-    props.title,
-    props.description,
-    props.confirmText,
-    props.cancelText,
-    props.secondaryText,
-    props.showCancel,
-    props.tone,
-    props.icon,
-    props.confirmIcon,
-  ],
-  () => {
-    if (props.open) latchedContent.value = snapshotContent();
-  },
-  { immediate: true },
-);
+// 标题和描述由 Reka 的嵌套插槽独立渲染，退出时沿用上一次打开的文案。
+const latchedContent = computed((previous) => (props.open ? { ...props } : previous));
 
 const dialogIcon = computed(() => {
   const content = latchedContent.value;
@@ -94,45 +57,10 @@ const toneButtonClass = computed(
   () => `confirm-dialog-confirm-${latchedContent.value?.tone || "danger"}`,
 );
 
-// 取消/ESC/遮罩路径延迟向父组件传播关闭：先让根组件进入 closed 状态播放
-// 退出动画，动画结束后才 emit update:open。这样父组件的触发数据（含 slot
-// 内容）在动画期间保持原样。时长需覆盖退出动画（--motion-duration-quick）。
-const closing = ref(false);
-let closeTimer = null;
-const renderedOpen = computed(() => props.open && !closing.value);
-
-function clearCloseTimer() {
-  if (closeTimer) {
-    clearTimeout(closeTimer);
-    closeTimer = null;
-  }
-}
-
-watch(
-  () => props.open,
-  (open) => {
-    // 父组件主动重开时丢弃挂起的关闭传播
-    if (open) clearCloseTimer();
-    closing.value = false;
-  },
-);
-
 function setOpen(value) {
-  if (value) {
-    clearCloseTimer();
-    closing.value = false;
-    emit("update:open", true);
-    return;
-  }
-  if (props.loading || closing.value || !props.open) return;
-  closing.value = true;
-  closeTimer = setTimeout(() => {
-    closeTimer = null;
-    emit("update:open", false);
-    emit("cancel");
-    // 父组件未响应关闭（未把 open 置 false）时恢复显示，避免弹窗卡在隐藏态
-    closing.value = false;
-  }, DIALOG_EXIT_MS);
+  if (value === props.open || props.loading) return;
+  emit("update:open", value);
+  if (!value) emit("cancel");
 }
 
 function confirm() {
@@ -158,13 +86,11 @@ function focusInitialAction(event) {
     target?.focus?.();
   });
 }
-
-onBeforeUnmount(clearCloseTimer);
 </script>
 
 <template>
   <AlertDialogRoot
-    :open="renderedOpen"
+    :open="open"
     @update:open="setOpen"
   >
     <ModalPortal>

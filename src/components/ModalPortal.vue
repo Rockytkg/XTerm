@@ -1,8 +1,7 @@
 <script>
-import { shallowRef } from "vue";
+import { createModalStack } from "../composables/modalStack.js";
 
-const layers = new Set();
-const active = shallowRef(null);
+const { active, exiting, push, remove } = createModalStack();
 </script>
 
 <script setup>
@@ -14,20 +13,14 @@ const id = Symbol();
 const container = ref(null);
 let lastFocus;
 
-function release() {
-  if (!layers.delete(id) || active.value !== id) return;
-  active.value = Array.from(layers).at(-1) ?? null;
-}
-
 watch(
   open,
   (open) => {
     if (!open) {
       lastFocus = null;
-      return release();
+      return remove(id);
     }
-    layers.add(id);
-    active.value = id;
+    push(id);
   },
   { immediate: true },
 );
@@ -55,12 +48,16 @@ watch(
   { flush: "sync" },
 );
 
-onBeforeUnmount(release);
+onBeforeUnmount(() => remove(id, false));
 </script>
 
 <template>
-  <DialogPortal>
-    <div ref="container" :hidden="active !== null && active !== id" :inert="active !== id">
+  <DialogPortal v-if="open || exiting === id">
+    <div
+      ref="container"
+      :hidden="active !== id && exiting !== id"
+      :inert="active !== id"
+    >
       <slot />
     </div>
   </DialogPortal>

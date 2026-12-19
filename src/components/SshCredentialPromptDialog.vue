@@ -1,10 +1,10 @@
 <script setup>
+import { DialogContent } from "./ModalContent.js";
 import ModalPortal from "./ModalPortal.vue";
 import { computed, reactive, ref, watch } from "vue";
 // Per-view import: this component renders independently from other consumers of this stylesheet.
 import "../styles/settings-tab-switcher.scss";
 import {
-  DialogContent,
   DialogDescription,
   DialogOverlay,
   DialogRoot,

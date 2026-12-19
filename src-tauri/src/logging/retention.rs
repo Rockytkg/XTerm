@@ -26,7 +26,7 @@ pub(crate) fn daily_log_date(name: &str) -> Option<NaiveDate> {
 }
 
 fn daily_log_files(dir: &Path) -> Result<Vec<(NaiveDate, PathBuf)>, String> {
-    let mut logs = fs::read_dir(dir)
+    let logs = fs::read_dir(dir)
         .map_err(|error| format!("failed to read log directory: {error}"))?
         .filter_map(|entry| {
             let entry = entry.ok()?;
@@ -38,7 +38,7 @@ fn daily_log_files(dir: &Path) -> Result<Vec<(NaiveDate, PathBuf)>, String> {
             Some((date, entry.path()))
         })
         .collect::<Vec<_>>();
-    logs.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+
     Ok(logs)
 }
 
@@ -48,13 +48,26 @@ fn daily_log_files(dir: &Path) -> Result<Vec<(NaiveDate, PathBuf)>, String> {
 pub fn prune_daily_logs(dir: &Path) -> Result<usize, String> {
     let today = Local::now().date_naive();
     let oldest_kept = today - Duration::days(DAILY_LOG_RETENTION_DAYS);
+    let mut logs = daily_log_files(dir)?;
+    // Reserve the first slot for today's writer even after a clock rollback.
+    logs.sort_unstable_by_key(|(date, _)| (*date != today, std::cmp::Reverse(*date)));
+    remove_logs(logs.into_iter().enumerate().filter_map(|(index, (date, path))| {
+        (index >= DAILY_LOG_MAX_FILES || date < oldest_kept).then_some(path)
+    }))
+}
+
+pub(super) fn clear_old_daily_logs(dir: &Path) -> Result<usize, String> {
+    let today = Local::now().date_naive();
+    remove_logs(daily_log_files(dir)?.into_iter().filter_map(|(date, path)| {
+        (date != today).then_some(path)
+    }))
+}
+
+fn remove_logs(paths: impl Iterator<Item = PathBuf>) -> Result<usize, String> {
     let mut removed = 0usize;
     let mut errors = Vec::new();
 
-    for (index, (date, path)) in daily_log_files(dir)?.into_iter().enumerate() {
-        if index < DAILY_LOG_MAX_FILES && date >= oldest_kept {
-            continue;
-        }
+    for path in paths {
         match fs::remove_file(&path) {
             Ok(()) => removed += 1,
             Err(error) => errors.push(format!("{}: {error}", path.to_string_lossy())),
@@ -145,6 +158,23 @@ mod tests {
         assert!(!dir.join(format!("{old}.log")).exists());
         assert!(dir.join(format!("{kept}.log")).exists());
         assert!(dir.join("panic.log").exists());
+    }
+
+    #[test]
+    fn manual_cleanup_keeps_only_today_among_daily_files() {
+        let dir = temp_test_dir("manual-clear");
+        let today = Local::now().date_naive();
+        for offset in [-10, -1, 0, 1] {
+            let date = today + Duration::days(offset);
+            write_file(&dir, &date.format("%Y%m%d.log").to_string(), b"log");
+        }
+        write_file(&dir, "panic.log", b"panic");
+        write_file(&dir, "other.log", b"other");
+        assert_eq!(clear_old_daily_logs(&dir).unwrap(), 3);
+        assert_eq!(clear_old_daily_logs(&dir).unwrap(), 0);
+        assert_eq!(fs::read(dir.join(today.format("%Y%m%d.log").to_string())).unwrap(), b"log");
+        assert!(dir.join("panic.log").exists());
+        assert!(dir.join("other.log").exists());
     }
 
     #[test]

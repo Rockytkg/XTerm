@@ -1,11 +1,11 @@
 <script setup>
+import { DialogContent } from "./ModalContent.js";
 import ModalPortal from "./ModalPortal.vue";
 import { computed, onMounted } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 import { storeToRefs } from "pinia";
 import {
-  DialogContent,
   DialogDescription,
   DialogOverlay,
   DialogRoot,

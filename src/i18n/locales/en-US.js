@@ -539,7 +539,7 @@ export default {
         prune: "Clear old logs",
         pruneConfirmTitle: "Clear old log files?",
         pruneConfirmDescription:
-          "Daily log files older than 7 days (or beyond the 14-file limit) are deleted. Today's log is kept.",
+          "All daily logs except today's will be deleted. Crash and startup error logs will be kept.",
         empty: "No log files yet.",
         emptyContent: "Log file is empty.",
       },

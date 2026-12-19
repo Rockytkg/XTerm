@@ -1,12 +1,12 @@
 <script setup>
 import { usePrivateKeyPicker } from "../../composables/usePrivateKeyPicker";
+import { DialogContent } from "../ModalContent.js";
 import ModalPortal from "../ModalPortal.vue";
 import "../../styles/connection-dialog.scss";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   DialogClose,
-  DialogContent,
   DialogDescription,
   DialogOverlay,
   DialogRoot,

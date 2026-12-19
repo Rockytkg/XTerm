@@ -523,7 +523,7 @@ export default {
         prune: "清理旧日志",
         pruneConfirmTitle: "清理旧日志文件？",
         pruneConfirmDescription:
-          "将删除 7 天前（或超出 14 个文件上限）的每日日志，当天的日志保留。",
+          "将删除除今天以外的全部每日日志。崩溃和启动错误日志会保留。",
         empty: "暂无日志文件。",
         emptyContent: "日志文件为空。",
       },

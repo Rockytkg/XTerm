@@ -1,4 +1,5 @@
 <script setup>
+import { DialogContent } from "../../components/ModalContent.js";
 import ModalPortal from "../../components/ModalPortal.vue";
 import ImportDropOverlay from "../../components/ImportDropOverlay.vue";
 import { useImportDrop } from "../../composables/useImportDrop";
@@ -18,7 +19,6 @@ import {
 } from "@lucide/vue";
 import {
   DialogClose,
-  DialogContent,
   DialogDescription,
   DialogOverlay,
   DialogRoot,
