@@ -106,9 +106,7 @@ const isSSH = computed(() => requiresHostKeyVerification(activeProtocol.value));
 const isSerial = computed(() => isSerialProtocol(activeProtocol.value));
 const isVnc = computed(() => isVncProtocol(activeProtocol.value));
 const isRdp = computed(() => isRdpProtocol(activeProtocol.value));
-const activeProtocolSupportsCredentials = computed(() =>
-  supportsSavedCredential(activeProtocol.value),
-);
+
 
 const serialPortOptions = computed(() => [
   { label: t("connectionDialog.auto"), value: "auto" },
@@ -148,15 +146,16 @@ const flowControlOptions = computed(() => [
   { label: t("connectionDialog.serialFlowControl.hardware"), value: "hardware" },
 ]);
 
-const filteredCredentials = computed(() => {
-  if (!activeProtocolSupportsCredentials.value) return [];
-  if (requiresPasswordCredential(activeProtocol.value)) {
+function credentialsForProtocol(protocol) {
+  if (!supportsSavedCredential(protocol)) return [];
+  if (requiresPasswordCredential(protocol)) {
     return credentials.value.filter((credential) => credential.credType === "password");
   }
   return credentials.value;
-});
+}
+
+const filteredCredentials = computed(() => credentialsForProtocol(activeProtocol.value));
 const selectedCredential = computed(() => {
-  if (!activeProtocolSupportsCredentials.value) return null;
   return (
     filteredCredentials.value.find(
       (credential) => credential.id === activeForm.value.savedCredentialId,
@@ -228,45 +227,37 @@ async function initializeDialog() {
   if (loadError) {
     fieldErrors[activeProtocol.value].name = loadError;
   }
-  // Await credentials (and the default-credential selection they trigger)
-  // before revealing the form, so the auth-mode highlight renders once in
-  // its final state instead of flickering.
-  await loadProtocolResources(activeProtocol.value, token);
-  if (isCurrentDialogLoad(token)) {
-    dialogReady.value = true;
+  if (!isEdit.value || supportsSavedCredential(activeProtocol.value)) {
+    try {
+      const value = await loadCredentials();
+      if (!isCurrentDialogLoad(token)) return;
+      credentials.value = Array.isArray(value) ? value : [];
+      // 在显示表单前一次性初始化各协议草稿，切换协议时保留用户选择。
+      if (!isEdit.value) {
+        for (const protocol of CONNECTION_PROTOCOLS) {
+          const credential = credentialsForProtocol(protocol)[0];
+          if (credential) applyCredential(protocol, credential);
+        }
+      }
+    } catch (error) {
+      if (!isCurrentDialogLoad(token)) return;
+      fieldErrors[activeProtocol.value].savedCredentialId = String(error);
+    }
   }
+  if (isSerialProtocol(activeProtocol.value)) {
+    await loadSerialPortsForProtocol(activeProtocol.value, token);
+  }
+  if (isCurrentDialogLoad(token)) dialogReady.value = true;
 }
 
 function selectProtocol(protocol) {
   if (isEdit.value || protocol === activeProtocol.value) return;
   activeProtocol.value = protocol;
-  void loadProtocolResources(protocol, dialogLoadToken);
-}
-
-async function loadProtocolResources(protocol, token) {
-  if (supportsSavedCredential(protocol)) {
-    await loadCredentialsForProtocol(protocol, token);
-  } else if (isCurrentDialogLoad(token) && activeProtocol.value === protocol) {
-    credentials.value = [];
-  }
-
   if (isSerialProtocol(protocol)) {
-    await loadSerialPortsForProtocol(protocol, token);
-  } else if (isCurrentDialogLoad(token) && activeProtocol.value === protocol) {
+    void loadSerialPortsForProtocol(protocol, dialogLoadToken);
+  } else {
     detectedSerialPorts.value = [];
     serialPortsLoading.value = false;
-  }
-}
-
-async function loadCredentialsForProtocol(protocol, token) {
-  try {
-    const value = await loadCredentials();
-    if (!isCurrentDialogLoad(token) || activeProtocol.value !== protocol) return;
-    credentials.value = Array.isArray(value) ? value : [];
-  } catch (error) {
-    if (!isCurrentDialogLoad(token) || activeProtocol.value !== protocol) return;
-    credentials.value = [];
-    fieldErrors[protocol].savedCredentialId = String(error);
   }
 }
 
@@ -363,12 +354,16 @@ function onPortInput() {
   clearFieldError("port");
 }
 
+function applyCredential(protocol, credential) {
+  const form = protocolDrafts[protocol];
+  form.savedCredentialId = credential.id;
+  form.authMethod = credential.credType;
+}
+
 function onCredentialSelect(credentialId) {
-  const form = activeForm.value;
-  form.savedCredentialId = credentialId;
-  const credential = credentials.value.find((item) => item.id === credentialId);
+  const credential = filteredCredentials.value.find((item) => item.id === credentialId);
   if (!credential) return;
-  form.authMethod = isSSH.value ? credential.credType : "password";
+  applyCredential(activeProtocol.value, credential);
   clearFieldError("password");
   clearFieldError("savedCredentialId");
   clearFieldError("user");
