@@ -1,12 +1,6 @@
-//! 服务监听启动的统一入口：代理与各文件服务协议都先以当前用户直接 bind，
-//! 然后放行防火墙。自行 bind 的服务（如 FTP 由 libunftp 监听）只经
-//! [`allow_service_rule`] 放行防火墙，提权由 firewall 模块内部完成，各平台
-//! 行为一致。Linux 下服务端口是特权端口（<1024）时，非 root 直接
-//! bind 必然 EACCES，根本走不到防火墙的提权分支——这是文件服务不弹提权
-//! 窗口的根因。此时改为经 pkexec 启动同二进制的 `--bind-elevated` helper，
-//! 由 helper 以 root 一次性完成防火墙放行 + socket 绑定，再通过 Unix
-//! domain socket 用 SCM_RIGHTS 把绑定好的 fd 回传给主进程，因此只需要
-//! 一次提权授权。helper 只允许绑定 <1024 端口，避免被用来抢占任意高端口。
+//! 代理和文件服务共用监听入口。先尝试直接绑定，再放行防火墙。
+//! Linux 特权端口遇到 EACCES 时由同一次 pkexec 授权完成绑定和规则设置，
+//! 通过 SCM_RIGHTS 移交套接字。FTP 仅移交控制监听器，被动端口按需绑定。
 
 use std::net::SocketAddr;
 
@@ -95,12 +89,15 @@ pub(crate) async fn bind_service_sockets(
     binds: Vec<BindSpec>,
     fallback: Option<BindSpec>,
 ) -> Result<Vec<BoundSocket>, String> {
-    let address = binds.first().or(fallback.as_ref())
-        .ok_or_else(|| "Missing service bind address".to_string())?.addr;
+    let address = binds
+        .first()
+        .or(fallback.as_ref())
+        .ok_or_else(|| "Missing service bind address".to_string())?
+        .addr;
     rule.prefix = firewall::service_prefix(rule.prefix, Some(address.is_ipv6()));
     match bind_direct(&binds, fallback.as_ref()) {
         Ok(sockets) => {
-            allow_service_rule(&rule).await?;
+            allow_service_rule(rule).await?;
             Ok(sockets)
         }
         Err(failure) => {
@@ -111,7 +108,7 @@ pub(crate) async fn bind_service_sockets(
                     .chain(fallback.as_ref())
                     .all(|spec| spec.addr.port() < 1024)
             {
-                return bind_elevated(&rule, &binds, fallback.as_ref()).await;
+                return bind_elevated(rule, binds, fallback).await;
             }
             #[cfg(not(target_os = "linux"))]
             let _ = failure.permission_denied;
@@ -120,14 +117,9 @@ pub(crate) async fn bind_service_sockets(
     }
 }
 
-pub(crate) async fn allow_service_rule(rule: &ServiceRule) -> Result<(), String> {
-    let result = firewall::allow_service_ports(
-        rule.prefix,
-        rule.action,
-        rule.ports.clone(),
-        rule.protocol,
-    )
-    .await;
+async fn allow_service_rule(rule: ServiceRule) -> Result<(), String> {
+    let result =
+        firewall::allow_service_ports(rule.prefix, rule.action, rule.ports, rule.protocol).await;
     result.map_err(|error| {
         logging::event("firewall", "firewall.allow.failed")
             .field("prefix", rule.prefix)
@@ -188,7 +180,7 @@ fn bind_one(spec: &BindSpec) -> std::io::Result<BoundSocket> {
     Ok(socket)
 }
 
-pub(crate) fn format_bind_error(addr: SocketAddr, error: &std::io::Error) -> String {
+fn format_bind_error(addr: SocketAddr, error: &std::io::Error) -> String {
     match error.kind() {
         std::io::ErrorKind::AddrInUse => {
             format!("Port {} is already in use on {}.", addr.port(), addr.ip())
@@ -207,7 +199,7 @@ const ELEVATED_BIND_FLAG: &str = "--bind-elevated";
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ElevatedBindRequest {
-    previous: Option<firewall::PreviousRule>,
+    previous: Option<firewall::FirewallRuleSpec>,
     prefix: String,
     firewall_ports: Vec<u16>,
     firewall_protocol: FirewallProtocol,
@@ -259,17 +251,17 @@ fn decode_elevated_token(
 
 #[cfg(target_os = "linux")]
 async fn bind_elevated(
-    rule: &ServiceRule,
-    binds: &[BindSpec],
-    fallback: Option<&BindSpec>,
+    rule: ServiceRule,
+    binds: Vec<BindSpec>,
+    fallback: Option<BindSpec>,
 ) -> Result<Vec<BoundSocket>, String> {
     let request = ElevatedBindRequest {
         previous: firewall::take_previous(),
         prefix: rule.prefix.to_string(),
-        firewall_ports: rule.ports.clone(),
+        firewall_ports: rule.ports,
         firewall_protocol: rule.protocol,
-        binds: binds.to_vec(),
-        fallback: fallback.cloned(),
+        binds,
+        fallback,
         reply: ElevatedBindReply {
             path: std::env::temp_dir().join(format!(
                 "xterm-bind-{}-{:016x}.sock",
@@ -309,37 +301,17 @@ fn run_elevated_bind(
     // helper 连接后该路径就没有用了；无论成败都删掉，避免 /tmp 残留。
     let _cleanup = SocketFileCleanup(request.reply.path.clone());
 
-    let exe_path = firewall::stage_elevated_executable().map_err(|error| {
-        FirewallCommandError::new(
-            "Unable to prepare the administrator approval helper.",
-            error.to_string(),
-        )
-    })?;
-    let cleanup_path = exe_path.clone();
-    let mut command = std::process::Command::new(exe_path);
-    command
-        .arg(ELEVATED_BIND_FLAG)
-        .arg(encode_elevated_token(&request));
-    let output = elevated_command::Command::new(command).output();
-    let _ = std::fs::remove_file(cleanup_path);
-    let output = output
+    firewall::launch_service_helper(ELEVATED_BIND_FLAG, &encode_elevated_token(&request))?;
+    // pkexec has already reaped the helper. No new reply can arrive after this.
+    let (mut stream, _) = listener
+        .set_nonblocking(true)
+        .and_then(|()| listener.accept())
         .map_err(|error| {
             FirewallCommandError::new(
-                "Unable to request administrator approval for the service listener.",
+                "The service listener helper exited without a reply.",
                 error.to_string(),
             )
         })?;
-
-    // helper 约定：成功 exit 0、校验失败 exit 2、执行失败但已回报 exit 1；
-    // 其余状态（126/127）是 pkexec 拒绝或未能启动。
-    if !matches!(output.status.code(), Some(0) | Some(1)) {
-        return Err(FirewallCommandError::new(
-            "Administrator approval was denied, so the service listener was not started.",
-            format!("elevated command launch status {}", output.status),
-        ));
-    }
-
-    let (mut stream, _) = accept_with_timeout(&listener)?;
     let response = read_bind_response(&mut stream)?;
     if response.nonce != request.reply.nonce {
         return Err(FirewallCommandError::new(
@@ -358,6 +330,18 @@ fn run_elevated_bind(
         ));
     }
 
+    if response.protocols.is_empty()
+        || response.protocols.len() > request.binds.len().max(1)
+        || response
+            .protocols
+            .iter()
+            .any(|p| *p != request.firewall_protocol)
+    {
+        return Err(FirewallCommandError::new(
+            "The service listener approval result was invalid.",
+            "unexpected number or type of listener sockets",
+        ));
+    }
     let mut sockets = Vec::with_capacity(response.protocols.len());
     for protocol in response.protocols {
         use std::os::unix::io::FromRawFd;
@@ -392,47 +376,8 @@ impl Drop for SocketFileCleanup {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn accept_with_timeout(
-    listener: &std::os::unix::net::UnixListener,
-) -> Result<
-    (
-        std::os::unix::net::UnixStream,
-        std::os::unix::net::SocketAddr,
-    ),
-    FirewallCommandError,
-> {
-    listener.set_nonblocking(true).map_err(|error| {
-        FirewallCommandError::new(
-            "Unable to wait for the service listener approval result.",
-            error.to_string(),
-        )
-    })?;
-    let deadline = std::time::Instant::now() + ELEVATED_IPC_TIMEOUT;
-    loop {
-        match listener.accept() {
-            Ok(result) => return Ok(result),
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                if std::time::Instant::now() >= deadline {
-                    return Err(FirewallCommandError::new(
-                        "The service listener approval request did not return a result.",
-                        "timed out waiting for elevated bind helper response",
-                    ));
-                }
-                std::thread::sleep(std::time::Duration::from_millis(25));
-            }
-            Err(error) => {
-                return Err(FirewallCommandError::new(
-                    "Unable to wait for the service listener approval result.",
-                    error.to_string(),
-                ));
-            }
-        }
-    }
-}
-
-/// 回复行必须逐字节读到换行：其后的 fd 由 recvmsg 携带，不能用 BufReader
-/// 预读，否则 fd 附件与字节流会错位。
+// Length framing avoids a syscall per byte without reading past the JSON
+// into the SCM_RIGHTS messages that follow it.
 #[cfg(target_os = "linux")]
 fn read_bind_response(
     stream: &mut std::os::unix::net::UnixStream,
@@ -447,32 +392,23 @@ fn read_bind_response(
                 error.to_string(),
             )
         })?;
-    let mut buffer = Vec::new();
-    let mut byte = [0u8; 1];
-    loop {
-        let size = stream.read(&mut byte).map_err(|error| {
-            FirewallCommandError::new(
-                "Unable to read the service listener approval result.",
-                error.to_string(),
-            )
-        })?;
-        if size == 0 {
-            return Err(FirewallCommandError::new(
-                "The service listener approval result was invalid.",
-                "elevated bind helper closed the reply channel",
-            ));
-        }
-        if byte[0] == b'\n' {
-            break;
-        }
-        buffer.push(byte[0]);
-        if buffer.len() > 64 * 1024 {
-            return Err(FirewallCommandError::new(
-                "The service listener approval result was invalid.",
-                "response line exceeded 64 KiB",
-            ));
-        }
+    let failure = |error: std::io::Error| {
+        FirewallCommandError::new(
+            "Unable to read the service listener approval result.",
+            error.to_string(),
+        )
+    };
+    let mut length = [0u8; 4];
+    stream.read_exact(&mut length).map_err(failure)?;
+    let length = u32::from_be_bytes(length) as usize;
+    if length == 0 || length > MAX_BIND_RESPONSE {
+        return Err(FirewallCommandError::new(
+            "The service listener approval result was invalid.",
+            "invalid response frame length",
+        ));
     }
+    let mut buffer = vec![0; length];
+    stream.read_exact(&mut buffer).map_err(failure)?;
     serde_json::from_slice(&buffer).map_err(|error| {
         FirewallCommandError::new(
             "The service listener approval result was invalid.",
@@ -480,6 +416,13 @@ fn read_bind_response(
         )
     })
 }
+
+#[cfg(target_os = "linux")]
+const CONTROL_WORDS: usize = {
+    // SAFETY: CMSG_SPACE is a pure size calculation for one descriptor.
+    let bytes = unsafe { libc::CMSG_SPACE(std::mem::size_of::<libc::c_int>() as _) } as usize;
+    bytes.div_ceil(std::mem::size_of::<usize>())
+};
 
 /// 经 SCM_RIGHTS 发送一个 fd，附 1 字节载荷（stream 套接字要求每条消息
 /// 至少 1 字节才能携带控制信息）。
@@ -495,8 +438,8 @@ fn send_fd(
         iov_base: payload.as_ptr() as *mut libc::c_void,
         iov_len: 1,
     };
-    let mut control =
-        vec![0u8; unsafe { libc::CMSG_SPACE(std::mem::size_of::<libc::c_int>() as _) } as usize];
+    // Linux cmsghdr requires native word alignment.
+    let mut control = [0usize; CONTROL_WORDS];
     // SAFETY: msg 指向有效的 iov 与 control 缓冲区，control 容量按
     // CMSG_SPACE 分配，写入不超过 CMSG_LEN(sizeof c_int)。
     let result = unsafe {
@@ -504,7 +447,7 @@ fn send_fd(
         message.msg_iov = &iov as *const libc::iovec as *mut libc::iovec;
         message.msg_iovlen = 1;
         message.msg_control = control.as_mut_ptr() as *mut libc::c_void;
-        message.msg_controllen = control.len() as _;
+        message.msg_controllen = std::mem::size_of_val(&control) as _;
         let header = libc::CMSG_FIRSTHDR(&message);
         if header.is_null() {
             return Err(FirewallCommandError::new(
@@ -516,7 +459,7 @@ fn send_fd(
         (*header).cmsg_type = libc::SCM_RIGHTS;
         (*header).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<libc::c_int>() as _) as _;
         std::ptr::write(libc::CMSG_DATA(header) as *mut libc::c_int, fd);
-        libc::sendmsg(stream.as_raw_fd(), &message, 0)
+        libc::sendmsg(stream.as_raw_fd(), &message, libc::MSG_NOSIGNAL)
     };
     if result < 0 {
         return Err(FirewallCommandError::new(
@@ -538,17 +481,18 @@ fn recv_fd(
         iov_base: payload.as_mut_ptr() as *mut libc::c_void,
         iov_len: 1,
     };
-    let mut control =
-        vec![0u8; unsafe { libc::CMSG_SPACE(std::mem::size_of::<libc::c_int>() as _) } as usize];
+    // Linux cmsghdr requires native word alignment.
+    let mut control = [0usize; CONTROL_WORDS];
     // SAFETY: msg_iov/msg_control 分别指向有效的 iov 与 control 缓冲区，
     // 容量按 CMSG_SPACE 分配，recvmsg 写入不越界。
     let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
     message.msg_iov = &mut iov;
     message.msg_iovlen = 1;
     message.msg_control = control.as_mut_ptr() as *mut libc::c_void;
-    message.msg_controllen = control.len() as _;
+    message.msg_controllen = std::mem::size_of_val(&control) as _;
     // SAFETY: message 及其引用的缓冲区均有效。
-    let received = unsafe { libc::recvmsg(stream.as_raw_fd(), &mut message, 0) };
+    let received =
+        unsafe { libc::recvmsg(stream.as_raw_fd(), &mut message, libc::MSG_CMSG_CLOEXEC) };
     if received <= 0 {
         return Err(FirewallCommandError::new(
             "Unable to receive the service listener socket.",
@@ -574,7 +518,7 @@ fn recv_fd(
 /// 返回 true 表示当前进程是 helper，调用方应立即返回，不再启动应用。
 #[cfg(target_os = "linux")]
 pub(crate) fn handle_elevated_bind_helper() -> bool {
-    use std::{ffi::OsStr, os::unix::net::UnixStream, process};
+    use std::{ffi::OsStr, process};
 
     let mut args = std::env::args_os();
     let _ = args.next();
@@ -591,90 +535,61 @@ pub(crate) fn handle_elevated_bind_helper() -> bool {
         process::exit(2);
     };
 
-    match run_bind_helper(&request) {
-        Ok(sockets) => {
-            let response = ElevatedBindResponse {
-                nonce: request.reply.nonce.clone(),
-                ok: true,
-                user_message: None,
-                detail: None,
-                protocols: sockets.iter().map(BoundSocket::protocol).collect(),
-            };
-            match UnixStream::connect(&request.reply.path) {
-                Ok(mut stream) => {
-                    if let Err(error) = write_response_line(&mut stream, &response) {
-                        eprintln!("elevated bind helper: failed to write response line: {error}");
-                    }
-                    for socket in &sockets {
-                        let _ = send_fd(&stream, socket.raw_fd());
-                    }
-                }
-                Err(error) => {
-                    eprintln!("elevated bind helper: failed to connect reply socket: {error}");
-                }
-            }
-            process::exit(0);
+    let (sockets, error) = match run_bind_helper(&request) {
+        Ok(sockets) => (sockets, None),
+        Err(error) => (Vec::new(), Some(error)),
+    };
+    let response = ElevatedBindResponse {
+        nonce: request.reply.nonce.clone(),
+        ok: error.is_none(),
+        user_message: error.as_ref().map(|e| e.user_message.clone()),
+        detail: error.map(|e| e.detail),
+        protocols: sockets.iter().map(BoundSocket::protocol).collect(),
+    };
+    if send_bind_response(&request.reply, &response, &sockets).is_err() {
+        if response.ok
+            && firewall::remove_ports_rule_impl(
+                &request.prefix,
+                &request.firewall_ports,
+                request.firewall_protocol,
+            )
+            .is_err()
+        {
+            process::exit(4);
         }
-        Err(error) => {
-            let response = ElevatedBindResponse {
-                nonce: request.reply.nonce.clone(),
-                ok: false,
-                user_message: Some(error.user_message.clone()),
-                detail: Some(error.detail.clone()),
-                protocols: Vec::new(),
-            };
-            match UnixStream::connect(&request.reply.path) {
-                Ok(mut stream) => {
-                    if let Err(error) = write_response_line(&mut stream, &response) {
-                        eprintln!("elevated bind helper: failed to write response line: {error}");
-                    }
-                }
-                Err(error) => {
-                    eprintln!("elevated bind helper: failed to connect reply socket: {error}");
-                }
-            }
-            process::exit(1);
-        }
+        process::exit(3);
     }
+    process::exit(if response.ok { 0 } else { 1 });
+}
+
+#[cfg(target_os = "linux")]
+fn send_bind_response(
+    reply: &ElevatedBindReply,
+    response: &ElevatedBindResponse,
+    sockets: &[BoundSocket],
+) -> Result<(), FirewallCommandError> {
+    use std::os::unix::net::UnixStream;
+    let failure = |error: std::io::Error| {
+        FirewallCommandError::new("Unable to return the listener result.", error.to_string())
+    };
+    let mut stream = UnixStream::connect(&reply.path).map_err(failure)?;
+    stream
+        .set_write_timeout(Some(ELEVATED_IPC_TIMEOUT))
+        .map_err(failure)?;
+    write_bind_response(&mut stream, response).map_err(failure)?;
+    for socket in sockets {
+        send_fd(&stream, socket.raw_fd())?;
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
 fn run_bind_helper(
     request: &ElevatedBindRequest,
 ) -> Result<Vec<BoundSocket>, FirewallCommandError> {
-    let mut sockets = Vec::new();
-    for spec in &request.binds {
-        match bind_one(spec) {
-            Ok(socket) => sockets.push(socket),
-            Err(_) if spec.optional => {}
-            Err(error) => {
-                return Err(FirewallCommandError::new(
-                    format!(
-                        "The service could not bind to {} after administrator approval.",
-                        spec.addr
-                    ),
-                    error.to_string(),
-                ));
-            }
-        }
-    }
-    if sockets.is_empty() {
-        sockets = match &request.fallback {
-            Some(spec) => bind_one(spec).map(|socket| vec![socket]).map_err(|error| {
-                FirewallCommandError::new(
-                    format!(
-                        "The service could not bind to {} after administrator approval.",
-                        spec.addr
-                    ),
-                    error.to_string(),
-                )
-            }),
-            None => Err(FirewallCommandError::new(
-                "The service could not bind to any interface after administrator approval.",
-                "all optional bind addresses failed",
-            )),
-        }?;
-    }
+    let sockets = bind_direct(&request.binds, request.fallback.as_ref()).map_err(|error| {
+        FirewallCommandError::new("Unable to bind the service after approval.", error.message)
+    })?;
     firewall::replace_rules(
         request.previous.as_ref(),
         &request.prefix,
@@ -689,14 +604,22 @@ fn run_bind_helper(
 /// 被其他本地进程借道占用任意端口或改写无关防火墙规则。
 #[cfg(target_os = "linux")]
 fn validate_elevated_bind_request(request: ElevatedBindRequest) -> Option<ElevatedBindRequest> {
-    let privileged = |spec: &BindSpec| spec.addr.port() > 0 && spec.addr.port() < 1024;
+    let privileged = |spec: &BindSpec| {
+        (1..1024).contains(&spec.addr.port())
+            && spec.protocol == request.firewall_protocol
+            && request.firewall_ports.contains(&spec.addr.port())
+    };
     if request.previous.as_ref().is_some_and(|old| !old.valid()) {
         return None;
     }
-    if !firewall::valid_service(&request.prefix, request.firewall_protocol) || request.firewall_ports.is_empty() || request.firewall_ports.contains(&0) {
+    if !firewall::valid_service(&request.prefix, request.firewall_protocol)
+        || request.firewall_ports.is_empty()
+        || request.firewall_ports.contains(&0)
+    {
         return None;
     }
-    if request.binds.len() > 32
+    if (request.binds.is_empty() && request.fallback.is_none())
+        || request.binds.len() > 32
         || !request.binds.iter().all(privileged)
         || request
             .fallback
@@ -720,14 +643,23 @@ fn validate_elevated_bind_request(request: ElevatedBindRequest) -> Option<Elevat
 }
 
 #[cfg(target_os = "linux")]
-fn write_response_line(
+const MAX_BIND_RESPONSE: usize = 64 * 1024;
+
+#[cfg(target_os = "linux")]
+fn write_bind_response(
     stream: &mut std::os::unix::net::UnixStream,
     response: &ElevatedBindResponse,
 ) -> std::io::Result<()> {
     use std::io::Write;
 
-    let mut payload = serde_json::to_vec(response)?;
-    payload.push(b'\n');
+    let payload = serde_json::to_vec(response)?;
+    if payload.len() > MAX_BIND_RESPONSE {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "bind response exceeds 64 KiB",
+        ));
+    }
+    stream.write_all(&(payload.len() as u32).to_be_bytes())?;
     stream.write_all(&payload)
 }
 
@@ -744,6 +676,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn framed_reply_preserves_following_udp_descriptor() {
+        let (mut sender, mut receiver) = UnixStream::pair().unwrap();
+        let socket = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let response = ElevatedBindResponse {
+            nonce: "reply".into(),
+            ok: true,
+            user_message: None,
+            detail: None,
+            protocols: vec![FirewallProtocol::Udp],
+        };
+        write_bind_response(&mut sender, &response).unwrap();
+        send_fd(&sender, socket.as_raw_fd()).unwrap();
+        drop(sender);
+        assert_eq!(read_bind_response(&mut receiver).unwrap().nonce, "reply");
+        let fd = recv_fd(&receiver).unwrap();
+        // SAFETY: recv_fd returns a new, owned descriptor.
+        let copy = unsafe { std::net::UdpSocket::from_raw_fd(fd) };
+        assert_eq!(socket.local_addr().unwrap(), copy.local_addr().unwrap());
+    }
+
+    #[test]
+    fn rejects_oversized_or_truncated_reply() {
+        use std::io::Write;
+        for length in [0, 8, 65537] {
+            let (mut sender, mut receiver) = UnixStream::pair().unwrap();
+            sender.write_all(&u32::to_be_bytes(length)).unwrap();
+            drop(sender);
+            assert!(read_bind_response(&mut receiver).is_err());
+        }
+    }
+
+    #[test]
     fn fd_passing_round_trips_tcp_listener() {
         let (sender, receiver) = UnixStream::pair().unwrap();
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -754,6 +718,9 @@ mod tests {
         // SAFETY: fd 由 send_fd 经 SCM_RIGHTS 复制而来，此处独占封装一次。
         let received = unsafe { std::net::TcpListener::from_raw_fd(fd) };
         assert_eq!(received.local_addr().unwrap(), addr);
+        // SAFETY: received owns a valid descriptor throughout fcntl.
+        let flags = unsafe { libc::fcntl(received.as_raw_fd(), libc::F_GETFD) };
+        assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0);
     }
 
     fn request(prefix: &str, port: u16, reply_path: &str) -> ElevatedBindRequest {
@@ -785,22 +752,25 @@ mod tests {
     }
 
     #[test]
-    fn helper_validation_accepts_firewall_only_request() {
-        // 高端口服务（如代理）只提权放行防火墙、不绑定端口：空 binds + 无
-        // fallback 的「仅防火墙」请求必须被接受。
-        let request = ElevatedBindRequest {
-            previous: None,
-            prefix: "XTerm Proxy".to_string(),
-            firewall_ports: vec![3128],
-            firewall_protocol: FirewallProtocol::Tcp,
-            binds: Vec::new(),
-            fallback: None,
-            reply: ElevatedBindReply {
-                path: "/tmp/xterm-bind-firewall.sock".into(),
-                nonce: "nonce".to_string(),
-            },
-        };
-        assert!(validate_elevated_bind_request(request).is_some());
+    fn ftp_approval_binds_only_control_but_allows_passive_range() {
+        let mut req = request("XTerm FTP", 21, "/tmp/xterm-bind-ftp.sock");
+        req.firewall_ports = std::iter::once(21).chain(50000..=50100).collect();
+        let token = encode_elevated_token(&req);
+        let parsed = decode_elevated_token(std::iter::once(token.into())).unwrap();
+        let validated = validate_elevated_bind_request(parsed).unwrap();
+        assert_eq!(validated.binds.len(), 1);
+        assert_eq!(validated.binds[0].addr.port(), 21);
+        assert_eq!(validated.firewall_ports, req.firewall_ports);
+    }
+
+    #[test]
+    fn bind_helper_requires_matching_listener_and_rule() {
+        let mut req = request("XTerm SFTP", 22, "/tmp/xterm-bind-a.sock");
+        req.firewall_ports = vec![23];
+        assert!(validate_elevated_bind_request(req).is_none());
+        let mut req = request("XTerm SFTP", 22, "/tmp/xterm-bind-a.sock");
+        req.binds.clear();
+        assert!(validate_elevated_bind_request(req).is_none());
     }
 
     #[test]

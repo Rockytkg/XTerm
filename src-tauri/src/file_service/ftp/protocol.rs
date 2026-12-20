@@ -1,9 +1,9 @@
-use std::{future::Future, ops::RangeInclusive, path::PathBuf, sync::Arc, time::Duration};
+use std::{ops::RangeInclusive, path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
 use libunftp::{
     notification::{DataEvent, DataListener, EventMeta},
-    options::{ActivePassiveMode, Shutdown},
+    options::ActivePassiveMode,
     Server, ServerBuilder,
 };
 use tauri::AppHandle;
@@ -11,14 +11,16 @@ use tokio::sync::watch;
 use unftp_core::auth::{AuthenticationError, Authenticator, Credentials, DefaultUser, Principal};
 use unftp_sbe_fs::Filesystem;
 
+use super::passive::PassiveBinder;
+use crate::file_service::listener;
 use crate::{
-    elevated::{self, ServiceRule},
+    elevated::{self, BindSpec, BoundSocket, ServiceRule},
     file_service::{
         firewall::{self, FTP_RULE_PREFIX},
         manager::SharedPassword,
         models::{
             await_runtime_task, canonical_shared_dir, emit_file_service_config, emit_file_transfer,
-            parse_bind_address, validate_service_config, FileServiceConfig, TransferRegistry,
+            parse_bind_address, validate_service_config, FileServiceConfig, FileTransferEvent,
             DEFAULT_FTP_PASSIVE_END, DEFAULT_FTP_PASSIVE_START,
         },
         password::passwords_equal,
@@ -26,9 +28,6 @@ use crate::{
     logging,
 };
 
-// 外层任务还需等待停机信号调度和协议库的收尾。
-const FTP_TASK_DRAIN_TIMEOUT: Duration = Duration::from_secs(FTP_GRACE_PERIOD.as_secs() + 2);
-const FTP_GRACE_PERIOD: Duration = Duration::from_secs(5);
 const FTP_IDLE_SESSION_TIMEOUT_SECS: u64 = 300;
 
 pub(crate) struct FtpRuntimeHandle {
@@ -45,7 +44,8 @@ struct PasswordAuthenticator {
 
 impl std::fmt::Debug for PasswordAuthenticator {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PasswordAuthenticator").finish_non_exhaustive()
+        f.debug_struct("PasswordAuthenticator")
+            .finish_non_exhaustive()
     }
 }
 
@@ -76,81 +76,115 @@ impl Authenticator for PasswordAuthenticator {
     }
 }
 
-#[derive(Debug)]
-struct TransferListener {
-    app: AppHandle,
-    shared: Arc<TransferRegistry>,
-}
+#[derive(Clone, Debug)]
+struct TransferListener(AppHandle);
 
 #[async_trait]
 impl DataListener for TransferListener {
     async fn receive_data_event(&self, event: DataEvent, meta: EventMeta) {
-        let (direction, path, bytes) = match event {
-            DataEvent::Got { path, bytes } => ("read", path, bytes),
-            DataEvent::Put { path, bytes } => ("write", path, bytes),
-            _ => return,
-        };
-        let transfer_id = crate::ids::new_id();
-        self.shared
-            .start_transfer(&transfer_id, direction, &path, &meta.username, bytes);
-        if let Some(event) = self.shared.transfer_event(&transfer_id, false, None) {
-            emit_file_transfer(&self.app, event);
-        }
-        // DataEvent 是传输结束时一次性触发并携带最终字节数：把它计入状态，
-        // 让下面的完成事件能带上完整的 transferred 总量（返回值无需再发事件）。
-        let _ = self.shared.record_progress(&transfer_id, bytes);
-        if let Some(event) = self.shared.finish_transfer(&transfer_id, None) {
-            emit_file_transfer(&self.app, event);
+        if let Some(event) = completed_transfer(event, meta.username) {
+            emit_file_transfer(&self.0, event);
         }
     }
 }
 
-/// 组装 libunftp 服务器及其固定选项集。不触碰 AppHandle，使 e2e 测试可以
-/// 用完全相同的配置验证真实的数据通道行为（尤其是 0.0.0.0 通配绑定）。
-fn build_server(
+// libunftp 只在传输成功结束后回调一次，没有可用于计算进度的开始时间。
+fn completed_transfer(event: DataEvent, peer: String) -> Option<FileTransferEvent> {
+    let (direction, name, bytes) = match event {
+        DataEvent::Got { path, bytes } => ("read", path, bytes),
+        DataEvent::Put { path, bytes } => ("write", path, bytes),
+        _ => return None,
+    };
+    let now = crate::unix_timestamp_millis();
+    Some(FileTransferEvent {
+        transfer_id: crate::ids::new_id(),
+        direction: direction.into(),
+        name,
+        peer,
+        transferred: bytes,
+        total: bytes,
+        started_at_ms: now,
+        updated_at_ms: now,
+        done: true,
+        error: None,
+    })
+}
+
+// service() 消耗一个 Server，每个连接单独构建协议处理器。
+struct Sessions<L> {
     root: PathBuf,
     auth: Arc<PasswordAuthenticator>,
     passive_ports: RangeInclusive<u16>,
-    data_listener: impl DataListener + 'static,
-    shutdown_indicator: impl Future<Output = Shutdown> + Send + Sync + 'static,
-) -> Result<Server<Filesystem, DefaultUser>, String> {
-    // libunftp 的存储工厂闭包签名无法返回 Result；先在这里打开一次根目录，
-    // 把配置性错误变成干净的启动失败，闭包内的 expect 只剩“运行期目录被删除”
-    // 这一极端路径。
-    Filesystem::new(&root)
-        .map_err(|error| format!("failed to open FTP shared directory: {error}"))?;
-    ServerBuilder::with_authenticator(
-        Box::new(move || Filesystem::new(root.clone()).expect("FTP root validated at startup")),
-        auth,
-    )
-    .passive_ports(passive_ports)
-    .active_passive_mode(ActivePassiveMode::ActiveAndPassive)
-    .idle_session_timeout(FTP_IDLE_SESSION_TIMEOUT_SECS)
-    .notify_data(data_listener)
-    .shutdown_indicator(shutdown_indicator)
-    .build()
-    .map_err(|error| error.to_string())
+    events: L,
 }
 
-// libunftp 0.25 的普通监听模式用 SocketAddr 直接 bind，首次 poll 即完成
-// 绑定或返回错误。保留同一个 future，避免探测端口后释放再绑定的竞争。
-// 升级时用端口占用和即时连接测试复核这一行为。
-async fn bind_server(
-    server: Server<Filesystem, DefaultUser>,
-    address: std::net::SocketAddr,
-) -> Result<impl Future<Output = Result<(), libunftp::ServerError>> + Send + 'static, String> {
-    let mut listener = Box::pin(server.listen(address.to_string()));
-    match futures_util::poll!(&mut listener) {
-        std::task::Poll::Pending => Ok(listener),
-        std::task::Poll::Ready(Err(error)) => {
-            if let Some(io) = std::error::Error::source(&error)
-                .and_then(|source| source.downcast_ref::<std::io::Error>())
-            {
-                return Err(crate::elevated::format_bind_error(address, io));
+impl<L: DataListener + Clone + 'static> Sessions<L> {
+    fn server(&self, binder: PassiveBinder) -> Result<Server<Filesystem, DefaultUser>, String> {
+        // 库的存储工厂不能返回错误。提前打开目录，目录失效时仅拒绝当前连接。
+        let storage = Filesystem::new(&self.root)
+            .map_err(|error| format!("failed to open FTP shared directory: {error}"))?;
+        let storage = parking_lot::Mutex::new(Some(storage));
+        ServerBuilder::with_authenticator(
+            Box::new(move || {
+                storage
+                    .lock()
+                    .take()
+                    .expect("one storage per FTP service call")
+            }),
+            self.auth.clone(),
+        )
+        .binder(binder)
+        .passive_ports(self.passive_ports.clone())
+        .active_passive_mode(ActivePassiveMode::ActiveAndPassive)
+        .idle_session_timeout(FTP_IDLE_SESSION_TIMEOUT_SECS)
+        .notify_data(self.events.clone())
+        .build()
+        .map_err(|error| error.to_string())
+    }
+
+    async fn start(
+        self,
+        socket: std::net::TcpListener,
+        shutdown: watch::Receiver<bool>,
+    ) -> Result<listener::Worker, String> {
+        let sessions = Arc::new(self);
+        let binder = PassiveBinder::default();
+        listener::start("ftp.runtime", socket, shutdown, move |stream, _| {
+            let binder = binder.clone();
+            let sessions = sessions.clone();
+            async move {
+                // 打开网络共享目录可能阻塞，不能占用所有会话共用的 I/O 线程。
+                let server = tokio::task::spawn_blocking(move || sessions.server(binder))
+                    .await
+                    .map_err(|error| error.to_string())??;
+                server
+                    .service(stream)
+                    .await
+                    .map_err(|error| error.to_string())
             }
-            Err(format!("FTP bind {address} failed: {error}"))
-        }
-        std::task::Poll::Ready(Ok(())) => Err("FTP listener stopped during startup".into()),
+        })
+        .await
+    }
+}
+
+async fn bind_control(
+    address: std::net::SocketAddr,
+    passive_ports: RangeInclusive<u16>,
+) -> Result<std::net::TcpListener, String> {
+    let sockets = elevated::bind_service_sockets(
+        ServiceRule {
+            prefix: FTP_RULE_PREFIX,
+            action: "ftp.firewall.allow",
+            protocol: crate::firewall::FirewallProtocol::Tcp,
+            ports: firewall::ftp_ports(address.port(), passive_ports),
+        },
+        vec![BindSpec::tcp(address)],
+        None,
+    )
+    .await?;
+    match sockets.into_iter().next() {
+        Some(BoundSocket::Tcp(socket)) => Ok(socket),
+        _ => Err("The FTP control listener was not created.".into()),
     }
 }
 
@@ -168,46 +202,49 @@ pub(crate) async fn start_runtime(
         username: config.username.clone(),
         password,
     });
-    let listener = TransferListener {
-        app: app.clone(),
-        shared: TransferRegistry::new(),
+    let sessions = Sessions {
+        root,
+        auth,
+        passive_ports: passive_ports.clone(),
+        events: TransferListener(app.clone()),
     };
+    // 在授权前确认文件系统后端能够打开共享目录，无需创建一次性协议实例。
+    let path = sessions.root.clone();
+    tokio::task::spawn_blocking(move || Filesystem::new(path).map(drop))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("failed to open FTP shared directory: {error}"))?;
     let shutdown_observer = shutdown_rx.clone();
-    let shutdown_indicator = async move {
-        let mut receiver = shutdown_rx;
-        let _ = receiver.changed().await;
-        Shutdown::new().grace_period(FTP_GRACE_PERIOD)
+    let socket = bind_control(bind_addr, passive_ports.clone()).await?;
+    let listening = match sessions.start(socket, shutdown_rx).await {
+        Ok(worker) => worker,
+        Err(error) => {
+            return match firewall::remove_ftp_ports(config.port, passive_ports).await {
+                Ok(()) => Err(error),
+                Err(cleanup) => Err(format!("{error}. Firewall cleanup failed: {cleanup}")),
+            };
+        }
     };
-    let server = build_server(root, auth, passive_ports.clone(), listener, shutdown_indicator)?;
-    let listening = bind_server(server, bind_addr).await?;
-    elevated::allow_service_rule(&ServiceRule {
-        prefix: crate::firewall::service_prefix(FTP_RULE_PREFIX, Some(bind_addr.is_ipv6())),
-        action: "ftp.firewall.allow",
-        protocol: crate::firewall::FirewallProtocol::Tcp,
-        ports: std::iter::once(config.port)
-            .chain(passive_ports.clone())
-            .collect(),
-    })
-    .await?;
     // 异常退出与手动停止可能重叠。共享清理结果，取消授权也不自动重试。
     let cleanup = Arc::new(tokio::sync::OnceCell::new());
     let task_cleanup = cleanup.clone();
     let task_port = config.port;
     let task_passive_ports = passive_ports.clone();
     let stopped_config = config.clone();
-    let status_app = app.clone();
+    let status_app = app;
     let accept_task = tauri::async_runtime::spawn(async move {
-        let result = listening.await;
+        let result = listening
+            .await
+            .unwrap_or_else(|error| Err(error.to_string()));
         if let Err(error) = result {
             logging::event("ftp.runtime", "ftp.task.failed")
                 .field("error", &error)
                 .warn();
             if !*shutdown_observer.borrow() {
                 // 非主动停机时没有调用方负责清理防火墙。
-                if let Err(cleanup_error) =
-                    task_cleanup
-                        .get_or_init(|| firewall::remove_ftp_ports(task_port, task_passive_ports))
-                        .await
+                if let Err(cleanup_error) = task_cleanup
+                    .get_or_init(|| firewall::remove_ftp_ports(task_port, task_passive_ports))
+                    .await
                 {
                     logging::event("ftp.runtime", "ftp.firewall.cleanup_failed")
                         .field("error", cleanup_error)
@@ -233,19 +270,17 @@ pub(crate) async fn start_runtime(
 
 pub(crate) async fn stop_runtime(runtime: FtpRuntimeHandle, port: u16) -> Result<(), String> {
     let _ = runtime.shutdown_tx.send(true);
-    let task_result = await_runtime_task("FTP", FTP_TASK_DRAIN_TIMEOUT, runtime.accept_task).await;
+    let task_result = await_runtime_task("FTP", listener::DRAIN_TIMEOUT, runtime.accept_task).await;
     let firewall_result = runtime
         .cleanup
         .get_or_init(|| firewall::remove_ftp_ports(port, runtime.passive_ports))
         .await
         .clone();
     // 两个清理步骤相互独立：任一失败都要上报，不能让先到的 `?` 吞掉另一个错误。
-    let errors = [task_result, firewall_result]
-        .into_iter()
-        .filter_map(Result::err)
-        .collect::<Vec<_>>();
-    if !errors.is_empty() {
-        return Err(errors.join("; "));
+    match (task_result, firewall_result) {
+        (Err(task), Err(firewall)) => return Err(format!("{task}; {firewall}")),
+        (Err(error), _) | (_, Err(error)) => return Err(error),
+        (Ok(()), Ok(())) => {}
     }
     logging::event("ftp.runtime", "ftp.stop.success")
         .field("port", port)
@@ -264,10 +299,7 @@ mod tests {
     };
 
     use async_trait::async_trait;
-    use libunftp::{
-        notification::{DataEvent, DataListener, EventMeta},
-        options::Shutdown,
-    };
+    use libunftp::notification::{DataEvent, DataListener, EventMeta};
     use tokio::{
         io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
         net::{
@@ -278,16 +310,52 @@ mod tests {
         time::timeout,
     };
 
-    use super::{bind_server, build_server, PasswordAuthenticator};
+    use super::{bind_control, listener, PasswordAuthenticator, Sessions};
 
     const IO_TIMEOUT: Duration = Duration::from_secs(10);
 
-    #[derive(Debug)]
+    #[derive(Clone, Debug)]
     struct NopListener;
 
     #[async_trait]
     impl DataListener for NopListener {
         async fn receive_data_event(&self, _event: DataEvent, _meta: EventMeta) {}
+    }
+
+    #[test]
+    fn transfer_notifications_are_terminal_even_for_empty_files() {
+        for (event, direction, bytes) in [
+            (
+                DataEvent::Got {
+                    path: "test".into(),
+                    bytes: 42,
+                },
+                "read",
+                42,
+            ),
+            (
+                DataEvent::Put {
+                    path: "test".into(),
+                    bytes: 0,
+                },
+                "write",
+                0,
+            ),
+        ] {
+            let result = super::completed_transfer(event, "user".into()).unwrap();
+            assert!(result.done && result.error.is_none());
+            assert_eq!(result.direction, direction);
+            assert_eq!(result.peer, "user");
+            assert_eq!(result.name, "test");
+            assert_eq!((result.transferred, result.total), (bytes, bytes));
+        }
+        assert!(super::completed_transfer(
+            DataEvent::Deleted {
+                path: "test".into()
+            },
+            "user".into()
+        )
+        .is_none());
     }
 
     fn free_port() -> u16 {
@@ -398,33 +466,34 @@ mod tests {
 
     struct TestServer {
         shutdown: watch::Sender<bool>,
-        task: tokio::task::JoinHandle<Result<(), libunftp::ServerError>>,
+        task: listener::Worker,
         root: PathBuf,
         control_addr: SocketAddr,
     }
 
-    /// 以 0.0.0.0 通配绑定启动与生产完全相同的 libunftp 配置（build_server）。
+    /// 只跳过系统防火墙操作，监听和协议处理与生产路径一致。
     async fn start_test_server(passive_ports: RangeInclusive<u16>) -> TestServer {
         let root = std::env::temp_dir().join(format!("xterm-ftp-e2e-{}", crate::ids::new_id()));
         std::fs::create_dir(&root).unwrap();
         // 与生产路径一致使用 canonical 形式（Windows 上为 \\?\ 前缀路径）。
         let root = std::fs::canonicalize(root).unwrap();
-        let control_port = free_port();
+        let socket = std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let control_port = socket.local_addr().unwrap().port();
         let auth = Arc::new(PasswordAuthenticator {
             username: "admin".to_string(),
             password: Arc::new(parking_lot::RwLock::new("admin".to_string())),
         });
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let indicator = async move {
-            let mut receiver = shutdown_rx;
-            let _ = receiver.changed().await;
-            Shutdown::new().grace_period(Duration::from_millis(100))
-        };
-        let server = build_server(root.clone(), auth, passive_ports, NopListener, indicator)
-            .expect("build FTP server");
-        let address = SocketAddr::from((Ipv4Addr::UNSPECIFIED, control_port));
-        let listening = bind_server(server, address).await.unwrap();
-        let task = tokio::spawn(listening);
+        let task = Sessions {
+            root: root.clone(),
+            auth,
+            passive_ports,
+            events: NopListener,
+        }
+        .start(socket, shutdown_rx)
+        .await
+        .unwrap();
         TestServer {
             shutdown: shutdown_tx,
             task,
@@ -441,24 +510,64 @@ mod tests {
             password: Arc::new(parking_lot::RwLock::new("test-only".into())),
         });
         assert!(!format!("{auth:?}").contains("test-only"));
-        let server = build_server(
-            std::env::temp_dir(),
-            auth,
-            50000..=50100,
-            NopListener,
-            std::future::pending(),
-        )
-        .unwrap();
-        let result = bind_server(server, occupied.local_addr().unwrap()).await;
+        let result = bind_control(occupied.local_addr().unwrap(), 50000..=50100).await;
         assert!(result.is_err());
     }
 
     impl TestServer {
         async fn stop(self) {
             let _ = self.shutdown.send(true);
-            let _ = timeout(IO_TIMEOUT, self.task).await;
+            timeout(IO_TIMEOUT, self.task)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
             let _ = std::fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unavailable_root_only_rejects_new_session_and_can_recover() {
+        let server = start_test_server(50000..=50100).await;
+        let mut existing = FtpClient::connect(server.control_addr).await;
+        login(&mut existing).await;
+        let moved = server.root.with_extension("moved");
+        std::fs::rename(&server.root, &moved).unwrap();
+        let mut rejected = TcpStream::connect(server.control_addr).await.unwrap();
+        let mut byte = [0];
+        let closed = timeout(IO_TIMEOUT, rejected.read(&mut byte)).await.unwrap();
+        std::fs::rename(&moved, &server.root).unwrap();
+        assert!(matches!(closed, Ok(0) | Err(_)));
+        assert_eq!(existing.command("NOOP").await.0, 200);
+        let mut recovered = FtpClient::connect(server.control_addr).await;
+        login(&mut recovered).await;
+        server.stop().await;
+    }
+
+    #[tokio::test]
+    async fn stop_releases_active_control_and_pending_passive_listeners() {
+        let port = free_port();
+        let server = start_test_server(port..=port).await;
+        let address = server.control_addr;
+        let mut first = FtpClient::connect(address).await;
+        login(&mut first).await;
+        assert_eq!(first.command("EPSV").await.0, 229);
+        let mut second = FtpClient::connect(address).await;
+        login(&mut second).await;
+        assert_eq!(second.command("EPSV").await.0, 425);
+        server.stop().await;
+        let mut buf = [0; 1];
+        let closed = timeout(IO_TIMEOUT, first.reader.read(&mut buf))
+            .await
+            .unwrap();
+        assert!(matches!(closed, Ok(0) | Err(_)));
+        let _control = TcpListener::bind((Ipv4Addr::UNSPECIFIED, address.port()))
+            .await
+            .unwrap();
+        let _data = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -487,7 +596,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn wildcard_bind_serves_passive_and_active_transfers() {
         let passive_start = free_port();
-        let server = start_test_server(passive_start..=passive_start + 4).await;
+        let server = start_test_server(passive_start..=passive_start.saturating_add(4)).await;
         let payload: Vec<u8> = (0..4096u32).map(|value| (value % 251) as u8).collect();
         std::fs::write(server.root.join("seed.bin"), &payload).unwrap();
 
@@ -556,7 +665,7 @@ mod tests {
             return;
         };
         let passive_start = free_port();
-        let server = start_test_server(passive_start..=passive_start + 4).await;
+        let server = start_test_server(passive_start..=passive_start.saturating_add(4)).await;
         std::fs::write(server.root.join("nic.txt"), b"via interface").unwrap();
 
         let control_addr = SocketAddr::new(IpAddr::V4(interface_ip), server.control_addr.port());

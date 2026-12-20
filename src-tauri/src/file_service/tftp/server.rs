@@ -51,6 +51,7 @@ pub(crate) async fn start_runtime(
     config: FileServiceConfig,
 ) -> Result<TftpRuntimeHandle, String> {
     let bind_addr = parse_bind_address("TFTP", &config.bind_ip, config.port)?;
+    let root = canonical_shared_dir("TFTP", &config.shared_dir).await?;
     let bind_specs = if !bind_addr.ip().is_unspecified() {
         vec![BindSpec::udp(bind_addr, false)]
     } else {
@@ -77,7 +78,6 @@ pub(crate) async fn start_runtime(
         BoundSocket::Tcp(_) => Err("The TFTP listener protocol was invalid.".to_string()),
     })
     .collect::<Result<Vec<_>, _>>()?;
-    let root = canonical_shared_dir("TFTP", &config.shared_dir).await?;
 
     let shared = TransferRegistry::new();
     let active_requests: ActiveRequests = Arc::new(parking_lot::Mutex::new(HashSet::new()));

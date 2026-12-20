@@ -12,15 +12,14 @@ use tauri::AppHandle;
 use tokio::{
     fs,
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
-    net::TcpListener,
-    sync::{watch, Mutex},
-    task::JoinSet,
+    sync::watch,
     time::Instant,
 };
 
 use crate::{
     elevated::{self, BindSpec, BoundSocket, ServiceRule},
     file_service::{
+        listener,
         manager::SharedPassword,
         models::{
             await_runtime_task, canonical_shared_dir, emit_file_service_config, emit_file_transfer,
@@ -33,19 +32,13 @@ use crate::{
 };
 
 const SFTP_MAX_READ: u32 = 256 * 1024;
-const SFTP_TASK_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// read/write requests arrive once per client chunk (typically 32 KiB);
 /// emitting a progress event per request would flood the IPC channel on large
 /// transfers.  Progress events go out at most once per interval per transfer
 /// — the registry still counts every byte, and close/Drop always emit the
 /// terminal event, so no accounting or final state is lost.
 const SFTP_PROGRESS_INTERVAL: Duration = Duration::from_millis(80);
-/// A transient accept error (EMFILE/ENFILE under load) only costs a 100 ms
-/// backoff, but a listener failing this many times in a row is dead — its
-/// socket is gone and accept can never succeed again.  The loop then gives up
-/// so the service is reported as stopped instead of retrying forever.
-const SFTP_MAX_ACCEPT_FAILURES: u32 = 50;
-
 pub(crate) struct SftpRuntimeHandle {
     shutdown_tx: watch::Sender<bool>,
     pub(crate) accept_task: tauri::async_runtime::JoinHandle<()>,
@@ -76,37 +69,65 @@ pub(crate) async fn start_runtime(
     .next()
     .ok_or_else(|| "The SFTP listener was not created.".to_string())?;
     let listener = match raw_listener {
-        BoundSocket::Tcp(listener) => TcpListener::from_std(listener)
-            .map_err(|error| format!("failed to prepare SFTP server socket: {error}"))?,
+        BoundSocket::Tcp(listener) => listener,
         BoundSocket::Udp(_) => return Err("The SFTP listener protocol was invalid.".to_string()),
     };
     let preferred = crate::ssh_algorithms::preferred(false);
-    let mut server_config = server::Config {
+    let server_config = Arc::new(server::Config {
+        inactivity_timeout: Some(Duration::from_secs(300)),
         auth_rejection_time: Duration::from_secs(1),
         auth_rejection_time_initial: Some(Duration::from_millis(100)),
         keys: host_keys,
         preferred,
         ..Default::default()
-    };
-    server_config.inactivity_timeout = Some(Duration::from_secs(300));
+    });
 
     let shared = TransferRegistry::new();
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let context = SftpServerContext {
+    let context = Arc::new(SftpServerContext {
         root: shared_dir,
         username: config.username.clone(),
         password,
         app: app.clone(),
         shared,
+    });
+    let worker = match listener::start(
+        "sftp.runtime",
+        listener,
+        shutdown_rx,
+        move |stream, peer| {
+            let config = server_config.clone();
+            let handler = SshSession {
+                context: context.clone(),
+                peer,
+                channels: HashMap::new(),
+            };
+            async move {
+                // run_stream 只完成握手，必须继续等待后台会话才能正确计算并发数。
+                let session = server::run_stream(config, stream, handler)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                session.await.map_err(|e| e.to_string())
+            }
+        },
+    )
+    .await
+    {
+        Ok(worker) => worker,
+        Err(error) => {
+            return match remove_rule(config.port).await {
+                Ok(()) => Err(error),
+                Err(cleanup) => Err(format!("{error}. Firewall cleanup failed: {cleanup}")),
+            }
+        }
     };
-    let task_app = app.clone();
     let stopped_config = config.clone();
     let accept_task = tauri::async_runtime::spawn(async move {
-        // A failed accept loop means the listener is gone; re-emit the config
-        // (emit_file_service_config forces running=false) so the UI reflects
-        // that the service is no longer running.
-        if accept_loop(listener, Arc::new(server_config), context, shutdown_rx).await {
-            emit_file_service_config(&task_app, stopped_config);
+        if let Err(error) = worker.await.unwrap_or_else(|e| Err(e.to_string())) {
+            logging::event("sftp.runtime", "sftp.task.failed")
+                .field("error", error)
+                .warn();
+            emit_file_service_config(&app, stopped_config);
         }
     });
 
@@ -123,15 +144,8 @@ pub(crate) async fn start_runtime(
 pub(crate) async fn stop_runtime(runtime: SftpRuntimeHandle, port: u16) -> Result<(), String> {
     let _ = runtime.shutdown_tx.send(true);
     let task_result =
-        await_runtime_task("SFTP", SFTP_TASK_DRAIN_TIMEOUT, runtime.accept_task).await;
-    let firewall_result = crate::firewall::remove_service_port_rule(
-        "XTerm SFTP",
-        "sftp.firewall.remove",
-        port,
-        crate::firewall::FirewallProtocol::Tcp,
-    )
-    .await
-    .map_err(|error| error.user_message.clone());
+        await_runtime_task("SFTP", listener::DRAIN_TIMEOUT, runtime.accept_task).await;
+    let firewall_result = remove_rule(port).await;
     task_result?;
     firewall_result?;
     logging::event("sftp.runtime", "sftp.stop.success")
@@ -140,7 +154,17 @@ pub(crate) async fn stop_runtime(runtime: SftpRuntimeHandle, port: u16) -> Resul
     Ok(())
 }
 
-#[derive(Clone)]
+async fn remove_rule(port: u16) -> Result<(), String> {
+    crate::firewall::remove_service_port_rule(
+        "XTerm SFTP",
+        "sftp.firewall.remove",
+        port,
+        crate::firewall::FirewallProtocol::Tcp,
+    )
+    .await
+    .map_err(|error| error.user_message)
+}
+
 struct SftpServerContext {
     root: PathBuf,
     username: String,
@@ -149,124 +173,22 @@ struct SftpServerContext {
     shared: Arc<TransferRegistry>,
 }
 
-/// Returns true when the loop ended because the listener kept failing
-/// (as opposed to a requested shutdown).
-async fn accept_loop(
-    listener: TcpListener,
-    config: Arc<server::Config>,
-    context: SftpServerContext,
-    mut shutdown_rx: watch::Receiver<bool>,
-) -> bool {
-    let mut connections = JoinSet::new();
-    let mut failed = false;
-    let mut consecutive_failures = 0u32;
-    loop {
-        tokio::select! {
-            changed = shutdown_rx.changed() => {
-                if changed.is_err() || *shutdown_rx.borrow() { break; }
-            }
-            accepted = listener.accept() => {
-                let (stream, peer) = match accepted {
-                    Ok(connection) => connection,
-                    Err(error) => {
-                        logging::event("sftp.runtime", "sftp.accept.failed")
-                            .field("error", error.to_string())
-                            .warn();
-                        consecutive_failures += 1;
-                        if consecutive_failures >= SFTP_MAX_ACCEPT_FAILURES {
-                            // The listener has failed continuously across the
-                            // whole backoff window; it cannot recover, so stop
-                            // instead of spinning at the retry interval forever.
-                            failed = true;
-                            break;
-                        }
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                        continue;
-                    }
-                };
-                consecutive_failures = 0;
-                let handler = SshSession::new(
-                    context.root.clone(),
-                    context.username.clone(),
-                    context.password.clone(),
-                    context.app.clone(),
-                    context.shared.clone(),
-                    peer,
-                );
-                let config = config.clone();
-                connections.spawn(async move {
-                    if let Err(error) = server::run_stream(config, stream, handler).await {
-                        logging::event("sftp.runtime", "sftp.connection.failed")
-                            .field("peer", peer)
-                            .field("error", error.to_string())
-                        .debug();
-                    }
-                });
-            }
-            completed = connections.join_next(), if !connections.is_empty() => {
-                if let Some(Err(error)) = completed {
-                    logging::event("sftp.runtime", "sftp.connection.task_failed")
-                        .field("error", error.to_string())
-                        .warn();
-                }
-            }
-        }
-    }
-    connections.abort_all();
-    while connections.join_next().await.is_some() {}
-    failed
-}
-
-#[derive(Clone)]
 struct SshSession {
-    root: PathBuf,
-    username: String,
-    password: SharedPassword,
-    app: AppHandle,
-    shared: Arc<TransferRegistry>,
+    context: Arc<SftpServerContext>,
     peer: SocketAddr,
-    channels: Arc<Mutex<HashMap<ChannelId, Channel<server::Msg>>>>,
-}
-
-impl SshSession {
-    fn new(
-        root: PathBuf,
-        username: String,
-        password: SharedPassword,
-        app: AppHandle,
-        shared: Arc<TransferRegistry>,
-        peer: SocketAddr,
-    ) -> Self {
-        Self {
-            root,
-            username,
-            password,
-            app,
-            shared,
-            peer,
-            channels: Arc::new(Mutex::new(HashMap::new())),
-        }
-    }
-}
-
-impl server::Server for SshSession {
-    type Handler = Self;
-
-    fn new_client(&mut self, _: Option<SocketAddr>) -> Self::Handler {
-        self.clone()
-    }
+    channels: HashMap<ChannelId, Channel<server::Msg>>,
 }
 
 impl server::Handler for SshSession {
-    type Error = anyhow::Error;
+    type Error = russh::Error;
 
     async fn auth_password(
         &mut self,
         user: &str,
         password: &str,
     ) -> Result<server::Auth, Self::Error> {
-        let expected = self.password.read().clone();
-        if user == self.username && passwords_equal(password, &expected) {
+        if user == self.context.username && passwords_equal(password, &self.context.password.read())
+        {
             Ok(server::Auth::Accept)
         } else {
             // 审计拒绝事件：只记用户名与来源地址，绝不记口令。
@@ -287,7 +209,7 @@ impl server::Handler for SshSession {
         reply: server::ChannelOpenHandle,
         _: &mut server::Session,
     ) -> Result<(), Self::Error> {
-        self.channels.lock().await.insert(channel.id(), channel);
+        self.channels.insert(channel.id(), channel);
         reply.accept().await;
         Ok(())
     }
@@ -302,20 +224,27 @@ impl server::Handler for SshSession {
             session.channel_failure(channel_id)?;
             return Ok(());
         }
-        let channel = self
-            .channels
-            .lock()
-            .await
-            .remove(&channel_id)
-            .ok_or_else(|| anyhow::anyhow!("SFTP channel not found"))?;
+        let Some(channel) = self.channels.remove(&channel_id) else {
+            session.channel_failure(channel_id)?;
+            return Ok(());
+        };
         session.channel_success(channel_id)?;
         let handler = SftpSession::new(
-            self.root.clone(),
-            self.app.clone(),
-            self.shared.clone(),
+            self.context.root.clone(),
+            self.context.app.clone(),
+            self.context.shared.clone(),
             self.peer,
         );
         russh_sftp::server::run(channel.into_stream(), handler).await;
+        Ok(())
+    }
+
+    async fn channel_close(
+        &mut self,
+        channel: ChannelId,
+        _: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        self.channels.remove(&channel);
         Ok(())
     }
 
@@ -324,6 +253,7 @@ impl server::Handler for SshSession {
         channel: ChannelId,
         session: &mut server::Session,
     ) -> Result<(), Self::Error> {
+        self.channels.remove(&channel);
         session.close(channel)?;
         Ok(())
     }
@@ -378,7 +308,10 @@ impl FileHandle {
         } else {
             self.seek_to(offset).await?;
         }
-        self.file.write_all(data).await.map_err(|_| StatusCode::Failure)?;
+        self.file
+            .write_all(data)
+            .await
+            .map_err(|_| StatusCode::Failure)?;
         // Tokio can defer the last write error until flush.
         self.file.flush().await.map_err(|_| StatusCode::Failure)?;
         if !append {
@@ -386,7 +319,6 @@ impl FileHandle {
         }
         Ok(())
     }
-
 
     /// Progress events are throttled to one per interval per transfer; byte
     /// accounting happens in the registry regardless, and the terminal event
@@ -603,8 +535,15 @@ impl Handler for SftpSession {
 
     async fn fstat(&mut self, id: u32, handle: SftpHandle) -> Result<Attrs, Self::Error> {
         let handle = String::from_utf8_lossy(handle.as_bytes());
-        let file = self.handles.get(handle.as_ref()).ok_or(StatusCode::Failure)?;
-        let metadata = file.file.metadata().await.map_err(|_| StatusCode::Failure)?;
+        let file = self
+            .handles
+            .get(handle.as_ref())
+            .ok_or(StatusCode::Failure)?;
+        let metadata = file
+            .file
+            .metadata()
+            .await
+            .map_err(|_| StatusCode::Failure)?;
         Ok(Attrs {
             id,
             attrs: Self::attrs(&metadata),
@@ -663,7 +602,11 @@ impl SftpSession {
     async fn read_page(id: u32, entries: &mut fs::ReadDir) -> Result<Name, StatusCode> {
         let mut files = Vec::new();
         while files.len() < 64 {
-            let Some(entry) = entries.next_entry().await.map_err(|_| StatusCode::Failure)? else {
+            let Some(entry) = entries
+                .next_entry()
+                .await
+                .map_err(|_| StatusCode::Failure)?
+            else {
                 break;
             };
             let metadata = entry.metadata().await.map_err(|_| StatusCode::Failure)?;
@@ -686,74 +629,92 @@ async fn load_or_create_host_keys(
     // startup data dir so hot-replaced path settings do not silently
     // regenerate them (changing the fingerprint) before restart.
     let data_dir = state.startup_paths().data_dir().to_path_buf();
-    let path = data_dir.join("sftp_host_key");
-    let rsa_path = data_dir.join("sftp_host_key_rsa");
-    let mut keys = Vec::new();
-    if let Ok(raw) = fs::read(&path).await {
-        keys.push(
-            russh::keys::PrivateKey::from_openssh(raw)
-                .map_err(|error| format!("failed to parse persisted SFTP host key: {error}"))?,
-        );
-    } else {
-        let key = russh::keys::PrivateKey::random(
-            &mut rand::rng(),
-            russh::keys::ssh_key::Algorithm::Ed25519,
-        )
+    // 首次生成 RSA 密钥耗时较长，解析和文件 I/O 一并放到阻塞池。
+    tokio::task::spawn_blocking(move || {
+        use russh::keys::ssh_key::Algorithm;
+        Ok(vec![
+            host_key(&data_dir.join("sftp_host_key"), Algorithm::Ed25519)?,
+            host_key(
+                &data_dir.join("sftp_host_key_rsa"),
+                Algorithm::Rsa { hash: None },
+            )?,
+        ])
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn host_key(
+    path: &std::path::Path,
+    algorithm: russh::keys::ssh_key::Algorithm,
+) -> Result<russh::keys::PrivateKey, String> {
+    use russh::keys::{ssh_key::LineEnding, PrivateKey};
+    use std::io::{ErrorKind, Write};
+    match std::fs::read(path) {
+        Ok(raw) => {
+            return PrivateKey::from_openssh(raw).map_err(|error| {
+                format!("failed to parse SFTP host key {}: {error}", path.display())
+            })
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(format!(
+                "failed to read SFTP host key {}: {error}",
+                path.display()
+            ))
+        }
+    }
+    let key = PrivateKey::random(&mut rand::rng(), algorithm)
         .map_err(|error| format!("failed to generate SFTP host key: {error}"))?;
-        let pem = key
-            .to_openssh(russh::keys::ssh_key::LineEnding::LF)
-            .map_err(|error| format!("failed to encode SFTP host key: {error}"))?;
-        fs::write(&path, pem.as_bytes())
-            .await
-            .map_err(|error| format!("failed to persist SFTP host key: {error}"))?;
-        restrict_key_permissions(&path).await;
-        keys.push(key);
+    let pem = key
+        .to_openssh(LineEnding::LF)
+        .map_err(|error| format!("failed to encode SFTP host key: {error}"))?;
+    // 只允许新建，避免覆盖并发创建的指纹。Unix 在创建时就限制权限。
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    if let Ok(raw) = fs::read(&rsa_path).await {
-        keys.push(
-            russh::keys::PrivateKey::from_openssh(raw)
-                .map_err(|error| format!("failed to parse persisted RSA host key: {error}"))?,
-        );
-    } else {
-        let key = russh::keys::PrivateKey::random(
-            &mut rand::rng(),
-            russh::keys::ssh_key::Algorithm::Rsa { hash: None },
-        )
-        .map_err(|error| format!("failed to generate RSA host key: {error}"))?;
-        let pem = key
-            .to_openssh(russh::keys::ssh_key::LineEnding::LF)
-            .map_err(|error| format!("failed to encode RSA host key: {error}"))?;
-        fs::write(&rsa_path, pem.as_bytes())
-            .await
-            .map_err(|error| format!("failed to persist RSA host key: {error}"))?;
-        restrict_key_permissions(&rsa_path).await;
-        keys.push(key);
+    let mut file = options
+        .open(path)
+        .map_err(|error| format!("failed to create SFTP host key {}: {error}", path.display()))?;
+    if let Err(error) = file.write_all(pem.as_bytes()).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(format!(
+            "failed to persist SFTP host key {}: {error}",
+            path.display()
+        ));
     }
-    Ok(keys)
+    Ok(key)
 }
-
-/// Host keys are private key material: on Unix they must not be readable by
-/// other users (`fs::write` creates them 0644). Failure is only logged —
-/// refusing to start over chmod would break hosts whose filesystem does not
-/// support Unix permissions.
-#[cfg(unix)]
-async fn restrict_key_permissions(path: &std::path::Path) {
-    use std::os::unix::fs::PermissionsExt;
-
-    if let Err(error) = fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).await {
-        logging::event("sftp.runtime", "sftp.host_key.permissions_failed")
-            .field("path", path.display().to_string())
-            .field("error", error.to_string())
-            .warn();
-    }
-}
-
-#[cfg(not(unix))]
-async fn restrict_key_permissions(_path: &std::path::Path) {}
 
 #[cfg(test)]
 mod tests {
     use super::{FileHandle, Instant, OpenFlags, SFTP_PROGRESS_INTERVAL};
+
+    #[test]
+    fn host_key_is_stable_and_invalid_keys_are_preserved() {
+        use russh::keys::ssh_key::Algorithm;
+        let path = std::env::temp_dir().join(crate::ids::new_id());
+        let first = super::host_key(&path, Algorithm::Ed25519).unwrap();
+        let second = super::host_key(&path, Algorithm::Ed25519).unwrap();
+        assert_eq!(first.public_key(), second.public_key());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
+        std::fs::write(&path, b"invalid").unwrap();
+        assert!(super::host_key(&path, Algorithm::Ed25519).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"invalid");
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[tokio::test]
     async fn directory_pages_resume_until_eof() {
@@ -764,7 +725,9 @@ mod tests {
         }
         let mut entries = tokio::fs::read_dir(&path).await.unwrap();
         for expected in [64, 1] {
-            let page = super::SftpSession::read_page(1, &mut entries).await.unwrap();
+            let page = super::SftpSession::read_page(1, &mut entries)
+                .await
+                .unwrap();
             assert_eq!(page.files.len(), expected);
         }
         assert!(matches!(
