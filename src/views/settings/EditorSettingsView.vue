@@ -7,7 +7,7 @@ import { useWorkspaceStore } from "../../stores/workspaceStore";
 import FontPicker from "../../components/FontPicker.vue";
 import UiSelect from "../../components/UiSelect.vue";
 import UiSwitch from "../../components/UiSwitch.vue";
-import { normalizeEditorThemeMode } from "../../utils/editorTheme";
+import { normalizeEditorThemeMode } from "../../utils/editorThemeMode";
 import { normalizeNumberPreference } from "../../utils/numberPreference";
 
 const { t } = useI18n();

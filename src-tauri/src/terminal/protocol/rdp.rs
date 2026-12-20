@@ -40,7 +40,7 @@ impl ProtocolDriver for RdpProtocolDriver {
         state: &'a AppState,
         request: ResolvedConnection,
     ) -> DriverFuture<'a, ConnectionResult<ConnectionOpenResult>> {
-        Box::pin(async move { open_rdp(app, state, request).await })
+        Box::pin(open_rdp(app, state, request))
     }
 }
 

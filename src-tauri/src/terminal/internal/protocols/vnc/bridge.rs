@@ -11,7 +11,7 @@
 //! only security types the backend cannot answer) the buffered server
 //! handshake is replayed and the stream is forwarded untouched.
 
-use bytes::{Buf, Bytes};
+use bytes::{Buf, BufMut, Bytes, BytesMut};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -57,6 +57,8 @@ impl SessionTransportRuntime for VncSessionTransport {
     }
 }
 
+const READ_SIZE: usize = 64 * 1024;
+
 struct BridgeClient {
     ws: WebSocketStream<TcpStream>,
     swallow: usize,
@@ -76,121 +78,114 @@ async fn run_bridge_actor(
     let passthrough = matches!(handshake, ServerHandshake::Passthrough(_));
     let _ = event_tx.try_send(SessionWorkerEvent::Ready);
 
-    let mut client: Option<BridgeClient> = None;
-    // Passthrough mode can only replay the server handshake once; a second
-    // client cannot be re-negotiated with the real server.
-    let mut passthrough_handshake_replayed = false;
-    // Server bytes read while no frontend client is attached; delivered to the
-    // next client after its (replayed) handshake.
-    let mut pending_len = 0;
-    let mut read_buffer = vec![0_u8; 64 * 1024];
+    let mut buffer = BytesMut::with_capacity(READ_SIZE);
+    let forwarding = async {
+        loop {
+            // 未接入时最多预读一块，握手失败不消耗已读数据。
+            let mut incoming = std::pin::pin!(accept_bridge_client(&listener, &token));
+            let ws = loop {
+                tokio::select! {
+                    accepted = &mut incoming => match accepted {
+                        Ok(ws) => break ws,
+                        Err(error) => return SessionWorkerEvent::Failed(format!("VNC bridge listener failed: {error}")),
+                    },
+                    read = read_server(&mut server, &mut buffer), if buffer.is_empty() => {
+                        if let Err(end) = read {
+                            return end;
+                        }
+                    }
+                }
+            };
+            let BridgeClient { ws, mut swallow } = match prepare_client(ws, &handshake, &buffer)
+                .await
+            {
+                Ok(client) => client,
+                Err(error) => {
+                    log::warn!(target: "terminal.vnc", "vnc bridge client setup failed: {error}");
+                    continue;
+                }
+            };
+            buffer.clear();
+            let (mut sink, mut stream) = ws.split();
+            let (mut reader, mut writer) = server.split();
+            // 两个方向各自在写完一块后再读，避免慢速接收方阻塞反向输入。
+            let mut sending = false;
+            let downstream = async {
+                loop {
+                    if let Err(end) = read_server(&mut reader, &mut buffer).await {
+                        return end;
+                    }
+                    let payload = buffer.split().freeze();
+                    sending = true;
+                    if let Err(error) = bridge_write(sink.send(Message::Binary(payload))).await {
+                        return SessionWorkerEvent::Failed(format!(
+                            "VNC frontend write failed: {error}"
+                        ));
+                    }
+                    sending = false;
+                }
+            };
+            let upstream = async {
+                while let Some(Ok(message)) = stream.next().await {
+                    match message {
+                        Message::Binary(mut data) => {
+                            let skip = swallow.min(data.len());
+                            swallow -= skip;
+                            data.advance(skip);
+                            if !data.is_empty() {
+                                bridge_write(writer.write_all(&data)).await?;
+                            }
+                        }
+                        Message::Close(_) => break,
+                        _ => {}
+                    }
+                }
+                Ok::<_, String>(())
+            };
+            tokio::select! {
+                end = downstream => return end,
+                result = upstream => match result {
+                    Err(error) => return SessionWorkerEvent::Failed(format!("VNC server write failed: {error}")),
 
+                    Ok(()) => {}
+                }
+            }
+            // WS 发送可能已消费部分 RFB 帧，不能对下一位客户端重放半帧。
+            if passthrough || sending {
+                return SessionWorkerEvent::Closed(Some("VNC client disconnected".into()));
+            }
+        }
+    };
+    tokio::pin!(forwarding);
     loop {
         tokio::select! {
             command = rx.recv() => {
-                match command {
-                    // Terminal writes/resizes do not apply to the video path;
-                    // the RFB client talks to the server through this bridge.
-                    Some(TransportCommand::Close) | None => break,
-                    Some(_) => {}
+                if matches!(command, None | Some(TransportCommand::Close)) {
+                    return;
                 }
             }
-            accepted = listener.accept() => {
-                match accepted {
-                    Ok((stream, _)) => match accept_bridge_client(stream, &token).await {
-                        Ok(ws) => {
-                            match prepare_client(
-                                ws,
-                                &handshake,
-                                &read_buffer[..pending_len],
-                                passthrough && passthrough_handshake_replayed,
-                            )
-                            .await
-                            {
-                                Ok(next) => {
-                                    pending_len = 0;
-                                    passthrough_handshake_replayed = true;
-                                    client = Some(next);
-                                }
-                                Err(error) => log::warn!(target: "terminal.vnc", "vnc bridge client setup failed: {error}"),
-                            }
-                        }
-                        Err(error) => log::warn!(target: "terminal.vnc", "vnc bridge websocket accept failed: {error}"),
-                    },
-                    Err(error) => {
-                        let _ = event_tx.try_send(SessionWorkerEvent::Failed(format!(
-                            "VNC bridge listener failed: {error}"
-                        )));
-                        break;
-                    }
-                }
-            }
-            // 前端未接入时最多预读一块，后续通过 TCP 背压等待接入。
-            read = server.read(&mut read_buffer), if pending_len == 0 => {
-                match read {
-                    Ok(0) => {
-                        let _ = event_tx.try_send(SessionWorkerEvent::Closed(Some(
-                            "VNC server closed the connection".to_string(),
-                        )));
-                        break;
-                    }
-                    Ok(size) => {
-                        if let Some(active) = client.as_mut() {
-                            let payload = Bytes::copy_from_slice(&read_buffer[..size]);
-                            // 转发可能只完成部分帧，继续复用会让新客户端从 RFB 消息中间开始。
-                            if let Err(error) = bridge_write(active.ws.send(Message::Binary(payload))).await {
-                                let _ = event_tx.try_send(SessionWorkerEvent::Failed(format!(
-                                    "VNC frontend write failed: {error}"
-                                )));
-                                break;
-                            }
-                        } else {
-                            pending_len = size;
-                        }
-                    }
-                    Err(error) => {
-                        let _ = event_tx.try_send(SessionWorkerEvent::Failed(format!(
-                            "VNC server connection failed: {error}"
-                        )));
-                        break;
-                    }
-                }
-            }
-            message = async { client.as_mut().expect("guarded by precondition").ws.next().await }, if client.is_some() => {
-                match message {
-                    Some(Ok(Message::Binary(data))) => {
-                        let Some(active) = client.as_mut() else { continue };
-                        let mut data = data;
-                        if active.swallow > 0 {
-                            let skip = active.swallow.min(data.len());
-                            active.swallow -= skip;
-                            data.advance(skip);
-                        }
-                        if !data.is_empty() && bridge_write(server.write_all(&data)).await.is_err() {
-                            let _ = event_tx.try_send(SessionWorkerEvent::Failed(
-                                "VNC server connection write failed".to_string(),
-                            ));
-                            break;
-                        }
-                    }
-                    // The frontend closed (or errored). Terminated sessions
-                    // stay alive for a re-attach; a passthrough session cannot
-                    // redo the server-side handshake and ends here.
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => {
-                        client = None;
-                        if passthrough {
-                            let _ = event_tx.try_send(SessionWorkerEvent::Closed(Some(
-                                "VNC client disconnected".to_string(),
-                            )));
-                            break;
-                        }
-                    }
-                    Some(Ok(_)) => {}
-                }
+            end = &mut forwarding => {
+                let _ = event_tx.try_send(end);
+                return;
             }
         }
     }
-    let _ = server.shutdown().await;
+}
+
+async fn read_server(
+    server: &mut (impl tokio::io::AsyncRead + Unpin),
+    buffer: &mut BytesMut,
+) -> Result<(), SessionWorkerEvent> {
+    buffer.reserve(READ_SIZE);
+    match server.read_buf(&mut buffer.limit(READ_SIZE)).await {
+        Ok(0) => Err(SessionWorkerEvent::Closed(Some(
+            "VNC server closed the connection".into(),
+        ))),
+        Ok(_) => Ok(()),
+        Err(error) => Err(SessionWorkerEvent::Failed(format!(
+            "VNC server connection failed: {error}"
+        ))),
+    }
 }
 
 /// Sends the replayed handshake to a freshly connected frontend client and
@@ -200,7 +195,6 @@ async fn prepare_client(
     mut ws: WebSocketStream<TcpStream>,
     handshake: &ServerHandshake,
     pending_server_bytes: &[u8],
-    passthrough_reattach: bool,
 ) -> Result<BridgeClient, String> {
     let swallow = match handshake {
         ServerHandshake::Terminated(terminated) => {
@@ -214,9 +208,6 @@ async fn prepare_client(
             TERMINATED_CLIENT_PREAMBLE_LEN
         }
         ServerHandshake::Passthrough(buffered) => {
-            if passthrough_reattach {
-                return Err("passthrough VNC bridge cannot re-run the server handshake".to_string());
-            }
             send_binary(&mut ws, buffered).await?;
             PASSTHROUGH_CLIENT_PREAMBLE_LEN
         }

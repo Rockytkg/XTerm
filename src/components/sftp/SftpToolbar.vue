@@ -15,11 +15,17 @@ const { t } = useI18n();
 </script>
 
 <template>
-  <header class="sftp-toolbar" :aria-busy="busy">
+  <header
+    class="sftp-toolbar"
+    :aria-busy="busy"
+  >
     <div class="sftp-title">
       <span class="sftp-title-icon"><FolderSync :size="17" /></span>
       <div class="min-w-0 grid">
-        <strong class="truncate" :title="endpointLabel">{{ endpointLabel || t('sftp.title') }}</strong>
+        <strong
+          class="truncate"
+          :title="endpointLabel"
+        >{{ endpointLabel || t('sftp.title') }}</strong>
         <small class="truncate text-text-tertiary">
           {{ t('sftp.title') }} · {{ t(selected ? 'sftp.selectionCount' : 'sftp.visibleCount', { count: selected || total }) }}
         </small>
@@ -34,7 +40,10 @@ const { t } = useI18n();
         :disabled="busy"
         @click="$emit('refresh')"
       >
-        <RefreshCw :size="15" :class="{ 'animate-spin': busy }" />
+        <RefreshCw
+          :size="15"
+          :class="{ 'animate-spin': busy }"
+        />
       </button>
       <button
         type="button"

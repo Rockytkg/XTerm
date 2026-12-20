@@ -45,8 +45,6 @@ pub(super) const SERIAL_CONFIRMED_PROMPT_CONFIDENCE: f32 = 0.88;
 pub(super) const SERIAL_PROBE_SETTLE_MS: u64 = 15;
 pub(super) const SERIAL_PROBE_INTER_BYTE_TIMEOUT_MS: u64 = 90;
 pub(super) const SERIAL_PROBE_MAX_SAMPLE_MS: u64 = 520;
-#[cfg(windows)]
-pub(super) const SERIAL_PROBE_POLL_INTERVAL_MS: u64 = 4;
 /// Response window for the explicit deep-sleep retry phase. It is applied only
 /// after the bounded fast phase has failed, so normal consoles never pay this
 /// cost while every candidate gets a fair chance when the device is sleeping.
@@ -605,10 +603,17 @@ pub(crate) struct SftpTransferProgressEvent {
 #[serde(rename_all = "camelCase")]
 pub struct SerialRedetectResult {
     pub(super) serial_port: String,
-    pub(super) baud_rate: u32,
-    pub(super) confirmed: bool,
+    pub(crate) baud_rate: u32,
+    pub(crate) confirmed: bool,
     #[serde(skip)]
     pub(super) initial_sample: Vec<u8>,
+}
+
+pub(crate) const INPUT_BUDGET: usize = 32 * 1024 * 1024;
+
+pub(crate) enum SessionInput {
+    Text(String),
+    Bytes(Vec<u8>),
 }
 
 #[derive(Clone)]
@@ -636,6 +641,7 @@ pub struct SshSessionResources {
 
 #[derive(Clone)]
 pub struct SerialSessionResources {
+    pub(crate) device_id: Option<[u8;16]>,
     pub(crate) port_name: String,
     /// 串口传输 actor 释放 fd 后置位的信号,可多路订阅。POSIX 下串口以
     /// TIOCEXCL + 独占 flock 打开,fd 不释放,任何后续 open 都会得到 EBUSY;
@@ -685,12 +691,14 @@ impl TerminalSessionResources {
 
     pub(crate) fn serial(
         port_name: String,
+        device_id: Option<[u8;16]>,
         port_release: std::sync::Arc<tokio::sync::watch::Sender<bool>>,
     ) -> Self {
         // 常驻接收端见 SerialSessionResources::_port_release_seen 字段注释。
         let _port_release_seen = port_release.subscribe();
         Self {
             serial: Some(SerialSessionResources {
+                device_id,
                 port_name,
                 port_release,
                 _port_release_seen,
@@ -742,16 +750,10 @@ pub(crate) enum SessionCommand {
         reply: tokio::sync::oneshot::Sender<Result<(), String>>,
     },
     Write {
-        budget: Option<tokio::sync::OwnedSemaphorePermit>,
+        budget: tokio::sync::OwnedSemaphorePermit,
         channel_id: Option<u64>,
         input_sequence: Option<u64>,
-        data: String,
-    },
-    WriteBytes {
-        budget: Option<tokio::sync::OwnedSemaphorePermit>,
-        channel_id: Option<u64>,
-        input_sequence: Option<u64>,
-        data: Vec<u8>,
+        data: SessionInput,
     },
     FlushOutput,
     SetEncodingDetection {
@@ -1337,7 +1339,7 @@ mod tests {
         // actor 可能因传输错误先行退出,当时还没有任何等待方;watch 在无接收者
         // 时会丢弃 send 的值,资源内的常驻接收端保证置位保留给迟到订阅者。
         let (tx, _) = watch::channel(false);
-        let resources = TerminalSessionResources::serial("COM1".to_string(), Arc::new(tx.clone()));
+        let resources = TerminalSessionResources::serial("COM1".to_string(), None, Arc::new(tx.clone()));
         let _ = tx.send(true);
         drop(tx);
         let late = resources

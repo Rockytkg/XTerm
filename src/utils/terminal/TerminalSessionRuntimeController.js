@@ -1,3 +1,4 @@
+import { inputSequenceCount } from "./transport/frameSender.js";
 import {
   createAttachFrame,
   createDetachFrame,
@@ -36,6 +37,7 @@ class TerminalSessionRuntimeController {
     dropOutput,
     getContext,
     logger,
+    onInputError,
     queueResizeSync,
     releaseStatus,
     setActiveSessionChannel,
@@ -46,6 +48,7 @@ class TerminalSessionRuntimeController {
     this.dropOutput = dropOutput;
     this.getContext = getContext;
     this.logger = logger;
+    this.onInputError = onInputError;
     this.queueResizeSync = queueResizeSync;
     this.releaseStatus = releaseStatus;
     this.setActiveSessionChannel = setActiveSessionChannel;
@@ -155,9 +158,11 @@ class TerminalSessionRuntimeController {
   }
 
   sendInput(target, data, createFrame, errorLabel) {
-    const inputSequence = this.nextInputSequence++;
+    const inputSequence = this.nextInputSequence;
+    this.nextInputSequence += inputSequenceCount(data.length);
     this.transport.send(createFrame({ ...target, inputSequence, data })).catch((error) => {
       this.logger?.error(errorLabel, error);
+      this.onInputError?.();
     });
   }
 
@@ -169,10 +174,10 @@ class TerminalSessionRuntimeController {
       return;
     }
     if (!this.canBufferInput(data)) return;
-    // 后端 attach 可能永不返回，pendingInputs 需有上限；
-    // 超限时丢弃最旧的输入，保留较新的按键更贴近用户当前意图
+    // attach 挂起时不能移除已接收的命令前缀，否则可能执行含义不同的后缀。
     if (this.pendingInputs.length >= MAX_PENDING_INPUTS) {
-      this.pendingInputs.shift();
+      this.onInputError?.();
+      return;
     }
     this.pendingInputs.push({
       createFrame,

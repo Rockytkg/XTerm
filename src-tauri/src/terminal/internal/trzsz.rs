@@ -8,7 +8,7 @@ use std::{
 
 use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine as _};
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use crate::{
     logging,
@@ -220,7 +220,7 @@ pub(crate) struct TrzszDownloadSession {
     session: SharedFileSession,
     /// 最终落盘路径（begin 时按最终名做唯一名决策，finish 非中止时才出现）。
     path: PathBuf,
-    /// 下载全程实际写入的 `<最终名>.part`，断线/会话关闭留下的部分文件
+    /// 下载全程实际写入的独立 .part 文件，断线/会话关闭留下的部分文件
     /// 因此不会冒充完整文件。
     part_path: PathBuf,
     name: String,
@@ -314,66 +314,71 @@ pub(crate) async fn trzsz_list_directory(
             request.entry_id
         ));
     }
-    let metadata = tokio::fs::metadata(&entry.path).await.map_err(|e| {
-        format!(
-            "failed to read directory metadata '{}': {e}",
-            entry.path.display()
-        )
-    })?;
-    if !metadata.is_dir() {
-        return Err(format!(
-            "directory '{}' does not exist",
-            entry.path.display()
-        ));
-    }
-
-    let mut child_entries = Vec::new();
-    let mut dir = tokio::fs::read_dir(&entry.path)
-        .await
-        .map_err(|e| format!("failed to list directory '{}': {e}", entry.path.display()))?;
-    while let Some(dir_entry) = dir.next_entry().await.map_err(|e| {
-        format!(
-            "failed to read directory entry '{}': {e}",
-            entry.path.display()
-        )
-    })? {
-        let child_path = dir_entry.path();
-        let (child_entry, metadata) =
-            register_entry_with_metadata_async(state.inner(), child_path).await?;
-        child_entries.push(child_entry.descriptor(metadata));
-    }
-    child_entries.sort_by(|a, b| {
-        let a_dir = a.kind == "directory";
-        let b_dir = b.kind == "directory";
-        b_dir
-            .cmp(&a_dir)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
+    // 一次扫描只调度一次阻塞任务。扫描失败时不发布半份目录。
+    let (entries, child_entries) = tokio::task::spawn_blocking(move || {
+        let mut entries = Vec::new();
+        let mut descriptors = Vec::new();
+        let directory = std::fs::read_dir(&entry.path)
+            .map_err(|e| format!("failed to list directory '{}': {e}", entry.path.display()))?;
+        for child in directory {
+            let path = child
+                .map_err(|e| {
+                    format!(
+                        "failed to read directory entry '{}': {e}",
+                        entry.path.display()
+                    )
+                })?
+                .path();
+            let metadata = std::fs::metadata(&path)
+                .map_err(|e| format!("failed to read entry metadata '{}': {e}", path.display()))?;
+            let child = TrzszEntry::from_metadata(path, &metadata);
+            descriptors.push(child.descriptor(metadata));
+            entries.push(child);
+        }
+        descriptors.sort_by_cached_key(|item| (item.kind != "directory", item.name.to_lowercase()));
+        Ok::<_, String>((entries, descriptors))
+    })
+    .await
+    .map_err(|e| format!("trzsz directory scan failed: {e}"))??;
+    lock_runtime(state.inner()).entries.extend(
+        entries
+            .into_iter()
+            .map(|entry| (entry.entry_id.clone(), entry)),
+    );
     Ok(child_entries)
 }
 
 #[tauri::command]
 pub(crate) async fn trzsz_read_file_chunk(
-    state: tauri::State<'_, AppState>,
+    app: AppHandle,
     request: TrzszReadFileChunkRequest,
 ) -> Result<TrzszReadFileChunkResult, String> {
-    let entry = get_registered_entry(state.inner(), &request.entry_id)?;
-    if !matches!(entry.kind, TrzszEntryKind::File) {
-        return Err(format!("trzsz entry '{}' is not a file", request.entry_id));
-    }
+    tokio::task::spawn_blocking(move || read_upload_chunk(&app.state::<AppState>(), request))
+        .await
+        .map_err(|e| format!("trzsz upload read task failed: {e}"))?
+}
+
+fn read_upload_chunk(
+    state: &AppState,
+    request: TrzszReadFileChunkRequest,
+) -> Result<TrzszReadFileChunkResult, String> {
     let length = request.length.clamp(1, TRZSZ_CHUNK_MAX_BYTES);
 
     let session = if request.offset == 0 {
+        let entry = get_registered_entry(state, &request.entry_id)?;
+        if !matches!(entry.kind, TrzszEntryKind::File) {
+            return Err(format!("trzsz entry '{}' is not a file", request.entry_id));
+        }
         // 每次从 0 开始视为新上传，重置该 entry 的会话（覆盖中止后重传的场景）
         let file = std::fs::File::open(&entry.path)
             .map_err(|e| format!("failed to open upload file '{}': {e}", entry.path.display()))?;
         let session: SharedFileSession = Arc::new(Mutex::new(TrzszFileSession::new(file)));
-        lock_runtime(state.inner())
+        lock_runtime(state)
             .uploads
             .insert(request.entry_id.clone(), session.clone());
         session
     } else {
-        lock_runtime(state.inner())
+        lock_runtime(state)
             .uploads
             .get(&request.entry_id)
             .cloned()
@@ -385,9 +390,9 @@ pub(crate) async fn trzsz_read_file_chunk(
             })?
     };
 
-    let entry_id = request.entry_id.clone();
+    let entry_id = request.entry_id;
     let expected_offset = request.offset;
-    let buffer = tokio::task::spawn_blocking(move || {
+    let buffer = {
         let mut session = session
             .lock()
             .map_err(|_| format!("trzsz upload session '{entry_id}' is poisoned"))?;
@@ -405,10 +410,8 @@ pub(crate) async fn trzsz_read_file_chunk(
         buffer.truncate(bytes_read);
         session.checksum.consume(&buffer);
         session.offset += bytes_read as u64;
-        Ok::<Vec<u8>, String>(buffer)
-    })
-    .await
-    .map_err(|e| format!("trzsz upload read task failed: {e}"))??;
+        buffer
+    };
 
     Ok(TrzszReadFileChunkResult {
         bytes_read: buffer.len(),
@@ -452,22 +455,24 @@ pub(crate) async fn trzsz_begin_download(
     let file_name = normalize_terminal_transfer_name(&request.file_name, "download");
     // 冲突判定在最终名上做（沿用唯一名决策，永不覆盖既有文件）；
     // 实际写入 .part，finish 非中止时才重命名为最终名。
-    let path = unique_terminal_transfer_download_path(&parent.path, &file_name);
-    let part_path = download_part_path(&path);
-    let file = std::fs::File::create(&part_path).map_err(|e| {
-        format!(
-            "failed to create download file '{}': {e}",
-            part_path.display()
-        )
-    })?;
-    // 最终路径此刻不存在，元数据取自刚创建的 .part；注册条目仍指向最终路径，
-    // 使下发名称与成功 finish 后的落盘文件一致。
-    let metadata = tokio::fs::metadata(&part_path).await.map_err(|e| {
-        format!(
-            "failed to read entry metadata '{}': {e}",
-            part_path.display()
-        )
-    })?;
+    let (path, part_path, file, metadata) = tokio::task::spawn_blocking(move || {
+        let path = unique_terminal_transfer_download_path(&parent.path, &file_name);
+        let (part_path, file) = create_download_part(&path).map_err(|e| {
+            format!(
+                "failed to create download file for '{}': {e}",
+                path.display()
+            )
+        })?;
+        let metadata = file.metadata().map_err(|e| {
+            format!(
+                "failed to read entry metadata '{}': {e}",
+                part_path.display()
+            )
+        })?;
+        Ok::<_, String>((path, part_path, file, metadata))
+    })
+    .await
+    .map_err(|e| format!("trzsz download open task failed: {e}"))??;
     let transfer_id = crate::ids::new_id();
     let descriptor = {
         let mut runtime = lock_runtime(state.inner());
@@ -501,10 +506,6 @@ pub(crate) async fn trzsz_write_download_chunk(
     state: tauri::State<'_, AppState>,
     request: TrzszWriteDownloadChunkRequest,
 ) -> Result<(), String> {
-    let bytes = STANDARD_NO_PAD
-        .decode(request.data_base64.as_bytes())
-        .map_err(|e| format!("invalid trzsz download chunk base64: {e}"))?;
-
     let session = lock_runtime(state.inner())
         .downloads
         .get(&request.transfer_id)
@@ -512,6 +513,10 @@ pub(crate) async fn trzsz_write_download_chunk(
         .ok_or_else(|| format!("trzsz download '{}' is not active", request.transfer_id))?;
 
     tokio::task::spawn_blocking(move || {
+        let bytes = STANDARD_NO_PAD
+            .decode(request.data_base64.as_bytes())
+            .map_err(|e| format!("invalid trzsz download chunk base64: {e}"))?;
+
         let mut session = session
             .lock()
             .map_err(|_| "trzsz download session is poisoned".to_string())?;
@@ -524,9 +529,7 @@ pub(crate) async fn trzsz_write_download_chunk(
         Ok::<(), String>(())
     })
     .await
-    .map_err(|e| format!("trzsz download write task failed: {e}"))??;
-
-    Ok(())
+    .map_err(|e| format!("trzsz download write task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -542,24 +545,22 @@ pub(crate) async fn trzsz_finish_download(
     let Some(download) = download else {
         return Ok(());
     };
-    let part_path = download.part_path.clone();
+    tokio::task::spawn_blocking(move || finish_download(download, request))
+        .await
+        .map_err(|e| format!("trzsz download finish task failed: {e}"))?
+}
 
-    let bytes_written = tokio::task::spawn_blocking(move || {
-        let mut session = download
-            .session
-            .lock()
-            .map_err(|_| "trzsz download session is poisoned".to_string())?;
-        session.file.flush().map_err(|e| {
-            format!(
-                "failed to flush download file '{}': {e}",
-                part_path.display()
-            )
-        })?;
-        Ok::<u64, String>(session.offset)
-    })
-    .await
-    .map_err(|e| format!("trzsz download finish task failed: {e}"))??;
-
+fn finish_download(
+    download: TrzszDownloadSession,
+    request: TrzszFinishDownloadRequest,
+) -> Result<(), String> {
+    // std::fs::File is unbuffered. Release the handle before renaming or removing on Windows.
+    let bytes_written = download
+        .session
+        .lock()
+        .map_err(|_| "trzsz download session is poisoned".to_string())?
+        .offset;
+    drop(download.session);
     if request.aborted {
         // 中止语义只来自前端 deleteFile（如 MD5 校验失败），必须把已落盘的损坏
         // .part 一并删除（最终名从头到尾不出现）；删除失败仅记录，不影响会话清理
@@ -585,15 +586,19 @@ pub(crate) async fn trzsz_finish_download(
     Ok(())
 }
 
-/// 下载全程写入的实际路径：`<最终名>.part`。断线/会话关闭导致 finish 缺失时，
-/// 残留的部分文件一眼可辨，不会冒充完整文件；同名重传时 begin 的唯一名决策在
-/// 最终名上做，陈旧的 .part 会被新传输直接截断复用。
-fn download_part_path(final_path: &Path) -> PathBuf {
-    let file_name = final_path
-        .file_name()
-        .map(|name| format!("{}.part", name.to_string_lossy()))
-        .unwrap_or_else(|| "download.part".to_string());
-    final_path.with_file_name(file_name)
+// Create exclusively so simultaneous downloads and leftover partial files never share a handle.
+fn create_download_part(final_path: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    let mut name = final_path.as_os_str().to_owned();
+    name.push(".part");
+    let mut path = PathBuf::from(name);
+    let file = match std::fs::File::create_new(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            path = final_path.with_file_name(format!("{}.part", crate::ids::new_id()));
+            std::fs::File::create_new(&path)?
+        }
+        result => result?,
+    };
+    Ok((path, file))
 }
 
 /// 把 `.part` 落定为最终名。begin 的唯一名决策基于当时的目录状态，下载期间最终名
@@ -760,12 +765,17 @@ mod tests {
     }
 
     #[test]
-    fn part_path_appends_suffix_to_full_name() {
-        let path = Path::new("downloads").join("archive.tar.gz");
-        assert_eq!(
-            download_part_path(&path),
-            Path::new("downloads").join("archive.tar.gz.part")
-        );
+    fn concurrent_downloads_keep_separate_partial_files() {
+        let dir = crate::logging::test_support::temp_test_dir("trzsz-concurrent");
+        let path = dir.join("archive.tar.gz");
+        let (first, mut file) = create_download_part(&path).unwrap();
+        file.write_all(b"first").unwrap();
+        let (second, other) = create_download_part(&path).unwrap();
+        drop((file, other));
+        assert_eq!(first, dir.join("archive.tar.gz.part"));
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read(first).unwrap(), b"first");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

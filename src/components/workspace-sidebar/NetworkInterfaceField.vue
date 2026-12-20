@@ -85,6 +85,10 @@ onMounted(refresh);
       :disabled="disabled || refreshing"
       @update:model-value="emit('update:bindIp', $event)"
     />
-    <span v-if="failed" role="status" class="workspace-sidebar-pref-hint">{{ t("sidebar.network.failed") }}</span>
+    <span
+      v-if="failed"
+      role="status"
+      class="workspace-sidebar-pref-hint"
+    >{{ t("sidebar.network.failed") }}</span>
   </div>
 </template>

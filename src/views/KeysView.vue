@@ -696,7 +696,6 @@ onBeforeUnmount(() => {
                 <span class="conn-field-label">{{ t("credentials.fields.password") }}</span>
                 <input
                   v-model="passwordForm.password"
-                  @keydown.delete="passwordForm.password ??= ''"
                   type="password"
                   class="ui-input"
                   :name="appFieldNames.password"
@@ -706,6 +705,7 @@ onBeforeUnmount(() => {
                       : t('credentials.fields.blankPassword')
                   "
                   :autocomplete="NO_NATIVE_AUTOCOMPLETE"
+                  @keydown.delete="passwordForm.password ??= ''"
                 >
               </label>
             </template>

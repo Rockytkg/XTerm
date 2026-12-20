@@ -892,6 +892,8 @@ export default {
       "Probing and confirming baud rates on the current port. Input is paused temporarily.",
     serialBaudFailed: "Baud detection failed",
     serialBaudSucceeded: "Baud detection completed",
+    terminalInputFailed: "Terminal input was not fully sent",
+    terminalInputFailedDesc: "Check what reached the remote session before continuing.",
     serialBaudUnconfirmed: "No reliable baud rate detected",
     serialBaudUnconfirmedDesc:
       "Kept the original baud rate {baud}. Verify the device is ready and try pressing Enter.",
@@ -1079,7 +1081,7 @@ export default {
     connectionWaitingForHostKeyConfirmation: "Waiting for host key confirmation",
     connectionConnected: "Connection established",
     serialConnectionOpened: "Serial port opened",
-    serialAutoBaudDetected: "Detected and using baud rate: {baudRate}",
+    serialAutoBaudDetected: "Using baud rate {baudRate}",
     connectionClosed: "Connection closed",
     connectionFailed: "Connection failed",
     searchPrompt: "Search",
@@ -1110,6 +1112,8 @@ export default {
     fullscreen: "Fullscreen",
   },
   rdpDesktop: {
+    clipboardTimeout: "Remote copy is paused until the delayed reply arrives. Click to reconnect the entire desktop.",
+    reconnectClipboard: "Clipboard timed out · Reconnect desktop",
     disconnectedUnexpectedly: "The connection to the RDP bridge dropped unexpectedly.",
     ctrlAltDel: "Send Ctrl+Alt+Del",
     sendClipboard: "Send local clipboard to remote",

@@ -1,3 +1,4 @@
+import { asByteView } from "../../../bytes.js";
 import { base64ToBytes, bytesToBase64 as encodeBase64 } from "../../../base64.js";
 import { Inflate, deflate } from "pako";
 
@@ -39,15 +40,9 @@ function utf8ToBytes(value) {
 }
 
 export function asBytes(value) {
-  if (value instanceof Uint8Array) return value;
-  if (value instanceof ArrayBuffer) return new Uint8Array(value);
-  if (ArrayBuffer.isView(value)) {
-    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
-  }
-  if (Array.isArray(value)) return Uint8Array.from(value);
   if (value?.type === "write") return asBytes(value.data);
   if (typeof value === "string") return stringToBytes(value);
-  return new Uint8Array();
+  return asByteView(value);
 }
 
 export function payloadBytes(payload) {
@@ -96,30 +91,24 @@ export function encodeBuffer(value) {
   return bytesToBase64(deflate(input), { stripPadding: false });
 }
 
-export function decodeBuffer(value) {
-  const inflator = new Inflate();
-  const chunks = [];
-  let total = 0;
-  // 覆盖默认 onData：pako 只在输出缓冲填满或流结束时交付数据，这里在每次
-  // 交付时累计长度并随时中止，解压炸弹不会先完整展开再被拒绝。
-  inflator.onData = (chunk) => {
-    total += chunk.length;
-    if (total > MAX_DECODED_LINE_BYTES) {
+class ProtocolInflate extends Inflate {
+  #total = 0;
+
+  onData(chunk) {
+    this.#total += chunk.length;
+    if (this.#total > MAX_DECODED_LINE_BYTES) {
       throw new Error("Decoded protocol payload is too large");
     }
-    chunks.push(chunk);
-  };
-  inflator.push(base64ToBytes(value), true);
-  if (inflator.err) {
+    super.onData(chunk);
+  }
+}
+
+export function decodeBuffer(value) {
+  const inflator = new ProtocolInflate();
+  if (!inflator.push(base64ToBytes(value), true)) {
     throw new Error(`Invalid protocol payload: ${inflator.msg || "inflate failed"}`);
   }
-  const result = new Uint8Array(total);
-  let position = 0;
-  for (const chunk of chunks) {
-    result.set(chunk, position);
-    position += chunk.length;
-  }
-  return result;
+  return inflator.result;
 }
 
 export function bytesEqual(left, right) {

@@ -20,3 +20,11 @@ pub(crate) fn shared_client() -> Result<&'static reqwest::Client, String> {
         .as_ref()
         .map_err(Clone::clone)
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn shared_client_initializes_tls_without_a_network_request() {
+        super::shared_client().unwrap();
+    }
+}

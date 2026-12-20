@@ -7,19 +7,18 @@
 //! TLS 证书策略 v1 为接受任意证书（IronRDP 内置 accept-all），与 mstsc 首次连接的
 //! "信任并继续"语义一致；不做指纹确认。
 
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tauri::AppHandle;
 
 use ironrdp::connector::{
-    ClientConnector, Config, ConnectorError, ConnectorErrorKind, Credentials, DesktopSize,
-    ServerName,
+    AudioPlaybackMode, ClientConnector, Config, ConnectorError, ConnectorErrorKind, Credentials,
+    DesktopSize, ServerName,
 };
 use ironrdp::displaycontrol::client::DisplayControlClient;
 use ironrdp::dvc::DrdynvcClient;
-use ironrdp::pdu::gcc::KeyboardType;
-use ironrdp::pdu::rdp::capability_sets::MajorPlatformType;
+use ironrdp::pdu::gcc::{ConnectionType, KeyboardType, RdpVersion};
+use ironrdp::pdu::rdp::capability_sets::{MajorPlatformType, RailSupportLevel};
 use ironrdp::pdu::rdp::client_info::{CompressionType, PerformanceFlags, TimezoneInfo};
 
 use crate::{
@@ -42,7 +41,7 @@ use crate::{
 mod codec;
 mod session;
 
-use session::{BridgeClipboardBackend, ClipboardEvent, RdpSessionTransport};
+use session::{BridgeClipboardBackend, RdpSessionTransport};
 
 /// 初始桌面尺寸；开启动态分辨率（resize_session）后由前端视口尺寸驱动调整。
 const INITIAL_DESKTOP_WIDTH: u16 = 1920;
@@ -123,11 +122,8 @@ impl RdpConnectionFactory {
         // 剪贴板 SVC 与动态分辨率 DVC 只能在连接序列里注册、会话开始后无法追加，
         // 因此一律注册（mstsc 亦然）；clipboard_sync / resize_session 仅作为前端
         // 运行时门控，侧边栏开关随改随生效。服务器不接受对应通道时相关路径自然静默。
-        let (clipboard_tx, clipboard_events) =
-            tokio::sync::mpsc::unbounded_channel::<ClipboardEvent>();
-        let local_clipboard_text: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         connector.attach_static_channel(ironrdp::cliprdr::CliprdrClient::new(Box::new(
-            BridgeClipboardBackend::new(clipboard_tx, local_clipboard_text.clone()),
+            BridgeClipboardBackend::default(),
         )));
         // capabilities 到达即就绪；v1 不利用 caps 里的最大面积限制。
         let display_control = DisplayControlClient::new(|_capabilities| Ok(Vec::new()));
@@ -186,6 +182,7 @@ impl RdpConnectionFactory {
             )
             .await
             .map_err(|_| connect_timeout_error(&target, &host, port, "connection finalization"))?
+            .and_then(|outcome| outcome.into_connected())
             .map_err(|error| map_connector_error(&error, has_password, &target, &host, port))
         })
         .await?;
@@ -214,8 +211,6 @@ impl RdpConnectionFactory {
                     token: bridge.token,
                     framed,
                     connection_result,
-                    clipboard_events,
-                    local_clipboard_text,
                 }),
                 capabilities: ConnectionCapabilities::rdp(),
                 codec: open_context.codec,
@@ -239,7 +234,27 @@ fn build_connector_config(
     username: String,
     password: String,
 ) -> Config {
+    #[expect(
+        deprecated,
+        reason = "IronRDP still requires enable_audio_playback alongside audio_playback_mode"
+    )]
     Config {
+        rdp_version: RdpVersion::V5_PLUS,
+        connection_type: ConnectionType::Lan,
+        enable_standard_rdp_security: false,
+        monitor_layout: None,
+        monitor_extended_layout: None,
+        desktop_physical_size: None,
+        desktop_orientation: None,
+        device_scale_factor: None,
+        relative_mouse_input: false,
+        remote_application_mode: false,
+        rail_support_level: RailSupportLevel::empty(),
+        support_dyn_vc_gfx_protocol: false,
+        dynamic_time_zone: None,
+        enable_audio_capture: false,
+        redirect_multiple_audio_devices: false,
+        audio_playback_mode: Some(AudioPlaybackMode::Disabled),
         desktop_size: DesktopSize {
             width: INITIAL_DESKTOP_WIDTH,
             height: INITIAL_DESKTOP_HEIGHT,
@@ -257,7 +272,7 @@ fn build_connector_config(
             .filter(|value| !value.is_empty())
             .map(str::to_string),
         autologon: true,
-        keyboard_type: KeyboardType::IbmEnhanced,
+        keyboard_type: KeyboardType::IBM_ENHANCED,
         keyboard_subtype: 0,
         keyboard_layout: 0x0000_0409, // US；扫描码与布局无关
         keyboard_functional_keys_count: 12,

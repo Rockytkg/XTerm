@@ -15,6 +15,43 @@ impl<E: Encode> EncodedExt for E {
     }
 }
 
+mod limited_string {
+    use super::*;
+    use std::ops::Deref;
+
+    pub struct LimitedString<const N: usize>(String);
+
+    impl<const N: usize> Deref for LimitedString<N> {
+        type Target = String;
+
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    impl<const N: usize> Decode for LimitedString<N> {
+        type Error = ssh_encoding::Error;
+
+        fn decode(reader: &mut ssh_encoding::Decoder<impl ssh_encoding::Reader>) -> Result<Self, Self::Error> {
+            reader.read_prefixed(|reader| {
+                let len = reader.remaining_len();
+                if len > N {
+                    return Err(ssh_encoding::Error::Length);
+                }
+
+                // Allocate only after the SSH string length has been bounded.
+                let mut buf = vec![0; len];
+                reader.read(&mut buf)?;
+                let value =
+                    String::from_utf8(buf).map_err(|_| ssh_encoding::Error::CharacterEncoding)?;
+                reader.ensure_finished()?;
+
+                Ok(Self(value))
+            })
+        }
+    }
+}
+
 mod name_list {
     use std::ops::Deref;
 
@@ -39,27 +76,75 @@ mod name_list {
     }
 
     impl NameList {
+        // PATCH(xterm): malformed names from legacy servers are unknown choices.
+        // Preserve their positions for first_kex_packet_follows, never concatenate
+        // or normalize bytes into a supported name. Server-side Decode stays strict.
+        pub(crate) fn decode_server(
+            reader: &mut ssh_encoding::Decoder<impl ssh_encoding::Reader>,
+        ) -> Result<Self, ssh_encoding::Error> {
+            reader.read_prefixed(|r| {
+                let len = r.remaining_len();
+                if len > MAX_NAME_LIST_BYTES {
+                    return Err(ssh_encoding::Error::Length);
+                }
+                let mut bytes = vec![0; len];
+                r.read(&mut bytes)?;
+                let bytes = bytes.strip_suffix(&[0]).unwrap_or(&bytes);
+                let mut names = Vec::new();
+                if bytes.is_empty() {
+                    return Ok(Self(names));
+                }
+                let list = bytes.strip_suffix(b",").unwrap_or(bytes);
+                for name in list.split(|&b| b == b',') {
+                    if names.len() >= MAX_NAME_LIST_ENTRIES {
+                        return Err(ssh_encoding::Error::Length);
+                    }
+                    let value = if name.iter().all(u8::is_ascii_graphic) {
+                        core::str::from_utf8(name).unwrap_or_default()
+                    } else {
+                        ""
+                    };
+                    names.push(value.to_owned());
+                }
+                Ok(Self(names))
+            })
+        }
+
         pub fn as_encoded_string(&self) -> String {
             self.0.join(",")
         }
 
         pub fn from_encoded_string(value: &str) -> Result<Self, ssh_encoding::Error> {
-            // PATCH(xterm): RFC 4251 §5 要求 name 非空且为 US-ASCII，但旧设备常在
-            // name-list 尾部多写一个逗号或填入垃圾字节。条目只用于算法匹配，垃圾
-            // 条目永远不会被选中——参照 OpenSSH match.c 的 match_list（strsep 循环
-            // 以 *p != '\0' 为条件，静默跳过空条目），这里跳过而非报错。
-            // 条目数量上限保留（GHSA-4r3c-5hpg-58qr 的 DoS 防护）。
-            let mut list = Vec::new();
-            for name in value.split(',') {
-                if name.is_empty() || !name.is_ascii() {
-                    continue;
-                }
-                if list.len() >= MAX_NAME_LIST_ENTRIES {
-                    return Err(ssh_encoding::Error::Length);
-                }
-                list.push(name.into());
+            // RFC 4251 §5: a name-list may have zero names (a string of
+            // zero length). `"".split(',')` yields one empty element,
+            // which the per-name validation below would reject.
+            if value.is_empty() {
+                return Ok(Self(Vec::new()));
             }
-            Ok(Self(list))
+
+            // Some legacy SSH implementations append a comma to name-lists.
+            // OpenSSH accepts this, so tolerate exactly one trailing comma for
+            // interoperability while continuing to reject all other empty
+            // entries.
+            let value = value
+                .strip_suffix(',')
+                .filter(|value| !value.is_empty())
+                .unwrap_or(value);
+
+            Ok(Self(value.split(',').try_fold(
+                Vec::new(),
+                |mut list, name| {
+                    if name.is_empty() || !name.is_ascii() {
+                        return Err(ssh_encoding::Error::CharacterEncoding);
+                    }
+                    if list.len() > MAX_NAME_LIST_ENTRIES {
+                        Err(ssh_encoding::Error::Length)
+                    } else {
+                        list.push(name.into());
+                        Ok(list)
+                    }
+                },
+            )?))
         }
     }
 
@@ -77,19 +162,9 @@ mod name_list {
     }
 
     impl Decode for NameList {
-        fn decode(reader: &mut impl ssh_encoding::Reader) -> Result<Self, ssh_encoding::Error> {
-            // PATCH(xterm): 不再要求整个 name-list 是合法 UTF-8——读取原始字节后
-            // 有损转换，非法条目在 from_encoded_string 中被过滤；整体长度上限保留。
-            reader.read_prefixed(|reader| {
-                let len = reader.remaining_len();
-                if len > MAX_NAME_LIST_BYTES {
-                    return Err(ssh_encoding::Error::Length);
-                }
-                let mut buf = vec![0; len];
-                reader.read(&mut buf)?;
-                reader.ensure_finished()?;
-                Self::from_encoded_string(&String::from_utf8_lossy(&buf))
-            })
+        fn decode(reader: &mut ssh_encoding::Decoder<impl ssh_encoding::Reader>) -> Result<Self, ssh_encoding::Error> {
+            let s = LimitedString::<MAX_NAME_LIST_BYTES>::decode(reader)?;
+            Self::from_encoded_string(&s)
         }
 
         type Error = ssh_encoding::Error;
@@ -98,6 +173,25 @@ mod name_list {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn server_lists_keep_unknown_positions_and_limits() -> Result<(), ssh_encoding::Error> {
+            fn parse(data: &[u8]) -> Result<NameList, ssh_encoding::Error> {
+                let mut bytes = Vec::new();
+                data.encode(&mut bytes)?;
+                NameList::decode_server(&mut ssh_encoding::Decoder::new(bytes.as_slice())?)
+            }
+
+            assert!(parse(b"")?.is_empty());
+            assert_eq!(parse(b"a,b,\0")?.0, ["a", "b"]);
+            assert_eq!(parse(b"a,b\0")?.0, ["a", "b"]);
+            assert_eq!(parse(b"a\0b,c")?.0, ["", "c"]);
+            assert_eq!(parse(b"bad\xff,ok,,other,")?.0, ["", "ok", "", "other"]);
+            assert_eq!(parse(&b"x,".repeat(MAX_NAME_LIST_ENTRIES))?.len(), MAX_NAME_LIST_ENTRIES);
+            assert!(parse(&b"x,".repeat(MAX_NAME_LIST_ENTRIES + 1)).is_err());
+            assert!(parse(&vec![b'x'; MAX_NAME_LIST_BYTES + 1]).is_err());
+            Ok(())
+        }
 
         #[test]
         fn empty_name_list_is_valid() {
@@ -115,21 +209,28 @@ mod name_list {
         }
 
         #[test]
-        fn name_list_skips_empty_entry() {
-            // PATCH(xterm): 空条目（",,"、尾部逗号）按 OpenSSH match_list 语义跳过。
-            let nl = NameList::from_encoded_string("a,,b,").unwrap();
-            assert_eq!(nl.0, vec!["a", "b"]);
+        fn name_list_rejects_empty_entry() {
+            // An empty entry mid-list (",,") is still invalid — only
+            // the zero-length whole-list case is allowed.
+            assert!(NameList::from_encoded_string("a,,b").is_err());
         }
 
         #[test]
-        fn name_list_skips_non_ascii_entry() {
-            // PATCH(xterm): 非 ASCII 条目（如 GBK 字节）同样跳过而非报错。
-            let nl = NameList::from_encoded_string("a,中,b").unwrap();
+        fn name_list_accepts_single_trailing_comma() {
+            let nl = NameList::from_encoded_string("a,b,").unwrap();
             assert_eq!(nl.0, vec!["a", "b"]);
+            assert_eq!(nl.as_encoded_string(), "a,b");
+        }
+
+        #[test]
+        fn name_list_rejects_other_empty_trailing_entries() {
+            assert!(NameList::from_encoded_string(",").is_err());
+            assert!(NameList::from_encoded_string("a,,").is_err());
         }
     }
 }
 
+pub use limited_string::LimitedString;
 pub use name_list::NameList;
 
 pub(crate) mod macros {
@@ -149,25 +250,25 @@ pub(crate) use macros::map_err;
 #[doc(hidden)]
 pub fn sign_with_hash_alg(key: &PrivateKeyWithHashAlg, data: &[u8]) -> ssh_key::Result<Vec<u8>> {
     Ok(match key.key_data() {
-        #[cfg(feature = "rsa")]
+        #[cfg(feature = "key-rsa")]
         ssh_key::private::KeypairData::Rsa(rsa_keypair) => {
             let ssh_key::Algorithm::Rsa { hash } = key.algorithm() else {
                 unreachable!();
             };
             signature::Signer::try_sign(&(rsa_keypair, hash), data)?.encoded()?
         }
-        // With the `rsa` feature off the RSA arm above is compiled out. The
+        // With the `key-rsa` feature off the RSA arm above is compiled out. The
         // catch-all cannot honour the negotiated hash, so it fails with
         // `Rsa { hash: None }` only after the peer has accepted the key
         // (USERAUTH_PK_OK) -- a confusing error that points at the credential,
         // not the build. Fail here instead, naming the missing feature and
         // reporting the algorithm that was actually negotiated.
         // See https://github.com/Eugeny/russh/issues/758.
-        #[cfg(not(feature = "rsa"))]
+        #[cfg(not(feature = "key-rsa"))]
         ssh_key::private::KeypairData::Rsa(_) => {
             log::error!(
-                "cannot sign with an RSA key: russh was built without the `rsa` \
-                 feature (enable it, e.g. `features = [\"rsa\"]`)"
+                "cannot sign with an RSA key: russh was built without the `key-rsa` \
+                 feature (enable it, e.g. `features = [\"key-rsa\"]`)"
             );
             return Err(ssh_key::Error::AlgorithmUnsupported {
                 algorithm: key.algorithm(),
@@ -222,7 +323,7 @@ pub use algorithm::AlgorithmExt;
 
 use crate::keys::key::PrivateKeyWithHashAlg;
 
-#[cfg(all(test, not(feature = "rsa"), any(feature = "ring", feature = "aws-lc-rs")))]
+#[cfg(all(test, not(feature = "key-rsa"), any(feature = "ring", feature = "aws-lc-rs")))]
 mod tests {
     use std::sync::Arc;
 
@@ -230,7 +331,7 @@ mod tests {
 
     use super::*;
 
-    // OpenSSH-format RSA keys parse even with the `rsa` feature off (only
+    // OpenSSH-format RSA keys parse even with the `key-rsa` feature off (only
     // PKCS#1/#8 parsing is gated), so a caller can hold an RSA keypair the
     // signer cannot honour. It must fail loudly rather than sign as SHA-1 and
     // be rejected by the peer after USERAUTH_PK_OK.

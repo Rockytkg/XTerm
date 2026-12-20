@@ -1,5 +1,6 @@
 import { invokeDebugIpc, invokeDetailedIpc, invokeLoggedIpc } from "./ipc/core";
-import { base64ToBytes, bytesFromIpcResult } from "../utils/filePreview";
+import { base64ToBytes } from "../utils/base64.js";
+import { asByteView } from "../utils/bytes.js";
 
 export function closeSftpSession(connectionId, sessionId) {
   return invokeLoggedIpc("sftp_close_session", { request: { connectionId, sessionId } });
@@ -87,7 +88,7 @@ export async function readRemoteSftpFileBytes(connectionId, sessionId, path) {
   const result = await invokeDetailedIpc("sftp_read_file_bytes", {
     request: { connectionId, sessionId, path },
   });
-  return bytesFromIpcResult(result);
+  return asByteView(result);
 }
 
 export function writeRemoteSftpFile(connectionId, sessionId, path, content) {

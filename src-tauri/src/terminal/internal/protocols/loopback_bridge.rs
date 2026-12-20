@@ -50,12 +50,26 @@ pub(crate) fn bridge_token() -> String {
 /// 握手会冻结接受方的会话主循环（读泵、输入、Close 全部停摆）。
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// 与会话读写并行轮询。调用方跨 select! 迭代保留同一个 future，避免中途取消握手。
+pub(crate) async fn accept_bridge_client(
+    listener: &TcpListener,
+    token: &str,
+) -> std::io::Result<WebSocketStream<TcpStream>> {
+    loop {
+        let (stream, _) = listener.accept().await?;
+        match handshake_client(stream, token).await {
+            Ok(ws) => return Ok(ws),
+            Err(error) => log::warn!(target: "terminal.bridge", "websocket accept failed: {error}"),
+        }
+    }
+}
+
 /// Accepts one frontend WebSocket client, rejecting any request whose query
 /// does not carry the session token (HTTP 403). 同时按客户端 offer 协商
 /// `Sec-WebSocket-Protocol: binary`，与 noVNC 等前端的默认子协议保持一致。
 // ErrorResponse is tungstenite's callback signature; boxing it is not an option.
 #[allow(clippy::result_large_err)]
-pub(crate) async fn accept_bridge_client(
+async fn handshake_client(
     stream: TcpStream,
     token: &str,
 ) -> Result<WebSocketStream<TcpStream>, String> {

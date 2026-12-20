@@ -35,16 +35,17 @@ bytes = "1"
 parking_lot = "0.13"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "server", "http1"] }
-hyper-util = { version = "0.1", features = ["client-legacy", "http1", "server", "tokio"] }
-if-addrs = "0.15.0"
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+if-addrs = "0.16"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
-russh = { version = "0.65.4", default-features = false, features = ["ring", "rsa", "des"] }
+russh = { version = "0.66.2", default-features = false, features = ["ring", "key-rsa", "key-encryption", "key-ecdsa", "hash-sha1", "cipher-3des", "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "kex-mlkem-nistp"] }
 russh-sftp = "4.0.0"
-libunftp = { version = "0.25", default-features = false, features = ["ring"] }
+libunftp = { version = "0.27", default-features = false, features = ["aws_lc_rs"] }
 unftp-sbe-fs = "0.4"
 unftp-core = "0.1"
 async-trait = "0.1"
 rand = "0.10"
+uuid = { version = "1", features = ["v4"] }
 redb = "5"
 semver = "1"
 keyring = "4"
@@ -62,7 +63,7 @@ sanitise-file-name = "1.0.0"
 tokio-serial = { version = "5.5", features = ["libudev"] }
 socket2 = { version = "0.6", features = ["all"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
-futures-util = "0.3"
+futures-util = { version = "0.3", features = ["sink"] }
 des = "0.9"
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
@@ -71,10 +72,10 @@ chrono = "0.4.45"
 # RDP 协议栈（IronRDP 纯 Rust 实现）：connector 完成 X.224/MCS/许可/NLA 连接序列，
 # session 驱动会话状态机并输出脏矩形图形更新，graphics/input 负责位图与输入 PDU，
 # displaycontrol 支持动态分辨率，cliprdr 负责文本剪贴板。ironrdp-tls 与 russh 一样
-# 选用 ring 后端，避免引入 aws-lc-rs 的 cmake/NASM 构建依赖。
-ironrdp = { version = "0.17", default-features = false, features = ["core", "pdu", "connector", "session", "graphics", "input", "dvc", "svc", "displaycontrol", "cliprdr"], optional = true }
-ironrdp-tokio = { version = "0.10", default-features = false, optional = true }
-ironrdp-tls = { version = "0.2", features = ["rustls-ring"], optional = true }
+# 选用 ring 后端。
+ironrdp = { version = "0.19", default-features = false, features = ["core", "pdu", "connector", "session", "graphics", "input", "dvc", "svc", "displaycontrol", "cliprdr"], optional = true }
+ironrdp-tokio = { version = "0.14", default-features = false, optional = true }
+ironrdp-tls = { version = "0.3", features = ["rustls-aws-lc-rs"], optional = true }
 
 
 [features]
@@ -82,9 +83,7 @@ default = ["rdp"]
 rdp = ["dep:ironrdp", "dep:ironrdp-tokio", "dep:ironrdp-tls"]
 
 [target.'cfg(windows)'.dependencies]
-# tauri 2.12（wry 0.57）的 with_webview 返回 webview2-com 0.39 / windows-core 0.62 的
-# COM 类型，直接依赖必须与之一致才能转换接口；windows_firewall 0.8 内部用的
-# windows 0.62 与这些类型无交叉，可独立升级。
+# 与 webview2-com 共享 COM 接口，与 windows_firewall 共享可向下转换的错误类型。
 webview2-com = "0.39.1"
 windows-core = "0.62.2"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell"] }
@@ -106,8 +105,8 @@ libc = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 iptables = "0.6.0"
 # 第二实例在 Store 文件锁分支按插件协议做 D-Bus 客户端转发
-#（src/single_instance.rs），与 tauri-plugin-single-instance 同版本。
-zbus = "5.9"
+#（src/single_instance.rs）。
+zbus = { version = "6.8", default-features = false, features = ["default-rt", "proxy"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 pfctl = "0.7.0"
@@ -119,17 +118,11 @@ opt-level = "z"
 panic = "unwind"
 strip = true
 
-# russh 使用本地补丁副本（vendor/russh，补丁内容见其 UPSTREAM.md）：放宽
-# banner / keyboard-interactive / disconnect 文本的 UTF-8 严格校验，兼容发送
-# GBK 等非 UTF-8 文本的旧交换机与服务器。升级 russh 版本时需同步移植补丁。
-#
-# picky / sspi 使用本地补丁副本（vendor/picky、vendor/sspi，补丁内容见各自
-# UPSTREAM.md）：ironrdp-connector 钉住的 picky 7.0.0-rc.25 与 sspi 0.21.x 携带
-# RustCrypto pre-release 依赖 pin，与本仓库的正式版冲突；副本放宽/删除这些
-# Cargo.toml 声明（picky 与上游 rc.26 源码相同；sspi 另有一处源码补丁适配
-# picky-krb 0.12.5 新增的 GssApiMessageError 变体）。
 [patch.crates-io]
+# 对应上游版本及校验值供 tooling/vendor-patch.py 导出补丁。
 russh = { path = "vendor/russh" }
-picky = { path = "vendor/picky" }
-sspi = { path = "vendor/sspi" }
-winscard = { path = "vendor/winscard" }
+ironrdp-async = { path = "vendor/ironrdp-async" }
+
+[package.metadata.vendor-checksums]
+"russh-0.66.2" = "25af06e8bdcf60aef54e1aae1f26aa586eabdd7692c5167e15f7d5906c9963ec"
+"ironrdp-async-0.14.0" = "706a99a6aa0bdf81e40febb490c46ad028ac8bcbbc017f3e969e3be5f7113586"

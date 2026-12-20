@@ -59,7 +59,12 @@ const emit = defineEmits(["answer"]);
           </div>
           <div>
             <dt>{{ fingerprintLabel }}</dt>
-            <dd class="host-key-fingerprint" dir="ltr">{{ prompt.fingerprint }}</dd>
+            <dd
+              class="host-key-fingerprint"
+              dir="ltr"
+            >
+              {{ prompt.fingerprint }}
+            </dd>
           </div>
         </dl>
         <footer class="auth-dialog-actions">

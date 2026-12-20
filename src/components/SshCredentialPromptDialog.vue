@@ -194,8 +194,14 @@ function typeChangeUsageNames(usages) {
         @interact-outside.prevent
       >
         <header class="auth-dialog-header">
-          <div class="auth-dialog-icon ssh-credential-dialog-icon" aria-hidden="true">
-            <LockKeyhole :size="22" stroke-width="1.8" />
+          <div
+            class="auth-dialog-icon ssh-credential-dialog-icon"
+            aria-hidden="true"
+          >
+            <LockKeyhole
+              :size="22"
+              stroke-width="1.8"
+            />
           </div>
           <div>
             <DialogTitle class="auth-dialog-title">
@@ -209,13 +215,13 @@ function typeChangeUsageNames(usages) {
               {{
                 prompt.reason === "missing"
                   ? t("sshCredentialPrompt.missingDescription", {
-                      protocol: protocolLabel,
-                      target,
-                    })
+                    protocol: protocolLabel,
+                    target,
+                  })
                   : t("sshCredentialPrompt.rejectedDescription", {
-                      protocol: protocolLabel,
-                      target,
-                    })
+                    protocol: protocolLabel,
+                    target,
+                  })
               }}
             </DialogDescription>
           </div>
@@ -241,7 +247,7 @@ function typeChangeUsageNames(usages) {
                   :autocomplete="NO_NATIVE_AUTOCOMPLETE"
                   :placeholder="t('credentials.fields.usernamePlaceholder')"
                   :disabled="busy"
-                />
+                >
               </label>
               <label v-if="form.authMethod === 'key'">
                 <span class="conn-field-label">{{ t("credentials.fields.passphrase") }}</span>
@@ -253,7 +259,7 @@ function typeChangeUsageNames(usages) {
                   :autocomplete="NO_NATIVE_AUTOCOMPLETE"
                   :placeholder="t('credentials.fields.passphrasePlaceholder')"
                   :disabled="busy"
-                />
+                >
               </label>
             </div>
 
@@ -264,12 +270,26 @@ function typeChangeUsageNames(usages) {
               class="conn-seg-tabs ssh-credential-methods"
               :aria-label="t('connectionDialog.fields.authMethod')"
             >
-              <ToggleGroupItem value="password" class="conn-seg-tab" :disabled="busy">
-                <LockKeyhole :size="11" stroke-width="2" />
+              <ToggleGroupItem
+                value="password"
+                class="conn-seg-tab"
+                :disabled="busy"
+              >
+                <LockKeyhole
+                  :size="11"
+                  stroke-width="2"
+                />
                 {{ t("connectionDialog.authMethods.password") }}
               </ToggleGroupItem>
-              <ToggleGroupItem value="key" class="conn-seg-tab" :disabled="busy">
-                <KeyRound :size="11" stroke-width="2" />
+              <ToggleGroupItem
+                value="key"
+                class="conn-seg-tab"
+                :disabled="busy"
+              >
+                <KeyRound
+                  :size="11"
+                  stroke-width="2"
+                />
                 {{ t("connectionDialog.authMethods.key") }}
               </ToggleGroupItem>
             </ToggleGroupRoot>
@@ -284,7 +304,7 @@ function typeChangeUsageNames(usages) {
                 :autocomplete="NO_NATIVE_AUTOCOMPLETE"
                 :placeholder="t('credentials.fields.passwordPlaceholder')"
                 :disabled="busy"
-              />
+              >
             </label>
 
             <template v-else>
@@ -306,12 +326,18 @@ function typeChangeUsageNames(usages) {
                 :disabled="busy || pickerBusy"
                 @click="pickPrivateKey"
               >
-                <KeyRound :size="14" stroke-width="1.9" />
+                <KeyRound
+                  :size="14"
+                  stroke-width="1.9"
+                />
                 {{ t("credentials.fields.readPrivateKeyFile") }}
               </button>
             </template>
 
-            <div v-if="persistenceOptions.length" class="ssh-credential-persistence">
+            <div
+              v-if="persistenceOptions.length"
+              class="ssh-credential-persistence"
+            >
               <span class="conn-field-label">{{ t("sshCredentialPrompt.persistence.label") }}</span>
               <ToggleGroupRoot
                 v-model="credentialPersistenceModel"
@@ -331,7 +357,10 @@ function typeChangeUsageNames(usages) {
               </ToggleGroupRoot>
             </div>
 
-            <p v-if="error" class="ssh-credential-error">
+            <p
+              v-if="error"
+              class="ssh-credential-error"
+            >
               {{ error }}
             </p>
           </form>
@@ -344,7 +373,10 @@ function typeChangeUsageNames(usages) {
             :disabled="busy"
             @click="emit('cancel')"
           >
-            <X :size="14" stroke-width="1.9" />
+            <X
+              :size="14"
+              stroke-width="1.9"
+            />
             {{ t("sshCredentialPrompt.cancel") }}
           </button>
           <button
@@ -353,15 +385,23 @@ function typeChangeUsageNames(usages) {
             :disabled="busy"
             @click="submit"
           >
-            <Save v-if="willPersist" :size="14" stroke-width="1.9" />
-            <Clock3 v-else :size="14" stroke-width="1.9" />
+            <Save
+              v-if="willPersist"
+              :size="14"
+              stroke-width="1.9"
+            />
+            <Clock3
+              v-else
+              :size="14"
+              stroke-width="1.9"
+            />
             {{
               willPersist
                 ? t(
-                    form.credentialPersistence === "updateExisting"
-                      ? "sshCredentialPrompt.updateConnect"
-                      : "sshCredentialPrompt.saveConnect",
-                  )
+                  form.credentialPersistence === "updateExisting"
+                    ? "sshCredentialPrompt.updateConnect"
+                    : "sshCredentialPrompt.saveConnect",
+                )
                 : t("sshCredentialPrompt.connectOnce")
             }}
           </button>
@@ -391,7 +431,10 @@ function typeChangeUsageNames(usages) {
     @confirm="confirmTypeChange(CREDENTIAL_TYPE_CHANGE_ACTION.UPDATE_EXISTING)"
     @secondary="confirmTypeChange(CREDENTIAL_TYPE_CHANGE_ACTION.CREATE_NEW)"
   >
-    <div v-if="typeChangeConfirm?.affectedUsages.length" class="relationship-delete-usage-list">
+    <div
+      v-if="typeChangeConfirm?.affectedUsages.length"
+      class="relationship-delete-usage-list"
+    >
       <span
         v-for="usage in typeChangeConfirm.affectedUsages"
         :key="`${usage.connectionId}:${usage.relation}`"

@@ -653,23 +653,34 @@ fn select_encoding_for_decode(
     let (encoding, confidence, decode, sample_len) = {
         let sample = detection_sample(codec, bytes);
         let (encoding, confidence, decode) = select_detected_encoding_with_decode(&sample);
-        (encoding, confidence, decode, sample.len())
+        // 带历史或截短的样本即使解码后长度相同，也不能替代当前块。
+        let reusable = sample.len() == bytes.len();
+        (
+            encoding,
+            confidence,
+            decode.filter(|_| reusable),
+            sample.len(),
+        )
     };
     maybe_commit_detected_encoding(codec, sample_len, encoding, confidence, force);
     ((encoding, confidence), decode)
 }
 
-/// 构建检测样本：检测历史尾部 + 当前块，总量不超过 `DETECTION_SAMPLE_MAX_BYTES`，
-/// 且始终完整包含当前块。历史为空时零拷贝借用当前块（与改造前逐块检测一致）。
+/// 当前块起点已包含上次暂存的半个字符。优先保留这个边界，避免从多字节
+/// 字符中间截取尾窗；过长的纯 ASCII 前缀不参与候选打分。
 fn detection_sample<'a>(codec: &CodecState, chunk: &'a [u8]) -> Cow<'a, [u8]> {
-    if codec.detection_history.is_empty() || chunk.len() >= DETECTION_SAMPLE_MAX_BYTES {
-        let window_start = chunk.len().saturating_sub(DETECTION_SAMPLE_MAX_BYTES);
-        return Cow::Borrowed(&chunk[window_start..]);
+    if chunk.len() > DETECTION_SAMPLE_MAX_BYTES {
+        let limit = chunk.len() - DETECTION_SAMPLE_MAX_BYTES;
+        let start = chunk[..limit]
+            .iter()
+            .position(|b| !b.is_ascii())
+            .unwrap_or(limit);
+        return Cow::Borrowed(&chunk[start..start + DETECTION_SAMPLE_MAX_BYTES]);
     }
-
-    let history_budget = DETECTION_SAMPLE_MAX_BYTES - chunk.len();
-    let history_start = codec.detection_history.len().saturating_sub(history_budget);
-    let history = &codec.detection_history[history_start..];
+    let history = &codec.detection_history;
+    if history.is_empty() || history.len() + chunk.len() > DETECTION_SAMPLE_MAX_BYTES {
+        return Cow::Borrowed(chunk);
+    }
     let mut sample = Vec::with_capacity(history.len() + chunk.len());
     sample.extend_from_slice(history);
     sample.extend_from_slice(chunk);
@@ -695,13 +706,12 @@ fn record_detection_evidence(
         return;
     }
 
-    let start = decoded_bytes.len().saturating_sub(DETECTION_HISTORY_MAX_BYTES);
-    let decoded_bytes = &decoded_bytes[start..];
-    let overflow = codec.detection_history.len() + decoded_bytes.len();
-    if overflow > DETECTION_HISTORY_MAX_BYTES {
-        codec
-            .detection_history
-            .drain(..overflow - DETECTION_HISTORY_MAX_BYTES);
+    // 只保留完整块。截断历史可能让首字节变成上一字符的尾字节。
+    if codec.detection_history.len() + decoded_bytes.len() > DETECTION_HISTORY_MAX_BYTES {
+        codec.detection_history.clear();
+    }
+    if decoded_bytes.len() > DETECTION_HISTORY_MAX_BYTES {
+        return;
     }
     codec.detection_history.extend_from_slice(decoded_bytes);
 }
@@ -730,10 +740,7 @@ pub(super) fn select_detected_encoding(bytes: &[u8]) -> (&'static Encoding, f32)
     (encoding, confidence)
 }
 
-/// Runs candidate scoring and keeps the winning decode so the delivery pass
-/// (`decode_complete_chunk`) can reuse it instead of transcoding the sample a
-/// second time. Only one extra String is alive at a time (the current best);
-/// losing candidates are dropped as they are scored.
+/// 保留前两名的解码结果，统计仲裁改选第二名时无需再次转码。
 fn select_detected_encoding_with_decode(
     bytes: &[u8],
 ) -> (&'static Encoding, f32, Option<ScoredDecode>) {
@@ -744,93 +751,53 @@ fn select_detected_encoding_with_decode(
         return (UTF_8, confidence, None);
     }
 
-    let candidates = [GB18030, BIG5, SHIFT_JIS, EUC_KR];
-    let (score, text, had_errors) = decode_and_score(sample, candidates[0]);
-    let mut best = (candidates[0], score);
-    let mut best_decode = Some(ScoredDecode {
-        text,
-        had_errors,
-        sample_len: sample.len(),
-    });
-    let mut runner_up: (&'static Encoding, f32) = (candidates[0], 0.0);
-
-    for encoding in candidates.into_iter().skip(1) {
-        let (score, text, had_errors) = decode_and_score(sample, encoding);
-        if score > best.1 {
-            runner_up = best;
-            best = (encoding, score);
-            best_decode = Some(ScoredDecode {
-                text,
-                had_errors,
-                sample_len: sample.len(),
-            });
-        } else if score > runner_up.1 {
-            runner_up = (encoding, score);
+    let mut best = decode_and_score(sample, GB18030);
+    let mut second = decode_and_score(sample, BIG5);
+    if second.score > best.score {
+        std::mem::swap(&mut best, &mut second);
+    }
+    for encoding in [SHIFT_JIS, EUC_KR] {
+        let candidate = decode_and_score(sample, encoding);
+        if candidate.score > best.score {
+            second = best;
+            best = candidate;
+        } else if candidate.score > second.score {
+            second = candidate;
         }
     }
 
-    if should_consult_statistical_detector(sample.len(), best.1, runner_up.1) {
+    let statistical = should_consult_statistical_detector(sample.len(), best.score, second.score);
+    // 短样本只在简繁近平局时仲裁，不引入其它编码。
+    let cjk_tie = sample.len() >= DETECTION_ARBITRATION_MIN_BYTES
+        && best.score - second.score < DETECTION_TIE_MARGIN
+        && is_cjk_confusable_pair(best.encoding, second.encoding);
+    if statistical || cjk_tie {
         let mut detector = EncodingDetector::new(Iso2022JpDetection::Allow);
         detector.feed(sample, true);
         let guessed = detector.guess(None, Utf8Detection::Allow);
-        // 统计检测器认可当前首选时只增加证据权重，避免同一编码占据前两位。
-        if guessed == best.0 {
-            let confidence =
-                finalize_detection_confidence(sample.len(), best.1 + 0.03, runner_up.1);
-            return (best.0, confidence, best_decode);
+        if statistical {
+            if guessed == best.encoding {
+                best.score += 0.03;
+            } else {
+                if guessed == second.encoding {
+                    second.score += 0.03;
+                } else {
+                    let mut candidate = decode_and_score(sample, guessed);
+                    candidate.score += 0.03;
+                    if candidate.score > second.score {
+                        second = candidate;
+                    }
+                }
+                if second.score > best.score {
+                    std::mem::swap(&mut best, &mut second);
+                }
+            }
+        } else if guessed == second.encoding {
+            std::mem::swap(&mut best, &mut second);
         }
-        let (score, text, had_errors) = decode_and_score(sample, guessed);
-        let guessed_score = score + 0.03;
-        if guessed_score > best.1 {
-            runner_up = best;
-            best = (guessed, guessed_score);
-            best_decode = Some(ScoredDecode {
-                text,
-                had_errors,
-                sample_len: sample.len(),
-            });
-        } else if guessed_score > runner_up.1 {
-            runner_up = (guessed, guessed_score);
-        }
-    } else {
-        maybe_arbitrate_cjk_tie(sample, &mut best, &mut best_decode, runner_up);
     }
-
-    let confidence = finalize_detection_confidence(sample.len(), best.1, runner_up.1);
-    (best.0, confidence, best_decode)
-}
-
-/// 短样本上的简繁近平局仲裁。GBK 与 Big5 互解都落在合法 CJK 区块、不产生
-/// 替换符，启发式评分分差常在浮点噪声量级，逐块重检会掷出不同胜者（同一
-/// 设备这行正常、下行乱码的根因）。此时让带语言模型的统计检测器仲裁，但
-/// 仅在它明确支持亚军候选时才交换胜者；给出第三种编码时维持原判，避免在
-/// 短样本上引入 ISO-2022-JP 之类的新误判面。
-fn maybe_arbitrate_cjk_tie(
-    sample: &[u8],
-    best: &mut (&'static Encoding, f32),
-    best_decode: &mut Option<ScoredDecode>,
-    runner_up: (&'static Encoding, f32),
-) {
-    if sample.len() < DETECTION_ARBITRATION_MIN_BYTES
-        || best.1 - runner_up.1 >= DETECTION_TIE_MARGIN
-        || !is_cjk_confusable_pair(best.0, runner_up.0)
-    {
-        return;
-    }
-
-    let mut detector = EncodingDetector::new(Iso2022JpDetection::Allow);
-    detector.feed(sample, true);
-    if detector.guess(None, Utf8Detection::Allow) != runner_up.0 {
-        return;
-    }
-
-    let (_, text, had_errors) = decode_and_score(sample, runner_up.0);
-    *best = (runner_up.0, runner_up.1);
-    *best_decode = Some(ScoredDecode {
-        text,
-        had_errors,
-        sample_len: sample.len(),
-    });
+    let confidence = finalize_detection_confidence(sample.len(), best.score, second.score);
+    (best.encoding, confidence, Some(best.decoded))
 }
 
 /// 简（GBK/GB18030）繁（Big5）是设备控制台上唯一一对互解后仍全部落在
@@ -889,13 +856,28 @@ fn finalize_detection_confidence(sample_len: usize, best_score: f32, runner_up: 
     (best_score + margin_bonus).clamp(0.35, length_cap)
 }
 
-/// Decodes `bytes` with `encoding` and scores the result. The decoded text is
-/// returned alongside the score so the winning candidate's decode can be
-/// reused for delivery instead of being dropped and recomputed.
-fn decode_and_score(bytes: &[u8], encoding: &'static Encoding) -> (f32, String, bool) {
+struct EncodingCandidate {
+    encoding: &'static Encoding,
+    score: f32,
+    decoded: ScoredDecode,
+}
+
+fn decode_and_score(bytes: &[u8], encoding: &'static Encoding) -> EncodingCandidate {
+    let bytes = if bytes.len() == DETECTION_SAMPLE_MAX_BYTES {
+        &bytes[..complete_prefix_len(bytes, encoding)]
+    } else {
+        bytes
+    };
     let (text, _, had_errors) = encoding.decode(bytes);
-    let score = score_decoded_text(bytes, &text, encoding, had_errors);
-    (score, text.into_owned(), had_errors)
+    EncodingCandidate {
+        encoding,
+        score: score_decoded_text(bytes, &text, encoding, had_errors),
+        decoded: ScoredDecode {
+            text: text.into_owned(),
+            had_errors,
+            sample_len: bytes.len(),
+        },
+    }
 }
 
 fn score_decoded_text(
@@ -1150,12 +1132,17 @@ where
     }
 }
 
-pub(super) fn encode_for_backend(text: &str, codec: &CodecState) -> Vec<u8> {
+pub(super) fn encode_for_backend(text: String, codec: &CodecState) -> Vec<u8> {
     let encoding = active_encoding(codec)
         .map(|(encoding, _)| encoding)
         .unwrap_or(UTF_8);
-    let (bytes, _, _) = encoding.encode(text);
-    bytes.into_owned()
+    if encoding == UTF_8 {
+        return text.into_bytes();
+    }
+    match encoding.encode(&text).0 {
+        Cow::Borrowed(_) => text.into_bytes(),
+        Cow::Owned(bytes) => bytes,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -1557,8 +1544,30 @@ mod tests {
     }
 
     #[test]
+    fn utf8_input_reuses_the_original_allocation() {
+        let text = String::from("终端输入");
+        let ptr = text.as_ptr();
+        let encoded = super::encode_for_backend(text, &CodecState::new(None, true));
+        assert_eq!(encoded.as_ptr(), ptr);
+        assert_eq!(encoded, "终端输入".as_bytes());
+    }
+
+    #[test]
+    fn legacy_window_does_not_start_or_end_inside_a_character() {
+        let codec = CodecState::new(None, true);
+        let mut bytes = b"X".to_vec();
+        bytes.extend_from_slice(&[0xd6, 0xd0].repeat(DETECTION_SAMPLE_MAX_BYTES));
+        let sample = super::detection_sample(&codec, &bytes);
+        assert_eq!(sample[0], 0xd6);
+        let candidate =
+            super::decode_and_score(&bytes[..DETECTION_SAMPLE_MAX_BYTES], encoding_rs::GB18030);
+        assert!(!candidate.decoded.had_errors);
+        assert_eq!(candidate.decoded.sample_len, DETECTION_SAMPLE_MAX_BYTES - 1);
+    }
+
+    #[test]
     fn oversized_sample_falls_back_to_fresh_decode() {
-        // Chunks larger than the detection window score only the tail window,
+        // Chunks larger than the detection window score only a prefix,
         // so the delivery pass must decode the full chunk itself.
         let mut codec = CodecState::new(None, true);
         let sample = "状态正常接口已连接".repeat(600);

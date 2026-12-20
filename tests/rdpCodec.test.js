@@ -153,3 +153,14 @@ test("scancode map covers letters, modifiers and extended navigation keys", () =
   assert.equal(scancodeForKeyEvent({ code: "Unidentified" }), null);
   assert.equal(scancodeForKeyEvent(null), null);
 });
+
+test("clipboard timeout and recovery are distinct from disconnect", () => {
+  for (const flag of [0, 1]) {
+    assert.deepEqual(decodeServerMessage(bytes(6, flag)), {
+      type: RDP_SERVER_MESSAGE.CLIPBOARD_STALLED,
+      stalled: Boolean(flag),
+    });
+  }
+  assert.equal(decodeServerMessage(bytes(6)), null);
+  assert.equal(decodeServerMessage(bytes(6, 2)), null);
+});

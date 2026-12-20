@@ -50,7 +50,9 @@ const MORE_PATTERN = /-{2,}[ \t]*more[ \t]*-{2,}/i;
 // 去掉串口/终端残留控制字符；保留 TAB、CR、LF 供后续按行/列解析。
 function stripControl(value) {
   const text = String(value ?? "")
+    // eslint-disable-next-line no-control-regex -- 串口输出中的 ANSI 转义序列以 ESC 开头。
     .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+    // eslint-disable-next-line no-control-regex -- 串口输出中的 ANSI 转义序列以 ESC 开头。
     .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
   let result = "";
   for (let index = 0; index < text.length; index += 1) {

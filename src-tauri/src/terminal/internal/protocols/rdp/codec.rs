@@ -9,6 +9,7 @@
 //! - `0x03 Resize {w:u16,h:u16}`：远端桌面尺寸变化（动态分辨率生效后）。
 //! - `0x04 ClipboardText {len:u32, utf8}`：远端剪贴板文本 → 本地。
 //! - `0x05 Disconnect {len:u16, utf8 reason}`：会话结束原因。
+//! - `0x06 ClipboardStalled {stalled:u8}`：远端剪贴板响应超时或恢复。
 //!
 //! C→S（前端 → 后端）：
 //! - `0x01 PointerMove {x:u16,y:u16}`
@@ -25,6 +26,7 @@ pub(crate) enum ServerMessage {
     Resize { width: u16, height: u16 },
     ClipboardText(String),
     Disconnect(String),
+    ClipboardStalled(bool),
 }
 
 /// 前端发往后端的消息。
@@ -78,6 +80,7 @@ impl ServerMessage {
                 out.extend_from_slice(bytes);
                 out
             }
+            Self::ClipboardStalled(stalled) => vec![0x06, u8::from(*stalled)],
             Self::Disconnect(reason) => {
                 let bytes = &reason.as_bytes()[..reason.floor_char_boundary(usize::from(u16::MAX))];
                 // reason 长度用 u16 足够：断连原因是人读的短文本。
@@ -224,6 +227,8 @@ mod tests {
 
     #[test]
     fn resize_and_clipboard_layout() {
+        assert_eq!(ServerMessage::ClipboardStalled(true).encode(), [0x06, 1]);
+        assert_eq!(ServerMessage::ClipboardStalled(false).encode(), [0x06, 0]);
         let bytes = ServerMessage::Resize {
             width: 800,
             height: 600,

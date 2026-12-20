@@ -129,16 +129,3 @@ export function resolveSniffedPreview(name, size, sniffedMime) {
   }
   return { mime, editable: !!mime && mime.startsWith("text/") && withinEditLimit };
 }
-
-export { base64ToBytes, bytesToBase64 } from "./base64.js";
-
-// 归一化 IPC 原始字节响应：自定义协议通道恒为 ArrayBuffer；
-// JSON 通道（macOS/iOS 的 WKWebView 或自定义协议失效回退）下退化为数字数组
-export function bytesFromIpcResult(result) {
-  if (result instanceof ArrayBuffer) return new Uint8Array(result);
-  if (ArrayBuffer.isView(result)) {
-    return new Uint8Array(result.buffer, result.byteOffset, result.byteLength);
-  }
-  if (Array.isArray(result)) return Uint8Array.from(result);
-  return new Uint8Array(0);
-}

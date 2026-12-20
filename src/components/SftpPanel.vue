@@ -22,7 +22,7 @@ import { writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-ma
 import { closeSftpSession, saveSftpPreviewResource } from "../services/sftp";
 import { useWorkspaceStore } from "../stores/workspaceStore";
 import { contextMenuItem, isEditableContextTarget } from "../utils/editableContext";
-import { resolveEditorTheme } from "../utils/editorTheme";
+import { resolveEditorTheme } from "../utils/editorThemeMode";
 import { classifySftpPreview } from "../utils/filePreview";
 import { blurActiveElement } from "../utils/focusGuards";
 import { createShortcutRegistry } from "../utils/shortcutRegistry";
@@ -682,9 +682,14 @@ function setQueueListRef(element) {
             stroke-width="1.9"
           />
           <span :title="errorMessage">{{ errorMessage }}</span>
-          <button type="button" :aria-label="t('sftp.dismissError')" @click="errorMessage = ''">×</button>
+          <button
+            type="button"
+            :aria-label="t('sftp.dismissError')"
+            @click="errorMessage = ''"
+          >
+            ×
+          </button>
         </div>
-
       </div>
 
       <SftpFileTable

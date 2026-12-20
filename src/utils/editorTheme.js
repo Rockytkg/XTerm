@@ -1,45 +1,31 @@
 import { EditorView } from "@codemirror/view";
 import { githubDarkInit, githubLightInit } from "@uiw/codemirror-theme-github";
 
-const EDITOR_THEME_MODES = ["follow", "light", "dark"];
-
-export function normalizeEditorThemeMode(value) {
-  return EDITOR_THEME_MODES.includes(value) ? value : "follow";
-}
-
-export function resolveEditorTheme(mode, appTheme) {
-  const normalizedMode = normalizeEditorThemeMode(mode);
-  if (normalizedMode === "light" || normalizedMode === "dark") return normalizedMode;
-  return appTheme === "dark" ? "dark" : "light";
-}
-
 // 字体与字号由 .sftp-editor 上的 --sftp-editor-font-family / --sftp-editor-font-size
 // CSS 变量统一驱动（见 styles/sftp.scss）。fontFamily 必须显式传给主题：createTheme
 // 会把未提供的 fontFamily 默认值 monospace 直接写到 .cm-content/.cm-line/.cm-gutters
 // 等无层规则上，优先级高于项目 @layer 内的 SCSS，会覆盖用户设置的字体。
+const sharedSettings = {
+  background: "var(--bg-terminal)",
+  caret: "var(--text-terminal)",
+  fontFamily: "var(--sftp-editor-font-family)",
+  foreground: "var(--text-terminal)",
+  gutterBackground: "color-mix(in oklch, var(--bg-terminal) 82%, var(--bg-primary))",
+  gutterForeground: "var(--text-terminal-dim)",
+  lineHighlight: "color-mix(in oklch, var(--accent-light) 34%, transparent)",
+};
+
 const packagedThemes = {
   light: githubLightInit({
     settings: {
-      background: "var(--bg-terminal)",
-      caret: "var(--text-terminal)",
-      fontFamily: "var(--sftp-editor-font-family)",
-      foreground: "var(--text-terminal)",
-      gutterBackground: "color-mix(in oklch, var(--bg-terminal) 82%, var(--bg-primary))",
-      gutterForeground: "var(--text-terminal-dim)",
-      lineHighlight: "color-mix(in oklch, var(--accent-light) 34%, transparent)",
+      ...sharedSettings,
       selection: "color-mix(in oklch, var(--accent) 28%, transparent)",
       selectionMatch: "color-mix(in oklch, var(--warning) 32%, transparent)",
     },
   }),
   dark: githubDarkInit({
     settings: {
-      background: "var(--bg-terminal)",
-      caret: "var(--text-terminal)",
-      fontFamily: "var(--sftp-editor-font-family)",
-      foreground: "var(--text-terminal)",
-      gutterBackground: "color-mix(in oklch, var(--bg-terminal) 82%, var(--bg-primary))",
-      gutterForeground: "var(--text-terminal-dim)",
-      lineHighlight: "color-mix(in oklch, var(--accent-light) 34%, transparent)",
+      ...sharedSettings,
       selection: "color-mix(in oklch, var(--accent) 32%, transparent)",
       selectionMatch: "color-mix(in oklch, var(--warning) 30%, transparent)",
     },

@@ -188,7 +188,10 @@ onBeforeUnmount(() => {
         :right-sidebar-width="rightSidebarWidth"
         :tabbar-side-buttons="tabbarSideButtons"
       />
-      <div class="shell-right-edge" aria-hidden="true" />
+      <div
+        class="shell-right-edge"
+        aria-hidden="true"
+      />
     </div>
 
     <ShellStatusBar />

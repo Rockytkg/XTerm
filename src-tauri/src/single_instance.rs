@@ -421,7 +421,9 @@ mod relay {
     /// argv/cwd（首实例回调负责恢复窗口并把 deep-link 入队），随后调用方退出。
     #[cfg(target_os = "linux")]
     fn forward() {
-        let connection = match zbus::blocking::Connection::session() {
+        use tauri::async_runtime::block_on;
+
+        let connection = match block_on(zbus::Connection::session()) {
             Ok(connection) => connection,
             Err(error) => {
                 log::warn!(
@@ -439,23 +441,22 @@ mod relay {
 
         let body = (argv(), cwd());
         with_retry(|| {
-            connection
-                .call_method(
-                    Some(DBUS_NAME),
-                    DBUS_PATH,
-                    Some(DBUS_INTERFACE),
-                    "ExecuteCallback",
-                    &body,
-                )
-                .map(|_| ())
-                .map_err(|error| {
-                    // 仅在服务尚未注册时重试，响应丢失时重发会重复打开会话。
-                    let retry = matches!(&error, zbus::Error::MethodError(name, ..)
+            block_on(connection.call_method(
+                Some(DBUS_NAME),
+                DBUS_PATH,
+                Some(DBUS_INTERFACE),
+                "ExecuteCallback",
+                &body,
+            ))
+            .map(|_| ())
+            .map_err(|error| {
+                // 仅在服务尚未注册时重试，响应丢失时重发会重复打开会话。
+                let retry = matches!(&error, zbus::Error::MethodError(name, ..)
                         if matches!(name.as_str(), "org.freedesktop.DBus.Error.ServiceUnknown"
                             | "org.freedesktop.DBus.Error.NameHasNoOwner"
                             | "org.freedesktop.DBus.Error.UnknownObject"));
-                    (retry, error.to_string())
-                })
+                (retry, error.to_string())
+            })
         });
     }
 

@@ -18,7 +18,7 @@ import { openExternalUrl } from "../services/appInfo";
 import { exportScriptFile, pickScriptFile } from "../services/scripting/scriptFileLoader";
 import { useScriptsStore } from "../stores/scriptsStore";
 import { useWorkspaceStore } from "../stores/workspaceStore";
-import { resolveEditorTheme } from "../utils/editorTheme";
+import { resolveEditorTheme } from "../utils/editorThemeMode";
 import { createLogger } from "../utils/logger";
 
 const logger = createLogger("frontend.scripts.view");

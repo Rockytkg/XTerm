@@ -5,7 +5,10 @@ use crate::{
     state::AppState,
     terminal::{
         domain::{ConnectionCapabilities, TerminalApiError},
-        internal::{SessionCommand, TerminalSession},
+        internal::{
+            core::{SessionInput, INPUT_BUDGET},
+            SessionCommand, TerminalSession,
+        },
     },
 };
 
@@ -119,22 +122,6 @@ impl<'a> SessionCommandBus<'a> {
 
     fn send(&self, session_id: &str, command: SessionCommand) -> Result<(), TerminalApiError> {
         let session = self.session(session_id)?;
-        let mut command = command;
-        let input = match &mut command {
-            SessionCommand::Write { budget, data, .. } => Some((budget, data.len())),
-            SessionCommand::WriteBytes { budget, data, .. } => Some((budget, data.len())),
-            _ => None,
-        };
-        if let Some((budget, len)) = input {
-            // 小消息也计入队列开销。同步 IPC 在超载时明确报错，关闭指令不占额度。
-            let cost = u32::try_from(len.max(512)).unwrap_or(u32::MAX);
-            *budget = Some(
-                session
-                    .input_budget
-                    .try_acquire_many_owned(cost)
-                    .map_err(|_| TerminalApiError::invalid("terminal input queue is full"))?,
-            );
-        }
         session
             .tx
             .send(command)
@@ -306,60 +293,46 @@ impl SessionApplicationService {
         Ok(connection_id)
     }
 
-    pub(crate) fn write(
+    pub(crate) async fn write(
         &self,
         state: &AppState,
         session_id: &str,
         channel_id: Option<u64>,
         input_sequence: Option<u64>,
-        data: String,
+        data: SessionInput,
     ) -> Result<(), TerminalApiError> {
-        let data_len = data.len();
         let bus = SessionCommandBus::new(state);
-        bus.send_channel_command(
-            ChannelCommand {
-                session_id,
+        if !bus.channel_is_current_when_present(session_id, channel_id) {
+            return Ok(());
+        }
+        let len = match &data {
+            SessionInput::Text(text) => text.len(),
+            SessionInput::Bytes(bytes) => bytes.len(),
+        };
+        if len > INPUT_BUDGET {
+            return Err(TerminalApiError::invalid(
+                "terminal input frame exceeds 32 MiB",
+            ));
+        }
+        let session = bus.session(session_id)?;
+        // 小帧也占队列空间。等待期间不持有会话表锁，worker 退出立即唤醒。
+        let budget = tokio::select! {
+            result = session.input_budget.acquire_many_owned(len.max(512) as u32) =>
+                result.map_err(|_| TerminalApiError::invalid("terminal input closed"))?,
+            _ = session.tx.closed() => return Err(TerminalApiError::invalid("terminal session closed")),
+        };
+        if !bus.channel_is_current_when_present(session_id, channel_id) {
+            return Ok(());
+        }
+        session
+            .tx
+            .send(SessionCommand::Write {
+                budget,
                 channel_id,
-                requirement: ChannelRequirement::CurrentWhenPresent,
-                event_name: "session.write",
-                success_level: SuccessLogLevel::Trace,
-                command: SessionCommand::Write {
-                    channel_id,
-                    input_sequence,
-                    budget: None,
-                    data,
-                },
-            },
-            |log| log.field("bytes", data_len),
-        )
-    }
-
-    pub(crate) fn write_bytes(
-        &self,
-        state: &AppState,
-        session_id: &str,
-        channel_id: Option<u64>,
-        input_sequence: Option<u64>,
-        data: Vec<u8>,
-    ) -> Result<(), TerminalApiError> {
-        let data_len = data.len();
-        let bus = SessionCommandBus::new(state);
-        bus.send_channel_command(
-            ChannelCommand {
-                session_id,
-                channel_id,
-                requirement: ChannelRequirement::CurrentWhenPresent,
-                event_name: "session.write_bytes",
-                success_level: SuccessLogLevel::Trace,
-                command: SessionCommand::WriteBytes {
-                    channel_id,
-                    input_sequence,
-                    budget: None,
-                    data,
-                },
-            },
-            |log| log.field("bytes", data_len),
-        )
+                input_sequence,
+                data,
+            })
+            .map_err(|_| TerminalApiError::invalid("terminal session closed"))
     }
 
     pub(crate) fn flush_output(
@@ -520,12 +493,20 @@ impl SessionApplicationService {
                 },
             ),
         )?;
-        reply_rx
+        let result = reply_rx
             .await
             .map_err(|_| {
                 TerminalApiError::from("backend serial baud redetect reply dropped".to_string())
             })?
-            .map_err(TerminalApiError::from)
+            .map_err(TerminalApiError::from)?;
+        if result.confirmed {
+            let device = state.sessions().get(session_id)
+                .and_then(|s| s.resources.serial.as_ref()?.device_id);
+            if let Some(id) = device {
+                crate::terminal::internal::remember_baud(state, id, result.baud_rate).await;
+            }
+        }
+        Ok(result)
     }
 
     pub(crate) fn close(

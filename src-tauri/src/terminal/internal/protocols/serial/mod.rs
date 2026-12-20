@@ -2,8 +2,6 @@ use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::time::{Duration, Instant};
 
-#[cfg(windows)]
-use crate::terminal::internal::core::SERIAL_PROBE_POLL_INTERVAL_MS;
 use encoding_rs::Encoding;
 use tauri::AppHandle;
 use tokio_serial::SerialPort;
@@ -21,10 +19,9 @@ use crate::{
             SERIAL_DEEP_PASSIVE_BAUD_SAMPLE_MS, SERIAL_DEEP_SLEEP_SAMPLE_MS,
             SERIAL_EARLY_ACCEPT_BAUD_SCORE, SERIAL_FALLBACK_BAUD_RATE, SERIAL_FAST_BAUD_SAMPLE_MS,
             SERIAL_MIN_DETECT_BYTES, SERIAL_PASSIVE_BAUD_SAMPLE_MS,
-            SERIAL_PROBE_INTER_BYTE_TIMEOUT_MS, SERIAL_PROBE_MAX_SAMPLE_MS,
-            SERIAL_PROBE_SETTLE_MS,
+            SERIAL_PROBE_INTER_BYTE_TIMEOUT_MS, SERIAL_PROBE_MAX_SAMPLE_MS, SERIAL_PROBE_SETTLE_MS,
             SERIAL_QUICK_AUTO_BAUD_CANDIDATES, SERIAL_RELIABLE_BAUD_SCORE, SERIAL_SAMPLE_MAX_BYTES,
-            SERIAL_WAKE_INTER_BYTE_TIMEOUT_MS, SERIAL_WAKE_SEQUENCE, SESSION_BUFFER_SIZE,
+            SERIAL_WAKE_INTER_BYTE_TIMEOUT_MS, SERIAL_WAKE_SEQUENCE,
         },
         serial_transport::spawn_serial_transport_actor,
         startup_auth::resolve_startup_password_auth,
@@ -40,9 +37,11 @@ use crate::{
 pub(crate) struct SerialPortCandidate {
     pub(crate) name: String,
     pub(crate) usb: bool,
+    identity: Option<DeviceId>,
 }
 
 struct SerialOpenSelection {
+    identity: Option<DeviceId>,
     port_name: String,
     baud_rate: u32,
     initial_sample: Vec<u8>,
@@ -168,7 +167,7 @@ impl SerialConnectionFactory {
         let auto_port = requested_port.eq_ignore_ascii_case("auto");
         let port_candidates = cancelable_open(
             &request,
-            resolve_serial_candidates_for_open(state, &requested_port, auto_port, &request.id),
+            resolve_serial_candidates_for_open(state, &requested_port, auto_baud, &request.id),
         )
         .await?;
         let serial_settings = SerialLineSettings::from_open_request(&request)?;
@@ -176,20 +175,29 @@ impl SerialConnectionFactory {
         let startup_encoding = request.encoding.clone();
         let quick_auto_baud = request.serial_quick_auto_baud.unwrap_or(true);
 
-        let result = cancelable_open(
-            &request,
-            resolve_serial_open(
-                &requested_port,
-                port_candidates,
-                request.baud_rate,
-                quick_auto_baud,
-                request.encoding.as_deref(),
-                serial_settings,
-            ),
-        )
+        let result = cancelable_open(&request, async {
+            match request.baud_rate {
+                Some(rate) => {
+                    resolve_fixed_baud(&requested_port, port_candidates, rate, serial_settings)
+                        .await
+                }
+                None => {
+                    resolve_auto_baud(
+                        state,
+                        &requested_port,
+                        port_candidates,
+                        quick_auto_baud,
+                        request.encoding.as_deref(),
+                        serial_settings,
+                    )
+                    .await
+                }
+            }
+        })
         .await?;
 
         let SerialOpenSelection {
+            identity,
             port_name,
             baud_rate,
             initial_sample,
@@ -224,7 +232,11 @@ impl SerialConnectionFactory {
                 codec: open_context.codec,
                 initial_data,
                 startup_auth,
-                resources: TerminalSessionResources::serial(port_name.clone(), port_release),
+                resources: TerminalSessionResources::serial(
+                    port_name.clone(),
+                    identity,
+                    port_release,
+                ),
             },
         );
 
@@ -263,7 +275,8 @@ pub(crate) async fn redetect_serial_baud_on_open_port(
         &mut scores,
         true,
     )
-    .await.confirmed;
+    .await
+    .confirmed;
     if selection
         .as_ref()
         .is_none_or(|candidate| !is_decisive_serial_probe(candidate))
@@ -323,10 +336,33 @@ fn redetect_quick_baud_candidates(current_baud_rate: u32) -> Vec<u32> {
 async fn resolve_serial_candidates_for_open(
     state: &AppState,
     requested_port: &str,
-    auto_port: bool,
+    auto_baud: bool,
     connection_id: &str,
 ) -> ConnectionResult<Vec<SerialPortCandidate>> {
-    let port_candidates = serial_port_candidates(requested_port).await?;
+    let auto_port = requested_port.eq_ignore_ascii_case("auto");
+    let port_candidates = if auto_port {
+        scan_serial_ports().await?
+    } else {
+        // 手动指定端口始终可直接打开，枚举失败或别名未命中时只放弃设备历史。
+        let identity = if auto_baud {
+            scan_serial_ports().await.ok().and_then(|ports| {
+                ports
+                    .into_iter()
+                    .find(|port| {
+                        normalized_serial_port_name(&port.name)
+                            == normalized_serial_port_name(requested_port)
+                    })
+                    .and_then(|port| port.identity)
+            })
+        } else {
+            None
+        };
+        vec![SerialPortCandidate {
+            name: requested_port.to_string(),
+            usb: false,
+            identity,
+        }]
+    };
     close_serial_sessions(
         state,
         serial_sessions_for_connection(state, connection_id),
@@ -544,70 +580,54 @@ fn serial_close_timeout_error(
     )
 }
 
-pub(crate) async fn serial_port_candidates(
-    requested_port: &str,
-) -> ConnectionResult<Vec<SerialPortCandidate>> {
-    if requested_port.eq_ignore_ascii_case("auto") {
-        let ports = tokio::task::spawn_blocking(tokio_serial::available_ports)
-            .await
-            .map_err(|error| {
-                ConnectionError::with_args(
-                    "serial_port_scan_failed",
-                    error.to_string(),
-                    serde_json::json!({ "detail": error.to_string() }),
-                    true,
-                )
-            })?
-            .map_err(|error| {
-                ConnectionError::with_args(
-                    "serial_port_scan_failed",
-                    error.to_string(),
-                    serde_json::json!({ "detail": error.to_string() }),
-                    true,
-                )
-            })?;
-        let candidates: Vec<SerialPortCandidate> = ports
-            .into_iter()
-            .map(|port| SerialPortCandidate {
-                usb: matches!(port.port_type, tokio_serial::SerialPortType::UsbPort(_)),
+async fn scan_serial_ports() -> ConnectionResult<Vec<SerialPortCandidate>> {
+    let ports = tokio::task::spawn_blocking(tokio_serial::available_ports)
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|ports| ports.map_err(|error| error.to_string()))
+        .map_err(|detail| {
+            ConnectionError::with_args(
+                "serial_port_scan_failed",
+                detail.clone(),
+                serde_json::json!({ "detail": detail }),
+                true,
+            )
+        })?;
+    let mut candidates: Vec<SerialPortCandidate> = ports
+        .into_iter()
+        .map(|port| {
+            let usb = matches!(port.port_type, tokio_serial::SerialPortType::UsbPort(_));
+            let identity = match port.port_type {
+                tokio_serial::SerialPortType::UsbPort(info) => info
+                    .serial_number
+                    .filter(|name| !name.trim().is_empty())
+                    .map(|name| device_id(info.vid, info.pid, &name)),
+                _ => None,
+            };
+            SerialPortCandidate {
                 name: port.port_name,
-            })
-            .collect();
-        if candidates.is_empty() {
-            return Err(ConnectionError::serial_port_not_found(
-                "auto",
-                "no serial ports were found".to_string(),
-            ));
-        }
-        return Ok(candidates);
+                usb,
+                identity,
+            }
+        })
+        .collect();
+    // 多口转换器或出厂序列号重复的设备不能共享探测历史。
+    let mut seen = HashSet::new();
+    let duplicates: HashSet<_> = candidates
+        .iter()
+        .filter_map(|c| c.identity)
+        .filter(|id| !seen.insert(*id))
+        .collect();
+    for candidate in &mut candidates {
+        candidate.identity = candidate.identity.filter(|id| !duplicates.contains(id));
     }
-
-    Ok(vec![SerialPortCandidate {
-        name: requested_port.to_string(),
-        usb: false,
-    }])
-}
-
-async fn resolve_serial_open(
-    requested_port: &str,
-    port_candidates: Vec<SerialPortCandidate>,
-    fixed_baud: Option<u32>,
-    quick: bool,
-    encoding: Option<&str>,
-    settings: SerialLineSettings,
-) -> ConnectionResult<SerialOpenSelection> {
-    if let Some(baud_rate) = fixed_baud {
-        return resolve_fixed_baud(requested_port, port_candidates, baud_rate, settings).await;
+    if candidates.is_empty() {
+        return Err(ConnectionError::serial_port_not_found(
+            "auto",
+            "no serial ports were found".to_string(),
+        ));
     }
-
-    resolve_auto_baud(
-        requested_port,
-        port_candidates,
-        quick,
-        encoding,
-        settings,
-    )
-    .await
+    Ok(candidates)
 }
 
 fn open_baud_plan(quick: bool, auto_port: bool, usb: bool) -> (&'static [u32], bool) {
@@ -619,7 +639,62 @@ fn open_baud_plan(quick: bool, auto_port: bool, usb: bool) -> (&'static [u32], b
     }
 }
 
+// 不保存 USB 序列号和端口名。摘要仅用于本地匹配，不是身份认证。
+type DeviceId = [u8; 16];
+type BaudHistory = Vec<(DeviceId, u32)>;
+const HISTORY_KEY: &str = "serialBaudHistory";
+
+fn device_id(vid: u16, pid: u16, serial: &str) -> DeviceId {
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    hash.update(&vid.to_le_bytes());
+    hash.update(&pid.to_le_bytes());
+    hash.update(serial.as_bytes());
+    let mut id = [0; 16];
+    id.copy_from_slice(&hash.finish().as_ref()[..16]);
+    id
+}
+
+fn load_history(store: &crate::storage::Store) -> Result<BaudHistory, String> {
+    let raw = store.setting_value(HISTORY_KEY)?;
+    Ok(raw
+        .as_deref()
+        .and_then(|value| serde_json::from_str(value).ok())
+        .unwrap_or_default())
+}
+
+fn update_history(history: &mut BaudHistory, id: DeviceId, rate: u32) {
+    history.retain(|(key, _)| *key != id);
+    history.insert(0, (id, rate));
+    history.truncate(64);
+}
+
+pub(crate) async fn remember_baud(state: &AppState, id: DeviceId, rate: u32) {
+    let result = state
+        .run_store_blocking(move |store| {
+            let mut history = load_history(store)?;
+            if history.first() == Some(&(id, rate)) {
+                return Ok(());
+            }
+            update_history(&mut history, id, rate);
+            store.set_setting(
+                HISTORY_KEY,
+                &serde_json::to_string(&history).map_err(|e| e.to_string())?,
+            )
+        })
+        .await;
+    if let Err(error) = result {
+        log::warn!(target: "terminal.serial", "failed to update baud history: {error}");
+    }
+}
+
+fn prioritize_baud(rates: &mut [u32], preferred: u32) {
+    if let Some(index) = rates.iter().position(|&rate| rate == preferred) {
+        rates[..=index].rotate_right(1);
+    }
+}
+
 async fn resolve_auto_baud(
+    state: &AppState,
     requested_port: &str,
     port_candidates: Vec<SerialPortCandidate>,
     quick: bool,
@@ -628,12 +703,37 @@ async fn resolve_auto_baud(
 ) -> ConnectionResult<SerialOpenSelection> {
     let mut scores = Vec::new();
     let mut last_error = None;
-    let mut fallback_selection: Option<(String, tokio_serial::SerialStream)> = None;
+    let mut fallback_selection = None;
 
+    let history = if port_candidates.iter().any(|port| port.identity.is_some()) {
+        state
+            .run_store_blocking(|store| load_history(store))
+            .await
+            .unwrap_or_else(|error| {
+                log::warn!(target: "terminal.serial", "failed to read baud history: {error}");
+                Vec::new()
+            })
+    } else {
+        Vec::new()
+    };
     for candidate in sorted_serial_port_candidates(port_candidates) {
         let port_name = candidate.name;
-        let (baud_candidates, allow_deep_sleep) =
-            open_baud_plan(quick, requested_port.eq_ignore_ascii_case("auto"), candidate.usb);
+        let (baud_candidates, allow_deep_sleep) = open_baud_plan(
+            quick,
+            requested_port.eq_ignore_ascii_case("auto"),
+            candidate.usb,
+        );
+        let mut rates = std::borrow::Cow::Borrowed(baud_candidates);
+        let preferred = candidate.identity.and_then(|id| {
+            history
+                .iter()
+                .find(|(key, rate)| *key == id && baud_candidates.contains(rate))
+                .map(|(_, rate)| *rate)
+        });
+        if let Some(rate) = preferred {
+            prioritize_baud(rates.to_mut(), rate);
+        }
+        let baud_candidates = rates.as_ref();
         let initial_baud = baud_candidates
             .first()
             .copied()
@@ -647,6 +747,7 @@ async fn resolve_auto_baud(
             }
         };
 
+        let first_score = scores.len();
         let detection = detect_serial_baud_with_escalation(
             &mut port,
             &port_name,
@@ -661,6 +762,11 @@ async fn resolve_auto_baud(
         if let Some(best) = detection.confirmed {
             match ensure_selected_serial_baud(&mut port, &port_name, best.baud_rate).await {
                 Ok(()) => {
+                    if is_decisive_serial_probe(&best) {
+                        if let Some(id) = candidate.identity {
+                            remember_baud(state, id, best.baud_rate).await;
+                        }
+                    }
                     log::info!(
                         target: "terminal.serial",
                         "serial auto baud selected best confirmation requested='{requested_port}' selected='{}@{}' usb={} confidence={:.3} scores=[{}]",
@@ -671,6 +777,7 @@ async fn resolve_auto_baud(
                         serial_probe_score_summary(&scores)
                     );
                     return Ok(SerialOpenSelection {
+                        identity: candidate.identity,
                         port_name: best.port_name,
                         baud_rate: best.baud_rate,
                         initial_sample: best.sample,
@@ -682,9 +789,22 @@ async fn resolve_auto_baud(
         }
 
         if fallback_selection.is_none() {
-            match set_serial_probe_baud(&mut port, &port_name, SERIAL_FALLBACK_BAUD_RATE) {
+            // 仅在本轮完全静默时参考历史。噪声可能意味着转换器已换接其它设备。
+            let silent = scores[first_score..]
+                .iter()
+                .all(|sample| sample.bytes_read == 0);
+            let rate = preferred
+                .filter(|_| silent)
+                .unwrap_or(SERIAL_FALLBACK_BAUD_RATE);
+            match set_serial_probe_baud(&mut port, &port_name, rate) {
                 Ok(()) => {
-                    fallback_selection = Some((port_name, port));
+                    fallback_selection = Some(SerialOpenSelection {
+                        identity: candidate.identity,
+                        port_name,
+                        baud_rate: rate,
+                        initial_sample: Vec::new(),
+                        port,
+                    });
                 }
                 Err(error) => {
                     last_error = Some(error);
@@ -694,20 +814,10 @@ async fn resolve_auto_baud(
     }
 
     let summary = serial_probe_score_summary(&scores);
-    if let Some((port_name, mut port)) = fallback_selection {
-        // The probe loop already set this port to the fallback rate; only drain
-        // noise that arrived while the remaining ports were being probed.
-        prepare_serial_probe_port(&mut port).await;
-        log::info!(
-            target: "terminal.serial",
-            "serial auto baud detection found no reliable candidate requested='{requested_port}'; falling back to '{port_name}@{SERIAL_FALLBACK_BAUD_RATE}' scores=[{summary}]"
-        );
-        return Ok(SerialOpenSelection {
-            port_name,
-            baud_rate: SERIAL_FALLBACK_BAUD_RATE,
-            initial_sample: Vec::new(),
-            port,
-        });
+    if let Some(mut fallback) = fallback_selection {
+        prepare_serial_probe_port(&mut fallback.port).await;
+        log::info!(target: "terminal.serial", "serial auto baud unconfirmed, using {}@{} scores=[{summary}]", fallback.port_name, fallback.baud_rate);
+        return Ok(fallback);
     }
 
     log::warn!(
@@ -767,7 +877,10 @@ async fn detect_serial_baud(
             break;
         }
     }
-    SerialDetection { confirmed: best, last_error }
+    SerialDetection {
+        confirmed: best,
+        last_error,
+    }
 }
 
 async fn detect_serial_baud_with_escalation(
@@ -787,7 +900,11 @@ async fn detect_serial_baud_with_escalation(
         SerialProbePhase::Fast,
     )
     .await;
-    if detection.confirmed.as_ref().is_some_and(is_decisive_serial_probe) {
+    if detection
+        .confirmed
+        .as_ref()
+        .is_some_and(is_decisive_serial_probe)
+    {
         return detection;
     }
     // 快速阶段的弱候选只影响复测顺序，不能单独决定最终波特率。
@@ -796,8 +913,8 @@ async fn detect_serial_baud_with_escalation(
         return detection;
     }
     let mut rates = baud_candidates.to_vec();
-    if let Some(index) = tentative.and_then(|probe| rates.iter().position(|&rate| rate == probe.baud_rate)) {
-        rates[..=index].rotate_right(1);
+    if let Some(probe) = tentative {
+        prioritize_baud(&mut rates, probe.baud_rate);
     }
     let mut deep = detect_serial_baud(
         port,
@@ -806,7 +923,8 @@ async fn detect_serial_baud_with_escalation(
         encoding,
         scores,
         SerialProbePhase::DeepSleep,
-    ).await;
+    )
+    .await;
     deep.last_error = deep.last_error.or(detection.last_error);
     deep
 }
@@ -916,7 +1034,10 @@ async fn resolve_fixed_baud(
     let mut last_error = None;
     for candidate in sorted_serial_port_candidates(port_candidates) {
         match open_serial_selection(candidate.name, baud_rate, &settings).await {
-            Ok(selection) => return Ok(selection),
+            Ok(mut selection) => {
+                selection.identity = candidate.identity;
+                return Ok(selection);
+            }
             Err(error) => {
                 last_error = Some(error);
             }
@@ -1041,6 +1162,7 @@ async fn open_serial_selection(
         .await
         .map_err(|error| classify_serial_open_error(&port_name, baud_rate, error))?;
     Ok(SerialOpenSelection {
+        identity: None,
         port_name,
         baud_rate,
         initial_sample: Vec::new(),
@@ -1096,10 +1218,10 @@ async fn prepare_serial_probe_port(port: &mut tokio_serial::SerialStream) {
 }
 
 fn drain_serial_probe_input(port: &mut tokio_serial::SerialStream) {
-    let mut buffer = [0_u8; SESSION_BUFFER_SIZE];
+    let mut buffer = [0_u8; SERIAL_SAMPLE_MAX_BYTES];
     let mut drained = 0;
     while drained < SERIAL_SAMPLE_MAX_BYTES {
-        let read_limit = buffer.len().min(SERIAL_SAMPLE_MAX_BYTES - drained);
+        let read_limit = SERIAL_SAMPLE_MAX_BYTES - drained;
         match port.try_read(&mut buffer[..read_limit]) {
             Ok(0) => return,
             Ok(size) => drained += size,
@@ -1207,69 +1329,38 @@ async fn read_serial_sample_async(
     port: &mut tokio_serial::SerialStream,
     sample_for: Duration,
 ) -> Vec<u8> {
-    let mut output = Vec::with_capacity(SERIAL_SAMPLE_MAX_BYTES);
-    let mut buffer = vec![0_u8; SERIAL_SAMPLE_MAX_BYTES.min(SESSION_BUFFER_SIZE)];
-    read_serial_sample_into(port, sample_for, &mut output, &mut buffer).await;
-    output
-}
+    use tokio::io::AsyncReadExt;
+    use tokio::time::{timeout_at, Instant};
 
-async fn read_serial_sample_into(
-    port: &mut tokio_serial::SerialStream,
-    sample_for: Duration,
-    output: &mut Vec<u8>,
-    buffer: &mut [u8],
-) {
-    let started_at = Instant::now();
-    let initial_deadline = started_at + sample_for;
-    let hard_deadline =
-        started_at + Duration::from_millis(SERIAL_PROBE_MAX_SAMPLE_MS).max(sample_for);
-    let mut quiet_deadline = None;
-    while output.len() < SERIAL_SAMPLE_MAX_BYTES {
-        let now = Instant::now();
-        let active_deadline = quiet_deadline
-            .unwrap_or(initial_deadline)
-            .min(hard_deadline);
-        if now >= active_deadline {
-            break;
-        }
-        let remaining = active_deadline.saturating_duration_since(now);
-        let read_limit = buffer.len().min(SERIAL_SAMPLE_MAX_BYTES - output.len());
-        #[cfg(unix)]
-        let result = {
-            let read = tokio::io::AsyncReadExt::read(port, &mut buffer[..read_limit]);
-            match tokio::time::timeout(remaining, read).await {
-                Ok(Ok(0)) | Err(_) => break,
-                Ok(result) => result,
+    let mut sample = vec![0; SERIAL_SAMPLE_MAX_BYTES];
+    let mut used = 0;
+    let start = Instant::now();
+    let mut deadline = start + sample_for;
+    let limit = start + Duration::from_millis(SERIAL_PROBE_MAX_SAMPLE_MS).max(sample_for);
+    let quiet = Duration::from_millis(
+        if sample_for > Duration::from_millis(SERIAL_FAST_BAUD_SAMPLE_MS) {
+            SERIAL_WAKE_INTER_BYTE_TIMEOUT_MS
+        } else {
+            SERIAL_PROBE_INTER_BYTE_TIMEOUT_MS
+        },
+    );
+    // AsyncReadExt::read 可安全取消，采样超时只结束本次等待，保留串口句柄。
+    while used < sample.len() && Instant::now() < deadline {
+        match timeout_at(deadline, port.read(&mut sample[used..])).await {
+            Ok(Ok(0)) | Err(_) => break,
+            Ok(Ok(size)) => {
+                used += size;
+                deadline = (Instant::now() + quiet).min(limit);
             }
-        };
-        // Windows 保留非阻塞轮询，避免超时取消重叠读取留下 995 错误。
-        #[cfg(windows)]
-        let result = port.try_read(&mut buffer[..read_limit]);
-        match result {
-            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            Ok(size) if size > 0 => {
-                output.extend_from_slice(&buffer[..size]);
-                let inter_byte_timeout =
-                    if sample_for > Duration::from_millis(SERIAL_FAST_BAUD_SAMPLE_MS) {
-                        SERIAL_WAKE_INTER_BYTE_TIMEOUT_MS
-                    } else {
-                        SERIAL_PROBE_INTER_BYTE_TIMEOUT_MS
-                    };
-                quiet_deadline = Some(
-                    (Instant::now() + Duration::from_millis(inter_byte_timeout)).min(hard_deadline),
-                );
-                continue;
-            }
-            Err(error) if error.kind() != ErrorKind::WouldBlock => {
+            Ok(Err(error)) if error.kind() == ErrorKind::Interrupted => continue,
+            Ok(Err(error)) => {
                 log::debug!(target: "terminal.serial", "serial sample read failed: {error}");
                 break;
             }
-            _ => {}
         }
-        #[cfg(windows)]
-        tokio::time::sleep(remaining.min(Duration::from_millis(SERIAL_PROBE_POLL_INTERVAL_MS)))
-            .await;
     }
+    sample.truncate(used);
+    sample
 }
 
 fn serial_probe_score_summary(scores: &[SerialProbeLogEntry]) -> String {
@@ -1409,10 +1500,9 @@ pub(super) fn serial_error_looks_unavailable(detail: &str) -> bool {
 mod tests {
     use super::{
         additional_serial_baud_candidates, is_decisive_serial_probe, is_reliable_serial_probe,
-        merge_serial_probe_confirmation, redetect_quick_baud_candidates,
+        merge_serial_probe_confirmation, open_baud_plan, redetect_quick_baud_candidates,
         serial_error_is_unavailable, serial_error_looks_unavailable, serial_port_error_is_busy,
-        open_baud_plan, sorted_serial_port_candidates, SerialPortCandidate,
-        SerialProbePhase, SerialProbeScore,
+        sorted_serial_port_candidates, SerialPortCandidate, SerialProbePhase, SerialProbeScore,
     };
     use crate::terminal::internal::codec::SerialPromptKind;
     use crate::terminal::internal::core::{BAUD_CANDIDATES, SERIAL_CONFIRMED_PROMPT_CONFIDENCE};
@@ -1559,10 +1649,17 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn serial_probe_collects_fragmented_prompt_after_wake() {
-        use super::{read_serial_sample_into, wake_serial_console, Duration, SERIAL_WAKE_SEQUENCE};
+        use super::{
+            read_serial_sample_async, wake_serial_console, Duration, SERIAL_WAKE_SEQUENCE,
+        };
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let (mut peer, mut port) = tokio_serial::SerialStream::pair().unwrap();
+        assert!(
+            read_serial_sample_async(&mut port, Duration::from_millis(5))
+                .await
+                .is_empty()
+        );
         let console = async {
             let mut wake = [0];
             peer.read_exact(&mut wake).await.unwrap();
@@ -1573,15 +1670,14 @@ mod tests {
         };
         let probe = async {
             wake_serial_console(&mut port).await;
-            let mut output = Vec::new();
-            let mut buffer = [0; 4];
-            read_serial_sample_into(&mut port, Duration::from_millis(200), &mut output, &mut buffer)
-                .await;
+            let output = read_serial_sample_async(&mut port, Duration::from_millis(200)).await;
             assert_eq!(output, b"router>");
         };
-        tokio::time::timeout(Duration::from_secs(1), async { tokio::join!(console, probe) })
-            .await
-            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            tokio::join!(console, probe)
+        })
+        .await
+        .unwrap();
     }
 
     #[test]
@@ -1614,10 +1710,32 @@ mod tests {
     }
 
     #[test]
+    fn baud_history_deduplicates_devices_and_evicts_oldest() {
+        let mut history = Vec::new();
+        for n in 0..65 {
+            super::update_history(&mut history, [n; 16], 9600);
+        }
+        super::update_history(&mut history, [1; 16], 115200);
+        assert_eq!(history.len(), 64);
+        assert_eq!(history[0], ([1; 16], 115200));
+        assert!(!history.iter().any(|(id, _)| *id == [0; 16]));
+        assert_ne!(super::device_id(1, 2, "A"), super::device_id(1, 2, "B"));
+    }
+
+    #[test]
+    fn history_only_reorders_allowed_baud_rates() {
+        let mut rates = [9600, 115200, 38400];
+        super::prioritize_baud(&mut rates, 38400);
+        super::prioritize_baud(&mut rates, 57600);
+        assert_eq!(rates, [38400, 9600, 115200]);
+    }
+
+    #[test]
     fn usb_serial_ports_are_probed_before_native_ports() {
         let candidate = |name: &str, usb: bool| SerialPortCandidate {
             name: name.to_string(),
             usb,
+            identity: None,
         };
         let sorted = sorted_serial_port_candidates(vec![
             candidate("COM1", false),

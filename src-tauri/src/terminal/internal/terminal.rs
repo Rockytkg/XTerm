@@ -10,9 +10,9 @@ use crate::{
 use super::{
     codec::{decode_backend_bytes_with_raw, encode_for_backend},
     core::{
-        CodecState, SessionCapabilityCommand, SessionCommand, SessionTransport, SessionWorkerEvent,
-        TerminalResize, TerminalSession, TerminalSessionResources, TransportCapabilityCommand,
-        TransportCommand,
+        CodecState, SessionCapabilityCommand, SessionCommand, SessionInput, SessionTransport,
+        SessionWorkerEvent, TerminalResize, TerminalSession, TerminalSessionResources,
+        TransportCapabilityCommand, TransportCommand,
     },
     delivery::{
         drain_live_output, drain_terminal_replay, emit_terminal_data, flush_terminal_output,
@@ -103,7 +103,7 @@ pub(crate) fn spawn_session_worker(
         .await
     });
     TerminalSession {
-        input_budget: std::sync::Arc::new(tokio::sync::Semaphore::new(32 * 1024 * 1024)),
+        input_budget: std::sync::Arc::new(tokio::sync::Semaphore::new(super::core::INPUT_BUDGET)),
         tx,
         capabilities,
         resources,
@@ -292,19 +292,11 @@ fn handle_session_command(
             if !accept_input_sequence(&mut session_loop.delivery, channel_id, input_sequence) {
                 return true;
             }
-            let bytes = encode_for_backend(&data, session_loop.codec);
+            let bytes = match data {
+                SessionInput::Text(text) => encode_for_backend(text, session_loop.codec),
+                SessionInput::Bytes(bytes) => bytes,
+            };
             forward_session_input(session_loop, bytes, budget)
-        }
-        SessionCommand::WriteBytes {
-            channel_id,
-            input_sequence,
-            budget,
-            data,
-        } => {
-            if !accept_input_sequence(&mut session_loop.delivery, channel_id, input_sequence) {
-                return true;
-            }
-            forward_session_input(session_loop, data, budget)
         }
         SessionCommand::FlushOutput => {
             session_loop.delivery.output_ready_channel_id = session_loop.delivery.active_channel_id;
@@ -550,7 +542,7 @@ fn prepare_startup_auth_write(
 // 额度跟随数据穿过会话、协议和串口待写队列，最后一次写完或取消时释放。
 struct PendingInput {
     bytes: Vec<u8>,
-    _budget: Option<tokio::sync::OwnedSemaphorePermit>,
+    _budget: tokio::sync::OwnedSemaphorePermit,
 }
 
 impl AsRef<[u8]> for PendingInput {
@@ -562,7 +554,7 @@ impl AsRef<[u8]> for PendingInput {
 fn forward_session_input(
     session_loop: &mut SessionWorkerLoop<'_>,
     bytes: Vec<u8>,
-    budget: Option<tokio::sync::OwnedSemaphorePermit>,
+    budget: tokio::sync::OwnedSemaphorePermit,
 ) -> bool {
     if session_loop
         .startup_auth
@@ -839,7 +831,7 @@ mod tests {
         let budget = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
         let bytes = bytes::Bytes::from_owner(super::PendingInput {
             bytes: vec![1; 4],
-            _budget: Some(budget.clone().try_acquire_many_owned(4).unwrap()),
+            _budget: budget.clone().try_acquire_many_owned(4).unwrap(),
         });
         let tail = bytes.slice(2..);
         drop(bytes);

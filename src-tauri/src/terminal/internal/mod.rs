@@ -33,8 +33,6 @@ mod ssh_transport;
 mod startup_auth;
 #[path = "protocols/telnet/mod.rs"]
 mod telnet;
-#[path = "protocols/telnet/transport.rs"]
-mod telnet_transport;
 mod terminal;
 mod transport_events;
 pub(crate) mod trzsz;
@@ -50,7 +48,7 @@ pub(crate) use core::{
 };
 #[cfg(feature = "rdp")]
 pub(crate) use rdp::RdpConnectionFactory;
-pub(crate) use serial::SerialConnectionFactory;
+pub(crate) use serial::{remember_baud, SerialConnectionFactory};
 pub(crate) use sftp::cancel_sftp_transfers_for_session;
 pub(crate) use ssh::{discard_pending_ssh_connection, SshConnectionFactory};
 pub(crate) use ssh_aux::run_runtime_metrics_monitor;

@@ -62,11 +62,11 @@ function updateFont(value) {
   <ComboboxRoot
     :model-value="modelValue"
     ignore-filter
-    @update:open="onOpenChange"
     open-on-click
     open-on-focus
     reset-search-term-on-blur
     reset-search-term-on-select
+    @update:open="onOpenChange"
     @update:model-value="updateFont"
   >
     <ComboboxAnchor class="font-picker">
@@ -78,11 +78,14 @@ function updateFont(value) {
         <ComboboxInput
           class="font-picker-input"
           :aria-label="placeholder"
-          @input="query = $event.target.value"
           :display-value="displayFont"
           :placeholder="props.placeholder"
+          @input="query = $event.target.value"
         />
-        <ComboboxTrigger :aria-label="placeholder" class="font-picker-chevron-button">
+        <ComboboxTrigger
+          :aria-label="placeholder"
+          class="font-picker-chevron-button"
+        >
           <ChevronDown
             :size="14"
             stroke-width="1.8"
@@ -126,7 +129,10 @@ function updateFont(value) {
               </ComboboxItemIndicator>
             </ComboboxItem>
           </ComboboxVirtualizer>
-          <div v-else class="font-picker-empty">
+          <div
+            v-else
+            class="font-picker-empty"
+          >
             {{ noResultsText }}
           </div>
         </ComboboxViewport>

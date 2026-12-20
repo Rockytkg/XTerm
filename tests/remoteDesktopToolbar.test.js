@@ -20,7 +20,11 @@ for (const [protocol, path] of [
     assert.match(actions, /@click="sendLocalClipboard"/);
     assert.doesNotMatch(actions, /@click="void sendLocalClipboard"/);
     assert.doesNotMatch(actions, /:title=/);
-    assert.equal((actions.match(/<AppTooltip/g) || []).length, 4);
+    assert.equal((actions.match(/<AppTooltip/g) || []).length, protocol === "rdp" ? 5 : 4);
+    if (protocol === "rdp") {
+      assert.match(actions, /v-if="clipboardSyncEnabled && clipboardStalled"/);
+      assert.match(actions, /@click="emit\('retryConnection', {}\)"/);
+    }
     assert.match(actions, /<component\s+:is="scaleModeIcon"/);
   });
 }

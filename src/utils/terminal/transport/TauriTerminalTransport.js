@@ -2,11 +2,13 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { invokeDetailedIpc } from "../../../services/ipc/core";
 import { TERMINAL_FRAME_TYPES, normalizeOutputFrame } from "../protocol/frames";
 import { createTerminalChannelLease, leaseKey } from "../sessionIdentity";
+import { createFrameSender } from "./frameSender";
 
 class TauriTerminalTransport {
   constructor({ logger } = {}) {
     this.logger = logger;
     this.outputSubscriptions = new Map();
+    this.frames = createFrameSender((frames) => invoke("terminal_send_batch", { frames }));
   }
 
   async attach(sessionId, handler) {
@@ -60,6 +62,8 @@ class TauriTerminalTransport {
   async detach(sessionId, channelId = null) {
     const subscription = this.findSubscription(sessionId, channelId);
     try {
+      // 已接受的按键必须先于 detach 到达；写入失败仍需释放订阅。
+      await this.frames.drain(sessionId)?.catch(() => {});
       await this.invokeDetach({
         sessionId,
         channelId,
@@ -132,18 +136,6 @@ class TauriTerminalTransport {
     return null;
   }
 
-  /**
-   * 输入帧实时直发：一帧一次 invoke，不做微任务合帧/攒批。顺序由两点保证——
-   * webview IPC 消息按发起顺序投递，且 terminal_send_batch 是同步命令、在主
-   * 线程按投递顺序就地执行（与输出方向 Channel 消息保序同一前提）；帧内的
-   * inputSequence 作为单调去重守卫，丢弃 channel 失配或陈旧的帧。
-   * 热路径有意使用裸 invoke：终端输入帧频率高，invokeDetailedIpc 的逐条日志
-   * 开销不可忽略；失败由调用方捕获并记录。
-   */
-  sendFrame(frame) {
-    return invoke("terminal_send_batch", { frames: [frame] });
-  }
-
   send(frame) {
     switch (frame?.type) {
       case TERMINAL_FRAME_TYPES.ATTACH:
@@ -154,7 +146,7 @@ class TauriTerminalTransport {
       case TERMINAL_FRAME_TYPES.INPUT_BYTES:
       case TERMINAL_FRAME_TYPES.RESIZE:
       case TERMINAL_FRAME_TYPES.RAW_OUTPUT:
-        return this.sendFrame(frame);
+        return this.frames.send(frame);
       default:
         this.logger?.warn("Unsupported terminal transport frame", frame);
         return Promise.reject(new Error(`Unsupported terminal transport frame '${frame?.type}'`));

@@ -1,15 +1,12 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { basicSetup, EditorView } from "codemirror";
-import { autocompletion, closeBrackets } from "@codemirror/autocomplete";
-import { redo, undo } from "@codemirror/commands";
-import { bracketMatching, LanguageDescription, syntaxTree } from "@codemirror/language";
+import { LanguageDescription, syntaxTree } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { linter, lintGutter } from "@codemirror/lint";
-import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { EditorSelection, EditorState, Compartment } from "@codemirror/state";
-import { highlightActiveLine, keymap } from "@codemirror/view";
+import { EditorView, keymap } from "@codemirror/view";
+import { editorSetup, activeLineExtension } from "../utils/editorSetup.js";
 import { ArrowLeft } from "@lucide/vue";
 import { editorChromeTheme, editorThemeExtension } from "../utils/editorTheme";
 import { isPrimaryModifier } from "../utils/platform";
@@ -164,7 +161,7 @@ function featureExtensions() {
   return [
     EditorState.tabSize.of(Math.min(8, Math.max(1, Math.round(Number(props.tabSize) || 2)))),
     props.lineWrapping ? EditorView.lineWrapping : [],
-    props.highlightCurrentLine ? highlightActiveLine() : [],
+    activeLineExtension(props.highlightCurrentLine),
   ];
 }
 
@@ -238,22 +235,14 @@ function createEditorState() {
   return EditorState.create({
     doc: props.content,
     extensions: [
-      basicSetup,
-      closeBrackets(),
-      autocompletion(),
-      bracketMatching(),
+      editorSetup,
       themeCompartment.of(editorThemeExtension(props.resolvedTheme)),
       editorChromeTheme,
-      highlightSelectionMatches(),
       languageCompartment.of([]),
       phrasesCompartment.of(searchPhrasesExtension()),
       readonlyCompartment.of(readonlyExtension(props.readonly || props.loading)),
       featureCompartment.of(featureExtensions()),
       keymap.of([
-        { key: "Mod-z", preventDefault: true, run: undo },
-        { key: "Mod-Shift-z", preventDefault: true, run: redo },
-        { key: "Mod-y", preventDefault: true, run: redo },
-        ...searchKeymap,
         {
           key: "Mod-s",
           preventDefault: true,
@@ -304,10 +293,10 @@ function reconfigureEditorTheme(theme) {
 
 function replaceEditorContent(content) {
   if (!view) return;
-  const current = view.state.doc.toString();
-  if (content === current) return;
+  const doc = view.state.doc;
+  if (content.length === doc.length && content === doc.toString()) return;
   view.dispatch({
-    changes: { from: 0, to: current.length, insert: content },
+    changes: { from: 0, to: doc.length, insert: content },
   });
 }
 

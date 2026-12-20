@@ -1,43 +1,22 @@
-# Vendored russh
+# russh 0.66.2
 
-- 上游：<https://github.com/Eugeny/russh>，版本 0.65.4（crates.io 副本原样复制）。
-- 引入方式：`src-tauri/Cargo.toml` 的 `[patch.crates-io]` 指向本目录，对所有依赖方
-  （包括 russh-sftp）生效。
+基线为 crates.io 的 russh 0.66.2，提交号见 .cargo_vcs_info.json。补丁导出方法见仓库 AGENTS.md。
 
-## 本地补丁（均标注 `PATCH(xterm)` 注释）
+## 兼容边界
 
-目的：兼容行为不规范的旧交换机 / 服务器（发送 GBK 编码文本、name-list 尾部逗号等）。
-russh 对 SSH 字符串做严格 UTF-8 解码、对 name-list 条目做严格 RFC 4251 §5 校验，
-遇到这类设备会以 `SshEncoding: character encoding invalid` 直接断连。补丁参照
-OpenSSH 的宽容策略（`match.c` 的 `match_list` 静默跳过空条目），条目仅用于算法匹配，
-垃圾条目永远不会被选中；GHSA-4r3c-5hpg-58qr 引入的长度/数量上限全部保留。
+- src/ssh_read.rs 参考 OpenSSH kex.c 的 kex_exchange_identification，按字节匹配服务端 SSH-2.0 和 SSH-1.99 标识，原样保留厂商注释和预读的报文。客户端使用 256 字节缓冲分块跳过标识之前的欢迎语。本项目允许最多 1024 行、累计 64 KiB 的欢迎语，实际标识仍限制为含换行 255 字节。服务端继续拒绝客户端前置欢迎语。
+- 参考 OpenSSH sshbuf-getput-basic.c 的 sshbuf_get_cstring，客户端展示文本、请求和扩展名称、通道类型以及整个名称列表允许一个结尾 NUL。标识符内嵌 NUL 或重复 NUL 不会按前缀匹配。密钥、签名、转发地址、套接字路径和通道数据不做此转换。
+- src/parsing.rs 将服务端发来的非法通道类型交给未知通道拒绝路径，避免连带断开终端和其他通道。已知通道仍按上游校验结构和剩余字节。StreamLocal 的保留字段按字节跳过。
 
-- `src/helpers.rs`：`NameList::from_encoded_string` 跳过空条目与非 ASCII 条目；
-  `NameList::decode` 改为读取原始字节后有损转换（因此删除了仅剩这一处用途的
-  `LimitedString`）。注：上游 0.63 起已容忍恰好一个尾部逗号，但仍拒绝中间空条目
-  与非 ASCII 条目，补丁语义（全部跳过）仍需保留。
-- `src/negotiation.rs`：KEXINIT 中仅作信息用途且被丢弃的 languages 字段、
-  cipher server-to-client 字段按字节串读取跳过，不再做 UTF-8 校验。
-- `src/client/encrypted.rs`：新增 `decode_string_lossy` 辅助函数，应用于
-  `USERAUTH_BANNER` banner、keyboard-interactive 的 name/instructions/prompt、
-  EXT_INFO 扩展名、CHANNEL_OPEN_FAILURE 描述、CHANNEL_REQUEST / GLOBAL_REQUEST
-  请求名、exit-signal 的信号名/错误信息/语言标签、userauth_pk_ok 算法名、
-  USERAUTH_GSSAPI_ERROR 消息与语言标签。
-- `src/client/mod.rs`：`process_disconnect` 的断开原因与语言标签有损解码。
-- `src/cipher/mod.rs`：`MAXIMUM_DECOMPRESSED_PACKET_LEN` 在未启用 flate2 时
-  抑制上游 dead_code 警告（`#[cfg_attr(not(feature = "flate2"), allow(dead_code))]`）。
+- src/client/compat.rs 的 text 先复用 UTF-8 原始缓冲。仅在 UTF-8 失败后，使用项目已有的 encoding_rs 严格尝试 GB18030（含 GBK），仍失败时替换非法字节。该策略面向旧设备的 banner、交互提示和错误文本，无法可靠识别所有地区的单字节编码。终端输出、凭据及密钥字节不走该路径。
+- src/client/encrypted.rs 对不支持的请求沿用上游拒绝逻辑，跳过非法扩展名及对应的值。跳过字段仍由 ssh-encoding 校验长度，固定大小的缓冲避免按字段长度分配和逐字节读取。未知扩展值不进入日志。
+- src/helpers.rs 的 decode_server 仅用于客户端读取服务端列表。OpenSSH match.c 的 match_list 会在空项处停止；为兼容旧设备，此处继续检查后续项，每个异常名称保留空占位，避免删除首项改变 first_kex_packet_follows 的判断。仍限制为 16 KiB 和 1024 项，空占位计入上限。服务端接收的名称列表继续使用上游严格解析。
+- src/negotiation.rs 仅选择读取方式，保留上游算法选择、优先级和完整性检查。0.66.2 已支持单个尾逗号并处理压缩关闭时的常量告警。两方向的 cipher 列表均由上游协商，不能按旧补丁丢弃其中一个。
 
-## 升级记录
+## 升级验证
 
-- 0.61.2 → 0.63.3：全部补丁点在新版本仍然存在（0.63 重构未移除这些严格解码路径），
-  逐一重新移植，无语义变化。
-- 0.63.3 → 0.64.1：0.64 新增 hostkeys-prove 支持与流量统计等改动，补丁涉及的
-  helpers.rs / negotiation.rs 上游未变，encrypted.rs / client/mod.rs / cipher/mod.rs
-  的补丁点仍在，直接以 diff 重贴（仅一处插入位置偏移），无语义变化。
-- 0.64.1 → 0.65.4：0.65 的安全修复重构了 CHANNEL_OPEN_FAILURE 处理
-  （仅接受 pending 状态的 channel），该处补丁 hunk 上下文变化需按新代码重贴；
-  USERAUTH_GSSAPI_ERROR 的消息/语言标签按同一原则补充有损解码；其余补丁点
-  （helpers.rs / negotiation.rs / client/mod.rs / cipher/mod.rs 及 encrypted.rs
-  其余位置）上游未动，直接套用。
+导出补丁后检查新版的 Decoder、名称列表限制、请求分发和扩展处理。若上游已实现兼容，优先移除对应改动。修改清单后同步更新应用与本目录的 Cargo.lock。在本目录运行以下命令验证实际启用的功能组合。
 
-上游 main 分支仍为严格解码，升级 russh 版本时需同步移植上述补丁。
+```sh
+cargo test --locked --lib --no-default-features --features ring,key-rsa,key-encryption,key-ecdsa,hash-sha1,cipher-3des,cipher-aes-ctr,cipher-aes-gcm,kex-dh,kex-ecdh,kex-mlkem,kex-mlkem-nistp
+```

@@ -8,7 +8,7 @@ import { useRemoteDesktopPane } from "../composables/useRemoteDesktopPane";
 import { useWorkspaceStore } from "../stores/workspaceStore";
 import { createLogger } from "../utils/logger";
 import { scancodeForKeyEvent } from "../utils/rdpScancodeMap";
-import { createDebounced, createRafThrottle } from "../utils/schedulers";
+import { createDebounced, createRafThrottle, createLatestWriter } from "../utils/schedulers";
 import { createWheelAccumulator } from "../utils/wheelAccumulator";
 import {
   RDP_SERVER_MESSAGE,
@@ -108,6 +108,7 @@ function handleDesktopWheel(event) {
 const scaleMode = computed(() => props.activeConnection?.rdpScaleMode || "fit");
 
 // 与接收路径（CLIPBOARD_TEXT）的门控口径一致：默认开，仅显式 false 关闭。
+const clipboardStalled = ref(false);
 const clipboardSyncEnabled = computed(() => props.activeConnection?.rdpClipboardSync !== false);
 
 // 把协商后的实际分辨率回写 registry（保留 url 等字段，避免触发重连 watch），
@@ -167,6 +168,15 @@ function applyFrame(rects) {
   }
 }
 
+const writeClipboard = createLatestWriter(async (text) => {
+  if (!clipboardSyncEnabled.value) return;
+  try {
+    await writeText(text);
+  } catch (error) {
+    logger.warn("clipboard.write.failed", error);
+  }
+});
+
 function handleServerMessage(buffer) {
   let message;
   try {
@@ -185,12 +195,12 @@ function handleServerMessage(buffer) {
     case RDP_SERVER_MESSAGE.FRAME:
       applyFrame(message.rects);
       break;
-    case RDP_SERVER_MESSAGE.CLIPBOARD_TEXT: {
-      if (props.activeConnection?.rdpClipboardSync === false) break;
-      if (!message.text) break;
-      writeText(message.text).catch((error) => logger.warn("clipboard.write.failed", error));
+    case RDP_SERVER_MESSAGE.CLIPBOARD_STALLED:
+      clipboardStalled.value = message.stalled;
       break;
-    }
+    case RDP_SERVER_MESSAGE.CLIPBOARD_TEXT:
+      if (clipboardSyncEnabled.value && message.text) writeClipboard(message.text);
+      break;
     case RDP_SERVER_MESSAGE.DISCONNECT:
       disconnectReason.value = message.reason || "";
       destroyBridge();
@@ -207,6 +217,7 @@ function destroyBridge() {
   bridgeConnected.value = false;
   wheelAccumulator.reset();
   sendPointerMove.cancel();
+  writeClipboard.cancel();
   if (socket) {
     // 销毁中不再关心 close/error 回调。
     socket.onopen = null;
@@ -233,6 +244,7 @@ function connectBridge() {
     return;
   }
   bridgeError.value = "";
+  clipboardStalled.value = false;
   ws = socket;
   socket.binaryType = "arraybuffer";
   disconnectReason.value = "";
@@ -435,6 +447,19 @@ onBeforeUnmount(() => {
         :title="endpointLabel"
       >{{ endpointLabel }}</span>
       <div class="rdp-toolbar-actions">
+        <AppTooltip
+          v-if="clipboardSyncEnabled && clipboardStalled"
+          :content="t('rdpDesktop.clipboardTimeout')"
+          side="bottom"
+        >
+          <button
+            type="button"
+            class="ui-button"
+            @click="emit('retryConnection', {})"
+          >
+            {{ t("rdpDesktop.reconnectClipboard") }}
+          </button>
+        </AppTooltip>
         <AppTooltip
           :content="t('rdpDesktop.ctrlAltDel')"
           side="bottom"

@@ -435,10 +435,20 @@ impl TelnetEngine {
         events
     }
 
-    pub(super) fn send_terminal_input(&mut self, data: &[u8]) -> Vec<EngineEvent> {
-        if data.is_empty() {
-            return Vec::new();
+    pub(super) fn encode_input(&self, data: bytes::Bytes) -> bytes::Bytes {
+        // 普通按键直接保留原始 Bytes 及其输入额度，无需分配协议事件。
+        let escape = if self.local_enabled(BINARY) {
+            memchr(IAC, &data)
+        } else {
+            memchr::memchr3(IAC, b'\r', b'\n', &data)
+        };
+        if escape.is_none() {
+            return data;
         }
+        self.escape_input(&data).into()
+    }
+
+    fn escape_input(&self, data: &[u8]) -> Vec<u8> {
         let binary = self.local_enabled(BINARY);
         let mut encoded = Vec::with_capacity(data.len());
         let mut bytes = data.iter().copied().peekable();
@@ -456,7 +466,7 @@ impl TelnetEngine {
                 _ => encoded.push(byte),
             }
         }
-        vec![EngineEvent::Send(encoded)]
+        encoded
     }
 
     pub(super) fn subnegotiation(&mut self, option: u8, data: &[u8]) -> Vec<EngineEvent> {
@@ -809,18 +819,18 @@ mod tests {
 
     #[test]
     fn mixed_paste_escapes_commands_and_preserves_nvt_pairs() {
-        let mut engine = TelnetEngine::new();
-        let events = engine.send_terminal_input(b"a\r\nb\r\0c\rd\n\xff");
-        assert_eq!(sent(&events), b"a\r\nb\r\0c\r\nd\r\n\xff\xff");
+        let engine = TelnetEngine::new();
+        let events = engine.escape_input(b"a\r\nb\r\0c\rd\n\xff");
+        assert_eq!(events, b"a\r\nb\r\0c\r\nd\r\n\xff\xff");
     }
 
     #[test]
     fn terminal_enter_is_one_nvt_newline() {
-        let mut engine = TelnetEngine::new();
-        assert_eq!(sent(&engine.send_terminal_input(b"\r")), b"\r\n");
-        assert_eq!(sent(&engine.send_terminal_input(b"\r\n")), b"\r\n");
-        assert_eq!(sent(&engine.send_terminal_input(b"\n")), b"\r\n");
-        assert_eq!(sent(&engine.send_terminal_input(b"\r\0")), b"\r\0");
+        let engine = TelnetEngine::new();
+        assert_eq!(engine.escape_input(b"\r"), b"\r\n");
+        assert_eq!(engine.escape_input(b"\r\n"), b"\r\n");
+        assert_eq!(engine.escape_input(b"\n"), b"\r\n");
+        assert_eq!(engine.escape_input(b"\r\0"), b"\r\0");
     }
 
     /// 前端默认把回车折叠为 CR NUL 交给后端：无论 BINARY 是否已协商，线上都
@@ -828,13 +838,13 @@ mod tests {
     /// 对端（嵌套 telnet 链路常见）把一次回车执行为多次。
     #[test]
     fn cr_nul_input_stays_one_terminator_in_every_mode() {
-        let mut engine = TelnetEngine::new();
-        assert_eq!(sent(&engine.send_terminal_input(b"\r\0")), b"\r\0");
+        let engine = TelnetEngine::new();
+        assert_eq!(engine.escape_input(b"\r\0"), b"\r\0");
 
         let mut engine = TelnetEngine::new();
         let _ = engine.negotiate(WILL, BINARY);
         let _ = engine.receive(&[IAC, DO, BINARY]);
-        assert_eq!(sent(&engine.send_terminal_input(b"\r\0")), b"\r\0");
+        assert_eq!(engine.escape_input(b"\r\0"), b"\r\0");
     }
 
     #[test]
@@ -859,10 +869,7 @@ mod tests {
         let mut engine = TelnetEngine::new();
         let _ = engine.negotiate(WILL, BINARY);
         let _ = engine.receive(&[IAC, DO, BINARY]);
-        assert_eq!(
-            sent(&engine.send_terminal_input(&[b'\r', IAC])),
-            [b'\r', IAC, IAC]
-        );
+        assert_eq!(engine.escape_input(&[b'\r', IAC]), [b'\r', IAC, IAC]);
     }
 
     #[test]

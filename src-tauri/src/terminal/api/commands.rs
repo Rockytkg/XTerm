@@ -11,7 +11,8 @@ use crate::{
         connection_service,
         domain::TerminalApiError,
         internal::{
-            core::wait_serial_port_release, ConnectionOpenRequest, SshRuntimeMetricsRequest,
+            core::{wait_serial_port_release, SessionInput},
+            ConnectionOpenRequest, SshRuntimeMetricsRequest,
         },
         protocol::protocol_registry,
         session_service,
@@ -252,7 +253,7 @@ async fn cleanup_failed_attach(
 }
 
 #[tauri::command]
-pub(crate) fn terminal_send_batch(
+pub(crate) async fn terminal_send_batch(
     state: tauri::State<'_, AppState>,
     frames: Vec<serde_json::Value>,
 ) -> Result<(), String> {
@@ -268,12 +269,14 @@ pub(crate) fn terminal_send_batch(
                 continue;
             }
         };
-        handle_terminal_client_frame(state.inner(), frame).map_err(api_error)?;
+        handle_terminal_client_frame(state.inner(), frame)
+            .await
+            .map_err(api_error)?;
     }
     Ok(())
 }
 
-fn handle_terminal_client_frame(
+async fn handle_terminal_client_frame(
     state: &AppState,
     frame: TerminalClientFrame,
 ) -> Result<(), TerminalApiError> {
@@ -283,7 +286,17 @@ fn handle_terminal_client_frame(
             channel_id,
             input_sequence,
             data,
-        } => session_service().write(state, &session_id, channel_id, input_sequence, data),
+        } => {
+            session_service()
+                .write(
+                    state,
+                    &session_id,
+                    channel_id,
+                    input_sequence,
+                    SessionInput::Text(data),
+                )
+                .await
+        }
         TerminalClientFrame::InputBytes {
             session_id,
             channel_id,
@@ -293,7 +306,15 @@ fn handle_terminal_client_frame(
             let data = STANDARD_NO_PAD
                 .decode(data_base64.as_bytes())
                 .map_err(|e| TerminalApiError::invalid(format!("invalid base64 data: {e}")))?;
-            session_service().write_bytes(state, &session_id, channel_id, input_sequence, data)
+            session_service()
+                .write(
+                    state,
+                    &session_id,
+                    channel_id,
+                    input_sequence,
+                    SessionInput::Bytes(data),
+                )
+                .await
         }
         TerminalClientFrame::Resize {
             session_id,

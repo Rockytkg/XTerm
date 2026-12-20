@@ -223,13 +223,16 @@ function moveHop(offset) {
 </script>
 
 <template>
-  <DialogRoot :open="open" @update:open="emit('update:open', $event)">
+  <DialogRoot
+    :open="open"
+    @update:open="emit('update:open', $event)"
+  >
     <ModalPortal>
       <DialogOverlay class="dialog-overlay conn-jump-dialog-overlay" />
       <DialogContent
+        class="dialog-content conn-jump-dialog"
         @pointer-down-outside="keepDialogOpen"
         @interact-outside="keepDialogOpen"
-        class="dialog-content conn-jump-dialog"
       >
         <form
           class="contents"
@@ -238,8 +241,14 @@ function moveHop(offset) {
           @submit.prevent="apply"
         >
           <header class="conn-jump-dialog-header">
-            <div class="conn-dialog-header-icon" aria-hidden="true">
-              <Network :size="16" stroke-width="1.8" />
+            <div
+              class="conn-dialog-header-icon"
+              aria-hidden="true"
+            >
+              <Network
+                :size="16"
+                stroke-width="1.8"
+              />
             </div>
             <div class="min-w-0 flex-1">
               <DialogTitle class="conn-dialog-title">
@@ -250,8 +259,15 @@ function moveHop(offset) {
               </DialogDescription>
             </div>
             <DialogClose as-child>
-              <button type="button" class="ui-icon-button" :aria-label="t('actions.closeDialog')">
-                <X :size="15" stroke-width="1.8" />
+              <button
+                type="button"
+                class="ui-icon-button"
+                :aria-label="t('actions.closeDialog')"
+              >
+                <X
+                  :size="15"
+                  stroke-width="1.8"
+                />
               </button>
             </DialogClose>
           </header>
@@ -260,17 +276,30 @@ function moveHop(offset) {
             <aside class="conn-jump-chain-pane">
               <div class="conn-jump-chain-heading">
                 <span>{{ t("connectionDialog.jumpHostsEditor.chain") }}</span>
-                <button type="button" class="ui-row-action" @click="addHop">
-                  <Plus :size="13" stroke-width="1.8" />
+                <button
+                  type="button"
+                  class="ui-row-action"
+                  @click="addHop"
+                >
+                  <Plus
+                    :size="13"
+                    stroke-width="1.8"
+                  />
                   {{ t("actions.add") }}
                 </button>
               </div>
 
-              <div v-if="!hops.length" class="conn-jump-editor-empty">
+              <div
+                v-if="!hops.length"
+                class="conn-jump-editor-empty"
+              >
                 {{ t("connectionDialog.jumpHostsEditor.emptyChain") }}
               </div>
 
-              <div v-else class="conn-jump-chain-list">
+              <div
+                v-else
+                class="conn-jump-chain-list"
+              >
                 <button
                   v-for="(hop, index) in hops"
                   :key="hop.uid"
@@ -308,7 +337,10 @@ function moveHop(offset) {
                       :disabled="selectedIndex === 0"
                       @click.stop="moveHop(-1)"
                     >
-                      <ChevronUp :size="13" stroke-width="1.8" />
+                      <ChevronUp
+                        :size="13"
+                        stroke-width="1.8"
+                      />
                     </button>
                     <button
                       type="button"
@@ -318,7 +350,10 @@ function moveHop(offset) {
                       :disabled="selectedIndex === hops.length - 1"
                       @click.stop="moveHop(1)"
                     >
-                      <ChevronDown :size="13" stroke-width="1.8" />
+                      <ChevronDown
+                        :size="13"
+                        stroke-width="1.8"
+                      />
                     </button>
                     <button
                       type="button"
@@ -327,7 +362,10 @@ function moveHop(offset) {
                       class="ui-row-action ui-row-action-danger"
                       @click.stop="removeHop()"
                     >
-                      <Trash2 :size="13" stroke-width="1.8" />
+                      <Trash2
+                        :size="13"
+                        stroke-width="1.8"
+                      />
                     </button>
                   </div>
                 </div>
@@ -337,18 +375,33 @@ function moveHop(offset) {
                   class="conn-seg-tabs"
                   @update:model-value="changeSource($event)"
                 >
-                  <ToggleGroupItem value="connection" class="conn-seg-tab">
-                    <Server :size="11" stroke-width="2" />
+                  <ToggleGroupItem
+                    value="connection"
+                    class="conn-seg-tab"
+                  >
+                    <Server
+                      :size="11"
+                      stroke-width="2"
+                    />
                     {{ t("connectionDialog.jumpHostsEditor.existingConnection") }}
                   </ToggleGroupItem>
-                  <ToggleGroupItem value="manual" class="conn-seg-tab">
-                    <KeyRound :size="11" stroke-width="2" />
+                  <ToggleGroupItem
+                    value="manual"
+                    class="conn-seg-tab"
+                  >
+                    <KeyRound
+                      :size="11"
+                      stroke-width="2"
+                    />
                     {{ t("connectionDialog.jumpHostsEditor.manualHost") }}
                   </ToggleGroupItem>
                 </ToggleGroupRoot>
 
                 <template v-if="hopMode(selectedHop) === 'connection'">
-                  <div v-if="!sshConnections.length" class="conn-jump-editor-empty">
+                  <div
+                    v-if="!sshConnections.length"
+                    class="conn-jump-editor-empty"
+                  >
                     {{ t("connectionDialog.jumpHostsEditor.noConnections") }}
                   </div>
                   <input
@@ -359,7 +412,7 @@ function moveHop(offset) {
                     :placeholder="t('connectionDialog.jumpHostsEditor.search')"
                     :aria-label="t('connectionDialog.jumpHostsEditor.search')"
                     @keydown.enter.prevent
-                  />
+                  >
                   <div
                     v-if="sshConnections.length && !filteredConnections.length"
                     class="conn-jump-editor-empty"
@@ -382,7 +435,10 @@ function moveHop(offset) {
                       class="conn-jump-picker-card"
                     >
                       <span class="conn-jump-picker-icon">
-                        <Server :size="16" stroke-width="1.8" />
+                        <Server
+                          :size="16"
+                          stroke-width="1.8"
+                        />
                       </span>
                       <span class="conn-jump-picker-main">
                         <span class="conn-jump-picker-name">{{ connection.name }}</span>
@@ -391,11 +447,17 @@ function moveHop(offset) {
                         }}</span>
                       </span>
                       <ListboxItemIndicator class="shrink-0 text-accent">
-                        <Check :size="14" stroke-width="2" />
+                        <Check
+                          :size="14"
+                          stroke-width="2"
+                        />
                       </ListboxItemIndicator>
                     </ListboxItem>
                   </ListboxRoot>
-                  <div v-if="selectedConnection" class="conn-jump-selected-note">
+                  <div
+                    v-if="selectedConnection"
+                    class="conn-jump-selected-note"
+                  >
                     {{ t("connectionDialog.jumpHostsEditor.inheritsConnection") }}
                   </div>
                 </template>
@@ -410,7 +472,7 @@ function moveHop(offset) {
                         v-model="selectedHop.host"
                         class="ui-input ui-fill-inline"
                         placeholder="bastion.example.com"
-                      />
+                      >
                     </div>
                     <div class="conn-field-group conn-port-col">
                       <span class="conn-field-label">{{ t("connectionDialog.fields.port") }}</span>
@@ -421,7 +483,7 @@ function moveHop(offset) {
                         class="ui-input ui-input-port ui-fill-inline"
                         placeholder="22"
                         autocomplete="off"
-                      />
+                      >
                     </div>
                   </div>
 
@@ -447,7 +509,7 @@ function moveHop(offset) {
                       :name="appFieldNames.user"
                       :placeholder="t('credentials.fields.usernamePlaceholder')"
                       :autocomplete="NO_NATIVE_AUTOCOMPLETE"
-                    />
+                    >
                   </div>
 
                   <div
@@ -468,10 +530,17 @@ function moveHop(offset) {
                   <template v-else-if="selectedHop.authMethod === 'key'">
                     <div class="conn-field-group">
                       <div class="conn-field-heading">
-                        <label for="jump-key" class="conn-field-label">{{
+                        <label
+                          for="jump-key"
+                          class="conn-field-label"
+                        >{{
                           t("credentials.fields.privateKey")
                         }}</label>
-                        <button type="button" class="conn-browse-btn" @click="readKey">
+                        <button
+                          type="button"
+                          class="conn-browse-btn"
+                          @click="readKey"
+                        >
                           {{ t("credentials.fields.readPrivateKeyFile") }}
                         </button>
                       </div>
@@ -484,19 +553,21 @@ function moveHop(offset) {
                         :placeholder="t('credentials.fields.privateKeyPlaceholder')"
                       />
                     </div>
-                    <label class="conn-field-group"
-                      ><span class="conn-field-label">{{
-                        t("connectionDialog.fields.keyPassphrase")
-                      }}</span>
+                    <label class="conn-field-group"><span class="conn-field-label">{{
+                                                      t("connectionDialog.fields.keyPassphrase")
+                                                    }}</span>
                       <input
                         v-model="selectedHop.keyPassphrase"
                         type="password"
                         class="ui-input ui-fill-inline"
                         :autocomplete="NO_NATIVE_AUTOCOMPLETE"
                         :placeholder="t('connectionDialog.fields.keyPassphrasePlaceholder')"
-                    /></label>
+                      ></label>
                   </template>
-                  <div v-else class="conn-field-group">
+                  <div
+                    v-else
+                    class="conn-field-group"
+                  >
                     <span class="conn-field-label">{{
                       t("connectionDialog.fields.password")
                     }}</span>
@@ -507,28 +578,39 @@ function moveHop(offset) {
                       class="ui-input ui-fill-inline"
                       :placeholder="t('connectionDialog.jumpHostsEditor.blank')"
                       :autocomplete="NO_NATIVE_AUTOCOMPLETE"
-                    />
+                    >
                   </div>
                 </template>
               </template>
 
-              <div v-else class="conn-jump-editor-empty conn-jump-detail-empty">
+              <div
+                v-else
+                class="conn-jump-editor-empty conn-jump-detail-empty"
+              >
                 {{ t("connectionDialog.jumpHostsEditor.emptyDetail") }}
               </div>
             </section>
           </div>
 
           <footer class="conn-jump-dialog-footer">
-            <span v-if="submitted && issue" role="alert" class="conn-field-error mr-auto"
-              >{{ t("connectionDialog.fields.jumpHop", { index: issue.index + 1 }) }} ·
-              {{ t("connectionDialog.validation." + issue.key) }}</span
-            >
+            <span
+              v-if="submitted && issue"
+              role="alert"
+              class="conn-field-error mr-auto"
+            >{{ t("connectionDialog.fields.jumpHop", { index: issue.index + 1 }) }} ·
+              {{ t("connectionDialog.validation." + issue.key) }}</span>
             <DialogClose as-child>
-              <button type="button" class="ui-button">
+              <button
+                type="button"
+                class="ui-button"
+              >
                 {{ t("actions.cancel") }}
               </button>
             </DialogClose>
-            <button type="submit" class="ui-button-primary">
+            <button
+              type="submit"
+              class="ui-button-primary"
+            >
               {{ t("actions.done") }}
             </button>
           </footer>

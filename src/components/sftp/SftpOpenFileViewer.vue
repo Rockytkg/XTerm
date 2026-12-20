@@ -20,7 +20,7 @@ import {
 } from "@open-file-viewer/core";
 import "@open-file-viewer/core/style.css";
 import pdfWorkerSrc from "pdfjs-dist/build/pdf.worker.min.mjs?url";
-import { bytesToBase64 } from "../../utils/filePreview";
+import { bytesToBase64 } from "../../utils/base64.js";
 import { createLogger } from "../../utils/logger";
 
 const logger = createLogger("frontend.sftp.preview");

@@ -123,12 +123,12 @@ defineExpose({ focus, containsFocusedElement });
       />
       <button
         v-else
+        :id="prefix + index"
         type="button"
         class="ui-context-menu-item"
         :class="{ 'is-danger': isContextMenuDangerItem(item) }"
         :disabled="!item.enabled"
         :data-highlighted="index === activeIndex && item.enabled ? '' : undefined"
-        :id="prefix + index"
         :title="itemLabel(item)"
         tabindex="-1"
         role="menuitem"

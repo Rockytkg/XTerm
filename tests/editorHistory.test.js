@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { history, redo, undo } from "@codemirror/commands";
-import { EditorState } from "@codemirror/state";
+import { redo, undo } from "@codemirror/commands";
+import { Compartment, EditorState } from "@codemirror/state";
+import { highlightActiveLine } from "@codemirror/view";
+import { activeLineExtension, editorSetup } from "../src/utils/editorSetup.js";
 
 function createCommandTarget(content) {
-  let state = EditorState.create({ doc: content, extensions: [history()] });
+  let state = EditorState.create({ doc: content, extensions: editorSetup });
   return {
     get state() {
       return state;
@@ -31,4 +33,15 @@ test("editor history can undo and redo a formatting replacement", () => {
   assert.equal(target.state.doc.toString(), "const value={answer:42}");
   assert.equal(redo(target), true);
   assert.equal(target.state.doc.toString(), "const value = { answer: 42 };\n");
+});
+
+test("current line highlighting can be disabled without resetting editor history", () => {
+  const line = new Compartment();
+  let state = EditorState.create({ extensions: [editorSetup, line.of(activeLineExtension(true))] });
+  state = state.update({ changes: { from: 0, insert: "text" } }).state;
+  assert.ok(line.get(state).includes(highlightActiveLine()));
+  state = state.update({ effects: line.reconfigure(activeLineExtension(false)) }).state;
+  assert.deepEqual(line.get(state), []);
+  assert.ok(undo({ state, dispatch: (transaction) => (state = transaction.state) }));
+  assert.equal(state.doc.length, 0);
 });

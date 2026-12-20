@@ -1,5 +1,7 @@
-use russh_sftp::protocol::FileType;
-use russh_sftp::protocol::OpenFlags;
+use russh_sftp::{
+    client::{error::Error as SftpError, fs::Metadata, SftpSession as RusshSftpSession},
+    protocol::{FileType, OpenFlags, SftpString, StatusCode},
+};
 use std::{
     collections::HashMap,
     io::SeekFrom,
@@ -12,7 +14,6 @@ use std::{
 };
 
 use parking_lot::Mutex;
-use russh_sftp::client::SftpSession as RusshSftpSession;
 use tauri::{AppHandle, Manager};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt},
@@ -103,16 +104,6 @@ impl SftpTransferControl {
             SftpTransferRuntimeState::CancelRequested => Err(SftpTransferStop::Canceled),
             SftpTransferRuntimeState::Running => Ok(()),
         }
-    }
-}
-
-struct SftpTransferRegistryGuard {
-    transfer_id: String,
-}
-
-impl Drop for SftpTransferRegistryGuard {
-    fn drop(&mut self) {
-        sftp_transfer_store().lock().mark_stopped(&self.transfer_id);
     }
 }
 
@@ -208,6 +199,8 @@ struct SftpTransferRecord {
     upload_conflict_action: SftpUploadConflictAction,
     // 零字节进度也可能已创建/截断目标；恢复时不能仅凭 transferred 重做首次准备。
     target_initialized: bool,
+    // 目录上传的当前文件已开始写入，重试不能把未确认的远端文件长度当作续传点。
+    active_upload: Option<String>,
     transferred: u64,
     total: u64,
     status: SftpTransferStatus,
@@ -233,11 +226,6 @@ struct SftpLocalDirectoryEntry {
 struct SftpRemoteTree {
     directories: Vec<PathBuf>,
     files: Vec<SftpTransferFile>,
-}
-
-enum SftpRemoteDeleteEntry {
-    Directory(String),
-    File(String),
 }
 
 struct SftpTransferAttemptError {
@@ -313,18 +301,6 @@ impl SftpTransferStore {
 
     fn remove_if_exists(&mut self, transfer_id: &str) {
         self.entries.remove(transfer_id);
-    }
-
-    fn mark_stopped(&mut self, transfer_id: &str) {
-        if let Some(entry) = self.entries.get_mut(transfer_id) {
-            entry.control = None;
-            if matches!(
-                entry.record.status,
-                SftpTransferStatus::Queued | SftpTransferStatus::Running
-            ) {
-                entry.record.status = SftpTransferStatus::Paused;
-            }
-        }
     }
 
     fn list(&self, connection_id: &str, session_id: &str) -> Vec<SftpTransferItem> {
@@ -453,13 +429,16 @@ pub(super) async fn start_sftp_transfer_task(
 ) -> Result<String, String> {
     let record = prepare_sftp_transfer_record(&request).await?;
     let transfer_id = record.transfer_id.clone();
-    spawn_registered_sftp_transfer(app, record)?;
+    let control = sftp_transfer_store().lock().start(record.clone())?;
+    spawn_sftp_worker(app, record, control);
     Ok(transfer_id)
 }
 
 pub(super) async fn pause_sftp_transfer(transfer_id: &str) -> Result<(), String> {
-    let control = sftp_transfer_store().lock().control(transfer_id)?;
-    control.request_pause();
+    sftp_transfer_store()
+        .lock()
+        .control(transfer_id)?
+        .request_pause();
     Ok(())
 }
 
@@ -468,26 +447,25 @@ pub(super) async fn resume_sftp_transfer_task(
     _state: &AppState,
     transfer_id: &str,
 ) -> Result<(), String> {
-    let running_control = sftp_transfer_store().lock().control(transfer_id).ok();
-    if let Some(control) = running_control {
-        // The task is still alive: a pause may have been requested but not yet
-        // observed at the next chunk checkpoint. Flip it back to running so the
-        // resume click is not swallowed while the task drains its current chunk.
+    let mut store = sftp_transfer_store().lock();
+    if let Ok(control) = store.control(transfer_id) {
         control.cancel_pause();
         return Ok(());
     }
-    let mut record = sftp_transfer_store().lock().record(transfer_id)?;
+    let mut record = store.record(transfer_id)?;
     record.status = SftpTransferStatus::Running;
     record.error = None;
-    spawn_registered_sftp_transfer(app, record)?;
+    let control = store.start(record.clone())?;
+    drop(store);
+    spawn_sftp_worker(app, record, control);
     Ok(())
 }
 
-fn spawn_registered_sftp_transfer(
+fn spawn_sftp_worker(
     app: AppHandle,
     record: SftpTransferRecord,
-) -> Result<(), String> {
-    let control = sftp_transfer_store().lock().start(record.clone())?;
+    control: Arc<SftpTransferControl>,
+) {
     let supervisor_transfer_id = record.transfer_id.clone();
     let app_for_task = app.clone();
     let worker = tokio::spawn(async move {
@@ -514,7 +492,6 @@ fn spawn_registered_sftp_transfer(
             );
         }
     });
-    Ok(())
 }
 
 pub(super) async fn cancel_sftp_transfer_task(
@@ -522,12 +499,13 @@ pub(super) async fn cancel_sftp_transfer_task(
     _state: &AppState,
     transfer_id: &str,
 ) -> Result<(), String> {
-    let control = sftp_transfer_store().lock().control(transfer_id).ok();
-    if let Some(control) = control {
+    let mut store = sftp_transfer_store().lock();
+    if let Ok(control) = store.control(transfer_id) {
         control.request_cancel();
         return Ok(());
     }
-    let record = sftp_transfer_store().lock().remove(transfer_id)?;
+    let record = store.remove(transfer_id)?;
+    drop(store);
     emit_sftp_transfer_status(
         &app,
         &record.transfer_id,
@@ -541,19 +519,12 @@ pub(super) async fn cancel_sftp_transfer_task(
 }
 
 pub(crate) fn cancel_sftp_transfers_for_session(session_id: &str) {
-    let controls = sftp_transfer_store()
+    for control in sftp_transfer_store()
         .lock()
-        .controls_for_session(session_id);
-    if controls.is_empty() {
-        return;
+        .controls_for_session(session_id)
+    {
+        control.request_cancel();
     }
-    let session_id = session_id.to_string();
-    tokio::spawn(async move {
-        for control in controls {
-            control.request_cancel();
-        }
-        log::debug!(target: "terminal.sftp", "requested cancellation for SFTP transfers on '{session_id}'");
-    });
 }
 
 pub(super) async fn list_sftp_transfer_tasks(
@@ -632,6 +603,7 @@ async fn prepare_sftp_transfer_record(
         remote_path,
         upload_conflict_action,
         target_initialized: false,
+        active_upload: None,
         transferred: 0,
         total,
         status: SftpTransferStatus::Queued,
@@ -645,68 +617,27 @@ async fn run_sftp_transfer_task(
     mut record: SftpTransferRecord,
     control: Arc<SftpTransferControl>,
 ) {
-    let transfer_id = record.transfer_id.clone();
-    let _registry_guard = SftpTransferRegistryGuard {
-        transfer_id: transfer_id.clone(),
-    };
-    let result = async {
-        let _permit = sftp_transfer_slots()
-            .acquire_owned()
-            .await
-            .map_err(|error| format!("failed to acquire SFTP transfer slot: {error}"))?;
-        control.checkpoint().map_err(stop_to_string)?;
-        record.status = SftpTransferStatus::Running;
-        record.error = None;
-        sftp_transfer_store().lock().update(&record);
-
-        let mut attempt = 0_usize;
-        loop {
-            attempt = attempt.saturating_add(1);
-            let sftp_session =
-                get_or_create_sftp_session(state, &record.connection_id, &record.session_id)
-                    .await?;
-            let attempt_result = match run_sftp_transfer_attempt(
-                sftp_session,
-                app.clone(),
-                record.clone(),
-                control.clone(),
-            )
-            .await
-            {
-                Ok(result) => result,
-                Err(error) => Err(SftpTransferAttemptError {
-                    record: record.clone(),
-                    error,
-                }),
-            };
-            match attempt_result {
-                Ok(updated_record) => {
-                    record = updated_record;
-                    break Ok(());
+    let result = loop {
+        let result = transfer_with_retries(&app, state, &mut record, &control).await;
+        if !matches!(&result, Err(error) if error == "paused") {
+            break result;
+        }
+        // 确认暂停与恢复共用注册表锁，避免 flush 期间的恢复请求被旧任务覆盖。
+        let mut store = sftp_transfer_store().lock();
+        match control.checkpoint() {
+            Ok(()) => continue,
+            Err(SftpTransferStop::Canceled) => break Err("canceled".into()),
+            Err(SftpTransferStop::Paused) => {
+                record.status = SftpTransferStatus::Paused;
+                record.error = None;
+                if let Some(entry) = store.entries.get_mut(&record.transfer_id) {
+                    entry.record.clone_from(&record);
+                    entry.control = None;
                 }
-                Err(failed) => {
-                    record = failed.record;
-                    let error = failed.error;
-                    if error == "paused" || error == "canceled" {
-                        break Err(error);
-                    }
-                    let retryable = is_retryable_sftp_transfer_error(&error);
-                    if retryable {
-                        state.remove_sftp_session(&record.session_id);
-                    }
-                    if attempt < SFTP_TRANSFER_MAX_ATTEMPTS && retryable {
-                        record.error = Some(format!("retrying after transfer error: {error}"));
-                        sftp_transfer_store().lock().update(&record);
-                        tokio::time::sleep(Duration::from_millis(500 * attempt as u64)).await;
-                        control.checkpoint().map_err(stop_to_string)?;
-                        continue;
-                    }
-                    break Err(error);
-                }
+                break result;
             }
         }
-    }
-    .await;
+    };
 
     match result {
         Ok(()) => {
@@ -725,9 +656,6 @@ async fn run_sftp_transfer_task(
             );
         }
         Err(error) if error == "paused" => {
-            record.status = SftpTransferStatus::Paused;
-            record.error = None;
-            sftp_transfer_store().lock().update(&record);
             emit_sftp_transfer_status(
                 &app,
                 &record.transfer_id,
@@ -765,6 +693,67 @@ async fn run_sftp_transfer_task(
                 true,
                 Some(error),
             );
+        }
+    }
+}
+
+async fn transfer_with_retries(
+    app: &AppHandle,
+    state: &AppState,
+    record: &mut SftpTransferRecord,
+    control: &Arc<SftpTransferControl>,
+) -> Result<(), String> {
+    let _permit = sftp_transfer_slots()
+        .acquire_owned()
+        .await
+        .map_err(|error| format!("failed to acquire SFTP transfer slot: {error}"))?;
+    control.checkpoint().map_err(stop_to_string)?;
+    record.status = SftpTransferStatus::Running;
+    record.error = None;
+    sftp_transfer_store().lock().update(record);
+    let mut attempt = 0_usize;
+    loop {
+        attempt = attempt.saturating_add(1);
+        let sftp_session =
+            get_or_create_sftp_session(state, &record.connection_id, &record.session_id).await?;
+        let attempt_result = match run_sftp_transfer_attempt(
+            sftp_session,
+            app.clone(),
+            record.clone(),
+            control.clone(),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(error) => Err(SftpTransferAttemptError {
+                record: record.clone(),
+                error,
+            }),
+        };
+        match attempt_result {
+            Ok(updated_record) => {
+                *record = updated_record;
+                break Ok(());
+            }
+            Err(failed) => {
+                *record = failed.record;
+                let error = failed.error;
+                if error == "paused" || error == "canceled" {
+                    break Err(error);
+                }
+                let retryable = is_retryable_sftp_transfer_error(&error);
+                if retryable {
+                    state.remove_sftp_session(&record.session_id);
+                }
+                if attempt < SFTP_TRANSFER_MAX_ATTEMPTS && retryable {
+                    record.error = Some(format!("retrying after transfer error: {error}"));
+                    sftp_transfer_store().lock().update(record);
+                    tokio::time::sleep(Duration::from_millis(500 * attempt as u64)).await;
+                    control.checkpoint().map_err(stop_to_string)?;
+                    continue;
+                }
+                break Err(error);
+            }
         }
     }
 }
@@ -851,22 +840,9 @@ async fn upload_resumable_file(
         return Ok(());
     }
 
-    let mut input = tokio::fs::File::open(local_path).await.map_err(|error| {
-        format!(
-            "failed to open local file '{}': {error}",
-            local_path.display()
-        )
-    })?;
-    input
-        .seek(SeekFrom::Start(record.transferred))
-        .await
-        .map_err(|error| {
-            format!(
-                "failed to seek local file '{}': {error}",
-                local_path.display()
-            )
-        })?;
-    let open_flags = if record.target_initialized {
+    let open_flags = if record.transferred > 0 {
+        OpenFlags::WRITE
+    } else if record.target_initialized {
         OpenFlags::CREATE | OpenFlags::WRITE
     } else {
         match record.upload_conflict_action {
@@ -879,37 +855,21 @@ async fn upload_resumable_file(
             SftpUploadConflictAction::Resume => OpenFlags::CREATE | OpenFlags::WRITE,
         }
     };
-    let mut output = sftp
-        .open_with_flags(record.remote_path.clone(), open_flags)
-        .await
-        .map_err(|error| {
-            format!(
-                "failed to open remote file '{}' for transfer: {error}",
-                record.remote_path
-            )
-        })?;
-    if !record.target_initialized {
-        record.target_initialized = true;
-        sftp_transfer_store().lock().update(record);
-    }
-    output
-        .seek(SeekFrom::Start(record.transferred))
-        .await
-        .map_err(|error| {
-            format!(
-                "failed to seek remote file '{}': {error}",
-                record.remote_path
-            )
-        })?;
-
-    copy_stream_with_resume(&mut input, &mut output, &mut progress, record, control).await?;
-    output.shutdown().await.map_err(|error| {
-        format!(
-            "failed to close remote file '{}': {error}",
-            record.remote_path
-        )
-    })?;
-    Ok(())
+    let file = SftpTransferFile {
+        local_path: local_path.to_owned(),
+        remote_path: record.remote_path.clone(),
+        size: local_len,
+    };
+    copy_local_file_to_remote(
+        sftp,
+        &file,
+        record.transferred,
+        open_flags,
+        &mut progress,
+        record,
+        control,
+    )
+    .await
 }
 
 async fn upload_resumable_directory(
@@ -919,11 +879,8 @@ async fn upload_resumable_directory(
     control: &SftpTransferControl,
     local_root: &Path,
 ) -> Result<(), String> {
-    if !record.target_initialized {
-        prepare_remote_directory_upload_target(sftp, record).await?;
-        record.target_initialized = true;
-        sftp_transfer_store().lock().update(record);
-    }
+    prepare_remote_directory_upload_target(sftp, record).await?;
+    record.target_initialized = true;
     record.total = record.total.max(record.transferred);
     sftp_transfer_store().lock().update(record);
 
@@ -933,9 +890,7 @@ async fn upload_resumable_directory(
         record.total,
         record.transferred,
     );
-    upload_directory_streaming(sftp, record, control, &mut progress, local_root).await?;
-
-    Ok(())
+    upload_directory_streaming(sftp, record, control, &mut progress, local_root).await
 }
 
 async fn upload_directory_streaming(
@@ -951,11 +906,19 @@ async fn upload_directory_streaming(
 
     while let Some((local_directory, remote_directory)) = pending.pop() {
         control.checkpoint().map_err(stop_to_string)?;
-        ensure_remote_dir(sftp, &remote_directory).await?;
-        let mut entries = read_sorted_local_directory(&local_directory).await?;
-        entries.reverse();
-
-        for entry in entries {
+        if local_directory != local_root {
+            match upload_metadata(sftp, &remote_directory).await? {
+                Some(metadata) if !metadata.is_dir() => {
+                    return Err(format!(
+                        "remote path is not a directory: {remote_directory}"
+                    ))
+                }
+                Some(_) => {}
+                None => create_remote_dir(sftp, &remote_directory).await?,
+            }
+        }
+        let entries = read_sorted_local_directory(&local_directory).await?;
+        for entry in entries.into_iter().rev() {
             control.checkpoint().map_err(stop_to_string)?;
             let remote_path = join_remote_path(&remote_directory, &entry.name);
             if entry.is_dir {
@@ -987,9 +950,13 @@ async fn upload_directory_streaming(
 
             copy_local_file_to_remote(
                 sftp,
-                &file.local_path,
-                &file.remote_path,
+                &file,
                 file_offset,
+                if file_offset == 0 {
+                    OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE
+                } else {
+                    OpenFlags::WRITE
+                },
                 progress,
                 record,
                 control,
@@ -1013,7 +980,12 @@ async fn download_resumable_path(
     control: &SftpTransferControl,
 ) -> Result<(), String> {
     let local_path = PathBuf::from(&record.local_path);
-    let metadata = remote_metadata(sftp, &record.remote_path).await?;
+    let metadata = sftp.metadata(&record.remote_path).await.map_err(|error| {
+        format!(
+            "failed to stat remote path '{}': {error}",
+            record.remote_path
+        )
+    })?;
     if metadata.file_type().is_dir() {
         return download_resumable_directory(sftp, app, record, control, &local_path).await;
     }
@@ -1034,12 +1006,22 @@ async fn download_resumable_file(
     }
     sftp_transfer_store().lock().update(record);
     let mut progress = TransferProgress::new_with_offset(
-        app.clone(), record.transfer_id.clone(), record.total, record.transferred,
+        app.clone(),
+        record.transfer_id.clone(),
+        record.total,
+        record.transferred,
     );
     let remote_path = record.remote_path.clone();
     copy_remote_file_to_local(
-        sftp, &remote_path, local_path, record.transferred, &mut progress, record, control,
-    ).await
+        sftp,
+        &remote_path,
+        local_path,
+        record.transferred,
+        &mut progress,
+        record,
+        control,
+    )
+    .await
 }
 
 async fn download_resumable_directory(
@@ -1098,7 +1080,10 @@ async fn download_planned_files(
             completed_before_file = next_completed;
             continue;
         }
-        let file_offset = record.transferred.saturating_sub(completed_before_file).min(file.size);
+        let file_offset = record
+            .transferred
+            .saturating_sub(completed_before_file)
+            .min(file.size);
         copy_remote_file_to_local(
             sftp,
             &file.remote_path,
@@ -1116,44 +1101,53 @@ async fn download_planned_files(
 
 async fn copy_local_file_to_remote(
     sftp: &RusshSftpSession,
-    local_path: &Path,
-    remote_path: &str,
+    file: &SftpTransferFile,
     offset: u64,
+    flags: OpenFlags,
     progress: &mut TransferProgress,
     record: &mut SftpTransferRecord,
     control: &SftpTransferControl,
 ) -> Result<(), String> {
+    let local_path = &file.local_path;
+    let remote_path = &file.remote_path;
     let mut input = tokio::fs::File::open(local_path).await.map_err(|error| {
         format!(
             "failed to open local file '{}': {error}",
             local_path.display()
         )
     })?;
-    input.seek(SeekFrom::Start(offset)).await.map_err(|error| {
-        format!(
-            "failed to seek local file '{}': {error}",
-            local_path.display()
-        )
-    })?;
-    let open_flags = if offset == 0 {
-        OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE
-    } else {
-        OpenFlags::CREATE | OpenFlags::WRITE
-    };
+    if offset > 0 {
+        input.seek(SeekFrom::Start(offset)).await.map_err(|error| {
+            format!(
+                "failed to seek local file '{}': {error}",
+                local_path.display()
+            )
+        })?;
+    }
     let mut output = sftp
-        .open_with_flags(remote_path.to_string(), open_flags)
+        .open_with_flags(remote_path, flags)
         .await
         .map_err(|error| format!("failed to open remote file '{remote_path}': {error}"))?;
-    output
-        .seek(SeekFrom::Start(offset))
-        .await
-        .map_err(|error| format!("failed to seek remote file '{remote_path}': {error}"))?;
-
+    if offset > 0 {
+        let remote_size = output
+            .metadata()
+            .await
+            .map_err(|error| format!("failed to stat remote file '{remote_path}': {error}"))?
+            .len();
+        if remote_size < offset || remote_size > file.size {
+            return Err(format!("remote file '{remote_path}' changed during upload"));
+        }
+        output
+            .seek(SeekFrom::Start(offset))
+            .await
+            .map_err(|error| format!("failed to seek remote file '{remote_path}': {error}"))?;
+    }
+    record.active_upload = Some(remote_path.clone());
+    record.target_initialized = true;
     copy_stream_with_resume(&mut input, &mut output, progress, record, control).await?;
-    output
-        .shutdown()
-        .await
-        .map_err(|error| format!("failed to close remote file '{remote_path}': {error}"))
+    transfer_io("close", output.shutdown()).await?;
+    record.active_upload = None;
+    Ok(())
 }
 
 async fn copy_remote_file_to_local(
@@ -1167,13 +1161,15 @@ async fn copy_remote_file_to_local(
 ) -> Result<(), String> {
     ensure_local_parent_dir(local_path).await?;
     let mut input = sftp
-        .open(remote_path.to_string())
+        .open(remote_path)
         .await
         .map_err(|error| format!("failed to open remote file '{remote_path}': {error}"))?;
-    input
-        .seek(SeekFrom::Start(offset))
-        .await
-        .map_err(|error| format!("failed to seek remote file '{remote_path}': {error}"))?;
+    if offset > 0 {
+        input
+            .seek(SeekFrom::Start(offset))
+            .await
+            .map_err(|error| format!("failed to seek remote file '{remote_path}': {error}"))?;
+    }
     let mut output = tokio::fs::OpenOptions::new()
         .create(offset == 0)
         .truncate(offset == 0)
@@ -1187,23 +1183,45 @@ async fn copy_remote_file_to_local(
             )
         })?;
     if offset > 0 {
-        let len = output.metadata().await.map_err(|error| format!("failed to stat '{}': {error}", local_path.display()))?.len();
+        let len = output
+            .metadata()
+            .await
+            .map_err(|error| format!("failed to stat '{}': {error}", local_path.display()))?
+            .len();
         if len < offset {
-            return Err(format!("local file '{}' is shorter than the resume offset {offset}", local_path.display()));
+            return Err(format!(
+                "local file '{}' is shorter than the resume offset {offset}",
+                local_path.display()
+            ));
         }
         if len > offset {
-            output.set_len(offset).await.map_err(|error| format!("failed to truncate '{}': {error}", local_path.display()))?;
+            output.set_len(offset).await.map_err(|error| {
+                format!("failed to truncate '{}': {error}", local_path.display())
+            })?;
         }
-        output.seek(SeekFrom::Start(offset)).await.map_err(|error| format!("failed to seek '{}': {error}", local_path.display()))?;
+        output
+            .seek(SeekFrom::Start(offset))
+            .await
+            .map_err(|error| format!("failed to seek '{}': {error}", local_path.display()))?;
     }
 
     copy_stream_with_resume(&mut input, &mut output, progress, record, control).await?;
-    output.shutdown().await.map_err(|error| {
-        format!(
-            "failed to close local file '{}': {error}",
-            local_path.display()
-        )
-    })
+    transfer_io("close", output.shutdown()).await
+}
+
+const MIN_WINDOW: u64 = 16 * 1024 * 1024;
+const MAX_WINDOW: u64 = 64 * 1024 * 1024;
+
+// 支持 fsync 的服务器每次确认可能多一次磁盘同步和网络往返。
+// 两个阈值之间保留滞后区间，避免窗口在相邻检查点来回震荡。
+fn next_window(window: u64, elapsed: Duration, latency: Duration) -> u64 {
+    if latency > elapsed / 10 {
+        (window * 2).min(MAX_WINDOW)
+    } else if latency < elapsed / 40 {
+        (window / 2).max(MIN_WINDOW)
+    } else {
+        window
+    }
 }
 
 async fn copy_stream_with_resume<R, W>(
@@ -1219,7 +1237,8 @@ where
 {
     // russh-sftp 已经流水线读写。write_all 可先于服务器确认返回，
     // 仅在 flush 成功后推进重试偏移，避免断线时跳过未确认的数据。
-    const CHECKPOINT_BYTES: u64 = 16 * 1024 * 1024;
+    let mut window = MIN_WINDOW;
+    let mut started = Instant::now();
     let mut buffer = vec![0_u8; SFTP_TRANSFER_BUFFER_BYTES];
     let mut pending = 0_u64;
     loop {
@@ -1228,20 +1247,25 @@ where
             Err(SftpTransferStop::Paused) => true,
             Err(stop) => return Err(stop_to_string(stop)),
         };
-        let size = if paused {
-            0
-        } else {
-            transfer_io("read", reader.read(&mut buffer)).await?
-        };
-        if pending >= CHECKPOINT_BYTES || (size == 0 && pending > 0) {
+        if pending > 0 && (paused || pending >= window) {
+            let transfer_time = started.elapsed();
+            let flush_start = Instant::now();
             transfer_io("flush", writer.flush()).await?;
+            window = next_window(window, transfer_time, flush_start.elapsed());
             record.transferred = progress.transferred();
             pending = 0;
+            started = Instant::now();
         }
         if paused {
             return Err(stop_to_string(SftpTransferStop::Paused));
         }
+        let limit = buffer.len().min((window - pending) as usize);
+        let size = transfer_io("read", reader.read(&mut buffer[..limit])).await?;
         if size == 0 {
+            if pending > 0 {
+                transfer_io("flush", writer.flush()).await?;
+                record.transferred = progress.transferred();
+            }
             return Ok(());
         }
         transfer_io("write", writer.write_all(&buffer[..size])).await?;
@@ -1290,28 +1314,9 @@ async fn resolve_remote_upload_target(
     record: &mut SftpTransferRecord,
     local_len: u64,
 ) -> Result<(), String> {
-    let exists = sftp
-        .try_exists(record.remote_path.clone())
-        .await
-        .map_err(|error| {
-            format!(
-                "failed to check remote upload target '{}': {error}",
-                record.remote_path
-            )
-        })?;
-    if !exists {
+    let Some(metadata) = upload_metadata(sftp, &record.remote_path).await? else {
         return Ok(());
-    }
-
-    let metadata = sftp
-        .metadata(record.remote_path.clone())
-        .await
-        .map_err(|error| {
-            format!(
-                "failed to stat remote upload target '{}': {error}",
-                record.remote_path
-            )
-        })?;
+    };
     if metadata.file_type().is_dir() {
         return Err(format!(
             "remote upload target is a directory; choose that directory as the upload destination instead: {}",
@@ -1373,12 +1378,7 @@ async fn read_sorted_local_directory(
             is_dir: metadata.is_dir(),
         });
     }
-    output.sort_by(|a, b| {
-        a.is_dir
-            .cmp(&b.is_dir)
-            .reverse()
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
+    output.sort_by_cached_key(|entry| (!entry.is_dir, entry.name.to_lowercase()));
     Ok(output)
 }
 
@@ -1404,17 +1404,11 @@ async fn collect_remote_tree(
     let mut tree = SftpRemoteTree::default();
     let mut pending = vec![(remote_root.to_string(), local_root.to_path_buf())];
     while let Some((remote_directory, local_directory)) = pending.pop() {
-        let entries = sftp
-            .read_dir(remote_directory.clone())
-            .await
-            .map_err(|error| {
-                format!("failed to read remote directory '{remote_directory}': {error}")
-            })?;
+        let entries = sftp.read_dir(&remote_directory).await.map_err(|error| {
+            format!("failed to read remote directory '{remote_directory}': {error}")
+        })?;
         for entry in entries {
             let name = entry.file_name();
-            if name == "." || name == ".." {
-                continue;
-            }
             let local_path = local_child_path(&local_directory, &name)?;
             let metadata = entry.metadata();
             let remote_path = join_remote_path(&remote_directory, &name);
@@ -1440,20 +1434,26 @@ async fn prepare_remote_directory_upload_target(
     sftp: &RusshSftpSession,
     record: &SftpTransferRecord,
 ) -> Result<(), String> {
-    let exists = sftp
-        .try_exists(record.remote_path.clone())
-        .await
-        .map_err(|error| {
-            format!(
-                "failed to check remote upload target '{}': {error}",
-                record.remote_path
-            )
-        })?;
-    if !exists {
-        return ensure_remote_dir(sftp, &record.remote_path).await;
-    }
-
-    let metadata = remote_metadata(sftp, &record.remote_path).await?;
+    let Some(metadata) = upload_metadata(sftp, &record.remote_path).await? else {
+        // Only the upload root may have missing ancestors. Stop at navigation
+        // components: remote_parent_path("..") otherwise grows indefinitely.
+        let mut missing = Vec::new();
+        let mut parent = remote_parent_path(&record.remote_path);
+        while let Some(path) = parent {
+            if matches!(path.as_str(), "/" | ".") || path.split('/').all(|p| p == "..") {
+                break;
+            }
+            if upload_metadata(sftp, &path).await?.is_some() {
+                break;
+            }
+            parent = remote_parent_path(&path);
+            missing.push(path);
+        }
+        for path in missing.iter().rev() {
+            create_remote_dir(sftp, path).await?;
+        }
+        return create_remote_dir(sftp, &record.remote_path).await;
+    };
     if !metadata.file_type().is_dir() {
         return Err(format!(
             "remote upload target already exists as a file; choose another folder name before uploading: {}",
@@ -1461,16 +1461,19 @@ async fn prepare_remote_directory_upload_target(
         ));
     }
 
+    if record.target_initialized {
+        return Ok(());
+    }
     match record.upload_conflict_action {
         SftpUploadConflictAction::Overwrite => {
             delete_remote_path(sftp, &record.remote_path).await?;
-            ensure_remote_dir(sftp, &record.remote_path).await
+            create_remote_dir(sftp, &record.remote_path).await
         }
         SftpUploadConflictAction::Create => Err(format!(
             "remote upload target already exists; choose overwrite or resume before uploading: {}",
             record.remote_path
         )),
-        SftpUploadConflictAction::Resume => ensure_remote_dir(sftp, &record.remote_path).await,
+        SftpUploadConflictAction::Resume => Ok(()),
     }
 }
 
@@ -1478,20 +1481,9 @@ async fn remote_file_resume_offset(
     sftp: &RusshSftpSession,
     file: &SftpTransferFile,
 ) -> Result<u64, String> {
-    let exists = sftp
-        .try_exists(file.remote_path.clone())
-        .await
-        .map_err(|error| {
-            format!(
-                "failed to check remote upload target '{}': {error}",
-                file.remote_path
-            )
-        })?;
-    if !exists {
+    let Some(metadata) = upload_metadata(sftp, &file.remote_path).await? else {
         return Ok(0);
-    }
-
-    let metadata = remote_metadata(sftp, &file.remote_path).await?;
+    };
     if metadata.file_type().is_dir() {
         return Err(format!(
             "remote upload target already exists as a directory: {}",
@@ -1515,7 +1507,8 @@ async fn upload_file_resume_offset(
     file: &SftpTransferFile,
     completed_before_file: u64,
 ) -> Result<u64, String> {
-    if record.transferred != completed_before_file
+    if record.active_upload.as_deref() == Some(file.remote_path.as_str())
+        || record.transferred != completed_before_file
         || record.upload_conflict_action != SftpUploadConflictAction::Resume
     {
         return Ok(record.transferred.saturating_sub(completed_before_file));
@@ -1556,13 +1549,19 @@ async fn ensure_local_parent_dir(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-async fn remote_metadata(
-    sftp: &RusshSftpSession,
-    remote_path: &str,
-) -> Result<russh_sftp::client::fs::Metadata, String> {
-    sftp.metadata(remote_path.to_string())
-        .await
-        .map_err(|error| format!("failed to stat remote path '{remote_path}': {error}"))
+fn optional_metadata(
+    result: Result<Metadata, SftpError>,
+    path: &str,
+) -> Result<Option<Metadata>, String> {
+    match result {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(SftpError::Status(status)) if status.status_code == StatusCode::NoSuchFile => Ok(None),
+        Err(error) => Err(format!("failed to stat remote path '{path}': {error}")),
+    }
+}
+
+async fn upload_metadata(sftp: &RusshSftpSession, path: &str) -> Result<Option<Metadata>, String> {
+    optional_metadata(sftp.metadata(path).await, path)
 }
 
 fn local_file_name(path: &Path) -> String {
@@ -1589,7 +1588,7 @@ pub(super) fn remote_file_kind(file_type: FileType) -> String {
 
 pub(super) fn sftp_file_stat_result(
     path: String,
-    metadata: &russh_sftp::client::fs::Metadata,
+    metadata: &Metadata,
     mime: Option<String>,
 ) -> SftpFileStatResult {
     SftpFileStatResult {
@@ -1614,7 +1613,7 @@ pub(super) async fn read_remote_file_bytes(
 ) -> Result<(String, Vec<u8>), String> {
     let path = resolve_remote_input_path(sftp, requested_path).await?;
     let metadata = sftp
-        .metadata(path.clone())
+        .metadata(&path)
         .await
         .map_err(|error| format!("failed to stat remote file '{path}': {error}"))?;
     if metadata.file_type().is_dir() {
@@ -1628,7 +1627,7 @@ pub(super) async fn read_remote_file_bytes(
     }
 
     let file = sftp
-        .open(path.clone())
+        .open(&path)
         .await
         .map_err(|error| format!("failed to open remote file '{path}': {error}"))?;
     let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
@@ -1651,7 +1650,7 @@ pub(super) async fn sniff_remote_file_mime(
     remote_path: &str,
     size: u64,
 ) -> Result<String, String> {
-    let file = sftp.open(remote_path.to_string()).await.map_err(|error| {
+    let file = sftp.open(remote_path).await.map_err(|error| {
         format!("failed to open remote file '{remote_path}' for sniffing: {error}")
     })?;
     let limit = if size == 0 {
@@ -1702,14 +1701,18 @@ mod sniff_tests {
         assert_eq!(detect_mime_from_bytes(&sample, true), binary);
         assert_eq!(detect_mime_from_bytes(b"abc\xff", false), binary);
         assert_eq!(detect_mime_from_bytes(b"", false), "text/plain");
-        assert_eq!(detect_mime_from_bytes("配置".as_bytes(), false), "text/plain");
-        assert_eq!(detect_mime_from_bytes(b"%PDF-1.4\n", false), "application/pdf");
+        assert_eq!(
+            detect_mime_from_bytes("配置".as_bytes(), false),
+            "text/plain"
+        );
+        assert_eq!(
+            detect_mime_from_bytes(b"%PDF-1.4\n", false),
+            "application/pdf"
+        );
     }
 }
 
-pub(super) fn remote_modified_timestamp(
-    metadata: &russh_sftp::client::fs::Metadata,
-) -> Option<u64> {
+pub(super) fn remote_modified_timestamp(metadata: &Metadata) -> Option<u64> {
     metadata
         .modified()
         .ok()
@@ -1738,13 +1741,7 @@ pub(super) fn normalize_remote_path(path: &str) -> String {
     }
     let joined = parts.join("/");
     if absolute {
-        let result = format!("/{joined}");
-        let result = result.trim_end_matches('/');
-        if result.is_empty() {
-            "/".to_string()
-        } else {
-            result.to_string()
-        }
+        format!("/{joined}")
     } else if joined.is_empty() {
         ".".to_string()
     } else {
@@ -1835,74 +1832,49 @@ pub(super) async fn delete_remote_path(
     remote_path: &str,
 ) -> Result<(), String> {
     let metadata = sftp
-        .symlink_metadata(remote_path.to_string())
+        .symlink_metadata(remote_path)
         .await
         .map_err(|error| format!("failed to stat remote path '{remote_path}': {error}"))?;
     if !metadata.file_type().is_dir() {
-        return delete_remote_file(sftp, remote_path).await;
+        return delete_remote_file(sftp, remote_path.into()).await;
     }
     delete_remote_tree(sftp, remote_path).await
 }
 
 async fn delete_remote_tree(sftp: &RusshSftpSession, root_path: &str) -> Result<(), String> {
-    let mut pending = vec![(root_path.to_string(), false)];
-
+    // Keep server-provided paths byte-exact, including non-UTF-8 names.
+    let mut pending = vec![(SftpString::from(root_path), false)];
     while let Some((directory, visited)) = pending.pop() {
         if visited {
-            delete_remote_dir(sftp, &directory).await?;
+            sftp.remove_dir(&directory).await.map_err(|error| {
+                format!("failed to delete remote directory '{directory}': {error}")
+            })?;
             continue;
         }
-
-        pending.push((directory.clone(), true));
-        for child in read_remote_directory(sftp, &directory).await? {
-            match child {
-                SftpRemoteDeleteEntry::Directory(path) => pending.push((path, false)),
-                SftpRemoteDeleteEntry::File(path) => delete_remote_file(sftp, &path).await?,
+        let children = sftp
+            .read_dir(&directory)
+            .await
+            .map_err(|error| format!("failed to read remote directory '{directory}': {error}"))?;
+        pending.push((directory, true));
+        for child in children {
+            if child.file_type().is_dir() {
+                pending.push((child.path(), false));
+            } else {
+                delete_remote_file(sftp, child.path()).await?;
             }
         }
     }
     Ok(())
 }
 
-async fn delete_remote_file(sftp: &RusshSftpSession, path: &str) -> Result<(), String> {
-    sftp.remove_file(path.to_string())
+async fn delete_remote_file(sftp: &RusshSftpSession, path: SftpString) -> Result<(), String> {
+    sftp.remove_file(&path)
         .await
         .map_err(|error| format!("failed to delete remote file '{path}': {error}"))
 }
 
-async fn delete_remote_dir(sftp: &RusshSftpSession, path: &str) -> Result<(), String> {
-    sftp.remove_dir(path.to_string())
-        .await
-        .map_err(|error| format!("failed to delete remote directory '{path}': {error}"))
-}
-
-async fn read_remote_directory(
-    sftp: &RusshSftpSession,
-    directory: &str,
-) -> Result<Vec<SftpRemoteDeleteEntry>, String> {
-    Ok(sftp
-        .read_dir(directory.to_string())
-        .await
-        .map_err(|error| format!("failed to read remote directory '{directory}': {error}"))?
-        .map(|child| {
-            let path = join_remote_path(directory, &child.file_name());
-            if child.metadata().file_type().is_dir() {
-                SftpRemoteDeleteEntry::Directory(path)
-            } else {
-                SftpRemoteDeleteEntry::File(path)
-            }
-        })
-        .collect())
-}
-
-pub(super) async fn ensure_remote_dir(sftp: &RusshSftpSession, path: &str) -> Result<(), String> {
-    if sftp.try_exists(path.to_string()).await.unwrap_or(false) {
-        return Ok(());
-    }
-    if let Some(parent) = remote_parent_path(path) {
-        Box::pin(ensure_remote_dir(sftp, &parent)).await?;
-    }
-    sftp.create_dir(path.to_string())
+async fn create_remote_dir(sftp: &RusshSftpSession, path: &str) -> Result<(), String> {
+    sftp.create_dir(path)
         .await
         .map_err(|error| format!("failed to create remote directory '{path}': {error}"))
 }
@@ -1917,25 +1889,29 @@ pub(super) async fn rename_remote_path(
         return Ok(());
     }
 
-    let target_exists = sftp
-        .try_exists(to_path.to_string())
-        .await
-        .map_err(|error| format!("failed to check remote rename target '{to_path}': {error}"))?;
-
-    if target_exists {
-        match conflict_action {
-            SftpNameConflictAction::Create => {
-                return Err(format!(
-                    "remote rename target already exists; choose overwrite before renaming: {to_path}"
-                ));
+    if let Some(target) = optional_metadata(sftp.symlink_metadata(to_path).await, to_path)? {
+        if conflict_action == SftpNameConflictAction::Create {
+            return Err(format!(
+                "remote rename target already exists; choose overwrite before renaming: {to_path}"
+            ));
+        }
+        if target.is_dir() {
+            delete_remote_tree(sftp, to_path).await?;
+        } else {
+            // Only an unadvertised extension permits fallback. A failed atomic
+            // rename must leave the original destination intact.
+            if sftp
+                .posix_rename(from_path, to_path)
+                .await
+                .map_err(|error| format!("failed to rename remote path '{from_path}': {error}"))?
+            {
+                return Ok(());
             }
-            SftpNameConflictAction::Overwrite => {
-                delete_remote_path(sftp, to_path).await?;
-            }
+            delete_remote_file(sftp, to_path.into()).await?;
         }
     }
 
-    sftp.rename(from_path.to_string(), to_path.to_string())
+    sftp.rename(from_path, to_path)
         .await
         .map_err(|error| format!("failed to rename remote path '{from_path}': {error}"))
 }
@@ -1948,6 +1924,55 @@ mod tests {
         join_remote_path, local_child_path, normalize_remote_path, preserve_literal_tilde_path,
         remote_parent_path,
     };
+
+    #[tokio::test]
+    async fn overwrite_never_deletes_after_atomic_rename_failure() {
+        use bytes::Bytes;
+        use russh_sftp::protocol::{Attrs, FileAttributes, Packet, StatusCode, Version};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (client, mut server) = tokio::io::duplex(1024);
+        let peer = tokio::spawn(async move {
+            while let Ok(len) = server.read_u32().await {
+                let mut payload = vec![0; len as usize];
+                server.read_exact(&mut payload).await.unwrap();
+                let reply = match Packet::try_from(&mut Bytes::from(payload)).unwrap() {
+                    Packet::Init(_) => {
+                        let mut version = Version::new();
+                        version
+                            .extensions
+                            .insert("posix-rename@openssh.com".into(), "1".into());
+                        Packet::Version(version)
+                    }
+                    Packet::Lstat(req) => Packet::Attrs(Attrs {
+                        id: req.id,
+                        attrs: FileAttributes::default(),
+                    }),
+                    Packet::Extended(req) => {
+                        assert_eq!(req.request, "posix-rename@openssh.com");
+                        Packet::error(req.id, StatusCode::PermissionDenied)
+                    }
+                    other => panic!("unexpected request: {other:?}"),
+                };
+                server
+                    .write_all(&Bytes::try_from(reply).unwrap())
+                    .await
+                    .unwrap();
+            }
+        });
+        let session = super::RusshSftpSession::new(client).await.unwrap();
+        let error = super::rename_remote_path(
+            &session,
+            "old",
+            "new",
+            super::SftpNameConflictAction::Overwrite,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("failed to rename"));
+        session.close().await.unwrap();
+        peer.await.unwrap();
+    }
 
     #[test]
     fn normalize_remote_path_preserves_names_and_relative_parents() {
@@ -2043,5 +2068,21 @@ mod child_path_tests {
             assert!(resolve_remote_child_path("/home/user", name).is_err());
         }
         assert_eq!(resolve_remote_child_path("/", ".env").unwrap(), "/.env");
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_tests {
+    use super::*;
+
+    #[test]
+    fn checkpoint_window_is_bounded_and_stable_between_thresholds() {
+        let adjust =
+            |window, ms| next_window(window, Duration::from_secs(1), Duration::from_millis(ms));
+        assert_eq!(adjust(MIN_WINDOW, 1), MIN_WINDOW);
+        assert_eq!(adjust(MIN_WINDOW, 120), MIN_WINDOW * 2);
+        assert_eq!(adjust(MIN_WINDOW * 2, 50), MIN_WINDOW * 2);
+        assert_eq!(adjust(MAX_WINDOW, 200), MAX_WINDOW);
+        assert_eq!(adjust(MAX_WINDOW, 10), MAX_WINDOW / 2);
     }
 }

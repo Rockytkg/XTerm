@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { base64ToBytes, bytesToBase64 } from "../src/utils/base64.js";
+import { asByteView } from "../src/utils/bytes.js";
 import {
-  base64ToBytes,
-  bytesFromIpcResult,
-  bytesToBase64,
   classifySftpPreview,
   isEditableTextFile,
   PREVIEW_BINARY_MAX_BYTES,
@@ -188,11 +187,14 @@ test("bytesToBase64 round-trips arbitrary bytes, including large inputs", () => 
   assert.equal(bytesToBase64(new Uint8Array(0)), "");
 });
 
-test("bytesFromIpcResult normalizes ArrayBuffer, views, and JSON-channel arrays", () => {
+test("asByteView normalizes ArrayBuffer, views, and JSON-channel arrays", () => {
   const bytes = [1, 2, 255];
-  assert.deepEqual([...bytesFromIpcResult(Uint8Array.from(bytes).buffer)], bytes);
-  assert.deepEqual([...bytesFromIpcResult(Uint8Array.from(bytes))], bytes);
-  assert.deepEqual([...bytesFromIpcResult([...bytes])], bytes);
-  assert.deepEqual([...bytesFromIpcResult(null)], []);
-  assert.deepEqual([...bytesFromIpcResult(undefined)], []);
+  assert.deepEqual([...asByteView(Uint8Array.from(bytes).buffer)], bytes);
+  const source = Uint8Array.from([0, ...bytes, 0]);
+  const view = source.subarray(1, -1);
+  assert.equal(asByteView(view), view);
+  assert.deepEqual([...asByteView(new DataView(source.buffer, 1, bytes.length))], bytes);
+  assert.deepEqual([...asByteView([...bytes])], bytes);
+  assert.deepEqual([...asByteView(null)], []);
+  assert.deepEqual([...asByteView(undefined)], []);
 });

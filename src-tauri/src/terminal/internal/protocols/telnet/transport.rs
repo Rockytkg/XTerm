@@ -1,80 +1,102 @@
-use super::{
-    core::{SessionWorkerEvent, TransportCommand, TransportCommandOutcome, SESSION_BUFFER_SIZE},
-    telnet::{TelnetReadError, TelnetRuntime},
+use bytes::{Buf, Bytes};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::mpsc;
+
+use super::super::{
+    core::{SessionWorkerEvent, TransportCommand, SESSION_BUFFER_SIZE, WRITE_STALL_TIMEOUT},
     transport_events::{
         resolve_unsupported_transport_capability, send_transport_closed, send_transport_data,
         send_transport_failed, send_transport_ready, supervise_transport,
     },
 };
+use super::{TelnetReadError, TelnetRuntime, NAWS};
 
 pub(super) fn spawn_telnet_transport_actor(
     session_id: String,
     mut runtime: Box<TelnetRuntime>,
-    rx: tokio::sync::mpsc::UnboundedReceiver<TransportCommand>,
-    event_tx: tokio::sync::mpsc::Sender<SessionWorkerEvent>,
+    rx: mpsc::UnboundedReceiver<TransportCommand>,
+    event_tx: mpsc::Sender<SessionWorkerEvent>,
 ) {
-    tauri::async_runtime::spawn(async move {
-        supervise_transport(&event_tx, async {
-            let mut rx = rx;
-            let mut buffer = vec![0_u8; SESSION_BUFFER_SIZE];
-            let mut transport_ready = false;
-            log::debug!(target: "telnet.transport", "backend Telnet actor for '{session_id}' started");
-            loop {
-                tokio::select! {
-                    command = rx.recv() => {
-                        let Some(command) = command else {
-                            let _ = runtime.close().await;
-                            return;
-                        };
-                        match handle_telnet_transport_command(&mut runtime, command).await {
-                            Ok(TransportCommandOutcome::Continue) => {}
-                            Ok(TransportCommandOutcome::Close) => {
-                                send_transport_closed(&event_tx, None).await;
-                                return;
-                            }
-                            Err(error) => {
-                                send_transport_failed(&event_tx, error).await;
-                                return;
-                            }
-                        }
-                    }
-                    read = runtime.read_raw(&mut buffer) => {
-                        // Once bytes are consumed, finish replies and deliver the payload
-                        // before accepting another command.
-                        let result = match read {
-                            Ok(size) => runtime.process_socket_bytes(&buffer[..size]).await,
-                            Err(error) => Err(error),
-                        };
-                        match result {
-                            Ok((data, became_ready)) => {
-                                if became_ready && !transport_ready {
-                                    transport_ready = true;
-                                    if !send_transport_ready(&event_tx).await {
-                                        let _ = runtime.close().await;
-                                        return;
-                                    }
-                                }
-                                // A pure negotiation read yields no payload; skip
-                                // the empty Data event.
-                                if data.is_empty() {
-                                    continue;
-                                }
-                                if send_transport_data(&event_tx, data).await {
-                                    continue;
-                                }
-                                let _ = runtime.close().await;
-                                return;
-                            }
-                            Err(error) => {
-                                send_telnet_transport_failure(&event_tx, error, transport_ready).await;
-                                return;
-                            }
-                        }
+    tokio::spawn(async move {
+        log::debug!(target: "telnet.transport", "backend Telnet actor for '{session_id}' started");
+        supervise_transport(&event_tx, run(&mut runtime, rx, &event_tx)).await;
+    });
+}
+
+pub(super) async fn run(
+    runtime: &mut TelnetRuntime,
+    mut rx: mpsc::UnboundedReceiver<TransportCommand>,
+    events: &mpsc::Sender<SessionWorkerEvent>,
+) {
+    let (mut reader, mut writer) = runtime.stream.split();
+    let state = &mut runtime.state;
+    let mut buffer = vec![0; SESSION_BUFFER_SIZE];
+    let mut ready = false;
+    let mut pending = Bytes::new();
+    let mut reply = Bytes::new();
+    let mut deadline = tokio::time::Instant::now();
+    let error = loop {
+        let was_idle = pending.is_empty();
+        tokio::select! {
+            command = rx.recv(), if was_idle => match command {
+                Some(TransportCommand::Write(bytes)) => {
+                    pending = state.engine.encode_input(bytes);
+                }
+                Some(TransportCommand::Resize(size)) => {
+                    state.cols = size.cols.clamp(1, u16::MAX as u32) as u16;
+                    state.rows = size.rows.clamp(1, u16::MAX as u32) as u16;
+                    if state.engine.local_enabled(NAWS) {
+                        pending = state.naws_events().into();
                     }
                 }
+                Some(TransportCommand::InvokeCapability(command)) => {
+                    if let Err(error) = resolve_unsupported_transport_capability(command) {
+                        break TelnetReadError::Failed(error);
+                    }
+                }
+                Some(TransportCommand::Close) | None => {
+                    send_transport_closed(events, None).await;
+                    return;
+                }
+            },
+            // write 可安全取消。部分写入只推进游标，读流量不能延长当前帧的截止时间。
+            result = tokio::time::timeout_at(deadline, writer.write(&pending)), if !was_idle => {
+                match result {
+                    Ok(Ok(0)) => break TelnetReadError::Failed("telnet write returned zero".into()),
+                    Ok(Ok(n)) if n == pending.len() => pending = Bytes::new(),
+                    Ok(Ok(n)) => pending.advance(n),
+                    Ok(Err(error)) => break TelnetReadError::Failed(format!("telnet write failed: {error}")),
+                    Err(_) => break TelnetReadError::Failed("telnet write timed out".into()),
+                }
             }
-        }).await;
-    });
+            // 用户输入尚未写完时允许继续读，最多暂存一批协商应答。
+            read = reader.read(&mut buffer), if reply.is_empty() => {
+                let size = match read {
+                    Ok(0) => break TelnetReadError::RemoteClosed,
+                    Ok(n) => n,
+                    Err(error) => break TelnetReadError::Failed(format!("telnet read failed: {error}")),
+                };
+                let outcome = state.receive(&buffer[..size]);
+                reply = outcome.writes.freeze();
+                if outcome.transport_ready && !ready {
+                    if !send_transport_ready(events).await {
+                        return;
+                    }
+                    ready = true;
+                }
+                if !send_transport_data(events, outcome.data).await {
+                    return;
+                }
+            }
+        }
+        if pending.is_empty() && !reply.is_empty() {
+            pending = std::mem::take(&mut reply);
+            deadline = tokio::time::Instant::now() + WRITE_STALL_TIMEOUT;
+        } else if was_idle && !pending.is_empty() {
+            deadline = tokio::time::Instant::now() + WRITE_STALL_TIMEOUT;
+        }
+    };
+    send_telnet_transport_failure(events, error, ready).await;
 }
 
 const REMOTE_CLOSED_DETAIL: &str = "Telnet connection closed by remote host";
@@ -94,29 +116,6 @@ async fn send_telnet_transport_failure(
             send_transport_failed(event_tx, NEGOTIATION_FAILED_DETAIL).await;
         }
         TelnetReadError::Failed(detail) => send_transport_failed(event_tx, detail).await,
-    }
-}
-
-async fn handle_telnet_transport_command(
-    runtime: &mut TelnetRuntime,
-    command: TransportCommand,
-) -> Result<TransportCommandOutcome, String> {
-    match command {
-        TransportCommand::Write(bytes) => {
-            runtime.write(&bytes).await?;
-            Ok(TransportCommandOutcome::Continue)
-        }
-        TransportCommand::InvokeCapability(command) => {
-            resolve_unsupported_transport_capability(command)
-        }
-        TransportCommand::Resize(resize) => {
-            runtime.resize(resize.cols, resize.rows).await?;
-            Ok(TransportCommandOutcome::Continue)
-        }
-        TransportCommand::Close => {
-            runtime.close().await?;
-            Ok(TransportCommandOutcome::Close)
-        }
     }
 }
 
@@ -163,14 +162,5 @@ mod tests {
             SessionWorkerEvent::Failed(detail) => assert_eq!(detail, "boom"),
             _ => panic!("expected failed event"),
         }
-    }
-
-    #[tokio::test]
-    async fn readiness_is_a_distinct_lifecycle_event() {
-        let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
-
-        assert!(send_transport_ready(&event_tx).await);
-
-        assert!(matches!(event_rx.try_recv(), Ok(SessionWorkerEvent::Ready)));
     }
 }

@@ -48,3 +48,29 @@ export function createRafThrottle(callback) {
   };
   return schedule;
 }
+
+// 写入无法撤回，只保留等待中的最后一次更新。cancel 不影响已经交给系统的写入。
+export function createLatestWriter(write) {
+  let running = false;
+  let pending;
+
+  async function schedule(value) {
+    pending = value;
+    if (running) return;
+    running = true;
+    try {
+      while (pending !== undefined) {
+        const next = pending;
+        pending = undefined;
+        await write(next);
+      }
+    } finally {
+      running = false;
+    }
+  }
+
+  schedule.cancel = () => {
+    pending = undefined;
+  };
+  return schedule;
+}

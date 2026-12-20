@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use bytes::BytesMut;
 use tauri::AppHandle;
-use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
+use tokio::net::TcpStream;
 
 use crate::{
     state::AppState,
@@ -16,7 +16,6 @@ use crate::{
                 WRITE_STALL_TIMEOUT,
             },
             startup_auth::{self, resolve_startup_password_auth},
-            telnet_transport::spawn_telnet_transport_actor,
             terminal::{spawn_bound_session, BoundSessionOptions},
             transport_events::write_all_transport,
             util::required,
@@ -26,6 +25,7 @@ use crate::{
 };
 
 mod engine;
+mod transport;
 
 use engine::{
     EngineEvent, TelnetEngine, BINARY, COMPRESS2, DO, ECHO, ENVIRON, LINEMODE, LINEMODE_MODE,
@@ -46,8 +46,7 @@ const LOCAL_STARTUP_OPTIONS: [u8; 6] = [BINARY, SGA, TTYPE, NAWS, NEW_ENVIRON, L
 const REMOTE_STARTUP_OPTIONS: [u8; 4] = [BINARY, ECHO, SGA, COMPRESS2];
 
 pub(super) struct TelnetRuntime {
-    reader: ReadHalf<tokio::net::TcpStream>,
-    writer: WriteHalf<tokio::net::TcpStream>,
+    stream: TcpStream,
     state: TelnetState,
 }
 
@@ -67,7 +66,7 @@ impl SessionTransportRuntime for TelnetSessionTransport {
         rx: tokio::sync::mpsc::UnboundedReceiver<TransportCommand>,
         event_tx: tokio::sync::mpsc::Sender<SessionWorkerEvent>,
     ) {
-        spawn_telnet_transport_actor(session_id, self.runtime, rx, event_tx);
+        transport::spawn_telnet_transport_actor(session_id, self.runtime, rx, event_tx);
     }
 }
 
@@ -121,7 +120,7 @@ impl TelnetConnectionFactory {
         let stream = cancelable_open(&request, async {
             tokio::time::timeout(
                 Duration::from_millis(CONNECT_TIMEOUT_MS),
-                tokio::net::TcpStream::connect((host.as_str(), port)),
+                TcpStream::connect((host.as_str(), port)),
             )
             .await
             .map_err(|_| {
@@ -213,11 +212,9 @@ impl TelnetConnectionFactory {
 }
 
 impl TelnetRuntime {
-    pub(super) fn new(stream: tokio::net::TcpStream, config: TelnetConfig) -> Self {
-        let (reader, writer) = tokio::io::split(stream);
+    pub(super) fn new(stream: TcpStream, config: TelnetConfig) -> Self {
         Self {
-            reader,
-            writer,
+            stream,
             state: TelnetState::new(config),
         }
     }
@@ -227,57 +224,7 @@ impl TelnetRuntime {
             return Ok(());
         }
         let bytes = self.state.pending_writes.split().freeze();
-        write_telnet_socket(&mut self.writer, &bytes).await
-    }
-
-    // Only this cancellation-safe read may race commands in select!.
-    pub(super) async fn read_raw(&mut self, buffer: &mut [u8]) -> Result<usize, TelnetReadError> {
-        if buffer.is_empty() {
-            return Err(TelnetReadError::Failed(
-                "telnet read buffer must not be empty".to_string(),
-            ));
-        }
-        match self.reader.read(buffer).await {
-            Ok(0) => Err(TelnetReadError::RemoteClosed),
-            Ok(size) => Ok(size),
-            Err(error) => Err(TelnetReadError::Failed(format!(
-                "failed to read telnet data: {error}"
-            ))),
-        }
-    }
-
-    pub(super) async fn write(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let events = self.state.engine.send_terminal_input(bytes);
-        let writes = collect_protocol_writes(events);
-        write_telnet_socket(&mut self.writer, &writes).await
-    }
-
-    pub(super) async fn resize(&mut self, cols: u32, rows: u32) -> Result<(), String> {
-        self.state.cols = cols.clamp(1, u16::MAX as u32) as u16;
-        self.state.rows = rows.clamp(1, u16::MAX as u32) as u16;
-        if self.state.engine.local_enabled(NAWS) {
-            let frame = self.state.naws_events();
-            write_telnet_socket(&mut self.writer, &frame).await?;
-        }
-        Ok(())
-    }
-
-    pub(super) async fn close(&mut self) -> Result<(), String> {
-        let _ = self.writer.shutdown().await;
-        Ok(())
-    }
-
-    pub(super) async fn process_socket_bytes(
-        &mut self,
-        raw: &[u8],
-    ) -> Result<(Vec<u8>, bool), TelnetReadError> {
-        let outcome = self.state.receive(raw);
-        if !outcome.writes.is_empty() {
-            write_telnet_socket(&mut self.writer, &outcome.writes)
-                .await
-                .map_err(TelnetReadError::Failed)?;
-        }
-        Ok((outcome.data, outcome.transport_ready))
+        write_telnet_socket(&mut self.stream, &bytes).await
     }
 }
 
@@ -309,7 +256,7 @@ impl TelnetState {
     }
 
     fn receive(&mut self, raw: &[u8]) -> TelnetReceiveOutcome {
-        let mut writes = BytesMut::with_capacity(64);
+        let mut writes = BytesMut::new();
         let mut received: Option<Vec<u8>> = None;
         let mut transport_ready = false;
         for event in self.engine.receive(raw) {
@@ -468,10 +415,7 @@ fn collect_protocol_writes(events: Vec<EngineEvent>) -> Vec<u8> {
     writes
 }
 
-async fn write_telnet_socket(
-    writer: &mut WriteHalf<tokio::net::TcpStream>,
-    bytes: &[u8],
-) -> Result<(), String> {
+async fn write_telnet_socket(writer: &mut TcpStream, bytes: &[u8]) -> Result<(), String> {
     if !bytes.is_empty() {
         tokio::time::timeout(WRITE_STALL_TIMEOUT, write_all_transport(writer, bytes, "telnet"))
             .await
@@ -484,7 +428,7 @@ async fn write_telnet_socket(
 /// 3 retries where the platform supports configuring the retry count).
 /// Best-effort: a platform or driver that rejects these options must not
 /// block an otherwise healthy connection.
-fn configure_telnet_tcp_keepalive(stream: &tokio::net::TcpStream) {
+fn configure_telnet_tcp_keepalive(stream: &TcpStream) {
     let socket = socket2::SockRef::from(stream);
     let keepalive = socket2::TcpKeepalive::new()
         .with_time(Duration::from_secs(30))
@@ -657,6 +601,7 @@ fn telnet_credential_line_ending(enter_sends: Option<&str>) -> &'static [u8] {
 mod tests {
     use super::engine::{DONT, IAC, LINEMODE, LINEMODE_MODE, MODE_ACK, STATUS_IS};
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn test_config() -> TelnetConfig {
         TelnetConfig {
@@ -847,8 +792,7 @@ mod tests {
             .await
             .unwrap();
         let address = listener.local_addr().unwrap();
-        let (client, accepted) =
-            tokio::join!(tokio::net::TcpStream::connect(address), listener.accept());
+        let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
         let mut server = accepted.unwrap().0;
         let mut runtime = TelnetRuntime::new(client.unwrap(), test_config());
 
@@ -875,6 +819,42 @@ mod tests {
         assert_eq!(telnet_credential_line_ending(Some("crlf")), b"\r");
     }
 
+    #[tokio::test]
+    async fn stalled_write_still_delivers_remote_prompt() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        let mut runtime = TelnetRuntime::new(client, test_config());
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (events, mut output) = tokio::sync::mpsc::channel(4);
+        let exercise = async {
+            tx.send(TransportCommand::Write(vec![b'x'; 16 * 1024 * 1024].into()))
+                .unwrap();
+            server.read_exact(&mut [0; 1]).await.unwrap();
+            server.write_all(b"login: ").await.unwrap();
+            assert!(matches!(
+                output.recv().await,
+                Some(SessionWorkerEvent::Ready)
+            ));
+            let mut prompt = Vec::new();
+            while prompt.len() < 7 {
+                let Some(SessionWorkerEvent::Data(bytes)) = output.recv().await else {
+                    panic!("expected prompt");
+                };
+                prompt.extend_from_slice(&bytes);
+            }
+            assert_eq!(prompt, b"login: ");
+        };
+        tokio::select! {
+            _ = transport::run(&mut runtime, rx, &events) => panic!("transport exited"),
+            result = tokio::time::timeout(Duration::from_secs(2), exercise) => result.unwrap(),
+        }
+    }
+
     /// 经真实 socket 的运行时契约：前端折叠后的 CR NUL 在 NVT 与 BINARY 两种
     /// 协商状态下都必须以单个 CR NUL 落线（不展开为 CR LF、不重复写入）。
     #[tokio::test]
@@ -883,34 +863,37 @@ mod tests {
             .await
             .unwrap();
         let address = listener.local_addr().unwrap();
-        let (client, accepted) =
-            tokio::join!(tokio::net::TcpStream::connect(address), listener.accept());
+        let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
         let mut server = accepted.unwrap().0;
         let mut runtime = TelnetRuntime::new(client.unwrap(), test_config());
 
-        let mut buffer = [0_u8; 64];
-        runtime.write(b"\r\0").await.unwrap();
-        let size = tokio::time::timeout(Duration::from_millis(100), server.read(&mut buffer))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(&buffer[..size], b"\r\0");
-
-        // 对端接受我们发送二进制（DO BINARY）后，同样的输入仍保持单个 CR NUL。
-        // WILL BINARY 已在启动协商时发出，Q 方法（RFC 1143）不会重复应答；
-        // 读处理返回时引擎已切换到 BINARY 发送态。
-        server.write_all(&[255, 253, 0]).await.unwrap();
-        let size = runtime.read_raw(&mut buffer).await.ok().unwrap();
-        runtime
-            .process_socket_bytes(&buffer[..size])
-            .await
-            .ok()
-            .expect("negotiation read failed");
-        runtime.write(b"\r\0").await.unwrap();
-        let size = tokio::time::timeout(Duration::from_millis(100), server.read(&mut buffer))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(&buffer[..size], b"\r\0");
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (events, mut output) = tokio::sync::mpsc::channel(4);
+        let exercise = async {
+            for binary in [false, true] {
+                if binary {
+                    server.write_all(&[255, 253, 0]).await.unwrap();
+                    assert!(matches!(
+                        output.recv().await,
+                        Some(SessionWorkerEvent::Ready)
+                    ));
+                }
+                tx.send(TransportCommand::Write(bytes::Bytes::from_static(b"\r\0")))
+                    .unwrap();
+                let mut buffer = [0; 2];
+                server.read_exact(&mut buffer).await.unwrap();
+                assert_eq!(&buffer, b"\r\0");
+            }
+            tx.send(TransportCommand::Close).unwrap();
+            assert!(matches!(
+                output.recv().await,
+                Some(SessionWorkerEvent::Closed(None))
+            ));
+        };
+        tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(transport::run(&mut runtime, rx, &events), exercise);
+        })
+        .await
+        .unwrap();
     }
 }

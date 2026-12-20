@@ -7,6 +7,7 @@ export const RDP_SERVER_MESSAGE = Object.freeze({
   RESIZE: 0x03,
   CLIPBOARD_TEXT: 0x04,
   DISCONNECT: 0x05,
+  CLIPBOARD_STALLED: 0x06,
 });
 
 export const RDP_CLIENT_MESSAGE = Object.freeze({
@@ -68,6 +69,9 @@ export function decodeServerMessage(buffer) {
       if (view.byteLength < 5 + length) return null;
       return { type, text: decodeUtf8(view, 5, length) };
     }
+    case RDP_SERVER_MESSAGE.CLIPBOARD_STALLED:
+      if (view.byteLength !== 2 || view.getUint8(1) > 1) return null;
+      return { type, stalled: view.getUint8(1) === 1 };
     case RDP_SERVER_MESSAGE.DISCONNECT: {
       if (view.byteLength < 3) return null;
       const length = view.getUint16(1, true);

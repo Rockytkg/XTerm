@@ -1,4 +1,4 @@
-use ssh_encoding::{Decode, Encode, Reader};
+use ssh_encoding::{Decode, Decoder, Encode, Reader};
 
 use crate::msg;
 
@@ -10,15 +10,8 @@ use crate::map_err;
 /// known message types. Callers use this after decoding those fields so
 /// malformed packets with trailing payload bytes are rejected instead of being
 /// treated as canonical messages.
-pub(crate) fn ensure_end(reader: &impl Reader) -> Result<(), crate::Error> {
-    if reader.is_finished() {
-        Ok(())
-    } else {
-        Err(ssh_encoding::Error::TrailingData {
-            remaining: reader.remaining_len(),
-        }
-        .into())
-    }
+pub(crate) fn ensure_end(reader: &Decoder<impl Reader>) -> Result<(), crate::Error> {
+    Ok(reader.ensure_finished()?)
 }
 
 #[derive(Debug)]
@@ -36,9 +29,20 @@ impl OpenChannelMessage {
     /// not contain trailing bytes. Unknown extension channel types remain
     /// intentionally opaque so applications can implement extension-specific
     /// parsing and compatibility behavior.
-    pub fn parse<R: Reader>(r: &mut R) -> Result<Self, crate::Error> {
+    pub fn parse<R: Reader>(r: &mut Decoder<R>) -> Result<Self, crate::Error> {
         // https://tools.ietf.org/html/rfc4254#section-5.1
-        let typ = map_err!(String::decode(r))?;
+        let typ = String::decode(r)?;
+        Self::parse_fields(r, typ)
+    }
+
+    // PATCH(xterm): treat unsupported server-initiated channel names as
+    // unknown channels. Forwarding addresses and paths still use strict decoding.
+    pub(crate) fn parse_server<R: Reader>(r: &mut Decoder<R>) -> Result<Self, crate::Error> {
+        let typ = crate::client::compat::identifier(r)?;
+        Self::parse_fields(r, typ)
+    }
+
+    fn parse_fields<R: Reader>(r: &mut Decoder<R>, typ: String) -> Result<Self, crate::Error> {
         let sender = map_err!(u32::decode(r))?;
         let window = map_err!(u32::decode(r))?;
         let maxpacket = map_err!(u32::decode(r))?;
@@ -68,7 +72,7 @@ impl OpenChannelMessage {
             }
             "direct-streamlocal@openssh.com" => {
                 let info = StreamLocalChannelInfo::decode(r)?;
-                String::decode(r)?; // originator address/reserved
+                crate::client::compat::skip(r)?; // originator address/reserved
                 u32::decode(r)?; // originator port/reserved
                 ensure_end(r)?;
                 ChannelType::DirectStreamLocal(info)
@@ -80,7 +84,7 @@ impl OpenChannelMessage {
             }
             "forwarded-streamlocal@openssh.com" => {
                 let info = StreamLocalChannelInfo::decode(r)?;
-                String::decode(r)?; // reserved
+                crate::client::compat::skip(r)?; // reserved
                 ensure_end(r)?;
                 ChannelType::ForwardedStreamLocal(info)
             }
@@ -98,7 +102,6 @@ impl OpenChannelMessage {
             recipient_maximum_packet_size: maxpacket,
         })
     }
-
 
     /// Pushes a failure message to the vec.
     pub fn fail(
@@ -160,8 +163,8 @@ pub struct StreamLocalChannelInfo {
 impl Decode for StreamLocalChannelInfo {
     type Error = ssh_encoding::Error;
 
-    fn decode(r: &mut impl Reader) -> Result<Self, Self::Error> {
-        let socket_path = String::decode(r)?.to_owned();
+    fn decode(r: &mut Decoder<impl Reader>) -> Result<Self, Self::Error> {
+        let socket_path = String::decode(r)?;
         Ok(Self { socket_path })
     }
 }
@@ -169,7 +172,7 @@ impl Decode for StreamLocalChannelInfo {
 impl Decode for TcpChannelInfo {
     type Error = ssh_encoding::Error;
 
-    fn decode(r: &mut impl Reader) -> Result<Self, Self::Error> {
+    fn decode(r: &mut Decoder<impl Reader>) -> Result<Self, Self::Error> {
         let host_to_connect = String::decode(r)?;
         let port_to_connect = u32::decode(r)?;
         let originator_address = String::decode(r)?;
@@ -193,7 +196,7 @@ pub(crate) struct ChannelOpenConfirmation {
 }
 
 impl ChannelOpenConfirmation {
-    pub fn parse(r: &mut impl Reader) -> Result<Self, crate::Error> {
+    pub fn parse(r: &mut Decoder<impl Reader>) -> Result<Self, crate::Error> {
         let recipient_channel = u32::decode(r)?;
         let sender_channel = u32::decode(r)?;
         let initial_window_size = u32::decode(r)?;
@@ -214,8 +217,27 @@ impl ChannelOpenConfirmation {
 
 #[cfg(test)]
 mod tests {
+    use ssh_encoding::Decoder;
+
     use super::{ChannelOpenConfirmation, ChannelType, OpenChannelMessage};
     use crate::tests::raw_no_crypto::{channel_open_payload, encode_string, push_u32};
+
+    #[test]
+    fn legacy_server_channel_names_do_not_change_client_channel_parsing() {
+        for name in [b"session\xff".as_slice(), b"session\0other"] {
+            let payload = channel_open_payload(name);
+            let msg =
+                OpenChannelMessage::parse_server(&mut Decoder::new(payload.as_slice()).unwrap())
+                    .unwrap();
+            assert!(matches!(msg.typ, ChannelType::Unknown { .. }));
+        }
+        let payload = channel_open_payload(b"session\0");
+        let msg = OpenChannelMessage::parse_server(&mut Decoder::new(payload.as_slice()).unwrap())
+            .unwrap();
+        assert!(matches!(msg.typ, ChannelType::Session));
+        let payload = channel_open_payload(b"session\xff");
+        assert!(OpenChannelMessage::parse(&mut Decoder::new(payload.as_slice()).unwrap()).is_err());
+    }
 
     #[test]
     fn known_channel_open_with_trailing_bytes_is_rejected() {
@@ -223,7 +245,7 @@ mod tests {
         payload.push(0);
 
         assert!(
-            OpenChannelMessage::parse(&mut payload.as_slice()).is_err(),
+            OpenChannelMessage::parse(&mut Decoder::new(payload.as_slice()).unwrap()).is_err(),
             "known channel-open type accepted trailing bytes"
         );
     }
@@ -233,7 +255,7 @@ mod tests {
         let mut payload = channel_open_payload(b"unknown@example.com");
         payload.extend_from_slice(b"opaque");
 
-        let parsed = OpenChannelMessage::parse(&mut payload.as_slice())
+        let parsed = OpenChannelMessage::parse(&mut Decoder::new(payload.as_slice()).unwrap())
             .expect("unknown channel-open payload should remain opaque");
 
         assert!(matches!(parsed.typ, ChannelType::Unknown { .. }));
@@ -246,7 +268,7 @@ mod tests {
         encode_string(&mut direct, b"");
         push_u32(&mut direct, 0);
 
-        let parsed = OpenChannelMessage::parse(&mut direct.as_slice())
+        let parsed = OpenChannelMessage::parse(&mut Decoder::new(direct.as_slice()).unwrap())
             .expect("direct streamlocal reserved fields should be consumed");
         assert!(matches!(parsed.typ, ChannelType::DirectStreamLocal(_)));
 
@@ -254,7 +276,7 @@ mod tests {
         encode_string(&mut forwarded, b"/tmp/socket");
         encode_string(&mut forwarded, b"");
 
-        let parsed = OpenChannelMessage::parse(&mut forwarded.as_slice())
+        let parsed = OpenChannelMessage::parse(&mut Decoder::new(forwarded.as_slice()).unwrap())
             .expect("forwarded streamlocal reserved field should be consumed");
         assert!(matches!(parsed.typ, ChannelType::ForwardedStreamLocal(_)));
     }
@@ -268,7 +290,7 @@ mod tests {
         push_u32(&mut payload, 0); // max packet size
 
         assert!(matches!(
-            OpenChannelMessage::parse(&mut payload.as_slice()),
+            OpenChannelMessage::parse(&mut Decoder::new(payload.as_slice()).unwrap()),
             Err(crate::Error::Inconsistent)
         ));
     }
@@ -285,11 +307,13 @@ mod tests {
         };
 
         assert!(matches!(
-            ChannelOpenConfirmation::parse(&mut confirmation(0).as_slice()),
+            ChannelOpenConfirmation::parse(&mut Decoder::new(confirmation(0).as_slice()).unwrap()),
             Err(crate::Error::Inconsistent)
         ));
-        let ok = ChannelOpenConfirmation::parse(&mut confirmation(32 * 1024).as_slice())
-            .expect("non-zero max packet size should be accepted");
+        let ok = ChannelOpenConfirmation::parse(
+            &mut Decoder::new(confirmation(32 * 1024).as_slice()).unwrap(),
+        )
+        .expect("non-zero max packet size should be accepted");
         assert_eq!(ok.maximum_packet_size, 32 * 1024);
     }
 }

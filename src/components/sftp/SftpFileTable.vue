@@ -132,7 +132,11 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="sftp-browser-shell">
-    <div v-if="dropDirectory" class="sftp-drop-hint" role="status">
+    <div
+      v-if="dropDirectory"
+      class="sftp-drop-hint"
+      role="status"
+    >
       <strong>{{ dropAction }}</strong>
       <span dir="rtl"><bdi>{{ dropDirectory }}</bdi></span>
     </div>

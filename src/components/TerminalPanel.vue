@@ -23,6 +23,7 @@ import { useWorkspaceStore } from "../stores/workspaceStore";
 import { openExternalUrl } from "../services/appInfo";
 import { openContextMenu } from "../services/contextMenu";
 import TerminalSearchPopover from "./TerminalSearchPopover.vue";
+import { showToast } from "../composables/useToasts";
 import { useTerminalDragDrop } from "../composables/useTerminalDragDrop";
 import { useTerminalOptionalAddons } from "../composables/useTerminalOptionalAddons";
 import { useTerminalSearchPanel } from "../composables/useTerminalSearchPanel";
@@ -440,6 +441,14 @@ terminalSessionRuntime = useTerminalSessionRuntime({
     terminalReady: !!terminal,
   }),
   logger,
+  onInputError: () => {
+    showToast({
+      id: `terminal-input-${props.sessionId}`,
+      type: "error",
+      title: t("notifications.terminalInputFailed"),
+      message: t("notifications.terminalInputFailedDesc"),
+    });
+  },
   onSessionData: (payload) => {
     enqueueTerminalPayload(payload);
   },
