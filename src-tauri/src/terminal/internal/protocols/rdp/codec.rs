@@ -18,21 +18,10 @@
 //! - `0x05 ResizeRequest {w:u16,h:u16}`
 //! - `0x06 ClipboardText {len:u32, utf8}`：本地剪贴板文本 → 远端。
 
-/// 单个脏矩形及其 RGBA 像素（行优先、每像素 4 字节、无行填充）。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct DirtyRect {
-    pub x: u16,
-    pub y: u16,
-    pub width: u16,
-    pub height: u16,
-    pub pixels: Vec<u8>,
-}
-
 /// 后端发往前端的消息。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ServerMessage {
     Hello { width: u16, height: u16 },
-    Frame { rects: Vec<DirtyRect> },
     Resize { width: u16, height: u16 },
     ClipboardText(String),
     Disconnect(String),
@@ -74,7 +63,6 @@ impl ServerMessage {
                 out.extend_from_slice(&height.to_le_bytes());
                 out
             }
-            Self::Frame { rects } => encode_frame(rects),
             Self::Resize { width, height } => {
                 let mut out = Vec::with_capacity(5);
                 out.push(0x03);
@@ -104,52 +92,25 @@ impl ServerMessage {
     }
 }
 
-pub(crate) fn encode_single_rect(
-    bounds: [u16; 4],
-    data: &[u8],
-    stride: usize,
-) -> Vec<u8> {
-    let [x, y, width, height] = bounds;
-    let row_bytes = usize::from(width) * 4;
-    let mut out = Vec::with_capacity(11 + row_bytes * usize::from(height));
-    out.extend_from_slice(&[0x02, 1, 0]);
-    for value in bounds {
-        out.extend_from_slice(&value.to_le_bytes());
-    }
-    let start = usize::from(y) * stride + usize::from(x) * 4;
-    for row in data[start..].chunks(stride).take(usize::from(height)) {
-        out.extend_from_slice(&row[..row_bytes]);
-    }
-    out
-}
-
-#[test]
-fn single_rect_skips_row_padding_and_origin() {
-    let data: Vec<u8> = (0..36).collect();
-    let bytes = encode_single_rect([1, 1, 1, 2], &data, 12);
-    assert_eq!(bytes, [2, 1, 0, 1, 0, 1, 0, 1, 0, 2, 0, 16, 17, 18, 19, 28, 29, 30, 31]);
-}
-
-fn encode_frame(rects: &[DirtyRect]) -> Vec<u8> {
-    debug_assert!(
-        rects.len() <= usize::from(u16::MAX),
-        "frame message rect count must fit u16"
-    );
-    let payload_len: usize = rects.iter().map(|rect| 8 + rect.pixels.len()).sum();
-    let mut out = Vec::with_capacity(3 + payload_len);
+pub(crate) fn encode_frame(rects: &[[u16; 4]], data: &[u8], stride: usize) -> Vec<u8> {
+    let count = u16::try_from(rects.len()).expect("frame rectangle count");
+    let size = rects
+        .iter()
+        .map(|&[_, _, w, h]| 8 + usize::from(w) * usize::from(h) * 4)
+        .sum::<usize>();
+    let mut out = Vec::with_capacity(3 + size);
     out.push(0x02);
-    out.extend_from_slice(&(rects.len() as u16).to_le_bytes());
-    for rect in rects {
-        debug_assert_eq!(
-            rect.pixels.len(),
-            usize::from(rect.width) * usize::from(rect.height) * 4,
-            "dirty rect pixel payload must be tightly packed RGBA"
-        );
-        out.extend_from_slice(&rect.x.to_le_bytes());
-        out.extend_from_slice(&rect.y.to_le_bytes());
-        out.extend_from_slice(&rect.width.to_le_bytes());
-        out.extend_from_slice(&rect.height.to_le_bytes());
-        out.extend_from_slice(&rect.pixels);
+    out.extend_from_slice(&count.to_le_bytes());
+    for &bounds in rects {
+        for value in bounds {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        let [x, y, width, height] = bounds;
+        let row_bytes = usize::from(width) * 4;
+        let start = usize::from(y) * stride + usize::from(x) * 4;
+        for row in data[start..].chunks(stride).take(usize::from(height)) {
+            out.extend_from_slice(&row[..row_bytes]);
+        }
     }
     out
 }
@@ -228,7 +189,7 @@ fn expect_len<'a>(body: &'a [u8], expected: usize, name: &str) -> Result<&'a [u8
 
 #[cfg(test)]
 mod tests {
-    use super::{ClientMessage, DirtyRect, ServerMessage};
+    use super::{encode_frame, ClientMessage, ServerMessage};
 
     #[test]
     fn disconnect_preserves_utf8_at_length_limit() {
@@ -250,27 +211,13 @@ mod tests {
 
     #[test]
     fn frame_layout_is_le_and_tightly_packed() {
-        let rect = DirtyRect {
-            x: 1,
-            y: 2,
-            width: 2,
-            height: 1,
-            pixels: vec![10, 20, 30, 40, 50, 60, 70, 80],
-        };
-        let bytes = ServerMessage::Frame {
-            rects: vec![rect.clone()],
-        }
-        .encode();
+        let data: Vec<u8> = (0..36).collect();
+        let bytes = encode_frame(&[[1, 1, 1, 2], [0, 0, 1, 1]], &data, 12);
         assert_eq!(
             bytes,
             [
-                0x02, // tag
-                0x01, 0x00, // count
-                0x01, 0x00, // x
-                0x02, 0x00, // y
-                0x02, 0x00, // w
-                0x01, 0x00, // h
-                10, 20, 30, 40, 50, 60, 70, 80,
+                2, 2, 0, 1, 0, 1, 0, 1, 0, 2, 0, 16, 17, 18, 19, 28, 29, 30, 31, 0, 0, 0, 0, 1, 0,
+                1, 0, 0, 1, 2, 3,
             ]
         );
     }

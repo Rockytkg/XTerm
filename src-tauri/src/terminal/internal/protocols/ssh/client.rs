@@ -13,6 +13,7 @@ pub(crate) type SharedSshSession = Arc<tokio::sync::Mutex<russh::client::Handle<
 
 pub(super) struct SshShellTransport {
     pub(super) session: SharedSshSession,
+    pub(super) early_data: Vec<u8>,
     pub(super) channel: russh::Channel<russh::client::Msg>,
 }
 
@@ -38,7 +39,7 @@ impl SessionTransportRuntime for SshSessionTransport {
         self: Box<Self>,
         session_id: String,
         rx: tokio::sync::mpsc::UnboundedReceiver<TransportCommand>,
-        event_tx: tokio::sync::mpsc::UnboundedSender<SessionWorkerEvent>,
+        event_tx: tokio::sync::mpsc::Sender<SessionWorkerEvent>,
     ) {
         spawn_ssh_transport_actor(session_id, self.transport, rx, event_tx);
     }

@@ -613,6 +613,7 @@ pub struct SerialRedetectResult {
 
 #[derive(Clone)]
 pub struct TerminalSession {
+    pub(crate) input_budget: std::sync::Arc<tokio::sync::Semaphore>,
     pub(crate) tx: tokio::sync::mpsc::UnboundedSender<SessionCommand>,
     pub(crate) capabilities: crate::terminal::domain::ConnectionCapabilities,
     pub(crate) resources: TerminalSessionResources,
@@ -741,11 +742,13 @@ pub(crate) enum SessionCommand {
         reply: tokio::sync::oneshot::Sender<Result<(), String>>,
     },
     Write {
+        budget: Option<tokio::sync::OwnedSemaphorePermit>,
         channel_id: Option<u64>,
         input_sequence: Option<u64>,
         data: String,
     },
     WriteBytes {
+        budget: Option<tokio::sync::OwnedSemaphorePermit>,
         channel_id: Option<u64>,
         input_sequence: Option<u64>,
         data: Vec<u8>,
@@ -781,16 +784,13 @@ pub(crate) enum SessionCapabilityCommand {
 
 pub(super) enum SessionWorkerEvent {
     Ready,
-    Data {
-        bytes: Bytes,
-        negotiated_encoding: Option<String>,
-    },
+    Data(Bytes),
     Closed(Option<String>),
     Failed(String),
 }
 
 pub(super) enum TransportCommand {
-    Write(Vec<u8>),
+    Write(Bytes),
     InvokeCapability(TransportCapabilityCommand),
     Resize(TerminalResize),
     Close,
@@ -826,7 +826,7 @@ pub(super) trait SessionTransportRuntime: Send {
         self: Box<Self>,
         session_id: String,
         rx: tokio::sync::mpsc::UnboundedReceiver<TransportCommand>,
-        event_tx: tokio::sync::mpsc::UnboundedSender<SessionWorkerEvent>,
+        event_tx: tokio::sync::mpsc::Sender<SessionWorkerEvent>,
     );
 }
 

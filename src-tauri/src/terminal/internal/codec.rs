@@ -773,6 +773,12 @@ fn select_detected_encoding_with_decode(
         let mut detector = EncodingDetector::new(Iso2022JpDetection::Allow);
         detector.feed(sample, true);
         let guessed = detector.guess(None, Utf8Detection::Allow);
+        // 统计检测器认可当前首选时只增加证据权重，避免同一编码占据前两位。
+        if guessed == best.0 {
+            let confidence =
+                finalize_detection_confidence(sample.len(), best.1 + 0.03, runner_up.1);
+            return (best.0, confidence, best_decode);
+        }
         let (score, text, had_errors) = decode_and_score(sample, guessed);
         let guessed_score = score + 0.03;
         if guessed_score > best.1 {

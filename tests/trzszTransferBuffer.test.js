@@ -63,3 +63,19 @@ test("drain clears queued data", async () => {
   buffer.add(utf8("new\n"));
   assert.equal(await buffer.readLine(), "new");
 });
+
+test("fragmented input survives queue compaction and stop discards leftovers", async () => {
+  const buffer = new TransferBuffer();
+  for (let i = 0; i < 600; i++) buffer.add(utf8(i + "\n"));
+  for (let i = 0; i < 599; i++) assert.equal(await buffer.readLine(), String(i));
+  buffer.stop();
+  await assert.rejects(buffer.readLine(), /Stopped/);
+});
+
+test("excess transfer backlog rejects the pending read and clears the queue", async () => {
+  const buffer = new TransferBuffer();
+  const pending = buffer.readLine();
+  const chunk = new Uint8Array(1024 * 1024);
+  for (let i = 0; i < 33; i++) buffer.add(chunk);
+  await assert.rejects(pending, /buffer limit/);
+});

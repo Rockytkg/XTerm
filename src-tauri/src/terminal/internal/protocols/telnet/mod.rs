@@ -65,7 +65,7 @@ impl SessionTransportRuntime for TelnetSessionTransport {
         self: Box<Self>,
         session_id: String,
         rx: tokio::sync::mpsc::UnboundedReceiver<TransportCommand>,
-        event_tx: tokio::sync::mpsc::UnboundedSender<SessionWorkerEvent>,
+        event_tx: tokio::sync::mpsc::Sender<SessionWorkerEvent>,
     ) {
         spawn_telnet_transport_actor(session_id, self.runtime, rx, event_tx);
     }

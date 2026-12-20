@@ -19,7 +19,8 @@ use tokio_tungstenite::{tungstenite::Message, WebSocketStream};
 
 use crate::terminal::internal::{
     core::{SessionTransportRuntime, SessionWorkerEvent, TerminalSize, TransportCommand},
-    loopback_bridge::accept_bridge_client,
+    loopback_bridge::{accept_bridge_client, bridge_write},
+    transport_events::supervise_transport,
 };
 
 use super::handshake::ServerHandshake;
@@ -47,11 +48,11 @@ impl SessionTransportRuntime for VncSessionTransport {
         self: Box<Self>,
         session_id: String,
         rx: tokio::sync::mpsc::UnboundedReceiver<TransportCommand>,
-        event_tx: tokio::sync::mpsc::UnboundedSender<SessionWorkerEvent>,
+        event_tx: tokio::sync::mpsc::Sender<SessionWorkerEvent>,
     ) {
         tokio::spawn(async move {
             log::debug!(target: "terminal.vnc", "vnc bridge actor started for session {session_id}");
-            run_bridge_actor(*self, rx, event_tx).await;
+            supervise_transport(&event_tx, run_bridge_actor(*self, rx, event_tx.clone())).await;
         });
     }
 }
@@ -64,7 +65,7 @@ struct BridgeClient {
 async fn run_bridge_actor(
     transport: VncSessionTransport,
     mut rx: tokio::sync::mpsc::UnboundedReceiver<TransportCommand>,
-    event_tx: tokio::sync::mpsc::UnboundedSender<SessionWorkerEvent>,
+    event_tx: tokio::sync::mpsc::Sender<SessionWorkerEvent>,
 ) {
     let VncSessionTransport {
         listener,
@@ -73,7 +74,7 @@ async fn run_bridge_actor(
         handshake,
     } = transport;
     let passthrough = matches!(handshake, ServerHandshake::Passthrough(_));
-    let _ = event_tx.send(SessionWorkerEvent::Ready);
+    let _ = event_tx.try_send(SessionWorkerEvent::Ready);
 
     let mut client: Option<BridgeClient> = None;
     // Passthrough mode can only replay the server handshake once; a second
@@ -117,7 +118,7 @@ async fn run_bridge_actor(
                         Err(error) => log::warn!(target: "terminal.vnc", "vnc bridge websocket accept failed: {error}"),
                     },
                     Err(error) => {
-                        let _ = event_tx.send(SessionWorkerEvent::Failed(format!(
+                        let _ = event_tx.try_send(SessionWorkerEvent::Failed(format!(
                             "VNC bridge listener failed: {error}"
                         )));
                         break;
@@ -128,7 +129,7 @@ async fn run_bridge_actor(
             read = server.read(&mut read_buffer), if pending_len == 0 => {
                 match read {
                     Ok(0) => {
-                        let _ = event_tx.send(SessionWorkerEvent::Closed(Some(
+                        let _ = event_tx.try_send(SessionWorkerEvent::Closed(Some(
                             "VNC server closed the connection".to_string(),
                         )));
                         break;
@@ -136,21 +137,19 @@ async fn run_bridge_actor(
                     Ok(size) => {
                         if let Some(active) = client.as_mut() {
                             let payload = Bytes::copy_from_slice(&read_buffer[..size]);
-                            if active.ws.send(Message::Binary(payload)).await.is_err() {
-                                client = None;
-                                if passthrough {
-                                    let _ = event_tx.send(SessionWorkerEvent::Closed(Some(
-                                        "VNC client disconnected".to_string(),
-                                    )));
-                                    break;
-                                }
+                            // 转发可能只完成部分帧，继续复用会让新客户端从 RFB 消息中间开始。
+                            if let Err(error) = bridge_write(active.ws.send(Message::Binary(payload))).await {
+                                let _ = event_tx.try_send(SessionWorkerEvent::Failed(format!(
+                                    "VNC frontend write failed: {error}"
+                                )));
+                                break;
                             }
                         } else {
                             pending_len = size;
                         }
                     }
                     Err(error) => {
-                        let _ = event_tx.send(SessionWorkerEvent::Failed(format!(
+                        let _ = event_tx.try_send(SessionWorkerEvent::Failed(format!(
                             "VNC server connection failed: {error}"
                         )));
                         break;
@@ -167,8 +166,8 @@ async fn run_bridge_actor(
                             active.swallow -= skip;
                             data.advance(skip);
                         }
-                        if !data.is_empty() && server.write_all(&data).await.is_err() {
-                            let _ = event_tx.send(SessionWorkerEvent::Failed(
+                        if !data.is_empty() && bridge_write(server.write_all(&data)).await.is_err() {
+                            let _ = event_tx.try_send(SessionWorkerEvent::Failed(
                                 "VNC server connection write failed".to_string(),
                             ));
                             break;
@@ -180,7 +179,7 @@ async fn run_bridge_actor(
                     Some(Ok(Message::Close(_))) | None | Some(Err(_)) => {
                         client = None;
                         if passthrough {
-                            let _ = event_tx.send(SessionWorkerEvent::Closed(Some(
+                            let _ = event_tx.try_send(SessionWorkerEvent::Closed(Some(
                                 "VNC client disconnected".to_string(),
                             )));
                             break;
@@ -229,7 +228,7 @@ async fn prepare_client(
 }
 
 async fn send_binary(ws: &mut WebSocketStream<TcpStream>, bytes: &[u8]) -> Result<(), String> {
-    ws.send(Message::Binary(Bytes::copy_from_slice(bytes)))
+    bridge_write(ws.send(Message::Binary(Bytes::copy_from_slice(bytes))))
         .await
         .map_err(|error| format!("failed to send handshake replay: {error}"))
 }

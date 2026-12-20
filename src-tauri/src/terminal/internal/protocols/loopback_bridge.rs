@@ -92,3 +92,13 @@ fn http_forbidden() -> ErrorResponse {
         .body(Some("forbidden".to_string()))
         .expect("static 403 response is valid")
 }
+
+/// 超时后调用方必须丢弃连接，避免重试已经部分写出的协议帧。
+pub(crate) async fn bridge_write<E: std::fmt::Display>(
+    write: impl std::future::Future<Output = Result<(), E>>,
+) -> Result<(), String> {
+    tokio::time::timeout(Duration::from_secs(10), write)
+        .await
+        .map_err(|_| "bridge write timed out".to_owned())?
+        .map_err(|error| error.to_string())
+}

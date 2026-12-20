@@ -15,6 +15,7 @@ use super::{
     serial::redetect_serial_baud_on_open_port,
     transport_events::{
         send_transport_closed, send_transport_data, send_transport_failed, send_transport_ready,
+        supervise_transport,
     },
 };
 
@@ -24,7 +25,7 @@ pub(super) fn spawn_serial_transport_actor(
     port: tokio_serial::SerialStream,
     port_name: String,
     mut rx: tokio::sync::mpsc::UnboundedReceiver<TransportCommand>,
-    event_tx: tokio::sync::mpsc::UnboundedSender<SessionWorkerEvent>,
+    event_tx: tokio::sync::mpsc::Sender<SessionWorkerEvent>,
     port_release: std::sync::Arc<tokio::sync::watch::Sender<bool>>,
 ) {
     tauri::async_runtime::spawn(async move {
@@ -34,7 +35,10 @@ pub(super) fn spawn_serial_transport_actor(
         // 得到 EBUSY(Windows 为 Access denied)。错误返回路径的事件已自行上报,
         // 这里只需保证释放顺序。
         let _ = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
-            run_serial_transport_actor(session_id, &mut port, &port_name, &mut rx, &event_tx),
+            supervise_transport(
+                &event_tx,
+                run_serial_transport_actor(session_id, &mut port, &port_name, &mut rx, &event_tx),
+            ),
         ))
         .await;
         drop(port);
@@ -47,9 +51,9 @@ async fn run_serial_transport_actor(
     port: &mut tokio_serial::SerialStream,
     port_name: &str,
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<TransportCommand>,
-    event_tx: &tokio::sync::mpsc::UnboundedSender<SessionWorkerEvent>,
+    event_tx: &tokio::sync::mpsc::Sender<SessionWorkerEvent>,
 ) {
-    if !send_transport_ready(event_tx) {
+    if !send_transport_ready(event_tx).await {
         return;
     }
     let mut buffer = vec![0u8; SERIAL_READ_BATCH_MAX_BYTES];
@@ -79,7 +83,7 @@ async fn run_serial_transport_actor(
                 }
                 let outcome = match command {
                     TransportCommand::Write(bytes) => {
-                        writing = Bytes::from(bytes);
+                        writing = bytes;
                         deadline = write_deadline();
                         continue;
                     }
@@ -94,17 +98,17 @@ async fn run_serial_transport_actor(
                 match outcome {
                     Ok(TransportCommandOutcome::Continue) => {}
                     Ok(TransportCommandOutcome::Close) => {
-                        send_transport_closed(event_tx, None);
+                        send_transport_closed(event_tx, None).await;
                         return;
                     }
                     Err(error) => {
-                        send_transport_failed(event_tx, error);
+                        send_transport_failed(event_tx, error).await;
                         return;
                     }
                 }
             }
             _ = tokio::time::sleep_until(deadline), if !writing.is_empty() => {
-                send_transport_failed(event_tx, "serial write timed out");
+                send_transport_failed(event_tx, "serial write timed out").await;
                 return;
             }
             result = serial_io(port, &mut buffer, &mut aborted_read_recovery_available, &writing, prefer_read) => {
@@ -124,13 +128,13 @@ async fn run_serial_transport_actor(
                         // 按实际读取量拷贝：低波特率下每块仅几字节，此前的
                         // split_to + resize 会每块重新清零整个 32KiB 缓冲。
                         let bytes = Bytes::copy_from_slice(&buffer[..size]);
-                        if !send_transport_data(event_tx, bytes, None) {
+                        if !send_transport_data(event_tx, bytes).await {
                             return;
                         }
                     }
                     Ok(_) => {}
                     Err(error) => {
-                        send_transport_failed(event_tx, error);
+                        send_transport_failed(event_tx, error).await;
                         return;
                     }
                 }
@@ -150,7 +154,7 @@ async fn handle_serial_transport_capability(
     command: TransportCapabilityCommand,
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<TransportCommand>,
     pending_commands: &mut VecDeque<TransportCommand>,
-    event_tx: &tokio::sync::mpsc::UnboundedSender<SessionWorkerEvent>,
+    event_tx: &tokio::sync::mpsc::Sender<SessionWorkerEvent>,
 ) -> Result<TransportCommandOutcome, String> {
     match command {
         TransportCapabilityCommand::RedetectSerialBaud { encoding, reply } => {
@@ -186,7 +190,7 @@ async fn handle_serial_transport_capability(
             };
             if let Ok(result) = result.as_mut() {
                 let sample = std::mem::take(&mut result.initial_sample);
-                if !sample.is_empty() && !send_transport_data(event_tx, Bytes::from(sample), None) {
+                if !send_transport_data(event_tx, Bytes::from(sample)).await {
                     return Ok(TransportCommandOutcome::Close);
                 }
             }
@@ -297,12 +301,13 @@ mod tests {
 
         let (mut peer, mut port) = tokio_serial::SerialStream::pair().unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let (events, _output) = tokio::sync::mpsc::unbounded_channel();
+        let (events, _output) = tokio::sync::mpsc::channel(64);
         let actor = run_serial_transport_actor("test".into(), &mut port, "pty", &mut rx, &events);
         let client = async {
             let expected: Vec<u8> = (0..=255).cycle().take(131_073).collect();
             for chunk in expected.chunks(32_765) {
-                tx.send(TransportCommand::Write(chunk.to_vec())).unwrap();
+                tx.send(TransportCommand::Write(chunk.to_vec().into()))
+                    .unwrap();
             }
             let mut received = vec![0; expected.len()];
             peer.read_exact(&mut received).await.unwrap();
@@ -319,16 +324,22 @@ mod tests {
     async fn stalled_write_allows_input_and_close() {
         let (mut peer, mut port) = tokio_serial::SerialStream::pair().unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let (events, mut output) = tokio::sync::mpsc::unbounded_channel();
+        let (events, mut output) = tokio::sync::mpsc::channel(64);
         let actor = run_serial_transport_actor("test".into(), &mut port, "pty", &mut rx, &events);
         let client = async {
-            assert!(matches!(output.recv().await, Some(SessionWorkerEvent::Ready)));
-            tx.send(TransportCommand::Write(vec![42; 1024 * 1024])).unwrap();
+            assert!(matches!(
+                output.recv().await,
+                Some(SessionWorkerEvent::Ready)
+            ));
+            tx.send(TransportCommand::Write(vec![42; 1024 * 1024].into()))
+                .unwrap();
             let mut first = [0];
             tokio::io::AsyncReadExt::read_exact(&mut peer, &mut first).await.unwrap();
             assert_eq!(first, [42]);
             peer.write_all(b"!").await.unwrap();
-            assert!(matches!(output.recv().await, Some(SessionWorkerEvent::Data { bytes, .. }) if &bytes[..] == b"!"));
+            assert!(
+                matches!(output.recv().await, Some(SessionWorkerEvent::Data(bytes)) if &bytes[..] == b"!")
+            );
             tx.send(TransportCommand::Close).unwrap();
             assert!(matches!(output.recv().await, Some(SessionWorkerEvent::Closed(None))));
         };

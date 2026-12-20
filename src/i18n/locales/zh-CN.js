@@ -1112,6 +1112,7 @@ export default {
     ssh_auth_rejected: "SSH 服务器拒绝了凭证，请检查认证方式和账号权限。",
     ssh_channel_open_failed: "SSH 已认证，但无法打开会话通道。",
     ssh_connect_failed: "无法连接到 SSH 服务器 {host}:{port}。",
+    ssh_setup_timeout: "SSH 会话建立超时。",
     ssh_connect_timeout: "连接 SSH 服务器 {host}:{port} 超时。",
     ssh_credential_required: "该 SSH 连接未关联已保存凭证，请编辑连接并选择凭证。",
     ssh_host_key_missing: "SSH 服务器未返回主机密钥，无法确认主机身份。",

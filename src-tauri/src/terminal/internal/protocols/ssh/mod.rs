@@ -63,6 +63,7 @@ struct SshHostKeyPending {
 struct SshConnected {
     session: russh::client::Handle<RusshClient>,
     channel: russh::Channel<russh::client::Msg>,
+    early_data: Vec<u8>,
     chain_sessions: Vec<SharedSshSession>,
     host: String,
     port: u16,
@@ -485,11 +486,13 @@ async fn connect_ssh_async(params: SshConnectParams) -> ConnectionResult<SshConn
     }
 
     authenticate_russh_session(&mut session, &username, auth, allow_legacy_algorithms).await?;
-    let channel = open_authenticated_shell_channel(&mut session, &term, cols, rows).await?;
+    let (channel, early_data) =
+        open_authenticated_shell_channel(&mut session, &term, cols, rows).await?;
 
     Ok(SshConnectOutcome::Connected(SshConnected {
         session,
         channel,
+        early_data,
         chain_sessions: Vec::new(),
         host,
         port,
@@ -617,11 +620,13 @@ async fn connect_via_jump_chain(
     }
 
     authenticate_russh_session(&mut session, &username, auth, allow_legacy_algorithms).await?;
-    let channel = open_authenticated_shell_channel(&mut session, &term, cols, rows).await?;
+    let (channel, early_data) =
+        open_authenticated_shell_channel(&mut session, &term, cols, rows).await?;
 
     Ok(SshConnectOutcome::Connected(SshConnected {
         session,
         channel,
+        early_data,
         chain_sessions,
         host,
         port,
@@ -629,40 +634,87 @@ async fn connect_via_jump_chain(
     }))
 }
 
+type ShellChannel = russh::Channel<russh::client::Msg>;
+
+async fn await_shell_reply(
+    channel: &mut ShellChannel,
+    early_data: &mut Vec<u8>,
+    code: &'static str,
+) -> ConnectionResult<()> {
+    use russh::ChannelMsg;
+    loop {
+        match channel.wait().await {
+            Some(ChannelMsg::Success) => return Ok(()),
+            Some(ChannelMsg::Failure) => {
+                return Err(ConnectionError::new(code, "SSH request rejected", false))
+            }
+            Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
+                if early_data.len() + data.len() > 1024 * 1024 {
+                    return Err(ConnectionError::new(
+                        code,
+                        "SSH startup output exceeded 1 MiB",
+                        false,
+                    ));
+                }
+                early_data.extend_from_slice(&data);
+            }
+            Some(
+                ChannelMsg::Eof
+                | ChannelMsg::Close
+                | ChannelMsg::ExitStatus { .. }
+                | ChannelMsg::ExitSignal { .. },
+            )
+            | None => {
+                return Err(ConnectionError::new(
+                    code,
+                    "SSH channel closed during startup",
+                    true,
+                ))
+            }
+            Some(_) => {}
+        }
+    }
+}
+
 async fn open_authenticated_shell_channel(
     session: &mut russh::client::Handle<RusshClient>,
     term: &str,
     cols: u32,
     rows: u32,
-) -> ConnectionResult<russh::Channel<russh::client::Msg>> {
-    let channel = session.channel_open_session().await.map_err(|error| {
-        ConnectionError::with_args(
-            "ssh_channel_open_failed",
-            error.to_string(),
-            serde_json::json!({ "detail": error.to_string() }),
-            false,
-        )
-    })?;
-    channel
-        .request_pty(true, term, cols, rows, 0, 0, &[])
+) -> ConnectionResult<(ShellChannel, Vec<u8>)> {
+    let mut early_data = Vec::new();
+    let mut channel = ssh_stage(async {
+        session
+            .channel_open_session()
+            .await
+            .map_err(|e| ConnectionError::new("ssh_channel_open_failed", e.to_string(), false))
+    })
+    .await?;
+    ssh_stage(async {
+        channel
+            .request_pty(true, term, cols, rows, 0, 0, &[])
+            .await
+            .map_err(|e| ConnectionError::new("ssh_pty_request_failed", e.to_string(), false))?;
+        await_shell_reply(&mut channel, &mut early_data, "ssh_pty_request_failed").await
+    })
+    .await?;
+    ssh_stage(async {
+        channel
+            .request_shell(true)
+            .await
+            .map_err(|e| ConnectionError::new("ssh_shell_request_failed", e.to_string(), false))?;
+        await_shell_reply(&mut channel, &mut early_data, "ssh_shell_request_failed").await
+    })
+    .await?;
+    Ok((channel, early_data))
+}
+
+async fn ssh_stage<T>(
+    stage: impl std::future::Future<Output = ConnectionResult<T>>,
+) -> ConnectionResult<T> {
+    tokio::time::timeout(Duration::from_secs(20), stage)
         .await
-        .map_err(|error| {
-            ConnectionError::with_args(
-                "ssh_pty_request_failed",
-                error.to_string(),
-                serde_json::json!({ "detail": error.to_string() }),
-                false,
-            )
-        })?;
-    channel.request_shell(true).await.map_err(|error| {
-        ConnectionError::with_args(
-            "ssh_shell_request_failed",
-            error.to_string(),
-            serde_json::json!({ "detail": error.to_string() }),
-            false,
-        )
-    })?;
-    Ok(channel)
+        .map_err(|_| ConnectionError::new("ssh_setup_timeout", "SSH operation timed out", true))?
 }
 
 async fn connect_pending_ssh_async(
@@ -680,10 +732,12 @@ async fn connect_pending_ssh_async(
         pending.allow_legacy_algorithms,
     )
     .await?;
-    let channel = open_authenticated_shell_channel(&mut pending.session, term, cols, rows).await?;
+    let (channel, early_data) =
+        open_authenticated_shell_channel(&mut pending.session, term, cols, rows).await?;
     Ok(SshConnected {
         session: pending.session,
         channel,
+        early_data,
         chain_sessions: pending.chain_sessions,
         host: pending.host,
         port: pending.port,
@@ -730,6 +784,21 @@ pub(crate) async fn authenticate_russh_session(
     auth: SshAuth,
     allow_legacy_algorithms: bool,
 ) -> ConnectionResult<()> {
+    ssh_stage(authenticate_inner(
+        session,
+        username,
+        auth,
+        allow_legacy_algorithms,
+    ))
+    .await
+}
+
+async fn authenticate_inner(
+    session: &mut russh::client::Handle<RusshClient>,
+    username: &str,
+    auth: SshAuth,
+    allow_legacy_algorithms: bool,
+) -> ConnectionResult<()> {
     let result = match auth {
         SshAuth::Password(password) => session
             .authenticate_password(username, password)
@@ -746,16 +815,12 @@ pub(crate) async fn authenticate_russh_session(
             private_key,
             passphrase,
         } => {
-            let key = russh::keys::decode_secret_key(&private_key, passphrase.as_deref()).map_err(
-                |error| {
-                    ConnectionError::with_args(
-                        "ssh_key_decode_failed",
-                        error.to_string(),
-                        serde_json::json!({ "detail": error.to_string() }),
-                        false,
-                    )
-                },
-            )?;
+            let key = tokio::task::spawn_blocking(move || {
+                russh::keys::decode_secret_key(&private_key, passphrase.as_deref())
+            })
+            .await
+            .map_err(|e| ConnectionError::new("ssh_key_decode_failed", e.to_string(), false))?
+            .map_err(|e| ConnectionError::new("ssh_key_decode_failed", e.to_string(), false))?;
             let hash_alg = if key.algorithm().is_rsa() {
                 let server_hash = session.best_supported_rsa_hash().await.map_err(|error| {
                     ConnectionError::with_args(
@@ -944,6 +1009,7 @@ impl SshConnectionFactory {
                     transport: SshShellTransport {
                         session: shared_session.clone(),
                         channel: connected.channel,
+                        early_data: connected.early_data,
                     },
                     initial_size: TerminalSize { cols, rows },
                 }),
@@ -974,81 +1040,98 @@ mod tests {
     use std::{sync::Arc, time::Duration};
 
     use parking_lot::Mutex;
-    use tokio::net::TcpListener;
-
-    use super::{authenticate_russh_session, ssh_client_config};
+    use russh::{server, Channel, ChannelId, Pty};
+    use super::{authenticate_russh_session, open_authenticated_shell_channel, ssh_client_config};
     use crate::terminal::internal::{ssh_auth::SshAuth, ssh_client::RusshClient};
 
-    /// Local russh server stand-in that accepts any password — including an
-    /// empty one — so the real `authenticate_russh_session` path runs against
-    /// a live SSH handshake instead of mocking the transport.
-    #[derive(Clone)]
-    struct EmptyPasswordServer;
-
-    impl russh::server::Server for EmptyPasswordServer {
-        type Handler = Self;
-
-        fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> Self::Handler {
-            Self
-        }
+    #[derive(Default)]
+    struct TestServer {
+        channel: Option<Channel<server::Msg>>,
+        reject_shell: bool,
     }
 
-    impl russh::server::Handler for EmptyPasswordServer {
+    impl server::Handler for TestServer {
         type Error = russh::Error;
 
-        async fn auth_password(
+        async fn auth_password(&mut self, _: &str, _: &str) -> Result<server::Auth, Self::Error> {
+            Ok(server::Auth::Accept)
+        }
+
+        async fn channel_open_session(
             &mut self,
-            _user: &str,
-            _password: &str,
-        ) -> Result<russh::server::Auth, Self::Error> {
-            Ok(russh::server::Auth::Accept)
+            channel: Channel<server::Msg>,
+            reply: server::ChannelOpenHandle,
+            _: &mut server::Session,
+        ) -> Result<(), Self::Error> {
+            self.channel = Some(channel);
+            reply.accept().await;
+            Ok(())
+        }
+
+        async fn pty_request(
+            &mut self,
+            id: ChannelId,
+            term: &str,
+            _: u32,
+            _: u32,
+            _: u32,
+            _: u32,
+            _: &[(Pty, u32)],
+            session: &mut server::Session,
+        ) -> Result<(), Self::Error> {
+            if term == "reject" {
+                return session.channel_failure(id);
+            }
+            session.data(id, &b"welcome"[..])?;
+            session.channel_success(id)
+        }
+
+        async fn shell_request(
+            &mut self,
+            id: ChannelId,
+            session: &mut server::Session,
+        ) -> Result<(), Self::Error> {
+            if self.reject_shell {
+                return session.channel_failure(id);
+            }
+            session.data(id, &b"> "[..])?;
+            session.channel_success(id)
         }
     }
 
-    async fn start_empty_password_server() -> std::net::SocketAddr {
-        let mut config = russh::server::Config {
+    async fn connect_test_client(reject_shell: bool) -> russh::client::Handle<RusshClient> {
+        let mut config = server::Config {
             auth_rejection_time: Duration::from_millis(100),
-            inactivity_timeout: None,
             ..Default::default()
         };
         config.keys.push(
             russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
                 .expect("generate ed25519 host key"),
         );
-        let config = Arc::new(config);
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind test server");
-        let addr = listener.local_addr().expect("test server addr");
+        let (client, server) = tokio::io::duplex(65536);
         tokio::spawn(async move {
-            loop {
-                let Ok((socket, _)) = listener.accept().await else {
-                    return;
-                };
-                let config = config.clone();
-                tokio::spawn(async move {
-                    let _ = russh::server::run_stream(config, socket, EmptyPasswordServer).await;
-                });
-            }
+            let handler = TestServer {
+                reject_shell,
+                ..Default::default()
+            };
+            server::run_stream(Arc::new(config), server, handler)
+                .await
+                .unwrap()
+                .await
+                .unwrap();
         });
-        addr
-    }
-
-    async fn connect_test_client(addr: std::net::SocketAddr) -> russh::client::Handle<RusshClient> {
-        let host_key_state = Arc::new(Mutex::new(None));
-        russh::client::connect(
+        russh::client::connect_stream(
             Arc::new(ssh_client_config(false)),
-            addr,
-            RusshClient::new(host_key_state),
+            client,
+            RusshClient::new(Arc::new(Mutex::new(None))),
         )
         .await
-        .expect("connect to test server")
+        .unwrap()
     }
 
     #[tokio::test]
     async fn empty_password_authenticates_against_permissive_server() {
-        let addr = start_empty_password_server().await;
-        let mut session = connect_test_client(addr).await;
+        let mut session = connect_test_client(false).await;
 
         // Servers/devices with PermitEmptyPasswords must receive the empty
         // password as-is; filtering it client-side would always fail here.
@@ -1060,20 +1143,32 @@ mod tests {
         )
         .await
         .expect("empty password must reach the server");
+        let (_, data) = open_authenticated_shell_channel(&mut session, "xterm", 80, 24)
+            .await
+            .unwrap();
+        assert_eq!(data, b"welcome> ");
     }
 
     #[tokio::test]
-    async fn non_empty_password_still_authenticates() {
-        let addr = start_empty_password_server().await;
-        let mut session = connect_test_client(addr).await;
-
-        authenticate_russh_session(
-            &mut session,
-            "root",
-            SshAuth::Password("secret".to_string()),
-            false,
-        )
-        .await
-        .expect("non-empty password auth");
+    async fn rejected_pty_or_shell_never_becomes_ready() {
+        for (term, expected) in [
+            ("reject", "ssh_pty_request_failed"),
+            ("xterm", "ssh_shell_request_failed"),
+        ] {
+            let mut session = connect_test_client(true).await;
+            authenticate_russh_session(
+                &mut session,
+                "root",
+                SshAuth::Password("secret".into()),
+                false,
+            )
+            .await
+            .unwrap();
+            let error = open_authenticated_shell_channel(&mut session, term, 80, 24)
+                .await
+                .err()
+                .unwrap();
+            assert_eq!(error.code, expected);
+        }
     }
 }

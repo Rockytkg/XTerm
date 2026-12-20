@@ -118,7 +118,24 @@ impl<'a> SessionCommandBus<'a> {
     }
 
     fn send(&self, session_id: &str, command: SessionCommand) -> Result<(), TerminalApiError> {
-        self.session(session_id)?
+        let session = self.session(session_id)?;
+        let mut command = command;
+        let input = match &mut command {
+            SessionCommand::Write { budget, data, .. } => Some((budget, data.len())),
+            SessionCommand::WriteBytes { budget, data, .. } => Some((budget, data.len())),
+            _ => None,
+        };
+        if let Some((budget, len)) = input {
+            // 小消息也计入队列开销。同步 IPC 在超载时明确报错，关闭指令不占额度。
+            let cost = u32::try_from(len.max(512)).unwrap_or(u32::MAX);
+            *budget = Some(
+                session
+                    .input_budget
+                    .try_acquire_many_owned(cost)
+                    .map_err(|_| TerminalApiError::invalid("terminal input queue is full"))?,
+            );
+        }
+        session
             .tx
             .send(command)
             .map_err(|_| TerminalApiError::from("backend session is no longer running".to_string()))
@@ -309,6 +326,7 @@ impl SessionApplicationService {
                 command: SessionCommand::Write {
                     channel_id,
                     input_sequence,
+                    budget: None,
                     data,
                 },
             },
@@ -336,6 +354,7 @@ impl SessionApplicationService {
                 command: SessionCommand::WriteBytes {
                     channel_id,
                     input_sequence,
+                    budget: None,
                     data,
                 },
             },

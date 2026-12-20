@@ -37,10 +37,11 @@ use tokio_tungstenite::{tungstenite::Message, WebSocketStream};
 
 use crate::terminal::internal::{
     core::{SessionTransportRuntime, SessionWorkerEvent, TerminalSize, TransportCommand},
-    loopback_bridge::accept_bridge_client,
+    loopback_bridge::{accept_bridge_client, bridge_write},
+    transport_events::supervise_transport,
 };
 
-use super::codec::{ClientMessage, DirtyRect, ServerMessage};
+use super::codec::{encode_frame, ClientMessage, ServerMessage};
 
 /// TLS 升级后的 RDP 连接帧封装类型。
 pub(super) type RdpFramed = TokioFramed<ironrdp_tls::TlsStream<TcpStream>>;
@@ -197,11 +198,11 @@ impl SessionTransportRuntime for RdpSessionTransport {
         self: Box<Self>,
         session_id: String,
         rx: tokio::sync::mpsc::UnboundedReceiver<TransportCommand>,
-        event_tx: tokio::sync::mpsc::UnboundedSender<SessionWorkerEvent>,
+        event_tx: tokio::sync::mpsc::Sender<SessionWorkerEvent>,
     ) {
         tokio::spawn(async move {
             log::debug!(target: "terminal.rdp", "rdp session actor started for session {session_id}");
-            run_session_actor(*self, rx, event_tx).await;
+            supervise_transport(&event_tx, run_session_actor(*self, rx, event_tx.clone())).await;
         });
     }
 }
@@ -213,7 +214,7 @@ struct RdpClient {
 async fn run_session_actor(
     transport: RdpSessionTransport,
     mut rx: tokio::sync::mpsc::UnboundedReceiver<TransportCommand>,
-    event_tx: tokio::sync::mpsc::UnboundedSender<SessionWorkerEvent>,
+    event_tx: tokio::sync::mpsc::Sender<SessionWorkerEvent>,
 ) {
     let RdpSessionTransport {
         listener,
@@ -246,7 +247,7 @@ async fn run_session_actor(
     // cliprdr SVC 被服务器拒绝时 backend 随之释放、channel 关闭，此后停止轮询。
     let mut clipboard_events = Some(clipboard_events);
 
-    let _ = event_tx.send(SessionWorkerEvent::Ready);
+    let _ = event_tx.try_send(SessionWorkerEvent::Ready);
 
     loop {
         tokio::select! {
@@ -257,7 +258,7 @@ async fn run_session_actor(
                         if let Ok(outputs) = active.graceful_shutdown() {
                             for output in outputs {
                                 if let ActiveStageOutput::ResponseFrame(frame) = output {
-                                    let _ = framed.write_all(&frame).await;
+                                    let _ = bridge_write(framed.write_all(&frame)).await;
                                 }
                             }
                         }
@@ -285,7 +286,7 @@ async fn run_session_actor(
                         Err(error) => log::warn!(target: "terminal.rdp", "rdp bridge websocket accept failed: {error}"),
                     },
                     Err(error) => {
-                        let _ = event_tx.send(SessionWorkerEvent::Failed(format!(
+                        let _ = event_tx.try_send(SessionWorkerEvent::Failed(format!(
                             "RDP bridge listener failed: {error}"
                         )));
                         break;
@@ -316,7 +317,7 @@ async fn run_session_actor(
                                 }
                             }
                             Err(error) => {
-                                let _ = event_tx.send(SessionWorkerEvent::Failed(format!(
+                                let _ = event_tx.try_send(SessionWorkerEvent::Failed(format!(
                                     "RDP session processing failed: {error}"
                                 )));
                                 break;
@@ -324,13 +325,13 @@ async fn run_session_actor(
                         }
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
-                        let _ = event_tx.send(SessionWorkerEvent::Closed(Some(
+                        let _ = event_tx.try_send(SessionWorkerEvent::Closed(Some(
                             "RDP server closed the connection".to_string(),
                         )));
                         break;
                     }
                     Err(error) => {
-                        let _ = event_tx.send(SessionWorkerEvent::Failed(format!(
+                        let _ = event_tx.try_send(SessionWorkerEvent::Failed(format!(
                             "RDP connection failed: {error}"
                         )));
                         break;
@@ -426,14 +427,13 @@ struct ActorState<'a> {
     local_clipboard_text: &'a Arc<Mutex<Option<String>>>,
     client: &'a mut Option<RdpClient>,
     pending_resize: &'a mut Option<(u32, u32)>,
-    event_tx: &'a tokio::sync::mpsc::UnboundedSender<SessionWorkerEvent>,
+    event_tx: &'a tokio::sync::mpsc::Sender<SessionWorkerEvent>,
 }
 
 impl ActorState<'_> {
-    /// 上报会话失败并通知主循环退出。会话写失败必须上报：静默退出会让
-    /// 前端永远停在已连接状态（worker 持有 event_tx 克隆，channel 不会自闭合）。
+    /// 在事件通道关闭前保留具体失败原因。
     fn fail(&self, message: String) -> bool {
-        let _ = self.event_tx.send(SessionWorkerEvent::Failed(message));
+        let _ = self.event_tx.try_send(SessionWorkerEvent::Failed(message));
         false
     }
 
@@ -449,7 +449,7 @@ impl ActorState<'_> {
         for output in outputs {
             match output {
                 ActiveStageOutput::ResponseFrame(frame) => {
-                    if let Err(error) = self.framed.write_all(&frame).await {
+                    if let Err(error) = bridge_write(self.framed.write_all(&frame)).await {
                         return self.fail(format!("RDP connection write failed: {error}"));
                     }
                 }
@@ -465,7 +465,7 @@ impl ActorState<'_> {
                     }
                     let _ = self
                         .event_tx
-                        .send(SessionWorkerEvent::Closed(Some(description)));
+                        .try_send(SessionWorkerEvent::Closed(Some(description)));
                     return false;
                 }
                 ActiveStageOutput::DeactivateAll => {
@@ -662,7 +662,7 @@ impl ActorState<'_> {
         if frame.is_empty() {
             return true;
         }
-        match self.framed.write_all(&frame).await {
+        match bridge_write(self.framed.write_all(&frame)).await {
             Ok(()) => true,
             Err(error) => self.fail(format!("RDP connection write failed: {error}")),
         }
@@ -695,7 +695,7 @@ impl ActorState<'_> {
         for output in outputs {
             match output {
                 ActiveStageOutput::ResponseFrame(frame) => {
-                    if let Err(error) = self.framed.write_all(&frame).await {
+                    if let Err(error) = bridge_write(self.framed.write_all(&frame)).await {
                         return self.fail(format!("RDP connection write failed: {error}"));
                     }
                 }
@@ -726,7 +726,7 @@ impl ActorState<'_> {
             None => true,
             Some(Ok(bytes)) => {
                 *self.pending_resize = None;
-                match self.framed.write_all(&bytes).await {
+                match bridge_write(self.framed.write_all(&bytes)).await {
                     Ok(()) => true,
                     Err(error) => self.fail(format!("RDP connection write failed: {error}")),
                 }
@@ -808,47 +808,37 @@ async fn send_dirty_rects(
     image: &DecodedImage,
     rects: &[InclusiveRectangle],
 ) -> Result<(), String> {
-    let stride = image.stride();
-    let bpp = image.bytes_per_pixel();
-    // 计数字段为 u16，按顺序分批，限制每批临时像素缓冲。
-    for batch in rects.chunks(usize::from(u16::MAX)) {
-        let mut packed = Vec::new();
-        for rect in batch {
-            if rect.left > rect.right
-                || rect.top > rect.bottom
-                || rect.right >= image.width()
-                || rect.bottom >= image.height()
-            {
-                continue;
-            }
-            let width = rect.width();
-            let height = rect.height();
-            if batch.len() == 1 && bpp == 4 {
-                let bytes = super::codec::encode_single_rect(
-                    [rect.left, rect.top, width, height],
-                    image.data(),
-                    stride,
-                );
-                send_bytes(client, bytes).await?;
-                continue;
-            }
-            let mut pixels = Vec::with_capacity(usize::from(width) * usize::from(height) * bpp);
-            for row in rect.top..=rect.bottom {
-                let start = usize::from(row) * stride + usize::from(rect.left) * bpp;
-                let end = start + usize::from(width) * bpp;
-                pixels.extend_from_slice(&image.data()[start..end]);
-            }
-            packed.push(DirtyRect {
-                x: rect.left,
-                y: rect.top,
-                width,
-                height,
-                pixels,
-            });
+    const MAX_PIXELS: usize = 2 * 1024 * 1024;
+    debug_assert_eq!(image.bytes_per_pixel(), 4);
+    let mut batch = Vec::with_capacity(rects.len().min(256));
+    let mut pixels = 0;
+    for rect in rects {
+        if rect.left > rect.right
+            || rect.top > rect.bottom
+            || rect.right >= image.width()
+            || rect.bottom >= image.height()
+        {
+            continue;
         }
-        if !packed.is_empty() {
-            send_message(client, &ServerMessage::Frame { rects: packed }).await?;
+        let width = rect.width();
+        let mut y = rect.top;
+        // 大幅全屏更新按完整行切片，每帧最多 8 MiB 像素数据。
+        let rows = (MAX_PIXELS / usize::from(width)).min(usize::from(u16::MAX)) as u16;
+        while y <= rect.bottom {
+            let height = rows.min(rect.bottom - y + 1);
+            let area = usize::from(width) * usize::from(height);
+            if pixels + area > MAX_PIXELS || batch.len() == usize::from(u16::MAX) {
+                send_bytes(client, encode_frame(&batch, image.data(), image.stride())).await?;
+                batch.clear();
+                pixels = 0;
+            }
+            batch.push([rect.left, y, width, height]);
+            pixels += area;
+            y += height;
         }
+    }
+    if !batch.is_empty() {
+        send_bytes(client, encode_frame(&batch, image.data(), image.stride())).await?;
     }
     Ok(())
 }
@@ -858,9 +848,7 @@ async fn send_message(client: &mut RdpClient, message: &ServerMessage) -> Result
 }
 
 async fn send_bytes(client: &mut RdpClient, bytes: Vec<u8>) -> Result<(), String> {
-    client
-        .ws
-        .send(Message::Binary(Bytes::from(bytes)))
+    bridge_write(client.ws.send(Message::Binary(Bytes::from(bytes))))
         .await
         .map_err(|error| format!("websocket send failed: {error}"))
 }

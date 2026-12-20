@@ -1217,47 +1217,56 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
+    // russh-sftp 已经流水线读写。write_all 可先于服务器确认返回，
+    // 仅在 flush 成功后推进重试偏移，避免断线时跳过未确认的数据。
+    const CHECKPOINT_BYTES: u64 = 16 * 1024 * 1024;
     let mut buffer = vec![0_u8; SFTP_TRANSFER_BUFFER_BYTES];
+    let mut pending = 0_u64;
     loop {
-        control.checkpoint().map_err(stop_to_string)?;
-        let size = tokio::time::timeout(SFTP_TRANSFER_IO_TIMEOUT, reader.read(&mut buffer))
-            .await
-            .map_err(|_| {
-                format!(
-                    "timed out reading the SFTP transfer stream after {} seconds",
-                    SFTP_TRANSFER_IO_TIMEOUT.as_secs()
-                )
-            })?
-            .map_err(|error| format!("failed to read transfer stream: {error}"))?;
-        if size == 0 {
-            break;
+        let paused = match control.checkpoint() {
+            Ok(()) => false,
+            Err(SftpTransferStop::Paused) => true,
+            Err(stop) => return Err(stop_to_string(stop)),
+        };
+        let size = if paused {
+            0
+        } else {
+            transfer_io("read", reader.read(&mut buffer)).await?
+        };
+        if pending >= CHECKPOINT_BYTES || (size == 0 && pending > 0) {
+            transfer_io("flush", writer.flush()).await?;
+            record.transferred = progress.transferred();
+            pending = 0;
         }
-        tokio::time::timeout(SFTP_TRANSFER_IO_TIMEOUT, writer.write_all(&buffer[..size]))
-            .await
-            .map_err(|_| {
-                format!(
-                    "timed out writing the SFTP transfer stream after {} seconds",
-                    SFTP_TRANSFER_IO_TIMEOUT.as_secs()
-                )
-            })?
-            .map_err(|error| format!("failed to write transfer stream: {error}"))?;
-        let emitted = progress.add(size as u64);
-        record.transferred = progress.transferred();
-        if emitted {
+        if paused {
+            return Err(stop_to_string(SftpTransferStop::Paused));
+        }
+        if size == 0 {
+            return Ok(());
+        }
+        transfer_io("write", writer.write_all(&buffer[..size])).await?;
+        pending += size as u64;
+        if progress.add(size as u64) {
             sftp_transfer_store()
                 .lock()
-                .update_progress(&record.transfer_id, record.transferred);
+                .update_progress(&record.transfer_id, progress.transferred());
         }
     }
-    tokio::time::timeout(SFTP_TRANSFER_IO_TIMEOUT, writer.flush())
+}
+
+async fn transfer_io<T>(
+    operation: &str,
+    io: impl std::future::Future<Output = std::io::Result<T>>,
+) -> Result<T, String> {
+    tokio::time::timeout(SFTP_TRANSFER_IO_TIMEOUT, io)
         .await
         .map_err(|_| {
             format!(
-                "timed out flushing the SFTP transfer stream after {} seconds",
+                "SFTP transfer stream {operation} timed out after {} seconds",
                 SFTP_TRANSFER_IO_TIMEOUT.as_secs()
             )
         })?
-        .map_err(|error| format!("failed to flush transfer stream: {error}"))
+        .map_err(|error| format!("failed to {operation} transfer stream: {error}"))
 }
 
 fn stop_to_string(stop: SftpTransferStop) -> String {

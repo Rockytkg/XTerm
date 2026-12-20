@@ -103,6 +103,7 @@ pub(crate) fn spawn_session_worker(
         .await
     });
     TerminalSession {
+        input_budget: std::sync::Arc::new(tokio::sync::Semaphore::new(32 * 1024 * 1024)),
         tx,
         capabilities,
         resources,
@@ -149,9 +150,9 @@ async fn run_session_worker(runtime: SessionWorkerRuntime<'_>) {
         width_px: None,
         height_px: None,
     });
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let (transport_tx, transport_rx) = tokio::sync::mpsc::unbounded_channel();
-    transport.spawn(session_id.clone(), transport_rx, event_tx.clone());
+    transport.spawn(session_id.clone(), transport_rx, event_tx);
 
     let connection_id = app
         .state::<AppState>()
@@ -189,27 +190,21 @@ async fn run_session_worker(runtime: SessionWorkerRuntime<'_>) {
     }
 
     loop {
-        let replay_pending = session_loop.delivery.output_ready_channel_id.is_some()
-            && session_loop.delivery.replay_channel_id.is_some()
-            && session_loop.delivery.delivered_offset < session_loop.delivery.next_offset;
         let auth_deadline = session_loop
             .startup_auth
             .as_ref()
             .map(StartupAuthState::deadline);
-        let event =
-            next_session_event(&mut rx, &mut event_rx, replay_pending, auth_deadline).await;
+        let event = next_session_event(&mut rx, &mut event_rx, auth_deadline).await;
 
         match event {
             SessionLoopEvent::Command(command) => {
-                if !handle_session_command(&mut session_loop, command).await {
+                if !handle_session_command(&mut session_loop, command) {
                     return;
                 }
             }
             SessionLoopEvent::Worker(event) => {
-                match handle_worker_event(&mut session_loop, event) {
-                    WorkerEventOutcome::Continue => {}
-                    WorkerEventOutcome::SkipDrain => continue,
-                    WorkerEventOutcome::Stop => return,
+                if !handle_worker_event(&mut session_loop, event) {
+                    return;
                 }
             }
             SessionLoopEvent::StartupAuthExpired => session_loop.startup_auth = None,
@@ -250,7 +245,7 @@ async fn run_session_worker(runtime: SessionWorkerRuntime<'_>) {
     }
 }
 
-async fn handle_session_command(
+fn handle_session_command(
     session_loop: &mut SessionWorkerLoop<'_>,
     command: SessionCommand,
 ) -> bool {
@@ -291,23 +286,25 @@ async fn handle_session_command(
         SessionCommand::Write {
             channel_id,
             input_sequence,
+            budget,
             data,
         } => {
             if !accept_input_sequence(&mut session_loop.delivery, channel_id, input_sequence) {
                 return true;
             }
             let bytes = encode_for_backend(&data, session_loop.codec);
-            forward_session_input(session_loop, bytes)
+            forward_session_input(session_loop, bytes, budget)
         }
         SessionCommand::WriteBytes {
             channel_id,
             input_sequence,
+            budget,
             data,
         } => {
             if !accept_input_sequence(&mut session_loop.delivery, channel_id, input_sequence) {
                 return true;
             }
-            forward_session_input(session_loop, data)
+            forward_session_input(session_loop, data, budget)
         }
         SessionCommand::FlushOutput => {
             session_loop.delivery.output_ready_channel_id = session_loop.delivery.active_channel_id;
@@ -459,31 +456,16 @@ fn handle_session_capability_command(
     }
 }
 
-enum WorkerEventOutcome {
-    Continue,
-    SkipDrain,
-    Stop,
-}
-
 fn handle_worker_event(
     session_loop: &mut SessionWorkerLoop<'_>,
     event: SessionWorkerEvent,
-) -> WorkerEventOutcome {
+) -> bool {
     match event {
         SessionWorkerEvent::Ready => {
             emit_session_ready(&session_loop.app, &session_loop.session_id);
-            WorkerEventOutcome::Continue
+            true
         }
-        SessionWorkerEvent::Data {
-            bytes,
-            negotiated_encoding,
-        } => {
-            if let Some(encoding) = negotiated_encoding {
-                session_loop.codec.set_backend_encoding(encoding);
-            }
-            if bytes.is_empty() {
-                return WorkerEventOutcome::SkipDrain;
-            }
+        SessionWorkerEvent::Data(bytes) => {
             let payload = decode_backend_bytes_with_raw(
                 &bytes,
                 session_loop.codec,
@@ -500,15 +482,15 @@ fn handle_worker_event(
                 Some(payload.raw_bytes),
             );
             send_startup_auth_payload(&session_loop.transport_tx, startup_auth_payload);
-            WorkerEventOutcome::Continue
+            true
         }
         SessionWorkerEvent::Closed(reason) => {
             finish_session_worker(session_loop, SessionLifecycle::Closed, reason, true);
-            WorkerEventOutcome::Stop
+            false
         }
         SessionWorkerEvent::Failed(error) => {
             finish_session_worker(session_loop, SessionLifecycle::Failed, Some(error), true);
-            WorkerEventOutcome::Stop
+            false
         }
     }
 }
@@ -565,7 +547,23 @@ fn prepare_startup_auth_write(
     payload
 }
 
-fn forward_session_input(session_loop: &mut SessionWorkerLoop<'_>, bytes: Vec<u8>) -> bool {
+// 额度跟随数据穿过会话、协议和串口待写队列，最后一次写完或取消时释放。
+struct PendingInput {
+    bytes: Vec<u8>,
+    _budget: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+
+impl AsRef<[u8]> for PendingInput {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+fn forward_session_input(
+    session_loop: &mut SessionWorkerLoop<'_>,
+    bytes: Vec<u8>,
+    budget: Option<tokio::sync::OwnedSemaphorePermit>,
+) -> bool {
     if session_loop
         .startup_auth
         .as_ref()
@@ -573,11 +571,15 @@ fn forward_session_input(session_loop: &mut SessionWorkerLoop<'_>, bytes: Vec<u8
     {
         session_loop.startup_auth = None;
     }
-    forward_transport_write(
+    let input = bytes::Bytes::from_owner(PendingInput {
+        bytes,
+        _budget: budget,
+    });
+    forward_transport_command(
         &session_loop.app,
         &session_loop.session_id,
         &session_loop.transport_tx,
-        bytes,
+        TransportCommand::Write(input),
     )
 }
 
@@ -586,28 +588,8 @@ fn send_startup_auth_payload(
     payload: Option<Vec<u8>>,
 ) {
     if let Some(payload) = payload {
-        let _ = send_transport_write(transport_tx, payload);
+        let _ = transport_tx.send(TransportCommand::Write(payload.into()));
     }
-}
-
-fn send_transport_write(
-    transport_tx: &tokio::sync::mpsc::UnboundedSender<TransportCommand>,
-    bytes: Vec<u8>,
-) -> bool {
-    transport_tx.send(TransportCommand::Write(bytes)).is_ok()
-}
-
-fn forward_transport_write(
-    app: &AppHandle,
-    session_id: &str,
-    transport_tx: &tokio::sync::mpsc::UnboundedSender<TransportCommand>,
-    bytes: Vec<u8>,
-) -> bool {
-    if send_transport_write(transport_tx, bytes) {
-        return true;
-    }
-    emit_transport_stopped(app, session_id);
-    false
 }
 
 fn forward_transport_command(
@@ -664,8 +646,7 @@ enum SessionLoopEvent {
 
 async fn next_session_event(
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<SessionCommand>,
-    event_rx: &mut tokio::sync::mpsc::UnboundedReceiver<SessionWorkerEvent>,
-    replay_pending: bool,
+    event_rx: &mut tokio::sync::mpsc::Receiver<SessionWorkerEvent>,
     auth_deadline: Option<std::time::Instant>,
 ) -> SessionLoopEvent {
     // 静默设备也应按时释放凭据，认证计时不影响输入转发。
@@ -675,27 +656,10 @@ async fn next_session_event(
             None => std::future::pending().await,
         }
     };
-    if replay_pending {
-        tokio::select! {
-            biased;
-            command = rx.recv() => {
-                command.map(SessionLoopEvent::Command).unwrap_or(SessionLoopEvent::CommandChannelClosed)
-            }
-            event = event_rx.recv() => {
-                event.map(SessionLoopEvent::Worker).unwrap_or(SessionLoopEvent::WorkerChannelClosed)
-            }
-            _ = auth_expired => SessionLoopEvent::StartupAuthExpired,
-        }
-    } else {
-        tokio::select! {
-            event = event_rx.recv() => {
-                event.map(SessionLoopEvent::Worker).unwrap_or(SessionLoopEvent::WorkerChannelClosed)
-            }
-            command = rx.recv() => {
-                command.map(SessionLoopEvent::Command).unwrap_or(SessionLoopEvent::CommandChannelClosed)
-            }
-            _ = auth_expired => SessionLoopEvent::StartupAuthExpired,
-        }
+    tokio::select! {
+        _ = auth_expired => SessionLoopEvent::StartupAuthExpired,
+        command = rx.recv() => command.map(SessionLoopEvent::Command).unwrap_or(SessionLoopEvent::CommandChannelClosed),
+        event = event_rx.recv() => event.map(SessionLoopEvent::Worker).unwrap_or(SessionLoopEvent::WorkerChannelClosed),
     }
 }
 
@@ -869,6 +833,20 @@ pub(crate) fn shutdown_all_sessions<R: tauri::Runtime>(
 mod tests {
     use super::{accept_input_sequence, should_forward_resize, SessionDeliveryState};
     use crate::terminal::internal::core::TerminalResize;
+
+    #[test]
+    fn partial_writes_hold_input_budget_until_last_slice_is_dropped() {
+        let budget = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+        let bytes = bytes::Bytes::from_owner(super::PendingInput {
+            bytes: vec![1; 4],
+            _budget: Some(budget.clone().try_acquire_many_owned(4).unwrap()),
+        });
+        let tail = bytes.slice(2..);
+        drop(bytes);
+        assert_eq!(budget.available_permits(), 0);
+        drop(tail);
+        assert_eq!(budget.available_permits(), 4);
+    }
 
     #[test]
     fn input_sequence_is_monotonic_within_a_channel() {

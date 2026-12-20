@@ -65,7 +65,7 @@ impl SessionTransportRuntime for SerialSessionTransport {
         self: Box<Self>,
         session_id: String,
         rx: tokio::sync::mpsc::UnboundedReceiver<TransportCommand>,
-        event_tx: tokio::sync::mpsc::UnboundedSender<SessionWorkerEvent>,
+        event_tx: tokio::sync::mpsc::Sender<SessionWorkerEvent>,
     ) {
         spawn_serial_transport_actor(
             session_id,
@@ -255,7 +255,7 @@ pub(crate) async fn redetect_serial_baud_on_open_port(
     // 只有仍未确认时才扩展到完整列表。这样深睡眠设备不会因候选顺序漏检，
     // 普通设备也不会为每个波特率付出长等待。
     let quick_candidates = redetect_quick_baud_candidates(original_baud_rate);
-    let mut selection = match detect_serial_baud_with_escalation(
+    let mut selection = detect_serial_baud_with_escalation(
         port,
         port_name,
         &quick_candidates,
@@ -263,14 +263,7 @@ pub(crate) async fn redetect_serial_baud_on_open_port(
         &mut scores,
         true,
     )
-    .await
-    {
-        Ok(detection) => detection.confirmed,
-        Err(error) => {
-            restore_serial_probe_port(port, port_name, original_baud_rate).await;
-            return Err(error);
-        }
-    };
+    .await.confirmed;
     if selection
         .as_ref()
         .is_none_or(|candidate| !is_decisive_serial_probe(candidate))
@@ -279,7 +272,7 @@ pub(crate) async fn redetect_serial_baud_on_open_port(
         // 重检作用于用户已选定并打开的端口，静默只可能是设备休眠（不存在
         // auto 端口发现中"空原生端口"的顾虑），直接扫完整候选列表。
         if !additional.is_empty() {
-            selection = match detect_serial_baud(
+            let additional = detect_serial_baud(
                 port,
                 port_name,
                 &additional,
@@ -287,14 +280,8 @@ pub(crate) async fn redetect_serial_baud_on_open_port(
                 &mut scores,
                 SerialProbePhase::DeepSleep,
             )
-            .await
-            {
-                Ok(detection) => choose_better_serial_probe(selection.take(), detection.confirmed),
-                Err(error) => {
-                    restore_serial_probe_port(port, port_name, original_baud_rate).await;
-                    return Err(error);
-                }
-            };
+            .await;
+            selection = choose_better_serial_probe(selection, additional.confirmed);
         }
     }
 
@@ -660,7 +647,7 @@ async fn resolve_auto_baud(
             }
         };
 
-        let mut detection = detect_serial_baud_with_escalation(
+        let detection = detect_serial_baud_with_escalation(
             &mut port,
             &port_name,
             baud_candidates,
@@ -668,14 +655,8 @@ async fn resolve_auto_baud(
             &mut scores,
             allow_deep_sleep,
         )
-        .await
-        .unwrap_or_else(|error| SerialDetection {
-            confirmed: None,
-            last_error: Some(error),
-        });
-        if detection.last_error.is_some() {
-            last_error = detection.last_error.take();
-        }
+        .await;
+        last_error = detection.last_error.or(last_error);
 
         if let Some(best) = detection.confirmed {
             match ensure_selected_serial_baud(&mut port, &port_name, best.baud_rate).await {
@@ -703,7 +684,6 @@ async fn resolve_auto_baud(
         if fallback_selection.is_none() {
             match set_serial_probe_baud(&mut port, &port_name, SERIAL_FALLBACK_BAUD_RATE) {
                 Ok(()) => {
-                    prepare_serial_probe_port(&mut port).await;
                     fallback_selection = Some((port_name, port));
                 }
                 Err(error) => {
@@ -751,7 +731,7 @@ async fn detect_serial_baud(
     encoding: Option<&str>,
     scores: &mut Vec<SerialProbeLogEntry>,
     phase: SerialProbePhase,
-) -> ConnectionResult<SerialDetection> {
+) -> SerialDetection {
     let mut last_error = None;
     let mut best = None;
     for baud_rate in baud_candidates {
@@ -782,25 +762,12 @@ async fn detect_serial_baud(
         } else {
             None
         };
-        if let Some(candidate) = candidate {
-            let decisive = is_decisive_serial_probe(&candidate);
-            if best
-                .as_ref()
-                .is_none_or(|current| is_better_serial_probe(&candidate, current))
-            {
-                best = Some(candidate);
-            }
-            if decisive {
-                break;
-            }
+        best = choose_better_serial_probe(best, candidate);
+        if best.as_ref().is_some_and(is_decisive_serial_probe) {
+            break;
         }
     }
-    Ok(SerialDetection {
-        confirmed: best.filter(|candidate| {
-            matches!(phase, SerialProbePhase::DeepSleep) || is_decisive_serial_probe(candidate)
-        }),
-        last_error,
-    })
+    SerialDetection { confirmed: best, last_error }
 }
 
 async fn detect_serial_baud_with_escalation(
@@ -810,7 +777,7 @@ async fn detect_serial_baud_with_escalation(
     encoding: Option<&str>,
     scores: &mut Vec<SerialProbeLogEntry>,
     allow_deep_sleep: bool,
-) -> ConnectionResult<SerialDetection> {
+) -> SerialDetection {
     let mut detection = detect_serial_baud(
         port,
         port_name,
@@ -819,21 +786,29 @@ async fn detect_serial_baud_with_escalation(
         scores,
         SerialProbePhase::Fast,
     )
-    .await?;
-    if detection.confirmed.is_none() && allow_deep_sleep {
-        let deep = detect_serial_baud(
-            port,
-            port_name,
-            baud_candidates,
-            encoding,
-            scores,
-            SerialProbePhase::DeepSleep,
-        )
-        .await?;
-        detection.confirmed = deep.confirmed;
-        detection.last_error = deep.last_error.or(detection.last_error);
+    .await;
+    if detection.confirmed.as_ref().is_some_and(is_decisive_serial_probe) {
+        return detection;
     }
-    Ok(detection)
+    // 快速阶段的弱候选只影响复测顺序，不能单独决定最终波特率。
+    let tentative = detection.confirmed.take();
+    if !allow_deep_sleep {
+        return detection;
+    }
+    let mut rates = baud_candidates.to_vec();
+    if let Some(index) = tentative.and_then(|probe| rates.iter().position(|&rate| rate == probe.baud_rate)) {
+        rates[..=index].rotate_right(1);
+    }
+    let mut deep = detect_serial_baud(
+        port,
+        port_name,
+        &rates,
+        encoding,
+        scores,
+        SerialProbePhase::DeepSleep,
+    ).await;
+    deep.last_error = deep.last_error.or(detection.last_error);
+    deep
 }
 
 /// Restore the original baud and drain probe noise after a redetect round
@@ -895,9 +870,9 @@ fn is_decisive_serial_probe(score: &SerialProbeScore) -> bool {
 }
 
 fn is_better_serial_probe(candidate: &SerialProbeScore, current: &SerialProbeScore) -> bool {
-    candidate
-        .score
-        .total_cmp(&current.score)
+    is_decisive_serial_probe(candidate)
+        .cmp(&is_decisive_serial_probe(current))
+        .then_with(|| candidate.score.total_cmp(&current.score))
         // Scores saturate at 1.0 for clean prompts; a prompt-shaped sample is
         // stronger evidence than equally-scored generic text.
         .then_with(|| candidate.prompt.cmp(&current.prompt))
@@ -1085,7 +1060,15 @@ async fn open_serial_port_with_busy_retry(
     const BUSY_RETRY_INTERVAL: Duration = Duration::from_millis(120);
     let started_at = Instant::now();
     loop {
-        match open_serial_port(port_name, baud_rate, settings) {
+        let name = port_name.to_owned();
+        let settings = *settings;
+        let result =
+            tokio::task::spawn_blocking(move || open_serial_port(&name, baud_rate, &settings))
+                .await
+                .map_err(|error| {
+                    tokio_serial::Error::new(tokio_serial::ErrorKind::Unknown, error.to_string())
+                })?;
+        match result {
             Err(error)
                 if serial_port_error_is_busy(&error)
                     && started_at.elapsed() + BUSY_RETRY_INTERVAL <= BUSY_RETRY_BUDGET =>
@@ -1312,6 +1295,7 @@ fn sorted_serial_port_candidates(mut ports: Vec<SerialPortCandidate>) -> Vec<Ser
             .cmp(&a.usb)
             .then_with(|| compare_serial_port_names(&a.name, &b.name))
     });
+    ports.dedup_by(|a, b| a.name == b.name);
     ports
 }
 
@@ -1446,6 +1430,15 @@ mod tests {
             prompt: SerialPromptKind::None,
             passive: false,
         }
+    }
+
+    #[test]
+    fn passive_console_wins_over_higher_scoring_unconfirmed_text() {
+        let mut passive = score(115_200, 0.75, 16);
+        passive.passive = true;
+        let other = score(9_600, 0.80, 32);
+        assert!(super::is_better_serial_probe(&passive, &other));
+        assert!(!super::is_better_serial_probe(&other, &passive));
     }
 
     #[test]

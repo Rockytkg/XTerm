@@ -1,6 +1,9 @@
 import { asBytes, bytesToBinaryString } from "./bytes.js";
 import { TransferError } from "./errors.js";
 
+// 为转义和 Base64 留出空间，同时限制积压和缺少结束符的协议行。
+const MAX_BUFFER_BYTES = 32 * 1024 * 1024;
+
 function joinBytes(chunks, length) {
   const result = new Uint8Array(length);
   let offset = 0;
@@ -30,29 +33,40 @@ function isProtocolByte(byte) {
 
 export class TransferBuffer {
   constructor() {
-    this._queue = [];
+    this.drain();
     this._pending = null;
-    this._next = null;
-    this._nextOffset = 0;
     this._scratch = new ArrayBuffer(128);
-    this._stopped = false;
+    this._error = null;
   }
 
   add(value) {
-    if (this._stopped) return;
-    this._queue.push(value);
+    if (this._error) return;
+    const bytes = asBytes(value);
+    if (!bytes.length) return;
+    if (
+      this._queuedBytes + bytes.length > MAX_BUFFER_BYTES ||
+      this._queue.length - this._head >= 65536
+    ) {
+      this.stop(new TransferError("Transfer buffer limit exceeded"));
+      return;
+    }
+    this._queuedBytes += bytes.length;
+    this._queue.push(bytes);
     this._pending?.resolve?.();
     this._pending = null;
   }
 
-  stop() {
-    this._stopped = true;
-    this._pending?.reject?.(new TransferError("Stopped"));
+  stop(error = new TransferError("Stopped")) {
+    this._error ??= error;
+    this.drain();
+    this._pending?.reject?.(this._error);
     this._pending = null;
   }
 
   drain() {
     this._queue = [];
+    this._head = 0;
+    this._queuedBytes = 0;
     this._next = null;
     this._nextOffset = 0;
   }
@@ -61,13 +75,19 @@ export class TransferBuffer {
     if (this._next && this._nextOffset < this._next.length) {
       return this._next.subarray(this._nextOffset);
     }
-    while (!this._queue.length) {
-      if (this._stopped) throw new TransferError("Stopped");
+    while (this._head === this._queue.length) {
+      if (this._error) throw this._error;
       await new Promise((resolve, reject) => {
         this._pending = { resolve, reject };
       });
     }
-    this._next = asBytes(this._queue.shift());
+    this._next = this._queue[this._head];
+    this._queue[this._head++] = null;
+    this._queuedBytes -= this._next.length;
+    if (this._head >= 256 && this._head * 2 >= this._queue.length) {
+      this._queue = this._queue.slice(this._head);
+      this._head = 0;
+    }
     this._nextOffset = 0;
     return this._next;
   }
@@ -85,8 +105,11 @@ export class TransferBuffer {
         this._nextOffset += next.length;
       }
       if (next.includes(0x03)) throw new TransferError("Interrupted");
-      chunks.push(next);
       length += next.length;
+      if (length > MAX_BUFFER_BYTES || chunks.length >= 65536)
+        throw new TransferError("Transfer line too long");
+      if (!chunks.length && newline >= 0) return bytesToBinaryString(next);
+      chunks.push(next);
       if (newline >= 0) return bytesToBinaryString(joinBytes(chunks, length));
     }
   }
@@ -139,7 +162,10 @@ export class TransferBuffer {
             }
           }
           if (offset >= buffer.length) {
-            const grown = new Uint8Array(buffer.length * 2 + next.length);
+            if (offset >= MAX_BUFFER_BYTES) throw new TransferError("Transfer line too long");
+            const grown = new Uint8Array(
+              Math.min(MAX_BUFFER_BYTES, buffer.length * 2 + next.length),
+            );
             grown.set(buffer.subarray(0, offset));
             buffer = grown;
             this._scratch = grown.buffer;

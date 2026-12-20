@@ -1167,6 +1167,7 @@ export default {
       "The SSH server rejected the credential. Check the auth method and account permissions.",
     ssh_channel_open_failed: "SSH authenticated, but the session channel could not be opened.",
     ssh_connect_failed: "Could not connect to the SSH server {host}:{port}.",
+    ssh_setup_timeout: "SSH session setup timed out.",
     ssh_connect_timeout: "Timed out connecting to the SSH server {host}:{port}.",
     ssh_credential_required:
       "This SSH connection is not linked to a saved credential. Edit the connection and select one.",
