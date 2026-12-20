@@ -158,6 +158,18 @@ function normalizeTextOutput(rawData, range, state) {
   };
 }
 
+// 关闭事件已由会话注册表按后端 ID 路由，此时输出订阅可能尚未建立或已解绑。
+export function remainingTerminalText(output, cursorSessionId, cursor) {
+  if (!output?.sessionId || typeof output.data !== "string") return "";
+  return (
+    normalizeTextOutput(output.data, outputRange(output), {
+      sessionId: output.sessionId,
+      terminalOutputCursorSessionId: cursorSessionId,
+      terminalOutputCursor: cursor,
+    })?.data ?? ""
+  );
+}
+
 function normalizeBytesOutput(rawBase64, range, state, encoding) {
   if (!range || isStaleRange(range, state)) return null;
   const { cursor, sameSession } = cursorState(state);

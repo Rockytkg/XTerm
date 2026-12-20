@@ -45,6 +45,7 @@ export function createWorkspaceSessionRegistry({ onRetireBackendSession } = {}) 
       capabilities: EMPTY_CONNECTION_CAPABILITIES,
       connectionId,
       connectionState: IDLE_CONNECTION_STATE,
+      finalOutput: null,
       openRequestId: "",
       rdpBridge: null,
       runtimeMetrics: null,
@@ -115,8 +116,21 @@ export function createWorkspaceSessionRegistry({ onRetireBackendSession } = {}) 
     const previous = getConnectionState(frontendSessionId);
     const next = reduceConnectionState(previous, event);
     if (!hasStateChanges(previous, next)) return false;
-    patchRecord(frontendSessionId, { connectionState: next });
+    const finalOutput = event.payload?.finalOutput;
+    patchRecord(frontendSessionId, {
+      connectionState: next,
+      ...(event.type === CONNECTION_EVENT.OPEN_REQUESTED && { finalOutput: null }),
+      ...(finalOutput && { finalOutput }),
+    });
     return true;
+  }
+
+  // 仅在面板尚未挂载时暂存，消费后释放，避免在状态重放时重新写入。
+  function takeFinalOutput(frontendSessionId, backendSessionId) {
+    const output = recordFor(frontendSessionId)?.finalOutput;
+    if (!output || (backendSessionId && output.sessionId !== backendSessionId)) return null;
+    patchRecord(frontendSessionId, { finalOutput: null });
+    return output;
   }
 
   function applyBackendEvent(frontendSessionId, event) {
@@ -331,6 +345,7 @@ export function createWorkspaceSessionRegistry({ onRetireBackendSession } = {}) 
     setSessionRdpBridge,
     setSessionVncBridge,
     setSessionWorkingDirectory,
+    takeFinalOutput,
     unbindBackendSession,
   };
 }

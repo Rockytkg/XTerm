@@ -17,6 +17,27 @@ pub(super) async fn send_transport_data(
     bytes.is_empty() || event_tx.send(SessionWorkerEvent::Data(bytes)).await.is_ok()
 }
 
+// 写失败可能先于读端 EOF 到达。用固定的接收窗口排空尾部，不取消正在入队的数据。
+pub(super) async fn drain_after_write_error(
+    reader: &mut (impl tokio::io::AsyncRead + Unpin),
+    buffer: &mut [u8],
+    events: &tokio::sync::mpsc::Sender<SessionWorkerEvent>,
+    mut decode: impl FnMut(&[u8]) -> Bytes,
+) {
+    use tokio::io::AsyncReadExt;
+    use tokio::time::{timeout_at, Duration, Instant};
+
+    let deadline = Instant::now() + Duration::from_millis(100);
+    while Instant::now() < deadline {
+        let Ok(Ok(size)) = timeout_at(deadline, reader.read(buffer)).await else {
+            break;
+        };
+        if size == 0 || !send_transport_data(events, decode(&buffer[..size])).await {
+            break;
+        }
+    }
+}
+
 pub(super) async fn send_transport_closed(
     event_tx: &tokio::sync::mpsc::Sender<SessionWorkerEvent>,
     reason: Option<String>,
@@ -88,6 +109,25 @@ pub(super) async fn supervise_transport(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn write_error_preserves_pending_reads_in_order() {
+        let (mut writer, mut reader) = tokio::io::duplex(16);
+        writer.write_all(b"last!").await.unwrap();
+        drop(writer);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        drain_after_write_error(&mut reader, &mut [0; 3], &tx, Bytes::copy_from_slice).await;
+        send_transport_failed(&tx, "write error").await;
+        for expected in [b"las".as_slice(), b"t!"] {
+            assert!(
+                matches!(rx.recv().await, Some(SessionWorkerEvent::Data(bytes)) if bytes == expected)
+            );
+        }
+        assert!(matches!(
+            rx.recv().await,
+            Some(SessionWorkerEvent::Failed(_))
+        ));
+    }
 
     #[tokio::test]
     async fn full_event_queue_waits_and_unblocks_on_receiver_drop() {

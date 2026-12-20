@@ -91,6 +91,7 @@ const clipboardSyncEnabled = computed(() => props.activeConnection?.vncClipboard
 const {
   passwordInput,
   connectionStatus,
+  watchBridge,
   endpointLabel,
   overlayKind,
   overlayTitle,
@@ -285,22 +286,7 @@ function sendCtrlAltDel() {
   rfb.sendCtrlAltDel();
 }
 
-watch(
-  [connectionStatus, () => props.vncBridge?.url],
-  ([status, url], previous) => {
-    if (status === "connected" && url) {
-      // 同一批更新中可能直接换桥，跳过 connecting 状态。
-      if (previous?.[1] && previous[1] !== url) destroyRfb();
-      void mountRfb();
-      return;
-    }
-    destroyRfb();
-    if (status === "connecting") {
-      rfbError.value = "";
-    }
-  },
-  { immediate: true },
-);
+watchBridge(() => props.vncBridge?.url, mountRfb, destroyRfb);
 
 watch(
   () => [

@@ -5,8 +5,8 @@ use tokio::sync::mpsc;
 use super::super::{
     core::{SessionWorkerEvent, TransportCommand, SESSION_BUFFER_SIZE, WRITE_STALL_TIMEOUT},
     transport_events::{
-        resolve_unsupported_transport_capability, send_transport_closed, send_transport_data,
-        send_transport_failed, send_transport_ready, supervise_transport,
+        drain_after_write_error, resolve_unsupported_transport_capability, send_transport_closed,
+        send_transport_data, send_transport_failed, send_transport_ready, supervise_transport,
     },
 };
 use super::{TelnetReadError, TelnetRuntime, NAWS};
@@ -61,12 +61,24 @@ pub(super) async fn run(
             },
             // write 可安全取消。部分写入只推进游标，读流量不能延长当前帧的截止时间。
             result = tokio::time::timeout_at(deadline, writer.write(&pending)), if !was_idle => {
-                match result {
-                    Ok(Ok(0)) => break TelnetReadError::Failed("telnet write returned zero".into()),
-                    Ok(Ok(n)) if n == pending.len() => pending = Bytes::new(),
-                    Ok(Ok(n)) => pending.advance(n),
-                    Ok(Err(error)) => break TelnetReadError::Failed(format!("telnet write failed: {error}")),
-                    Err(_) => break TelnetReadError::Failed("telnet write timed out".into()),
+                let failure = match result {
+                    Ok(Ok(0)) => Some("telnet write returned zero".into()),
+                    Ok(Ok(n)) if n == pending.len() => {
+                        pending = Bytes::new();
+                        None
+                    }
+                    Ok(Ok(n)) => {
+                        pending.advance(n);
+                        None
+                    }
+                    Ok(Err(error)) => Some(format!("telnet write failed: {error}")),
+                    Err(_) => Some("telnet write timed out".into()),
+                };
+                if let Some(detail) = failure {
+                    drain_after_write_error(&mut reader, &mut buffer, events, |bytes| {
+                        state.receive(bytes).data.into()
+                    }).await;
+                    break TelnetReadError::Failed(detail);
                 }
             }
             // 用户输入尚未写完时允许继续读，最多暂存一批协商应答。

@@ -21,16 +21,6 @@ use super::{
     startup_auth::{StartupAuthState, StartupPasswordAuth},
 };
 
-pub(crate) struct SessionWorkerOptions {
-    pub(crate) session_id: String,
-    pub(crate) transport: SessionTransport,
-    pub(crate) capabilities: crate::terminal::domain::ConnectionCapabilities,
-    pub(crate) codec: CodecState,
-    pub(crate) initial_data: Option<String>,
-    pub(crate) startup_auth: Option<StartupPasswordAuth>,
-    pub(crate) resources: TerminalSessionResources,
-}
-
 pub(crate) struct BoundSessionOptions {
     pub(crate) session_prefix: &'static str,
     pub(crate) connection_id: String,
@@ -59,41 +49,24 @@ pub(crate) fn spawn_bound_session(
         session_id,
         options.session_prefix
     );
-    let session = spawn_session_worker(
-        app,
-        SessionWorkerOptions {
-            session_id: session_id.clone(),
-            transport: options.transport,
-            capabilities: options.capabilities,
-            codec: options.codec,
-            initial_data: options.initial_data,
-            startup_auth: options.startup_auth,
-            resources: options.resources,
-        },
-    );
-    state.sessions().insert(session_id.clone(), session);
-    session_id
-}
-
-pub(crate) fn spawn_session_worker(
-    app: AppHandle,
-    options: SessionWorkerOptions,
-) -> TerminalSession {
-    let SessionWorkerOptions {
-        session_id,
+    let BoundSessionOptions {
         transport,
         capabilities,
         mut codec,
         initial_data,
         startup_auth,
         resources,
+        ..
     } = options;
+    // 极短连接可能在 spawn 返回后立即结束。清理必须等注册完成才能移除会话。
+    let mut sessions = state.sessions();
+    let worker_id = session_id.clone();
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     log::trace!(target: "terminal.runtime", "spawning backend worker for session '{session_id}'");
     let worker = tokio::spawn(async move {
         run_session_worker(SessionWorkerRuntime {
             app,
-            session_id,
+            session_id: worker_id,
             transport,
             rx,
             codec: &mut codec,
@@ -102,13 +75,19 @@ pub(crate) fn spawn_session_worker(
         })
         .await
     });
-    TerminalSession {
-        input_budget: std::sync::Arc::new(tokio::sync::Semaphore::new(super::core::INPUT_BUDGET)),
-        tx,
-        capabilities,
-        resources,
-        worker: std::sync::Arc::new(worker),
-    }
+    sessions.insert(
+        session_id.clone(),
+        TerminalSession {
+            input_budget: std::sync::Arc::new(tokio::sync::Semaphore::new(
+                super::core::INPUT_BUDGET,
+            )),
+            tx,
+            capabilities,
+            resources,
+            worker: std::sync::Arc::new(worker),
+        },
+    );
+    session_id
 }
 
 struct SessionWorkerRuntime<'a> {
@@ -296,7 +275,8 @@ fn handle_session_command(
                 SessionInput::Text(text) => encode_for_backend(text, session_loop.codec),
                 SessionInput::Bytes(bytes) => bytes,
             };
-            forward_session_input(session_loop, bytes, budget)
+            forward_session_input(session_loop, bytes, budget);
+            true
         }
         SessionCommand::FlushOutput => {
             session_loop.delivery.output_ready_channel_id = session_loop.delivery.active_channel_id;
@@ -332,7 +312,8 @@ fn handle_session_command(
             enabled,
         } => handle_raw_output_command(session_loop, channel_id, enabled),
         SessionCommand::InvokeCapability(command) => {
-            handle_session_capability_command(session_loop, command)
+            handle_session_capability_command(session_loop, command);
+            true
         }
         SessionCommand::Resize {
             channel_id,
@@ -357,12 +338,8 @@ fn handle_session_command(
             ) {
                 return true;
             }
-            forward_transport_command(
-                &session_loop.app,
-                &session_loop.session_id,
-                &session_loop.transport_tx,
-                TransportCommand::Resize(resize),
-            )
+            forward_transport_command(&session_loop.transport_tx, TransportCommand::Resize(resize));
+            true
         }
         SessionCommand::Close => {
             finish_session_worker(session_loop, SessionLifecycle::Closed, None, true);
@@ -421,7 +398,7 @@ fn handle_raw_output_command(
 fn handle_session_capability_command(
     session_loop: &mut SessionWorkerLoop<'_>,
     command: SessionCapabilityCommand,
-) -> bool {
+) {
     match command {
         SessionCapabilityCommand::RedetectSerialBaud { reply } => {
             flush_terminal_output(
@@ -434,8 +411,6 @@ fn handle_session_capability_command(
             // 状态清零：重检一旦改变波特率，旧锁定/历史对新的字节流全部无效。
             session_loop.codec.reset_detection_for_baud_redetect();
             forward_transport_command(
-                &session_loop.app,
-                &session_loop.session_id,
                 &session_loop.transport_tx,
                 TransportCommand::InvokeCapability(
                     TransportCapabilityCommand::RedetectSerialBaud {
@@ -499,6 +474,7 @@ fn emit_session_ready(app: &AppHandle, session_id: &str) {
         session_id,
         SessionLifecycle::Ready,
         None,
+        None,
     ) {
         log::warn!(target: "terminal.runtime", "failed to publish ready state for backend session '{session_id}': {error}");
     }
@@ -524,6 +500,7 @@ fn finish_session_worker(
         &session_loop.session_id,
         lifecycle,
         reason,
+        session_loop.delivery.final_output(),
     );
 }
 
@@ -555,7 +532,7 @@ fn forward_session_input(
     session_loop: &mut SessionWorkerLoop<'_>,
     bytes: Vec<u8>,
     budget: tokio::sync::OwnedSemaphorePermit,
-) -> bool {
+) {
     if session_loop
         .startup_auth
         .as_ref()
@@ -567,12 +544,7 @@ fn forward_session_input(
         bytes,
         _budget: budget,
     });
-    forward_transport_command(
-        &session_loop.app,
-        &session_loop.session_id,
-        &session_loop.transport_tx,
-        TransportCommand::Write(input),
-    )
+    forward_transport_command(&session_loop.transport_tx, TransportCommand::Write(input));
 }
 
 fn send_startup_auth_payload(
@@ -585,25 +557,12 @@ fn send_startup_auth_payload(
 }
 
 fn forward_transport_command(
-    app: &AppHandle,
-    session_id: &str,
     transport_tx: &tokio::sync::mpsc::UnboundedSender<TransportCommand>,
     command: TransportCommand,
-) -> bool {
-    if transport_tx.send(command).is_ok() {
-        return true;
-    }
-    emit_transport_stopped(app, session_id);
-    false
-}
-
-fn emit_transport_stopped(app: &AppHandle, session_id: &str) {
-    emit_session_status(
-        app,
-        session_id,
-        SessionLifecycle::Failed,
-        Some("backend transport writer stopped".to_string()),
-    );
+) {
+    // 写端退出时 Data/Closed 可能仍在事件队列中。由事件流（含通道关闭）
+    // 统一结束会话，避免并发输入或 resize 越过最后一批数据。
+    let _ = transport_tx.send(command);
 }
 
 fn close_transport_silently(transport_tx: &tokio::sync::mpsc::UnboundedSender<TransportCommand>) {
@@ -655,11 +614,12 @@ async fn next_session_event(
     }
 }
 
-pub(super) fn emit_session_status(
+fn emit_session_status(
     app: &AppHandle,
     session_id: &str,
     lifecycle: SessionLifecycle,
     reason: Option<String>,
+    final_output: Option<crate::terminal::api::dto::FinalTerminalOutput>,
 ) {
     let state = app.state::<AppState>();
     let connection_id = state
@@ -673,6 +633,7 @@ pub(super) fn emit_session_status(
             session_id,
             lifecycle,
             reason.clone(),
+            final_output,
         ) {
             log::warn!(
                 target: "terminal.runtime",
@@ -684,14 +645,8 @@ pub(super) fn emit_session_status(
     if let Err(error) = cleanup_session_state(app, session_id) {
         log::warn!(target: "terminal.runtime", "failed to clean backend session state for '{session_id}': {error}");
     }
-    if connection_id.is_empty() {
-        app.state::<AppState>()
-            .remove_terminal_output_channels(session_id);
-        return;
-    }
-    update_connection_status_after_session_end(app, &connection_id, lifecycle, reason.clone());
-    app.state::<AppState>()
-        .remove_terminal_output_channels(session_id);
+    update_connection_status_after_session_end(app, &connection_id, lifecycle, reason);
+    state.remove_terminal_output_channels(session_id);
 }
 
 fn update_connection_status_after_session_end(

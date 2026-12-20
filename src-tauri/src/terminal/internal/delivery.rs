@@ -106,6 +106,36 @@ impl SessionDeliveryState {
         }
     }
 
+    // 状态事件与输出 Channel 独立到达。保留未投递文本及最近一批在途文本，
+    // 前端按 UTF-8 字节游标去重。总量受回放缓存上限约束。
+    pub(super) fn final_output(&self) -> Option<crate::terminal::api::dto::FinalTerminalOutput> {
+        if self.next_offset == 0 || self.raw_output_enabled {
+            return None;
+        }
+        // SSH 原始传输块不能绕过 trzsz 作为文本补发，也不能泄漏到状态事件。
+        let text_start = self
+            .cache
+            .iter()
+            .rev()
+            .find(|chunk| !chunk.raw_bytes.is_empty())
+            .map_or(self.base_offset, |chunk| chunk.end_offset);
+        let start = self
+            .delivered_offset
+            .min(self.next_offset.saturating_sub(OUTPUT_FLUSH_MAX_BYTES))
+            .max(text_start);
+        let mut data = String::with_capacity(self.next_offset.saturating_sub(start));
+        for chunk in self.cache.iter().filter(|chunk| chunk.end_offset > start) {
+            let index =
+                previous_char_boundary(&chunk.data, start.saturating_sub(chunk.start_offset));
+            data.push_str(&chunk.data[index..]);
+        }
+        (!data.is_empty()).then(|| crate::terminal::api::dto::FinalTerminalOutput {
+            start_offset: self.next_offset - data.len(),
+            end_offset: self.next_offset,
+            data,
+        })
+    }
+
     fn sync_delivery_cursor(&mut self) {
         while self
             .cache
@@ -641,6 +671,35 @@ mod tests {
         delivery.output_ready_channel_id = Some(7);
         delivery.raw_output_channel_id = Some(7);
         delivery
+    }
+
+    #[test]
+    fn final_output_covers_unattached_and_in_flight_utf8_text() {
+        let mut state = delivery();
+        assert!(state.final_output().is_none());
+        let tail = "x".repeat(super::OUTPUT_FLUSH_MAX_BYTES - 1);
+        state.push_cached_output("old中".into(), "utf-8".into(), None);
+        state.push_cached_output(tail.clone(), "utf-8".into(), None);
+        let early = state.final_output().unwrap();
+        assert_eq!(early.start_offset, 0);
+        assert_eq!(early.data, format!("old中{tail}"));
+        state.delivered_offset = state.next_offset;
+        let sent = state.final_output().unwrap();
+        assert_eq!(sent.start_offset, 3);
+        assert_eq!(sent.end_offset, state.next_offset);
+        assert_eq!(sent.data, format!("中{tail}"));
+    }
+
+    #[test]
+    fn final_output_never_replays_binary_transfers_as_text() {
+        let mut state = raw_delivery();
+        state.push_cached_output("binary".into(), "utf-8".into(), Some(vec![1, 2]));
+        assert!(state.final_output().is_none());
+        state.raw_output_channel_id = None;
+        state.push_cached_output("done".into(), "utf-8".into(), None);
+        let tail = state.final_output().unwrap();
+        assert_eq!((tail.start_offset, tail.end_offset), (6, 10));
+        assert_eq!(tail.data, "done");
     }
 
     #[test]

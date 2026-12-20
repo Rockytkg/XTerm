@@ -44,6 +44,7 @@ pub(crate) fn emit_session_lifecycle(
     session_id: &str,
     lifecycle: SessionLifecycle,
     detail: Option<String>,
+    final_output: Option<crate::terminal::api::dto::FinalTerminalOutput>,
 ) -> Result<(), String> {
     let next_state = lifecycle.as_str();
     let previous_state = state
@@ -56,9 +57,16 @@ pub(crate) fn emit_session_lifecycle(
         session_id: session_id.to_string(),
         state: next_state.to_string(),
         detail,
+        final_output,
     };
     if previous_state != payload.state {
-        emit_terminal_event(app, "session.status_changed", payload)?;
+        // 会话状态可能携带正文，统一定向到承载终端的主窗口。
+        app.emit_to(
+            "main",
+            "terminal-event",
+            TerminalEventEnvelope::new("session.status_changed", payload),
+        )
+        .map_err(|error| error.to_string())?;
     }
     Ok(())
 }

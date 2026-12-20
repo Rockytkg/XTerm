@@ -244,7 +244,17 @@ impl TerminalSessionChannelPayload {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct FinalTerminalOutput {
+    pub data: String,
+    pub start_offset: usize,
+    pub end_offset: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct SessionStatusChangedPayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub final_output: Option<FinalTerminalOutput>,
     pub connection_id: String,
     pub session_id: String,
     pub state: String,

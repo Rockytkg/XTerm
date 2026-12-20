@@ -54,6 +54,7 @@ import {
   classifyTerminalOutputPayload,
   createTerminalOutputByteDecoder,
   decodeTerminalOutputBytes,
+  remainingTerminalText,
 } from "../utils/terminalOutputPayload";
 import { MorePromptCleanup } from "../utils/terminal/addons/pager/MorePromptCleanup";
 import {
@@ -464,7 +465,10 @@ terminalSessionRuntime = useTerminalSessionRuntime({
     const frontendSessionId = props.activeConnection?.id || "";
     if (frontendSessionId) sessionRegistry.setActiveSessionChannel(frontendSessionId, channelId);
   },
-  writeStatus: (status) => terminalStatusAddon.write(status),
+  writeStatus: (status) => {
+    if (status === "closed" || status === "failed") flushFinalOutput();
+    terminalStatusAddon.write(status);
+  },
   transport: terminalTransport,
 });
 sessionRuntimeController = terminalSessionRuntime.controller;
@@ -884,6 +888,8 @@ watch(
   () => props.sessionId,
   (sessionId, previousSessionId) => {
     if (sessionId !== previousSessionId) resetSearchState();
+    // 注册表在同一轮更新中解除绑定。必须在清空旧游标前补齐尾部。
+    if (!sessionId && previousSessionId) flushFinalOutput(previousSessionId);
     void sessionRuntimeController.deactivate();
     resetTerminalOutputCursor();
     if (!sessionId) {
@@ -982,13 +988,28 @@ function handleTerminalData(payload) {
       ? terminalOutputByteDecoder.decodeBytes(rawBytes, payload.encoding)
       : normalized.data;
   if (decision.kind === "text") terminalOutputByteDecoder.reset();
+  queueTerminalText(rawData);
+  rememberTerminalOffset(normalized.endOffset);
+}
+
+function flushFinalOutput(sessionId = props.sessionId) {
+  if (!terminal) return;
+  const output = sessionRegistry.takeFinalOutput(props.activeConnection?.id, sessionId);
+  if (!output) return;
+  const data = remainingTerminalText(output, terminalOutputCursorSessionId, terminalOutputCursor);
+  if (!data) return;
+  terminalStatusAddon.release();
+  queueTerminalText(data);
+  if (props.sessionId === output.sessionId) rememberTerminalOffset(output.endOffset);
+}
+
+function queueTerminalText(rawData) {
   const data = morePromptCleanup.cleanOutput(rawData);
   if (data) {
     terminalOutputAddon.queue(data, { recordable: true });
     // 同步发布给脚本引擎（无订阅者时是零成本短路）。
     publishTerminalOutput(props.activeConnection?.id || "", data);
   }
-  rememberTerminalOffset(normalized.endOffset);
 }
 
 function waitForSerialBaudPresentation() {

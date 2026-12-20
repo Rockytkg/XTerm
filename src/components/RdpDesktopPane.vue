@@ -123,6 +123,7 @@ function syncBridgeSize(width, height) {
 // 浮层、缩放、全屏、剪贴板等协议无关壳层逻辑收敛于共享 composable。
 const {
   connectionStatus,
+  watchBridge,
   endpointLabel,
   overlayKind,
   overlayTitle,
@@ -393,23 +394,7 @@ function scheduleResizeRequest() {
 
 watch(() => props.activeConnection?.rdpResizeSession, scheduleResizeRequest);
 
-watch(
-  [connectionStatus, () => props.rdpBridge?.url],
-  ([status, url], previous) => {
-    if (status === "connected" && url) {
-      // 同一批更新中可能直接换桥，跳过 connecting 状态。
-      if (previous?.[1] && previous[1] !== url) destroyBridge();
-      connectBridge();
-      return;
-    }
-    destroyBridge();
-    if (status === "connecting") {
-      bridgeError.value = "";
-      disconnectReason.value = "";
-    }
-  },
-  { immediate: true },
-);
+watchBridge(() => props.rdpBridge?.url, connectBridge, destroyBridge);
 
 onMounted(() => {
   // setup 阶段的 immediate watch 可能已连桥并写入 desktopSize，彼时 canvas 尚未

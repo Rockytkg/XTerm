@@ -2,7 +2,7 @@ import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { readText } from "@tauri-apps/plugin-clipboard-manager";
 import { Crop, Move, Scaling } from "@lucide/vue";
-import { useToasts } from "./useToasts";
+import { useToasts } from "./useToasts.js";
 
 const SCALE_MODES = ["fit", "none", "clip"];
 const SCALE_MODE_ICONS = { fit: Scaling, none: Move, clip: Crop };
@@ -44,6 +44,34 @@ export function useRemoteDesktopPane({
   const protocolTitle = `${protocol[0].toUpperCase()}${protocol.slice(1)}`;
 
   const connectionStatus = computed(() => props.connectionState?.status || "idle");
+
+  // IPC 状态和 WebSocket 消息可能乱序。已连接的桥由自身 close 回调收尾，
+  // 短超时兜底；重连或组件卸载时取消旧定时器，避免误关新桥。
+  function watchBridge(getUrl, connect, destroy) {
+    watch(
+      [connectionStatus, getUrl],
+      ([status, url], previous, onCleanup) => {
+        if (status === "connected" && url) {
+          if ((previous?.[1] || connected.value) && previous?.[1] !== url) destroy();
+          void connect();
+          return;
+        }
+        if (status === "connecting") {
+          sessionError.value = "";
+          if (closedDescription) closedDescription.value = "";
+        }
+        if (connected.value && (status === "closed" || status === "failed")) {
+          const timer = setTimeout(() => {
+            if (connected.value) destroy();
+          }, 500);
+          onCleanup(() => clearTimeout(timer));
+          return;
+        }
+        destroy();
+      },
+      { immediate: true },
+    );
+  }
 
   const endpointLabel = computed(() => {
     const host = props.activeConnection?.host || props.activeConnection?.name || "-";
@@ -102,7 +130,7 @@ export function useRemoteDesktopPane({
       case "failed":
         return failureDetail.value;
       case "closed":
-        return closedDescription?.value || "";
+        return closedDescription?.value || props.connectionState?.statusDetail || "";
       default:
         return "";
     }
@@ -170,6 +198,7 @@ export function useRemoteDesktopPane({
 
   return {
     passwordInput,
+    watchBridge,
     connectionStatus,
     endpointLabel,
     overlayKind,

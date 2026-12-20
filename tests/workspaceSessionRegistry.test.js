@@ -102,3 +102,30 @@ test("SSH and Telnet connections can bind multiple independent backend sessions"
     assert.equal(registry.getFrontendSessionId(secondBackend), secondTab);
   }
 });
+
+test("early final output survives binding once and stays out of connection metadata", () => {
+  const registry = createWorkspaceSessionRegistry();
+  registry.beginSessionAttempt("tab", "profile", 1, "request");
+  const finalOutput = { sessionId: "backend", data: "bye", startOffset: 0, endOffset: 3 };
+  registry.dispatchBackendConnectionEvent("backend", "profile", {
+    type: CONNECTION_EVENT.SESSION_CLOSED,
+    payload: { finalOutput },
+  });
+  registry.bindBackendSession("tab", "backend", 1);
+  assert.equal(registry.getConnectionState("tab").finalOutput, undefined);
+  assert.equal(registry.takeFinalOutput("tab", "other"), null);
+  assert.deepEqual(registry.takeFinalOutput("tab", "backend"), finalOutput);
+  assert.equal(registry.takeFinalOutput("tab"), null);
+});
+
+test("reconnecting discards unconsumed output from the previous session", () => {
+  const registry = createWorkspaceSessionRegistry();
+  registry.beginSessionAttempt("tab", "profile", 1, "first");
+  registry.bindBackendSession("tab", "old", 1);
+  registry.dispatchBackendConnectionEvent("old", "profile", {
+    type: CONNECTION_EVENT.SESSION_FAILED,
+    payload: { finalOutput: { sessionId: "old", data: "bye" } },
+  });
+  registry.beginSessionAttempt("tab", "profile", 2, "second");
+  assert.equal(registry.takeFinalOutput("tab"), null);
+});

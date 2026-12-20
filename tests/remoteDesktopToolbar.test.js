@@ -48,3 +48,58 @@ test("VNC fullscreen overrides noVNC inline cursor hiding", () => {
   assert.match(component, /&:fullscreen :deep\(canvas\)/);
   assert.match(component, /cursor: default !important/);
 });
+
+test("remote close lets the bridge finish and reconnect cancels old teardown", async (t) => {
+  const { createRenderer, nextTick, reactive, ref } = await import("vue");
+  const { createI18n } = await import("vue-i18n");
+  const { useRemoteDesktopPane } = await import("../src/composables/useRemoteDesktopPane.js");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const props = reactive({ connectionState: { status: "connected" }, url: "first" });
+  const connected = ref(false);
+  const calls = [];
+  const renderer = createRenderer({
+    createComment: () => ({}),
+    insert() {},
+    remove() {},
+  });
+  const app = renderer.createApp({
+    setup() {
+      const { watchBridge } = useRemoteDesktopPane({
+        props,
+        protocol: "rdp",
+        connected,
+        scaleMode: ref("fit"),
+        sessionError: ref(""),
+      });
+      watchBridge(
+        () => props.url,
+        () => {
+          connected.value = true;
+          calls.push(props.url);
+        },
+        () => {
+          connected.value = false;
+          calls.push("destroy");
+        },
+      );
+      return () => null;
+    },
+  });
+  app.use(createI18n({ legacy: false }));
+  app.mount({});
+  t.after(() => app.unmount());
+  props.connectionState.status = "closed";
+  props.url = "";
+  await nextTick();
+  assert.deepEqual(calls, ["first"]);
+  props.connectionState.status = "connected";
+  props.url = "second";
+  await nextTick();
+  t.mock.timers.tick(1000);
+  assert.deepEqual(calls, ["first", "destroy", "second"]);
+  props.connectionState.status = "failed";
+  await nextTick();
+  assert.equal(connected.value, true);
+  t.mock.timers.tick(1000);
+  assert.equal(connected.value, false);
+});

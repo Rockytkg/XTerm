@@ -353,15 +353,14 @@ async fn run_session_actor(
         activation_factory: &activation_factory,
         client: &mut client,
         pending_resize: &mut pending_resize,
-        event_tx: &event_tx,
+        end: None,
     };
-    if !state.drain_clipboard().await {
-        return;
+    if state.drain_clipboard().await {
+        let _ = event_tx.try_send(SessionWorkerEvent::Ready);
     }
-    let _ = event_tx.try_send(SessionWorkerEvent::Ready);
 
     let mut incoming = std::pin::pin!(accept_bridge_client(&listener, &token));
-    loop {
+    while state.end.is_none() {
         if state.dirty.len() >= 512 && !state.flush_frame().await {
             break;
         }
@@ -424,9 +423,7 @@ async fn run_session_actor(
                         }
                     }
                     Err(error) => {
-                        let _ = event_tx.try_send(SessionWorkerEvent::Failed(format!(
-                            "RDP bridge listener failed: {error}"
-                        )));
+                        state.fail(format!("RDP bridge listener failed: {error}"));
                         break;
                     }
                 }
@@ -449,23 +446,19 @@ async fn run_session_actor(
                                 }
                             }
                             Err(error) => {
-                                let _ = event_tx.try_send(SessionWorkerEvent::Failed(format!(
-                                    "RDP session processing failed: {error}"
-                                )));
+                                state.fail(format!("RDP session processing failed: {error}"));
                                 break;
                             }
                         }
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
-                        let _ = event_tx.try_send(SessionWorkerEvent::Closed(Some(
+                        state.end = Some(SessionWorkerEvent::Closed(Some(
                             "RDP server closed the connection".to_string(),
                         )));
                         break;
                     }
                     Err(error) => {
-                        let _ = event_tx.try_send(SessionWorkerEvent::Failed(format!(
-                            "RDP connection failed: {error}"
-                        )));
+                        state.fail(format!("RDP connection failed: {error}"));
                         break;
                     }
                 }
@@ -499,6 +492,25 @@ async fn run_session_actor(
             }
         }
     }
+    if let Some(end) = state.end.take() {
+        // 状态事件会让前端拆桥，先按 FIFO 发送最后的脏矩形和断开原因。
+        // 退出时不再向已经关闭的远端补发输入。
+        if let Some(client) = state.client.as_mut() {
+            let finish = async {
+                if !state.dirty.is_empty() {
+                    send_dirty_rects(client, state.image, &state.dirty).await?;
+                }
+                if let SessionWorkerEvent::Closed(Some(reason)) = &end {
+                    send_message(client, &ServerMessage::Disconnect(reason.clone())).await?;
+                }
+                client.writer.drain().await
+            };
+            if let Err(error) = bridge_write(finish).await {
+                log::debug!(target: "terminal.rdp", "final bridge write failed: {error}");
+            }
+        }
+        let _ = event_tx.send(end).await;
+    }
     log::debug!(target: "terminal.rdp", "rdp session actor stopped");
 }
 
@@ -516,13 +528,13 @@ struct ActorState<'a> {
     activation_factory: &'a ConnectionActivationFactory,
     client: &'a mut Option<RdpClient>,
     pending_resize: &'a mut Option<(u32, u32)>,
-    event_tx: &'a tokio::sync::mpsc::Sender<SessionWorkerEvent>,
+    end: Option<SessionWorkerEvent>,
 }
 
 impl ActorState<'_> {
     /// 在事件通道关闭前保留具体失败原因。
-    fn fail(&self, message: String) -> bool {
-        let _ = self.event_tx.try_send(SessionWorkerEvent::Failed(message));
+    fn fail(&mut self, message: String) -> bool {
+        self.end = Some(SessionWorkerEvent::Failed(message));
         false
     }
 
@@ -546,18 +558,7 @@ impl ActorState<'_> {
                     }
                 }
                 ActiveStageOutput::Terminate(reason) => {
-                    let description = reason.description();
-                    if let Some(active_client) = self.client.as_mut() {
-                        let _ = send_message(
-                            active_client,
-                            &ServerMessage::Disconnect(description.clone()),
-                        )
-                        .await;
-                        let _ = active_client.writer.drain().await;
-                    }
-                    let _ = self
-                        .event_tx
-                        .try_send(SessionWorkerEvent::Closed(Some(description)));
+                    self.end = Some(SessionWorkerEvent::Closed(Some(reason.description())));
                     return false;
                 }
                 ActiveStageOutput::DeactivateAll => {

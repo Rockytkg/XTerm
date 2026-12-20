@@ -4,6 +4,7 @@ import {
   classifyTerminalOutputPayload,
   createTerminalOutputByteDecoder,
   decodeTerminalOutputBytes,
+  remainingTerminalText,
 } from "../src/utils/terminalOutputPayload.js";
 
 function toBase64(bytes) {
@@ -214,4 +215,12 @@ test("reset discards an incomplete byte sequence from the previous session", () 
   assert.equal(decoder.decode(toBase64(bytes.subarray(0, 2))), "");
   decoder.reset();
   assert.equal(decoder.decode(toBase64(new TextEncoder().encode("A"))), "A");
+});
+
+test("final output covers early close and trims in-flight UTF-8 output exactly once", () => {
+  const output = { sessionId: "a", data: "中文bye", startOffset: 10, endOffset: 19 };
+  assert.equal(remainingTerminalText(output, "", 0), "中文bye");
+  assert.equal(remainingTerminalText(output, "a", 13), "文bye");
+  assert.equal(remainingTerminalText(output, "a", 19), "");
+  assert.equal(remainingTerminalText(output, "previous", 999), "中文bye");
 });

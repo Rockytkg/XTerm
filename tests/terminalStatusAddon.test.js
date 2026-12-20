@@ -4,6 +4,7 @@ import test from "node:test";
 import unicode11Package from "@xterm/addon-unicode11";
 import xtermPackage from "@xterm/xterm";
 
+import { remainingTerminalText } from "../src/utils/terminalOutputPayload.js";
 import { TerminalStatusAddon } from "../src/utils/terminal/addons/status/TerminalStatusAddon.js";
 
 const { Unicode11Addon } = unicode11Package;
@@ -15,7 +16,10 @@ function visibleLines(terminal) {
   ).filter(Boolean);
 }
 
-function createRealStatusAddon(t, { cols = 12, rows = 16, host = "example.com" } = {}) {
+function createRealStatusAddon(
+  t,
+  { cols = 12, rows = 16, host = "example.com", protocol = "ssh" } = {},
+) {
   const terminal = new Terminal({ allowProposedApi: true, cols, rows });
   terminal.loadAddon(new Unicode11Addon());
   terminal.unicode.activeVersion = "11";
@@ -28,7 +32,7 @@ function createRealStatusAddon(t, { cols = 12, rows = 16, host = "example.com" }
   const pendingWrites = [];
   const writes = [];
   const addon = new TerminalStatusAddon({
-    getConnection: () => ({ host, port: 22, protocol: "ssh" }),
+    getConnection: () => ({ host, port: 22, protocol }),
     getDetectedBaudRate: () => 0,
     getFailureDetail: () => "connection refused",
     getFailureLabel: () => "Network error",
@@ -403,4 +407,20 @@ test("dispose unregisters the terminal resize listener", () => {
   addon.dispose();
 
   assert.equal(disposeCount, 1);
+});
+
+test("Telnet final text without newline appears once before the close banner", async (t) => {
+  const { addon, terminal, flush, translations } = createRealStatusAddon(t, {
+    cols: 80,
+    protocol: "telnet",
+  });
+  translations["terminal.connectionClosed"] = "Disconnected";
+  addon.write("connected");
+  addon.release();
+  terminal.write("通知");
+  const output = { sessionId: "s", data: "通知已结束", startOffset: 0, endOffset: 15 };
+  terminal.write(remainingTerminalText(output, "s", 6));
+  addon.write("closed");
+  await flush();
+  assert.deepEqual(visibleLines(terminal), ["Connected", "通知已结束", "Disconnected", "closed"]);
 });

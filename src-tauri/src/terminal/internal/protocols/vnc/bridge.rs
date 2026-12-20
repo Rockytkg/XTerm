@@ -142,12 +142,15 @@ async fn run_bridge_actor(
                 }
                 Ok::<_, String>(())
             };
-            tokio::select! {
-                end = downstream => return end,
-                result = upstream => match result {
-                    Err(error) => return SessionWorkerEvent::Failed(format!("VNC server write failed: {error}")),
-
-                    Ok(()) => {}
+            {
+                tokio::pin!(downstream);
+                tokio::select! {
+                    end = &mut downstream => return end,
+                    result = upstream => if let Err(error) = result {
+                        // 远端写失败时，仍允许在途的最后一帧完成 WebSocket 发送。
+                        return tokio::time::timeout(std::time::Duration::from_millis(500), downstream)
+                            .await.unwrap_or_else(|_| SessionWorkerEvent::Failed(format!("VNC server write failed: {error}")));
+                    }
                 }
             }
             // WS 发送可能已消费部分 RFB 帧，不能对下一位客户端重放半帧。

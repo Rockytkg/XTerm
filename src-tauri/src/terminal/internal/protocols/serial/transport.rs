@@ -14,8 +14,8 @@ use super::{
     },
     serial::redetect_serial_baud_on_open_port,
     transport_events::{
-        send_transport_closed, send_transport_data, send_transport_failed, send_transport_ready,
-        supervise_transport,
+        drain_after_write_error, send_transport_closed, send_transport_data, send_transport_failed,
+        send_transport_ready, supervise_transport,
     },
 };
 
@@ -64,7 +64,7 @@ async fn run_serial_transport_actor(
     let mut writing = Bytes::new();
     let mut prefer_read = false;
     let mut deadline = tokio::time::Instant::now();
-    loop {
+    let write_error = loop {
         tokio::select! {
             command = async {
                 if writing.is_empty() {
@@ -108,11 +108,11 @@ async fn run_serial_transport_actor(
                 }
             }
             _ = tokio::time::sleep_until(deadline), if !writing.is_empty() => {
-                send_transport_failed(event_tx, "serial write timed out").await;
-                return;
+                break "serial write timed out".to_string();
             }
             result = serial_io(port, &mut buffer, &mut aborted_read_recovery_available, &writing, prefer_read) => {
                 match result {
+                    Ok(SerialIo::WriteFailed(detail)) => break detail,
                     Ok(SerialIo::Written(size)) => {
                         prefer_read = true;
                         writing.advance(size);
@@ -140,7 +140,9 @@ async fn run_serial_transport_actor(
                 }
             }
         };
-    }
+    };
+    drain_after_write_error(port, &mut buffer, event_tx, Bytes::copy_from_slice).await;
+    send_transport_failed(event_tx, write_error).await;
 }
 
 /// ERROR_OPERATION_ABORTED (995) only exists on Windows.
@@ -211,6 +213,7 @@ fn write_deadline() -> tokio::time::Instant {
 enum SerialIo {
     Read(usize),
     Written(usize),
+    WriteFailed(String),
 }
 
 // 同一个串口还要用于重新探测速率，不能永久拆分。写入等待流控时继续接收，
@@ -256,9 +259,13 @@ async fn serial_io(
                 let chunk = &writing[..writing.len().min(4096)];
                 if let Poll::Ready(result) = Pin::new(&mut *port).poll_write(cx, chunk) {
                     return Poll::Ready(match result {
-                        Ok(0) => Err("serial write returned zero bytes".to_string()),
+                        Ok(0) => Ok(SerialIo::WriteFailed(
+                            "serial write returned zero bytes".into(),
+                        )),
                         Ok(size) => Ok(SerialIo::Written(size)),
-                        Err(error) => Err(format!("failed to write serial data: {error}")),
+                        Err(error) => Ok(SerialIo::WriteFailed(format!(
+                            "failed to write serial data: {error}"
+                        ))),
                     });
                 }
             }

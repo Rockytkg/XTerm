@@ -1,5 +1,8 @@
 use std::time::Duration;
 
+use russh::ChannelMsg;
+use tokio::time::Instant;
+
 use super::{
     core::{SessionWorkerEvent, TransportCommand, TransportCommandOutcome, WRITE_STALL_TIMEOUT},
     ssh_client::{SharedSshSession, SshShellTransport},
@@ -37,52 +40,100 @@ pub(super) fn spawn_ssh_transport_actor(
             }
             SessionWorkerEvent::Closed(None)
         };
-        let reads = async {
-            use russh::ChannelMsg;
-            loop {
-                match read_half.wait().await {
-                    Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
-                        if !send_transport_data(&event_tx, data).await {
-                            break SessionWorkerEvent::Closed(None);
-                        }
+        tokio::pin!(writes);
+        let mut ending = ShellEnding::default();
+        let end = loop {
+            // 只在等待下一条消息时竞争写端。已取出的数据必须完整进入 FIFO，
+            // 不能在 send 等待背压时被并发写失败取消。
+            let message = tokio::select! {
+                _ = event_tx.closed() => break SessionWorkerEvent::Closed(None),
+                result = &mut writes, if ending.deadline.is_none() => match result {
+                    SessionWorkerEvent::Failed(error) => {
+                        ending.begin(Some(SessionWorkerEvent::Failed(error)));
+                        continue;
                     }
-                    Some(ChannelMsg::Eof | ChannelMsg::Close) | None => {
-                        break SessionWorkerEvent::Closed(Some(
-                            "SSH channel closed by remote host".into(),
-                        ));
+                    end => break end,
+                },
+                message = read_half.wait() => message,
+                _ = async { tokio::time::sleep_until(ending.deadline.unwrap()).await },
+                    if ending.deadline.is_some() => break ending.finish(false),
+            };
+            match message {
+                Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
+                    if !send_transport_data(&event_tx, data).await {
+                        break SessionWorkerEvent::Closed(None);
                     }
-                    Some(ChannelMsg::ExitStatus { exit_status }) => {
-                        let reason = format!("SSH shell exited with status {exit_status}");
-                        break if exit_status == 0 {
-                            SessionWorkerEvent::Closed(Some(reason))
-                        } else {
-                            SessionWorkerEvent::Failed(reason)
-                        };
-                    }
-                    Some(ChannelMsg::ExitSignal {
-                        signal_name,
-                        error_message,
-                        ..
-                    }) => {
-                        let reason = if error_message.is_empty() {
-                            format!("SSH shell exited by signal {signal_name:?}")
-                        } else {
-                            format!("SSH shell exited by signal {signal_name:?}: {error_message}")
-                        };
-                        break SessionWorkerEvent::Failed(reason);
-                    }
-                    Some(_) => {}
                 }
+                Some(ChannelMsg::Close) => break ending.finish(true),
+                None => break ending.finish(false),
+                Some(message) => ending.observe(message),
             }
-        };
-        let end = tokio::select! {
-            result = reads => result,
-            result = writes => result,
-            _ = event_tx.closed() => SessionWorkerEvent::Closed(None),
         };
         let _ = event_tx.send(end).await;
         let _ = disconnect_ssh_session(&transport.session).await;
     });
+}
+
+// RFC 4254 的 EOF 是单向结束，exit-status/exit-signal 也不是 CLOSE。
+// 某些设备不补发 CLOSE，首次结束信号后只等待一个固定窗口。
+#[derive(Default)]
+struct ShellEnding {
+    deadline: Option<Instant>,
+    reason: Option<SessionWorkerEvent>,
+    eof: bool,
+}
+
+impl ShellEnding {
+    fn begin(&mut self, reason: Option<SessionWorkerEvent>) {
+        self.deadline
+            .get_or_insert_with(|| Instant::now() + Duration::from_millis(500));
+        if reason.is_some() {
+            self.reason = reason;
+        }
+    }
+
+    fn observe(&mut self, message: ChannelMsg) {
+        match message {
+            ChannelMsg::Eof => {
+                self.eof = true;
+                self.begin(None);
+            }
+            ChannelMsg::ExitStatus { exit_status } => {
+                let reason = format!("SSH shell exited with status {exit_status}");
+                self.begin(Some(if exit_status == 0 {
+                    SessionWorkerEvent::Closed(Some(reason))
+                } else {
+                    SessionWorkerEvent::Failed(reason)
+                }));
+            }
+            ChannelMsg::ExitSignal {
+                signal_name,
+                error_message,
+                ..
+            } => {
+                let mut reason = format!("SSH shell exited by signal {signal_name:?}");
+                if !error_message.is_empty() {
+                    reason.push_str(": ");
+                    reason.push_str(&error_message);
+                }
+                self.begin(Some(SessionWorkerEvent::Failed(reason)));
+            }
+            _ => {}
+        }
+    }
+
+    fn finish(self, remote_close: bool) -> SessionWorkerEvent {
+        self.reason.unwrap_or_else(|| {
+            let detail = if remote_close {
+                "SSH channel closed by remote host"
+            } else if self.eof {
+                "SSH channel reached EOF"
+            } else {
+                "SSH channel stream ended"
+            };
+            SessionWorkerEvent::Closed(Some(detail.into()))
+        })
+    }
 }
 
 async fn disconnect_ssh_session(session: &SharedSshSession) -> Result<(), russh::Error> {
@@ -147,5 +198,36 @@ async fn handle_ssh_transport_command(
             let _ = tokio::time::timeout(Duration::from_secs(5), write_half.close()).await;
             Ok(TransportCommandOutcome::Close)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eof_and_exit_status_can_arrive_in_either_order() {
+        for eof_first in [true, false] {
+            let mut end = ShellEnding::default();
+            let mut messages = [ChannelMsg::Eof, ChannelMsg::ExitStatus { exit_status: 7 }];
+            if !eof_first {
+                messages.reverse();
+            }
+            let [first, second] = messages;
+            end.observe(first);
+            let deadline = end.deadline.unwrap();
+            end.observe(second);
+            assert_eq!(end.deadline, Some(deadline));
+            assert!(
+                matches!(end.finish(true), SessionWorkerEvent::Failed(reason) if reason.ends_with("status 7"))
+            );
+        }
+    }
+
+    #[test]
+    fn dropped_receiver_does_not_imply_remote_close() {
+        assert!(
+            matches!(ShellEnding::default().finish(false), SessionWorkerEvent::Closed(Some(reason)) if reason == "SSH channel stream ended")
+        );
     }
 }

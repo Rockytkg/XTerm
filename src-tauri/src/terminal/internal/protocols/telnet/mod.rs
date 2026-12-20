@@ -820,6 +820,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn final_text_precedes_eof_even_without_a_newline() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
+        let mut server = accepted.unwrap().0;
+        let mut runtime = TelnetRuntime::new(client.unwrap(), test_config());
+        let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (events, mut output) = tokio::sync::mpsc::channel(1);
+        let exercise = async {
+            let text = "会话已结束".as_bytes();
+            server.write_all(&text[..2]).await.unwrap();
+            assert!(matches!(
+                output.recv().await,
+                Some(SessionWorkerEvent::Ready)
+            ));
+            server.write_all(&text[2..]).await.unwrap();
+            server.shutdown().await.unwrap();
+            let mut received = Vec::new();
+            loop {
+                match output.recv().await {
+                    Some(SessionWorkerEvent::Data(bytes)) => received.extend_from_slice(&bytes),
+                    Some(SessionWorkerEvent::Closed(Some(_))) => break,
+                    _ => panic!("expected data followed by remote close"),
+                }
+            }
+            assert_eq!(received, text);
+        };
+        tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(transport::run(&mut runtime, rx, &events), exercise);
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn write_error_still_drains_peer_text() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
+        let mut server = accepted.unwrap().0;
+        let mut runtime = TelnetRuntime::new(client.unwrap(), test_config());
+        runtime.stream.shutdown().await.unwrap();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (events, mut output) = tokio::sync::mpsc::channel(4);
+        tx.send(TransportCommand::Write(bytes::Bytes::from_static(b"x")))
+            .unwrap();
+        let exercise = async {
+            tokio::task::yield_now().await;
+            server.write_all(b"bye").await.unwrap();
+            server.shutdown().await.unwrap();
+            let mut received = Vec::new();
+            loop {
+                match output.recv().await {
+                    Some(SessionWorkerEvent::Data(bytes)) => received.extend_from_slice(&bytes),
+                    Some(SessionWorkerEvent::Ready) => (),
+                    Some(SessionWorkerEvent::Failed(_) | SessionWorkerEvent::Closed(_)) => break,
+                    _ => panic!("unexpected event"),
+                }
+            }
+            assert_eq!(received, b"bye");
+        };
+        tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(biased; transport::run(&mut runtime, rx, &events), exercise);
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn stalled_write_still_delivers_remote_prompt() {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
