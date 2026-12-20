@@ -1,18 +1,11 @@
 use tauri::AppHandle;
 
 use crate::{
-    file_service::{
-        manager::FileServiceService,
-        models::{FileServiceConfig, FileServicePublicConfig},
-    },
+    file_service::{manager::FileServiceService, models::FileServicePublicConfig},
     logging,
     paths::models::DirectoryPickerRequest,
     state::AppState,
 };
-
-fn public(config: FileServiceConfig) -> FileServicePublicConfig {
-    FileServicePublicConfig::from_config(&config)
-}
 
 #[tauri::command]
 pub(crate) fn get_config(
@@ -20,7 +13,7 @@ pub(crate) fn get_config(
     state: tauri::State<'_, AppState>,
 ) -> Result<FileServicePublicConfig, String> {
     logging::event("file_service.commands", "file_service.config.get").trace();
-    Ok(public(FileServiceService::new(app, state.inner()).config()))
+    Ok(FileServiceService::new(app, state.inner()).config().into())
 }
 
 #[tauri::command]
@@ -48,7 +41,7 @@ pub(crate) async fn start_file_service(
                 .field("protocol", &config.protocol)
                 .field("port", config.port)
                 .info();
-            Ok(public(config))
+            Ok(config.into())
         }
         Err(error) => {
             logging::event("file_service.commands", "file_service.start.failed")
@@ -67,7 +60,7 @@ pub(crate) async fn stop(
     match FileServiceService::new(app, state.inner()).stop().await {
         Ok(config) => {
             logging::event("file_service.commands", "file_service.stop.success").info();
-            Ok(public(config))
+            Ok(config.into())
         }
         Err(error) => {
             logging::event("file_service.commands", "file_service.stop.failed")
@@ -87,7 +80,7 @@ pub(crate) async fn set_bind_ip(
     FileServiceService::new(app, state.inner())
         .update_bind_ip(bind_ip)
         .await
-        .map(public)
+        .map(Into::into)
 }
 
 #[tauri::command]
@@ -99,7 +92,7 @@ pub(crate) async fn set_shared_dir(
     FileServiceService::new(app, state.inner())
         .update_shared_dir(shared_dir)
         .await
-        .map(public)
+        .map(Into::into)
 }
 
 /// `password` is optional: the frontend manages the secret only through
@@ -116,7 +109,7 @@ pub(crate) async fn set_credentials(
     FileServiceService::new(app, state.inner())
         .update_credentials(username, password.unwrap_or_default())
         .await
-        .map(public)
+        .map(Into::into)
 }
 
 /// Stores the file service password in the OS credential vault. An empty
@@ -130,5 +123,5 @@ pub(crate) async fn file_service_set_password(
     FileServiceService::new(app, state.inner())
         .set_password(password)
         .await
-        .map(public)
+        .map(Into::into)
 }

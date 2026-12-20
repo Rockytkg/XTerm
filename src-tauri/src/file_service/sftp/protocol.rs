@@ -13,19 +13,17 @@ use tokio::{
     fs,
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
     sync::watch,
-    time::Instant,
 };
 
 use crate::{
-    elevated::{self, BindSpec, BoundSocket, ServiceRule},
     file_service::{
         listener,
         manager::SharedPassword,
-        models::{
-            await_runtime_task, canonical_shared_dir, emit_file_service_config, emit_file_transfer,
-            parse_bind_address, validate_service_config, FileServiceConfig, TransferRegistry,
-        },
+        models::{FileServicePublicConfig, FileTransferEvent},
         password::passwords_equal,
+        runtime::Runtime,
+        transfer::{self, TransferEmitter, TransferProgress},
+        FileServiceProtocol,
     },
     logging,
     state::AppState,
@@ -33,45 +31,17 @@ use crate::{
 
 const SFTP_MAX_READ: u32 = 256 * 1024;
 
-/// read/write requests arrive once per client chunk (typically 32 KiB);
-/// emitting a progress event per request would flood the IPC channel on large
-/// transfers.  Progress events go out at most once per interval per transfer
-/// — the registry still counts every byte, and close/Drop always emit the
-/// terminal event, so no accounting or final state is lost.
-const SFTP_PROGRESS_INTERVAL: Duration = Duration::from_millis(80);
-pub(crate) struct SftpRuntimeHandle {
-    shutdown_tx: watch::Sender<bool>,
-    pub(crate) accept_task: tauri::async_runtime::JoinHandle<()>,
-}
-
 pub(crate) async fn start_runtime(
     app: AppHandle,
     state: &AppState,
-    config: &FileServiceConfig,
+    config: FileServicePublicConfig,
+    root: PathBuf,
+    bind_addr: SocketAddr,
     password: SharedPassword,
-) -> Result<SftpRuntimeHandle, String> {
-    validate_service_config("SFTP", config)?;
+) -> Result<Runtime, String> {
     let host_keys = load_or_create_host_keys(state).await?;
-    let shared_dir = canonical_shared_dir("SFTP", &config.shared_dir).await?;
-    let bind_addr = parse_bind_address("SFTP", &config.bind_ip, config.port)?;
-    let raw_listener = elevated::bind_service_sockets(
-        ServiceRule {
-            prefix: "XTerm SFTP",
-            action: "sftp.firewall.allow",
-            protocol: crate::firewall::FirewallProtocol::Tcp,
-            ports: vec![config.port],
-        },
-        vec![BindSpec::tcp(bind_addr)],
-        None,
-    )
-    .await?
-    .into_iter()
-    .next()
-    .ok_or_else(|| "The SFTP listener was not created.".to_string())?;
-    let listener = match raw_listener {
-        BoundSocket::Tcp(listener) => listener,
-        BoundSocket::Udp(_) => return Err("The SFTP listener protocol was invalid.".to_string()),
-    };
+    let protocol = FileServiceProtocol::Sftp;
+    let listener = protocol.bind_tcp(bind_addr).await?;
     let preferred = crate::ssh_algorithms::preferred(false);
     let server_config = Arc::new(server::Config {
         inactivity_timeout: Some(Duration::from_secs(300)),
@@ -82,16 +52,14 @@ pub(crate) async fn start_runtime(
         ..Default::default()
     });
 
-    let shared = TransferRegistry::new();
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let context = Arc::new(SftpServerContext {
-        root: shared_dir,
+        root,
         username: config.username.clone(),
         password,
-        app: app.clone(),
-        shared,
+        emit: transfer::emitter(app.clone()),
     });
-    let worker = match listener::start(
+    let worker = listener::start(
         "sftp.runtime",
         listener,
         shutdown_rx,
@@ -111,66 +79,15 @@ pub(crate) async fn start_runtime(
             }
         },
     )
-    .await
-    {
-        Ok(worker) => worker,
-        Err(error) => {
-            return match remove_rule(config.port).await {
-                Ok(()) => Err(error),
-                Err(cleanup) => Err(format!("{error}. Firewall cleanup failed: {cleanup}")),
-            }
-        }
-    };
-    let stopped_config = config.clone();
-    let accept_task = tauri::async_runtime::spawn(async move {
-        if let Err(error) = worker.await.unwrap_or_else(|e| Err(e.to_string())) {
-            logging::event("sftp.runtime", "sftp.task.failed")
-                .field("error", error)
-                .warn();
-            emit_file_service_config(&app, stopped_config);
-        }
-    });
-
-    logging::event("sftp.runtime", "sftp.start.success")
-        .field("bind_addr", bind_addr)
-        .field("shared_dir", &config.shared_dir)
-        .info();
-    Ok(SftpRuntimeHandle {
-        shutdown_tx,
-        accept_task,
-    })
-}
-
-pub(crate) async fn stop_runtime(runtime: SftpRuntimeHandle, port: u16) -> Result<(), String> {
-    let _ = runtime.shutdown_tx.send(true);
-    let task_result =
-        await_runtime_task("SFTP", listener::DRAIN_TIMEOUT, runtime.accept_task).await;
-    let firewall_result = remove_rule(port).await;
-    task_result?;
-    firewall_result?;
-    logging::event("sftp.runtime", "sftp.stop.success")
-        .field("port", port)
-        .info();
-    Ok(())
-}
-
-async fn remove_rule(port: u16) -> Result<(), String> {
-    crate::firewall::remove_service_port_rule(
-        "XTerm SFTP",
-        "sftp.firewall.remove",
-        port,
-        crate::firewall::FirewallProtocol::Tcp,
-    )
-    .await
-    .map_err(|error| error.user_message)
+    .await;
+    Runtime::tcp(app, config, protocol, shutdown_tx, worker).await
 }
 
 struct SftpServerContext {
     root: PathBuf,
     username: String,
     password: SharedPassword,
-    app: AppHandle,
-    shared: Arc<TransferRegistry>,
+    emit: TransferEmitter,
 }
 
 struct SshSession {
@@ -229,12 +146,7 @@ impl server::Handler for SshSession {
             return Ok(());
         };
         session.channel_success(channel_id)?;
-        let handler = SftpSession::new(
-            self.context.root.clone(),
-            self.context.app.clone(),
-            self.context.shared.clone(),
-            self.peer,
-        );
+        let handler = SftpSession::new(self.context.clone(), self.peer);
         russh_sftp::server::run(channel.into_stream(), handler).await;
         Ok(())
     }
@@ -263,8 +175,6 @@ struct FileHandle {
     file: fs::File,
     position: Option<u64>,
     flags: OpenFlags,
-    transfer_id: String,
-    last_progress_emit: Instant,
 }
 
 impl FileHandle {
@@ -282,8 +192,6 @@ impl FileHandle {
             file,
             position: Some(0),
             flags,
-            transfer_id: crate::ids::new_id(),
-            last_progress_emit: Instant::now(),
         })
     }
 
@@ -319,48 +227,20 @@ impl FileHandle {
         }
         Ok(())
     }
-
-    /// Progress events are throttled to one per interval per transfer; byte
-    /// accounting happens in the registry regardless, and the terminal event
-    /// (close/Drop) bypasses this gate entirely.
-    fn progress_emit_due(&mut self) -> bool {
-        if self.last_progress_emit.elapsed() < SFTP_PROGRESS_INTERVAL {
-            return false;
-        }
-        self.last_progress_emit = Instant::now();
-        true
-    }
 }
 
 struct SftpSession {
-    root: PathBuf,
-    app: AppHandle,
-    shared: Arc<TransferRegistry>,
+    context: Arc<SftpServerContext>,
     peer: SocketAddr,
-    handles: HashMap<String, FileHandle>,
-    dirs: HashMap<String, fs::ReadDir>,
+    handles: HashMap<SftpHandle, (FileHandle, TransferProgress)>,
+    dirs: HashMap<SftpHandle, fs::ReadDir>,
     next_handle: u64,
 }
 
-impl Drop for SftpSession {
-    fn drop(&mut self) {
-        for file_handle in self.handles.values() {
-            if let Some(event) = self.shared.finish_transfer(
-                &file_handle.transfer_id,
-                Some("SFTP connection closed before the transfer completed".to_string()),
-            ) {
-                emit_file_transfer(&self.app, event);
-            }
-        }
-    }
-}
-
 impl SftpSession {
-    fn new(root: PathBuf, app: AppHandle, shared: Arc<TransferRegistry>, peer: SocketAddr) -> Self {
+    fn new(context: Arc<SftpServerContext>, peer: SocketAddr) -> Self {
         Self {
-            root,
-            app,
-            shared,
+            context,
             peer,
             handles: HashMap::new(),
             dirs: HashMap::new(),
@@ -368,15 +248,15 @@ impl SftpSession {
         }
     }
 
-    fn handle(&mut self, prefix: &str) -> String {
+    fn handle(&mut self, prefix: &str) -> SftpHandle {
         let value = format!("{prefix}-{}", self.next_handle);
         self.next_handle += 1;
-        value
+        value.into()
     }
 
     fn resolve(&self, path: &str) -> Result<PathBuf, StatusCode> {
         let relative = path.trim_start_matches('/');
-        let candidate = self.root.join(relative);
+        let candidate = self.context.root.join(relative);
         if relative.split('/').any(|part| part == "..") {
             return Err(StatusCode::PermissionDenied);
         }
@@ -395,7 +275,7 @@ impl SftpSession {
                 parent.join(candidate.file_name().ok_or(StatusCode::PermissionDenied)?)
             }
         };
-        if !canonical.starts_with(&self.root) {
+        if !canonical.starts_with(&self.context.root) {
             return Err(StatusCode::PermissionDenied);
         }
         Ok(canonical)
@@ -431,13 +311,13 @@ impl Handler for SftpSession {
 
     async fn open(
         &mut self,
-        _id: u32,
+        id: u32,
         filename: SftpString,
         pflags: OpenFlags,
         _attrs: FileAttributes,
     ) -> Result<Handle, Self::Error> {
         let filename = String::from_utf8_lossy(filename.as_bytes()).into_owned();
-        let writable = pflags.contains(OpenFlags::WRITE) || pflags.contains(OpenFlags::APPEND);
+        let writable = pflags.intersects(OpenFlags::WRITE | OpenFlags::APPEND);
         let path = self.secure_path(&filename).await?;
         let metadata = fs::metadata(&path).await.ok();
         if !writable && !metadata.as_ref().is_some_and(|value| value.is_file()) {
@@ -448,22 +328,20 @@ impl Handler for SftpSession {
         }
         let file_handle = FileHandle::open(&path, pflags).await?;
         let handle = self.handle("file");
-        let transfer_id = &file_handle.transfer_id;
-        self.shared.start_transfer(
-            transfer_id,
+        let event = FileTransferEvent::new(
+            crate::ids::new_id(),
             if writable { "write" } else { "read" },
-            &filename,
-            &self.peer.to_string(),
+            filename,
+            self.peer.to_string(),
             metadata.as_ref().map_or(0, std::fs::Metadata::len),
         );
-        if let Some(event) = self.shared.transfer_event(transfer_id, false, None) {
-            emit_file_transfer(&self.app, event);
-        }
-        self.handles.insert(handle.clone(), file_handle);
-        Ok(Handle {
-            id: _id,
-            handle: handle.into(),
-        })
+        let progress = TransferProgress::start(
+            event,
+            self.context.emit.clone(),
+            "SFTP connection closed before the transfer completed",
+        );
+        self.handles.insert(handle.clone(), (file_handle, progress));
+        Ok(Handle { id, handle })
     }
 
     async fn read(
@@ -473,8 +351,7 @@ impl Handler for SftpSession {
         offset: u64,
         len: u32,
     ) -> Result<Data, Self::Error> {
-        let handle = String::from_utf8_lossy(handle.as_bytes()).into_owned();
-        let file_handle = self.handles.get_mut(&handle).ok_or(StatusCode::Failure)?;
+        let (file_handle, progress) = self.handles.get_mut(&handle).ok_or(StatusCode::Failure)?;
         if !file_handle.flags.contains(OpenFlags::READ) {
             return Err(StatusCode::PermissionDenied);
         }
@@ -490,14 +367,7 @@ impl Handler for SftpSession {
         if size == 0 {
             return Err(StatusCode::Eof);
         }
-        if let Some(event) = self
-            .shared
-            .record_progress(&file_handle.transfer_id, size as u64)
-        {
-            if file_handle.progress_emit_due() {
-                emit_file_transfer(&self.app, event);
-            }
-        }
+        progress.add(size);
         Ok(Data { id, data })
     }
 
@@ -508,37 +378,23 @@ impl Handler for SftpSession {
         offset: u64,
         data: Vec<u8>,
     ) -> Result<Status, Self::Error> {
-        let handle = String::from_utf8_lossy(handle.as_bytes()).into_owned();
-        let file_handle = self.handles.get_mut(&handle).ok_or(StatusCode::Failure)?;
+        let (file_handle, progress) = self.handles.get_mut(&handle).ok_or(StatusCode::Failure)?;
         file_handle.write_at(offset, &data).await?;
-        if let Some(event) = self
-            .shared
-            .record_progress(&file_handle.transfer_id, data.len() as u64)
-        {
-            if file_handle.progress_emit_due() {
-                emit_file_transfer(&self.app, event);
-            }
-        }
+        progress.add(data.len());
         Ok(Self::status(id, StatusCode::Ok, "Ok"))
     }
 
     async fn close(&mut self, id: u32, handle: SftpHandle) -> Result<Status, Self::Error> {
-        let handle = String::from_utf8_lossy(handle.as_bytes()).into_owned();
-        if let Some(file_handle) = self.handles.remove(&handle) {
-            if let Some(event) = self.shared.finish_transfer(&file_handle.transfer_id, None) {
-                emit_file_transfer(&self.app, event);
-            }
+        if let Some((_, progress)) = self.handles.remove(&handle) {
+            progress.finish(None);
+        } else {
+            self.dirs.remove(&handle);
         }
-        self.dirs.remove(&handle);
         Ok(Self::status(id, StatusCode::Ok, "Ok"))
     }
 
     async fn fstat(&mut self, id: u32, handle: SftpHandle) -> Result<Attrs, Self::Error> {
-        let handle = String::from_utf8_lossy(handle.as_bytes());
-        let file = self
-            .handles
-            .get(handle.as_ref())
-            .ok_or(StatusCode::Failure)?;
+        let (file, _) = self.handles.get(&handle).ok_or(StatusCode::Failure)?;
         let metadata = file
             .file
             .metadata()
@@ -551,7 +407,7 @@ impl Handler for SftpSession {
     }
 
     async fn stat(&mut self, id: u32, path: SftpString) -> Result<Attrs, Self::Error> {
-        let path = String::from_utf8_lossy(path.as_bytes()).into_owned();
+        let path = String::from_utf8_lossy(path.as_bytes());
         let path = self.secure_path(&path).await?;
         let metadata = fs::metadata(path)
             .await
@@ -567,7 +423,7 @@ impl Handler for SftpSession {
     }
 
     async fn realpath(&mut self, id: u32, path: SftpString) -> Result<Name, Self::Error> {
-        let path = String::from_utf8_lossy(path.as_bytes()).into_owned();
+        let path = String::from_utf8_lossy(path.as_bytes());
         let normalized = if path.trim().is_empty() {
             "/".to_string()
         } else {
@@ -580,19 +436,15 @@ impl Handler for SftpSession {
     }
 
     async fn opendir(&mut self, id: u32, path: SftpString) -> Result<Handle, Self::Error> {
-        let path = String::from_utf8_lossy(path.as_bytes()).into_owned();
+        let path = String::from_utf8_lossy(path.as_bytes());
         let path = self.secure_path(&path).await?;
         let entries = fs::read_dir(path).await.map_err(|_| StatusCode::Failure)?;
         let handle = self.handle("dir");
         self.dirs.insert(handle.clone(), entries);
-        Ok(Handle {
-            id,
-            handle: handle.into(),
-        })
+        Ok(Handle { id, handle })
     }
 
     async fn readdir(&mut self, id: u32, handle: SftpHandle) -> Result<Name, Self::Error> {
-        let handle = String::from_utf8_lossy(handle.as_bytes()).into_owned();
         let entries = self.dirs.get_mut(&handle).ok_or(StatusCode::Failure)?;
         Self::read_page(id, entries).await
     }
@@ -693,7 +545,7 @@ fn host_key(
 
 #[cfg(test)]
 mod tests {
-    use super::{FileHandle, Instant, OpenFlags, SFTP_PROGRESS_INTERVAL};
+    use super::{FileHandle, OpenFlags};
 
     #[test]
     fn host_key_is_stable_and_invalid_keys_are_preserved() {
@@ -739,6 +591,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn close_and_disconnect_finish_only_their_own_handles() {
+        use super::{Handler, SftpServerContext, SftpSession};
+        use std::sync::Arc;
+        let root = std::env::temp_dir().join(crate::ids::new_id());
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("file"), b"abc").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let context = Arc::new(SftpServerContext {
+            root: root.canonicalize().unwrap(),
+            username: String::new(),
+            password: Default::default(),
+            emit: Arc::new(move |event| tx.send(event.clone()).unwrap()),
+        });
+        let mut session = SftpSession::new(context, "127.0.0.1:1234".parse().unwrap());
+        let mut handles = Vec::new();
+        for id in [1, 2] {
+            let opened = session
+                .open(
+                    id,
+                    "file".to_string().into(),
+                    OpenFlags::READ,
+                    Default::default(),
+                )
+                .await
+                .unwrap();
+            handles.push(opened.handle);
+        }
+        let first = rx.try_recv().unwrap();
+        let second = rx.try_recv().unwrap();
+        session.read(3, handles[0].clone(), 0, 3).await.unwrap();
+        session.close(4, handles[0].clone()).await.unwrap();
+        drop(session);
+        let terminal: Vec<_> = rx
+            .into_iter()
+            .filter(|event| event.done || event.error.is_some())
+            .collect();
+        assert_eq!(terminal.len(), 2);
+        assert_eq!(terminal[0].transfer_id, first.transfer_id);
+        assert!(terminal[0].done);
+        assert_eq!(terminal[0].transferred, 3);
+        assert_eq!(terminal[1].transfer_id, second.transfer_id);
+        assert!(terminal[1].error.is_some());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
     async fn create_append_and_exclusive_open() {
         let path = std::env::temp_dir().join(crate::ids::new_id());
         let flags = OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE;
@@ -753,20 +651,5 @@ mod tests {
         drop(handle);
         assert_eq!(std::fs::read(&path).unwrap(), b"aBcd");
         std::fs::remove_file(path).unwrap();
-    }
-
-    #[tokio::test]
-    async fn progress_events_are_throttled_per_transfer() {
-        let mut handle = FileHandle::open(&std::env::current_exe().unwrap(), OpenFlags::READ)
-            .await
-            .unwrap();
-        handle.last_progress_emit = Instant::now();
-        // The start event is emitted by `open`, so the first chunk inside the
-        // interval must not emit again.
-        assert!(!handle.progress_emit_due());
-        handle.last_progress_emit = Instant::now() - SFTP_PROGRESS_INTERVAL;
-        assert!(handle.progress_emit_due());
-        // Firing re-arms the gate: the next chunk is throttled again.
-        assert!(!handle.progress_emit_due());
     }
 }

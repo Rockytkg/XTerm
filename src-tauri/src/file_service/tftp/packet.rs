@@ -241,8 +241,7 @@ fn ascii_field(bytes: &[u8], name: &str) -> Result<String, TransferError> {
 }
 
 /// Converts the local file to netascii (RFC 764): LF -> CRLF, CR -> CR NUL.
-pub(super) fn encode_netascii(input: &[u8]) -> Vec<u8> {
-    let mut output = Vec::with_capacity(input.len());
+pub(super) fn encode_netascii(input: &[u8], output: &mut Vec<u8>) {
     for byte in input {
         match byte {
             b'\n' => output.extend_from_slice(b"\r\n"),
@@ -250,7 +249,6 @@ pub(super) fn encode_netascii(input: &[u8]) -> Vec<u8> {
             byte => output.push(*byte),
         }
     }
-    output
 }
 
 /// Converts received netascii back to the local representation, appending to
@@ -286,11 +284,7 @@ mod tests {
 
     #[test]
     fn parses_rfc1350_wrq_and_rfc2349_options() {
-        let request = parse_request(&[
-            0, 2, b'a', b'a', 0, b'o', b'c', b't', b'e', b't', 0, b't', b's', b'i', b'z', b'e', 0,
-            b'0', 0, b't', b'i', b'm', b'e', b'o', b'u', b't', 0, b'3', 0,
-        ])
-        .unwrap();
+        let request = parse_request(b"\x00\x02aa\0octet\0tsize\0\x30\0timeout\0\x33\0").unwrap();
         assert_eq!(request.opcode, Opcode::Write);
         assert_eq!(request.filename, "aa");
         assert_eq!(request.options[0], ("tsize".to_string(), "0".to_string()));
@@ -298,34 +292,14 @@ mod tests {
     }
 
     #[test]
-    fn negotiates_safe_block_size_and_echoes_write_tsize() {
-        let request = parse_request(&[
-            0, 2, b'a', b'a', 0, b'o', b'c', b't', b'e', b't', 0, b'b', b'l', b'k', b's', b'i',
-            b'z', b'e', 0, b'6', b'5', b'4', b'6', b'4', 0, b't', b's', b'i', b'z', b'e', 0, b'1',
-            b'2', b'3', 0,
-        ])
-        .unwrap();
-        let options = negotiate(&request, 123, false);
-        assert_eq!(options.block_size, TFTP_MAX_BLOCK_SIZE);
-        assert!(options
-            .oack
-            .iter()
-            .any(|(key, value)| key == "tsize" && value == "123"));
-    }
-
-    #[test]
-    fn negotiates_rfc2349_write_tsize_and_rfc7440_window() {
-        let request = parse_request(&[
-            0, 2, b'a', 0, b'o', b'c', b't', b'e', b't', 0, b't', b's', b'i', b'z', b'e', 0, b'4',
-            b'2', 0, b'w', b'i', b'n', b'd', b'o', b'w', b's', b'i', b'z', b'e', 0, b'8', 0,
-        ])
-        .unwrap();
+    fn write_options_clamp_block_size_and_echo_client_size_and_window() {
+        let request =
+            parse_request(b"\x00\x02a\0octet\0blksize\x0065464\0tsize\x0042\0windowsize\x008\0")
+                .unwrap();
         let options = negotiate(&request, 0, false);
+        assert_eq!(options.block_size, TFTP_MAX_BLOCK_SIZE);
         assert_eq!(options.window_size, 8);
-        assert!(options
-            .oack
-            .iter()
-            .any(|option| option == &("tsize".into(), "42".into())));
+        assert!(options.oack.contains(&("tsize".into(), "42".into())));
         assert_eq!(super::oack_packet(&options.oack)[..2], [0, 6]);
     }
 
@@ -484,7 +458,8 @@ mod tests {
 
     #[test]
     fn preserves_netascii_conversion() {
-        let encoded = encode_netascii(b"a\nb\rc");
+        let mut encoded = Vec::new();
+        encode_netascii(b"a\nb\rc", &mut encoded);
         assert_eq!(encoded, b"a\r\nb\r\0c");
         let mut pending = false;
         let mut decoded = Vec::new();

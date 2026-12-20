@@ -14,28 +14,20 @@ use unftp_sbe_fs::Filesystem;
 use super::passive::PassiveBinder;
 use crate::file_service::listener;
 use crate::{
-    elevated::{self, BindSpec, BoundSocket, ServiceRule},
     file_service::{
-        firewall::{self, FTP_RULE_PREFIX},
         manager::SharedPassword,
         models::{
-            await_runtime_task, canonical_shared_dir, emit_file_service_config, emit_file_transfer,
-            parse_bind_address, validate_service_config, FileServiceConfig, FileTransferEvent,
+            emit_file_transfer, FileServicePublicConfig, FileTransferEvent,
             DEFAULT_FTP_PASSIVE_END, DEFAULT_FTP_PASSIVE_START,
         },
         password::passwords_equal,
+        runtime::Runtime,
+        FileServiceProtocol,
     },
     logging,
 };
 
 const FTP_IDLE_SESSION_TIMEOUT_SECS: u64 = 300;
-
-pub(crate) struct FtpRuntimeHandle {
-    shutdown_tx: watch::Sender<bool>,
-    cleanup: Arc<tokio::sync::OnceCell<Result<(), String>>>,
-    pub(crate) accept_task: tauri::async_runtime::JoinHandle<()>,
-    passive_ports: RangeInclusive<u16>,
-}
 
 struct PasswordAuthenticator {
     username: String,
@@ -57,18 +49,19 @@ impl Authenticator for PasswordAuthenticator {
         credentials: &Credentials,
     ) -> Result<Principal, AuthenticationError> {
         // 审计拒绝事件：只记用户名，绝不记口令。
-        if username != self.username {
+        let provided = credentials.password.as_deref().unwrap_or_default();
+        let error = if username != self.username {
+            Some(AuthenticationError::BadUser)
+        } else if !passwords_equal(provided, &self.password.read()) {
+            Some(AuthenticationError::BadPassword)
+        } else {
+            None
+        };
+        if let Some(error) = error {
             logging::event("ftp.runtime", "ftp.auth.rejected")
                 .field("username", username)
                 .info();
-            return Err(AuthenticationError::BadUser);
-        }
-        let provided = credentials.password.as_deref().unwrap_or("");
-        if !passwords_equal(provided, &self.password.read()) {
-            logging::event("ftp.runtime", "ftp.auth.rejected")
-                .field("username", username)
-                .info();
-            return Err(AuthenticationError::BadPassword);
+            return Err(error);
         }
         Ok(Principal {
             username: username.to_string(),
@@ -83,7 +76,7 @@ struct TransferListener(AppHandle);
 impl DataListener for TransferListener {
     async fn receive_data_event(&self, event: DataEvent, meta: EventMeta) {
         if let Some(event) = completed_transfer(event, meta.username) {
-            emit_file_transfer(&self.0, event);
+            emit_file_transfer(&self.0, &event);
         }
     }
 }
@@ -95,19 +88,10 @@ fn completed_transfer(event: DataEvent, peer: String) -> Option<FileTransferEven
         DataEvent::Put { path, bytes } => ("write", path, bytes),
         _ => return None,
     };
-    let now = crate::unix_timestamp_millis();
-    Some(FileTransferEvent {
-        transfer_id: crate::ids::new_id(),
-        direction: direction.into(),
-        name,
-        peer,
-        transferred: bytes,
-        total: bytes,
-        started_at_ms: now,
-        updated_at_ms: now,
-        done: true,
-        error: None,
-    })
+    let mut event = FileTransferEvent::new(crate::ids::new_id(), direction, name, peer, bytes);
+    event.transferred = bytes;
+    event.done = true;
+    Some(event)
 }
 
 // service() 消耗一个 Server，每个连接单独构建协议处理器。
@@ -167,36 +151,14 @@ impl<L: DataListener + Clone + 'static> Sessions<L> {
     }
 }
 
-async fn bind_control(
-    address: std::net::SocketAddr,
-    passive_ports: RangeInclusive<u16>,
-) -> Result<std::net::TcpListener, String> {
-    let sockets = elevated::bind_service_sockets(
-        ServiceRule {
-            prefix: FTP_RULE_PREFIX,
-            action: "ftp.firewall.allow",
-            protocol: crate::firewall::FirewallProtocol::Tcp,
-            ports: firewall::ftp_ports(address.port(), passive_ports),
-        },
-        vec![BindSpec::tcp(address)],
-        None,
-    )
-    .await?;
-    match sockets.into_iter().next() {
-        Some(BoundSocket::Tcp(socket)) => Ok(socket),
-        _ => Err("The FTP control listener was not created.".into()),
-    }
-}
-
 pub(crate) async fn start_runtime(
     app: AppHandle,
-    config: &FileServiceConfig,
+    config: FileServicePublicConfig,
+    root: PathBuf,
+    bind_addr: std::net::SocketAddr,
     password: SharedPassword,
-) -> Result<FtpRuntimeHandle, String> {
-    validate_service_config("FTP", config)?;
-    let root = canonical_shared_dir("FTP", &config.shared_dir).await?;
+) -> Result<Runtime, String> {
     let passive_ports = DEFAULT_FTP_PASSIVE_START..=DEFAULT_FTP_PASSIVE_END;
-    let bind_addr = parse_bind_address("FTP", &config.bind_ip, config.port)?;
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let auth = Arc::new(PasswordAuthenticator {
         username: config.username.clone(),
@@ -205,7 +167,7 @@ pub(crate) async fn start_runtime(
     let sessions = Sessions {
         root,
         auth,
-        passive_ports: passive_ports.clone(),
+        passive_ports,
         events: TransferListener(app.clone()),
     };
     // 在授权前确认文件系统后端能够打开共享目录，无需创建一次性协议实例。
@@ -214,78 +176,10 @@ pub(crate) async fn start_runtime(
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| format!("failed to open FTP shared directory: {error}"))?;
-    let shutdown_observer = shutdown_rx.clone();
-    let socket = bind_control(bind_addr, passive_ports.clone()).await?;
-    let listening = match sessions.start(socket, shutdown_rx).await {
-        Ok(worker) => worker,
-        Err(error) => {
-            return match firewall::remove_ftp_ports(config.port, passive_ports).await {
-                Ok(()) => Err(error),
-                Err(cleanup) => Err(format!("{error}. Firewall cleanup failed: {cleanup}")),
-            };
-        }
-    };
-    // 异常退出与手动停止可能重叠。共享清理结果，取消授权也不自动重试。
-    let cleanup = Arc::new(tokio::sync::OnceCell::new());
-    let task_cleanup = cleanup.clone();
-    let task_port = config.port;
-    let task_passive_ports = passive_ports.clone();
-    let stopped_config = config.clone();
-    let status_app = app;
-    let accept_task = tauri::async_runtime::spawn(async move {
-        let result = listening
-            .await
-            .unwrap_or_else(|error| Err(error.to_string()));
-        if let Err(error) = result {
-            logging::event("ftp.runtime", "ftp.task.failed")
-                .field("error", &error)
-                .warn();
-            if !*shutdown_observer.borrow() {
-                // 非主动停机时没有调用方负责清理防火墙。
-                if let Err(cleanup_error) = task_cleanup
-                    .get_or_init(|| firewall::remove_ftp_ports(task_port, task_passive_ports))
-                    .await
-                {
-                    logging::event("ftp.runtime", "ftp.firewall.cleanup_failed")
-                        .field("error", cleanup_error)
-                        .warn();
-                }
-                emit_file_service_config(&status_app, stopped_config);
-            }
-        }
-    });
-    logging::event("ftp.runtime", "ftp.start.success")
-        .field("bind_ip", &config.bind_ip)
-        .field("port", config.port)
-        .field("passive_start", DEFAULT_FTP_PASSIVE_START)
-        .field("passive_end", DEFAULT_FTP_PASSIVE_END)
-        .info();
-    Ok(FtpRuntimeHandle {
-        cleanup,
-        shutdown_tx,
-        accept_task,
-        passive_ports,
-    })
-}
-
-pub(crate) async fn stop_runtime(runtime: FtpRuntimeHandle, port: u16) -> Result<(), String> {
-    let _ = runtime.shutdown_tx.send(true);
-    let task_result = await_runtime_task("FTP", listener::DRAIN_TIMEOUT, runtime.accept_task).await;
-    let firewall_result = runtime
-        .cleanup
-        .get_or_init(|| firewall::remove_ftp_ports(port, runtime.passive_ports))
-        .await
-        .clone();
-    // 两个清理步骤相互独立：任一失败都要上报，不能让先到的 `?` 吞掉另一个错误。
-    match (task_result, firewall_result) {
-        (Err(task), Err(firewall)) => return Err(format!("{task}; {firewall}")),
-        (Err(error), _) | (_, Err(error)) => return Err(error),
-        (Ok(()), Ok(())) => {}
-    }
-    logging::event("ftp.runtime", "ftp.stop.success")
-        .field("port", port)
-        .info();
-    Ok(())
+    let protocol = FileServiceProtocol::Ftp;
+    let socket = protocol.bind_tcp(bind_addr).await?;
+    let worker = sessions.start(socket, shutdown_rx).await;
+    Runtime::tcp(app, config, protocol, shutdown_tx, worker).await
 }
 
 #[cfg(test)]
@@ -310,7 +204,7 @@ mod tests {
         time::timeout,
     };
 
-    use super::{bind_control, listener, PasswordAuthenticator, Sessions};
+    use super::{listener, FileServiceProtocol, PasswordAuthenticator, Sessions};
 
     const IO_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -510,7 +404,9 @@ mod tests {
             password: Arc::new(parking_lot::RwLock::new("test-only".into())),
         });
         assert!(!format!("{auth:?}").contains("test-only"));
-        let result = bind_control(occupied.local_addr().unwrap(), 50000..=50100).await;
+        let result = FileServiceProtocol::Ftp
+            .bind_tcp(occupied.local_addr().unwrap())
+            .await;
         assert!(result.is_err());
     }
 

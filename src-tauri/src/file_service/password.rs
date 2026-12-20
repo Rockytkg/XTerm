@@ -64,6 +64,12 @@ pub(crate) fn resolve_password(vault: &impl PasswordVault) -> String {
     }
 }
 
+pub(super) async fn store(password: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || set_password(&KeyringPasswordVault, &password))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
 /// Stores a new file service password in the keyring. An empty password
 /// resets the service to the built-in default and removes the keyring entry.
 pub(crate) fn set_password(vault: &impl PasswordVault, password: &str) -> Result<String, String> {

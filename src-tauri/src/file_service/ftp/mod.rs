@@ -1,3 +1,3 @@
 mod passive;
-pub(crate) mod protocol;
-pub(crate) use protocol::{start_runtime, stop_runtime, FtpRuntimeHandle};
+mod protocol;
+pub(super) use protocol::start_runtime;

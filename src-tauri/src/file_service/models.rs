@@ -1,17 +1,14 @@
-use std::{collections::HashMap, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{net::SocketAddr, path::PathBuf};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
 use crate::{
-    logging,
-    network_interface::{validate_bind_ip, DEFAULT_WILDCARD_BIND_IP},
-    storage::repository::SettingsRepository,
+    logging, network_interface::validate_bind_ip, storage::repository::SettingsRepository,
 };
 
 pub(crate) const FILE_TRANSFER_EVENT: &str = "file-transfer";
 pub(crate) const FILE_SERVICE_CONFIG_EVENT: &str = "file-service-config";
-pub(crate) const DEFAULT_FILE_SERVICE_BIND_IP: &str = DEFAULT_WILDCARD_BIND_IP;
 pub(crate) const DEFAULT_TFTP_PORT: u16 = 69;
 pub(crate) const FILE_SERVICE_BIND_IP_KEY: &str = "fileServiceBindIp";
 pub(crate) const DEFAULT_SFTP_PORT: u16 = 22;
@@ -29,60 +26,6 @@ pub(crate) fn default_port(protocol: &str) -> u16 {
         "ftp" => DEFAULT_FTP_PORT,
         "sftp" => DEFAULT_SFTP_PORT,
         _ => DEFAULT_TFTP_PORT,
-    }
-}
-
-/// Shared pre-start validation for the authenticated services (FTP/SFTP):
-/// a username is required.
-pub(crate) fn validate_service_config(
-    service: &str,
-    config: &FileServiceConfig,
-) -> Result<(), String> {
-    if config.username.trim().is_empty() {
-        return Err(format!("{service} username is required."));
-    }
-    Ok(())
-}
-
-pub(crate) fn parse_bind_address(
-    service: &str,
-    bind_ip: &str,
-    port: u16,
-) -> Result<SocketAddr, String> {
-    let ip = bind_ip
-        .parse()
-        .map_err(|_| format!("invalid {service} bind IP address '{bind_ip}'"))?;
-    Ok(SocketAddr::new(ip, port))
-}
-
-pub(crate) async fn canonical_shared_dir(service: &str, path: &str) -> Result<PathBuf, String> {
-    let path = tokio::fs::canonicalize(path)
-        .await
-        .map_err(|error| format!("failed to resolve {service} shared directory: {error}"))?;
-    if path.is_dir() {
-        Ok(path)
-    } else {
-        Err(format!("The {service} shared path is not a directory."))
-    }
-}
-
-/// Waits for a service accept task to finish after shutdown was signalled,
-/// aborting it once `drain_timeout` elapses so a stuck task cannot hang the
-/// stop command forever.
-pub(crate) async fn await_runtime_task(
-    service: &str,
-    drain_timeout: Duration,
-    task: tauri::async_runtime::JoinHandle<()>,
-) -> Result<(), String> {
-    use crate::runtime_task::RuntimeTaskOutcome;
-    match crate::runtime_task::await_runtime_task(task, drain_timeout).await {
-        RuntimeTaskOutcome::Completed => Ok(()),
-        RuntimeTaskOutcome::JoinFailed(error) => {
-            Err(format!("{service} server task failed: {error}"))
-        }
-        RuntimeTaskOutcome::TimedOut => Err(format!(
-            "timed out stopping {service} server; the server task was aborted"
-        )),
     }
 }
 
@@ -113,29 +56,30 @@ pub(crate) struct FileServicePublicConfig {
     pub running: bool,
 }
 
-impl FileServicePublicConfig {
-    pub(crate) fn from_config(config: &FileServiceConfig) -> Self {
+impl From<FileServiceConfig> for FileServicePublicConfig {
+    fn from(config: FileServiceConfig) -> Self {
         Self {
-            protocol: config.protocol.clone(),
-            bind_ip: config.bind_ip.clone(),
+            protocol: config.protocol,
+            bind_ip: config.bind_ip,
             port: config.port,
-            shared_dir: config.shared_dir.clone(),
-            username: config.username.clone(),
+            shared_dir: config.shared_dir,
+            username: config.username,
             password_set: super::password::is_explicit_password(&config.password),
             running: config.running,
         }
     }
 }
 
+#[cfg(test)]
 impl Default for FileServiceConfig {
     fn default() -> Self {
         Self {
             protocol: "tftp".to_string(),
-            bind_ip: DEFAULT_FILE_SERVICE_BIND_IP.to_string(),
+            bind_ip: crate::network_interface::DEFAULT_WILDCARD_BIND_IP.to_string(),
             port: DEFAULT_TFTP_PORT,
             shared_dir: default_shared_dir(),
             username: "admin".to_string(),
-            password: "admin".to_string(),
+            password: super::password::DEFAULT_FILE_SERVICE_PASSWORD.to_string(),
             running: false,
         }
     }
@@ -156,10 +100,6 @@ pub(crate) struct FileTransferEvent {
     pub error: Option<String>,
 }
 
-pub(crate) struct FileServiceSettings {
-    pub(crate) config: FileServiceConfig,
-}
-
 /// Reads a single setting, logging a read failure (key only, never the
 /// value) and returning `None` so the caller falls back to its default.
 fn setting_value_or(store: &impl SettingsRepository, key: &str) -> Option<String> {
@@ -175,7 +115,7 @@ fn setting_value_or(store: &impl SettingsRepository, key: &str) -> Option<String
     }
 }
 
-impl FileServiceSettings {
+impl FileServiceConfig {
     pub(crate) fn from_store(store: &impl SettingsRepository) -> Self {
         let bind_ip = crate::network_interface::load_bind_ip(store, FILE_SERVICE_BIND_IP_KEY);
         let protocol = setting_value_or(store, FILE_SERVICE_PROTOCOL_KEY)
@@ -190,23 +130,23 @@ impl FileServiceSettings {
             .unwrap_or_else(default_shared_dir);
         let port = default_port(&protocol);
         Self {
-            config: FileServiceConfig {
-                protocol: protocol.clone(),
-                bind_ip,
-                port,
-                shared_dir,
-                username,
-                password,
-                running: false,
-            },
+            protocol,
+            bind_ip,
+            port,
+            shared_dir,
+            username,
+            password,
+            running: false,
         }
     }
 
-    pub(crate) fn config_snapshot(&self, running: bool) -> FileServiceConfig {
-        FileServiceConfig {
-            running,
-            ..self.config.clone()
-        }
+    pub(super) fn persist(&self, store: &impl SettingsRepository) -> Result<(), String> {
+        store.set_settings(&[
+            (FILE_SERVICE_BIND_IP_KEY, &self.bind_ip),
+            (FILE_SERVICE_PROTOCOL_KEY, &self.protocol),
+            (FILE_SERVICE_SHARED_DIR_KEY, &self.shared_dir),
+            (FILE_SERVICE_USERNAME_KEY, &self.username),
+        ])
     }
 }
 
@@ -216,132 +156,32 @@ fn default_shared_dir() -> String {
         .unwrap_or_default()
 }
 
-#[derive(Default, Debug)]
-struct TransferState {
-    direction: String,
-    name: String,
-    peer: String,
-    transferred: u64,
-    total: u64,
-    started_at_ms: u128,
-    updated_at_ms: u128,
-}
-
-#[derive(Debug)]
-pub(crate) struct TransferRegistry {
-    transfers: parking_lot::Mutex<HashMap<String, TransferState>>,
-}
-
-impl TransferRegistry {
-    pub(crate) fn new() -> Arc<Self> {
-        Arc::new(Self {
-            transfers: parking_lot::Mutex::new(HashMap::new()),
-        })
+pub(super) async fn prepare_service(
+    config: &FileServiceConfig,
+) -> Result<(PathBuf, SocketAddr), String> {
+    let address = SocketAddr::new(validate_bind_ip(&config.bind_ip)?, config.port);
+    if config.protocol != "tftp" && config.username.trim().is_empty() {
+        return Err(format!(
+            "{} username is required.",
+            config.protocol.to_ascii_uppercase()
+        ));
     }
-
-    pub(crate) fn start_transfer(
-        &self,
-        transfer_id: &str,
-        direction: &str,
-        name: &str,
-        peer: &str,
-        total: u64,
-    ) {
-        let now = crate::unix_timestamp_millis();
-        self.transfers.lock().insert(
-            transfer_id.to_string(),
-            TransferState {
-                direction: direction.to_string(),
-                name: name.to_string(),
-                peer: peer.to_string(),
-                total,
-                started_at_ms: now,
-                updated_at_ms: now,
-                ..Default::default()
-            },
-        );
-    }
-
-    pub(crate) fn record_progress(
-        &self,
-        transfer_id: &str,
-        bytes: u64,
-    ) -> Option<FileTransferEvent> {
-        if bytes == 0 {
-            return self.transfer_event(transfer_id, false, None);
-        }
-        let mut transfers = self.transfers.lock();
-        let transfer = transfers.get_mut(transfer_id)?;
-        transfer.transferred = transfer.transferred.saturating_add(bytes);
-        transfer.updated_at_ms = crate::unix_timestamp_millis();
-        Some(Self::event_from_state(transfer_id, transfer, false, None))
-    }
-
-    pub(crate) fn finish_transfer(
-        &self,
-        transfer_id: &str,
-        error: Option<String>,
-    ) -> Option<FileTransferEvent> {
-        let mut transfer = self.transfers.lock().remove(transfer_id)?;
-        transfer.updated_at_ms = crate::unix_timestamp_millis();
-        if transfer.total < transfer.transferred {
-            transfer.total = transfer.transferred;
-        }
-        Some(Self::event_from_state(
-            transfer_id,
-            &transfer,
-            error.is_none(),
-            error,
-        ))
-    }
-
-    pub(crate) fn transfer_event(
-        &self,
-        transfer_id: &str,
-        done: bool,
-        error: Option<String>,
-    ) -> Option<FileTransferEvent> {
-        let transfers = self.transfers.lock();
-        let transfer = transfers.get(transfer_id)?;
-        Some(Self::event_from_state(transfer_id, transfer, done, error))
-    }
-
-    fn event_from_state(
-        transfer_id: &str,
-        transfer: &TransferState,
-        done: bool,
-        error: Option<String>,
-    ) -> FileTransferEvent {
-        FileTransferEvent {
-            transfer_id: transfer_id.to_string(),
-            direction: transfer.direction.clone(),
-            name: transfer.name.clone(),
-            peer: transfer.peer.clone(),
-            transferred: transfer.transferred,
-            total: transfer.total,
-            started_at_ms: transfer.started_at_ms,
-            updated_at_ms: transfer.updated_at_ms,
-            done,
-            error,
-        }
-    }
-}
-
-pub(crate) async fn validate_file_service_config(config: &FileServiceConfig) -> Result<(), String> {
-    validate_bind_ip(&config.bind_ip)?;
     if config.shared_dir.trim().is_empty() {
         return Err("Choose a shared directory before starting the file service.".to_string());
     }
-    let metadata = tokio::fs::metadata(&config.shared_dir)
+    let root = tokio::fs::canonicalize(&config.shared_dir)
+        .await
+        .map_err(|e| format!("failed to resolve shared directory: {e}"))?;
+    let metadata = tokio::fs::metadata(&root)
         .await
         .map_err(|error| format!("failed to read shared directory: {error}"))?;
     if !metadata.is_dir() {
         return Err("The shared path is not a directory.".to_string());
     }
-    Ok(())
+    Ok((root, address))
 }
 
-pub(crate) fn emit_file_transfer(app: &AppHandle, event: FileTransferEvent) {
+pub(crate) fn emit_file_transfer(app: &AppHandle, event: &FileTransferEvent) {
     if let Err(error) = app.emit(FILE_TRANSFER_EVENT, event) {
         logging::event("file_service.events", "file_service.transfer.emit_failed")
             .field("error", error)
@@ -349,9 +189,7 @@ pub(crate) fn emit_file_transfer(app: &AppHandle, event: FileTransferEvent) {
     }
 }
 
-pub(crate) fn emit_file_service_config(app: &AppHandle, mut config: FileServiceConfig) {
-    config.running = false;
-    let public = FileServicePublicConfig::from_config(&config);
+pub(crate) fn emit_file_service_config(app: &AppHandle, public: FileServicePublicConfig) {
     if let Err(error) = app.emit(FILE_SERVICE_CONFIG_EVENT, public) {
         logging::event("file_service.events", "file_service.config.emit_failed")
             .field("error", error)
@@ -361,9 +199,7 @@ pub(crate) fn emit_file_service_config(app: &AppHandle, mut config: FileServiceC
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        validate_service_config, FileServiceConfig, FileServicePublicConfig, TransferRegistry,
-    };
+    use super::{prepare_service, FileServiceConfig, FileServicePublicConfig};
 
     #[test]
     fn public_config_never_serializes_the_password() {
@@ -373,7 +209,7 @@ mod tests {
             ..Default::default()
         };
 
-        let public = FileServicePublicConfig::from_config(&config);
+        let public = FileServicePublicConfig::from(config.clone());
         let raw = serde_json::to_value(&public).expect("public config should serialize");
 
         assert!(raw.get("password").is_none());
@@ -386,44 +222,23 @@ mod tests {
     #[test]
     fn default_password_is_reported_as_not_set() {
         let config = FileServiceConfig::default();
-        let public = FileServicePublicConfig::from_config(&config);
+        let public = FileServicePublicConfig::from(config);
         assert!(!public.password_set);
     }
 
-    #[test]
-    fn transfer_completion_is_idempotent() {
-        let registry = TransferRegistry::new();
-        registry.start_transfer("transfer", "read", "file.bin", "peer", 10);
-        registry.record_progress("transfer", 4);
-
-        let event = registry
-            .finish_transfer("transfer", Some("connection lost".to_string()))
-            .expect("active transfer should produce a terminal event");
-        assert_eq!(event.transferred, 4);
-        assert_eq!(event.error.as_deref(), Some("connection lost"));
-        assert!(registry.finish_transfer("transfer", None).is_none());
-    }
-
-    #[test]
-    fn validate_service_config_rejects_blank_username() {
-        let config = FileServiceConfig {
-            username: "  ".to_string(),
+    #[tokio::test]
+    async fn only_authenticated_protocols_require_a_username() {
+        let mut config = FileServiceConfig {
+            username: "  ".into(),
             ..Default::default()
         };
-        assert!(validate_service_config("SFTP", &config).is_err());
-    }
-
-    #[test]
-    fn restarting_the_same_transfer_id_does_not_duplicate_completion() {
-        let registry = TransferRegistry::new();
-        registry.start_transfer("transfer", "read", "old.bin", "peer", 10);
-        registry.start_transfer("transfer", "write", "new.bin", "peer", 20);
-
-        let event = registry
-            .finish_transfer("transfer", None)
-            .expect("replacement transfer should remain active");
-        assert_eq!(event.direction, "write");
-        assert_eq!(event.name, "new.bin");
-        assert!(registry.finish_transfer("transfer", None).is_none());
+        assert!(prepare_service(&config).await.is_ok());
+        for protocol in ["ftp", "sftp"] {
+            config.protocol = protocol.into();
+            assert!(prepare_service(&config)
+                .await
+                .unwrap_err()
+                .contains("username"));
+        }
     }
 }

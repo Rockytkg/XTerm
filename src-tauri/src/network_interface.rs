@@ -36,10 +36,9 @@ pub(crate) fn resolve_network_interfaces() -> Result<Vec<NetworkInterface>, Stri
 }
 
 // A saved address can temporarily disappear. Only bind() can establish availability.
-pub(crate) fn validate_bind_ip(bind_ip: &str) -> Result<(), String> {
+pub(crate) fn validate_bind_ip(bind_ip: &str) -> Result<IpAddr, String> {
     bind_ip
         .parse::<IpAddr>()
-        .map(|_| ())
         .map_err(|_| format!("invalid bind IP address '{bind_ip}'"))
 }
 

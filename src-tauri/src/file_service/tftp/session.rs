@@ -6,20 +6,22 @@ use std::{
     fs, io,
     net::{IpAddr, SocketAddr},
     path::{Component, Path, PathBuf},
-    sync::Arc,
     time::Duration,
 };
 
 use tokio::{
     fs::File,
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader},
     net::UdpSocket,
-    sync::{watch, Semaphore},
+    sync::watch,
     time::{timeout_at, Instant},
 };
 
 use crate::{
-    file_service::models::{FileTransferEvent, TransferRegistry},
+    file_service::{
+        models::FileTransferEvent,
+        transfer::{TransferEmitter, TransferProgress},
+    },
     logging,
 };
 
@@ -33,26 +35,11 @@ use super::{
 };
 
 const TFTP_MAX_RETRIES: usize = 5;
-const TFTP_PROGRESS_INTERVAL: Duration = Duration::from_millis(80);
-
-/// Tracks the requests that currently own a session so the accept loops can
-/// drop retransmitted RRQ/WRQ duplicates instead of spawning phantom
-/// transfers.  Keyed by (peer, opcode, filename).
-pub(super) type ActiveRequests =
-    Arc<parking_lot::Mutex<std::collections::HashSet<(SocketAddr, Opcode, String)>>>;
-
-/// How sessions report progress to the UI.  A closure (rather than an
-/// `AppHandle`) keeps the session logic testable without a Tauri runtime.
-pub(super) type TransferEmitter = Arc<dyn Fn(FileTransferEvent) + Send + Sync>;
-
 #[derive(Clone)]
 pub(super) struct SessionContext {
     pub(super) emitter: TransferEmitter,
-    pub(super) shared: Arc<TransferRegistry>,
     pub(super) root: PathBuf,
     pub(super) local_ip: IpAddr,
-    pub(super) session_permits: Arc<Semaphore>,
-    pub(super) active_requests: ActiveRequests,
 }
 
 struct ResolvedTransfer {
@@ -131,74 +118,12 @@ impl Drop for PendingUpload {
     }
 }
 
-/// Emits throttled progress events and guarantees a terminal event: if the
-/// transfer task dies without calling `finish`, `Drop` closes the registry
-/// entry instead of leaking an "active" transfer forever.
-struct TransferProgress {
-    emitter: TransferEmitter,
-    shared: Arc<TransferRegistry>,
-    id: String,
-    last_emit: Instant,
-    finished: bool,
-}
-
-impl TransferProgress {
-    fn new(context: &SessionContext, id: String) -> Self {
-        Self {
-            emitter: context.emitter.clone(),
-            shared: context.shared.clone(),
-            id,
-            last_emit: Instant::now(),
-            finished: false,
-        }
-    }
-
-    fn add(&mut self, bytes: usize, force: bool) {
-        if let Some(event) = self.shared.record_progress(&self.id, bytes as u64) {
-            if force || self.last_emit.elapsed() >= TFTP_PROGRESS_INTERVAL {
-                (self.emitter)(event);
-                self.last_emit = Instant::now();
-            }
-        }
-    }
-
-    fn finish(mut self, result: &Result<(), TransferError>) {
-        let error = result.as_ref().err().map(ToString::to_string);
-        if let Some(event) = self.shared.finish_transfer(&self.id, error) {
-            (self.emitter)(event);
-        }
-        self.finished = true;
-    }
-}
-
-impl Drop for TransferProgress {
-    fn drop(&mut self) {
-        if self.finished {
-            return;
-        }
-        if let Some(event) = self.shared.finish_transfer(
-            &self.id,
-            Some("TFTP transfer task ended before completion".to_string()),
-        ) {
-            (self.emitter)(event);
-        }
-    }
-}
-
 pub(super) async fn serve_session(
     context: SessionContext,
     peer: SocketAddr,
     request: Request,
     mut shutdown_rx: watch::Receiver<bool>,
 ) -> Result<(), TransferError> {
-    // Bound the number of concurrent transfers so a flood of requests cannot
-    // exhaust file handles or ephemeral ports.
-    let _session_permit = context
-        .session_permits
-        .clone()
-        .acquire_owned()
-        .await
-        .map_err(|_| TransferError::undefined("TFTP session limiter closed"))?;
     let transfer_ip = if context.local_ip.is_unspecified() {
         discover_local_ip(peer).map_err(|error| {
             TransferError::undefined(format!("failed to select TFTP interface: {error}"))
@@ -273,37 +198,39 @@ async fn serve_read(
             )),
             _ => TransferError::undefined(format!("failed to open '{}': {error}", path.display())),
         })?;
-    let mut source = Vec::new();
-    file.read_to_end(&mut source).await.map_err(|error| {
-        TransferError::undefined(format!("failed to read '{}': {error}", path.display()))
-    })?;
-    if request.mode == TransferMode::Netascii {
-        source = encode_netascii(&source);
+    let metadata = file
+        .metadata()
+        .await
+        .map_err(|error| io_transfer_error("stat", &path, error))?;
+    if !metadata.is_file() {
+        return Err(TransferError::access_violation(
+            "TFTP requires a regular file",
+        ));
     }
-    // RFC 2349 reports the octets that the client will receive.  Netascii
-    // expands LF and CR while converting the local representation.
-    let transfer_size = source.len() as u64;
-    let negotiated = negotiate(&request, transfer_size, true);
-    context
-        .shared
-        .start_transfer(&id, "read", &name, &peer.to_string(), transfer_size);
-    emit_transfer_start(context, &id);
-    let mut progress = TransferProgress::new(context, id);
-    let result = match send_oack(socket, peer, &negotiated, shutdown_rx).await {
-        Ok(()) => {
-            send_file(
-                socket,
-                peer,
-                &source,
-                negotiated,
-                &mut progress,
-                shutdown_rx,
-            )
-            .await
+    let transfer_size = if request.mode == TransferMode::Octet {
+        metadata.len()
+    } else if request.options.iter().any(|(key, _)| key == "tsize") {
+        // RFC 2349 需要转换后的字节数，仅客户端明确请求时才预扫描。
+        tokio::select! {
+            _ = shutdown_rx.changed() => return Err(TransferError::Shutdown),
+            size = netascii_size(&mut file) => size.map_err(|e| io_transfer_error("read", &path, e))?,
         }
+    } else {
+        0
+    };
+    let source = Download::new(file, request.mode);
+    let negotiated = negotiate(&request, transfer_size, true);
+    let event = FileTransferEvent::new(id, "read", name, peer.to_string(), transfer_size);
+    let mut progress = TransferProgress::start(
+        event,
+        context.emitter.clone(),
+        "TFTP transfer task ended before completion",
+    );
+    let result = match send_oack(socket, peer, &negotiated, shutdown_rx).await {
+        Ok(()) => send_file(socket, peer, source, negotiated, &mut progress, shutdown_rx).await,
         Err(error) => Err(error),
     };
-    progress.finish(&result);
+    progress.finish(result.as_ref().err().map(ToString::to_string));
     result
 }
 
@@ -337,11 +264,12 @@ async fn serve_write(
             pending_upload.path.display()
         ))
     })?;
-    context
-        .shared
-        .start_transfer(&id, "write", &name, &peer.to_string(), transfer_size);
-    emit_transfer_start(context, &id);
-    let mut progress = TransferProgress::new(context, id);
+    let event = FileTransferEvent::new(id, "write", name, peer.to_string(), transfer_size);
+    let mut progress = TransferProgress::start(
+        event,
+        context.emitter.clone(),
+        "TFTP transfer task ended before completion",
+    );
     // The final ACK promises that the upload succeeded. Delay it until
     // both buffered writes and the rename have completed.
     let result = async {
@@ -372,7 +300,7 @@ async fn serve_write(
         send_packet(socket, peer, &ack_packet(last_block)).await
     }
     .await;
-    progress.finish(&result);
+    progress.finish(result.as_ref().err().map(ToString::to_string));
     result
 }
 
@@ -401,18 +329,16 @@ impl Window {
         block_size: usize,
         window_size: usize,
     ) -> Self {
-        let mut end = offset;
-        let mut count = 0usize;
-        let mut is_final = false;
-        while count < window_size.max(1) {
-            let take = (source_len - end).min(block_size);
-            end += take;
-            count += 1;
-            if take < block_size {
-                is_final = true;
-                break;
-            }
-        }
+        let available = source_len - offset;
+        let capacity = block_size * window_size;
+        let end = offset + available.min(capacity);
+        let is_final = available < capacity;
+        // 文件长度整除分块大小时，还需一个空 DATA 包。
+        let count = if is_final {
+            available / block_size + 1
+        } else {
+            window_size
+        };
         Self {
             offset,
             end,
@@ -421,61 +347,120 @@ impl Window {
             is_final,
         }
     }
+}
 
-    fn next(self, source_len: usize, block_size: usize, window_size: usize) -> Self {
-        Self::plan(
-            source_len,
-            self.end,
-            self.last.wrapping_add(1),
-            block_size,
-            window_size,
-        )
+const READ_CHUNK: usize = 32 * 1024;
+
+async fn netascii_size(file: &mut File) -> io::Result<u64> {
+    let mut buffer = vec![0; READ_CHUNK];
+    let mut size = 0;
+    loop {
+        let read = file.read(&mut buffer).await?;
+        if read == 0 {
+            break;
+        }
+        size += (read + memchr::memchr2_iter(b'\r', b'\n', &buffer[..read]).count()) as u64;
+    }
+    file.rewind().await?;
+    Ok(size)
+}
+
+// 只保留当前窗口与少量预读数据。ACK 到达前不读下一个窗口，重发使用相同字节。
+struct Download {
+    file: BufReader<File>,
+    data: Vec<u8>,
+    mode: TransferMode,
+}
+
+impl Download {
+    fn new(file: File, mode: TransferMode) -> Self {
+        Self {
+            file: BufReader::with_capacity(READ_CHUNK, file),
+            data: Vec::new(),
+            mode,
+        }
+    }
+
+    async fn window(
+        &mut self,
+        previous: Option<Window>,
+        options: &Negotiated,
+    ) -> io::Result<Window> {
+        use tokio::io::AsyncBufReadExt;
+        let mut offset = previous.map_or(0, |window| window.end);
+        let capacity = options.block_size * options.window_size;
+        while self.data.len() - offset < capacity {
+            let bytes = self.file.fill_buf().await?;
+            if bytes.is_empty() {
+                break;
+            }
+            self.data.drain(..offset);
+            offset = 0;
+            match self.mode {
+                TransferMode::Octet => self.data.extend_from_slice(bytes),
+                TransferMode::Netascii => encode_netascii(bytes, &mut self.data),
+            }
+            let len = bytes.len();
+            self.file.consume(len);
+        }
+        let first = previous.map_or(1, |window| window.last.wrapping_add(1));
+        Ok(Window::plan(
+            self.data.len(),
+            offset,
+            first,
+            options.block_size,
+            options.window_size,
+        ))
     }
 }
 
 async fn send_file(
     socket: &UdpSocket,
     peer: SocketAddr,
-    source: &[u8],
+    mut source: Download,
     negotiated: Negotiated,
     progress: &mut TransferProgress,
     shutdown_rx: &mut watch::Receiver<bool>,
 ) -> Result<(), TransferError> {
     let mut scratch = Vec::with_capacity(4 + negotiated.block_size);
     let mut retries = 0;
-    let mut window = Window::plan(
-        source.len(),
-        0,
-        1,
-        negotiated.block_size,
-        negotiated.window_size,
-    );
+    let mut previous = None;
     loop {
-        send_window(
-            socket,
-            peer,
-            source,
-            window,
-            negotiated.block_size,
-            &mut scratch,
-        )
-        .await?;
-        match wait_for_ack(socket, peer, window.last, negotiated.timeout, shutdown_rx).await? {
-            AckOutcome::Acked => {
-                retries = 0;
-                progress.add(window.end - window.offset, window.is_final);
-                if window.is_final {
-                    return Ok(());
+        let window = tokio::select! {
+            biased;
+            _ = shutdown_rx.changed() => return Err(TransferError::Shutdown),
+            result = source.window(previous, &negotiated) => result.map_err(|e| {
+                TransferError::undefined(format!("failed to read TFTP file: {e}"))
+            })?,
+        };
+        loop {
+            send_window(
+                socket,
+                peer,
+                &source.data,
+                window,
+                negotiated.block_size,
+                &mut scratch,
+            )
+            .await?;
+            match wait_for_ack(socket, peer, window.last, negotiated.timeout, shutdown_rx).await? {
+                AckOutcome::Acked => {
+                    retries = 0;
+                    progress.add(window.end - window.offset);
+                    if window.is_final {
+                        return Ok(());
+                    }
+                    previous = Some(window);
+                    break;
                 }
-                window = window.next(source.len(), negotiated.block_size, negotiated.window_size);
-            }
-            AckOutcome::Resend => {
-                retries += 1;
-                if retries > TFTP_MAX_RETRIES {
-                    return Err(TransferError::Timeout(format!(
-                        "timed out waiting for ACK {}",
-                        window.last
-                    )));
+                AckOutcome::Resend => {
+                    retries += 1;
+                    if retries > TFTP_MAX_RETRIES {
+                        return Err(TransferError::Timeout(format!(
+                            "timed out waiting for ACK {}",
+                            window.last
+                        )));
+                    }
                 }
             }
         }
@@ -574,7 +559,7 @@ async fn receive_file(
                 send_packet(socket, peer, &retry_packet).await?;
                 in_window = 0;
             }
-            progress.add(raw_len, final_data);
+            progress.add(raw_len);
             if final_data {
                 if pending_cr {
                     target.write(b"\r").await?;
@@ -744,12 +729,6 @@ pub(super) async fn send_error(
         .await
 }
 
-fn emit_transfer_start(context: &SessionContext, id: &str) {
-    if let Some(event) = context.shared.transfer_event(id, false, None) {
-        (context.emitter)(event);
-    }
-}
-
 /// Maps a client-supplied filename onto the shared root, rejecting any
 /// traversal outside it with RFC 1350 error 2 (Access violation).
 ///
@@ -839,6 +818,55 @@ mod tests {
     };
 
     #[tokio::test]
+    async fn streamed_download_preserves_bytes_and_bounds_read_ahead() {
+        use super::{Download, File, Negotiated, TransferMode, READ_CHUNK};
+        let path = std::env::temp_dir().join(crate::ids::new_id());
+        let raw = b"abc\n\r".repeat(READ_CHUNK * 3);
+        fs::write(&path, &raw).unwrap();
+        let options = Negotiated {
+            block_size: 1468,
+            window_size: 7,
+            timeout: Duration::from_secs(1),
+            oack: vec![],
+        };
+        for mode in [TransferMode::Octet, TransferMode::Netascii] {
+            let mut file = File::open(&path).await.unwrap();
+            let expected = if mode == TransferMode::Octet {
+                raw.clone()
+            } else {
+                let encoded = b"abc\r\n\r\0".repeat(READ_CHUNK * 3);
+                assert_eq!(
+                    super::netascii_size(&mut file).await.unwrap(),
+                    encoded.len() as u64
+                );
+                encoded
+            };
+            let mut download = Download::new(file, mode);
+            let mut previous = None;
+            let mut offset = 0;
+            let mut first = 1;
+            loop {
+                let window = download.window(previous, &options).await.unwrap();
+                assert_eq!(window.first, first);
+                let bytes = &download.data[window.offset..window.end];
+                assert_eq!(bytes, &expected[offset..offset + bytes.len()]);
+                assert!(
+                    download.data.len()
+                        <= options.block_size * options.window_size + 2 * READ_CHUNK
+                );
+                offset += bytes.len();
+                if window.is_final {
+                    break;
+                }
+                first = window.last.wrapping_add(1);
+                previous = Some(window);
+            }
+            assert_eq!(offset, expected.len());
+        }
+        fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
     async fn final_ack_waits_for_upload_commit() {
         let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -851,13 +879,14 @@ mod tests {
             path: &path,
             mode: super::TransferMode::Octet,
         };
-        let mut progress = super::TransferProgress {
-            emitter: Arc::new(|_| {}),
-            shared: super::TransferRegistry::new(),
-            id: crate::ids::new_id(),
-            last_emit: super::Instant::now(),
-            finished: false,
-        };
+        let event = super::FileTransferEvent::new(
+            crate::ids::new_id(),
+            "write",
+            "test".into(),
+            peer.to_string(),
+            0,
+        );
+        let mut progress = super::TransferProgress::start(event, Arc::new(|_| {}), "cancelled");
         let negotiated = super::Negotiated {
             block_size: 512,
             window_size: 1,
@@ -882,58 +911,32 @@ mod tests {
         let mut packet = [0; 8];
         let (size, _) = client.recv_from(&mut packet).await.unwrap();
         assert_eq!(&packet[..size], &[0, 4, 0, 0]);
-        assert!(timeout(Duration::from_millis(50), client.recv_from(&mut packet))
-            .await
-            .is_err());
-        progress.finish(&Ok(()));
+        assert!(
+            timeout(Duration::from_millis(50), client.recv_from(&mut packet))
+                .await
+                .is_err()
+        );
+        progress.finish(None);
         tokio::io::AsyncWriteExt::flush(&mut file).await.unwrap();
         drop(file);
         fs::remove_file(path).unwrap();
     }
 
     #[test]
-    fn windows_number_blocks_consecutively_across_windows() {
-        // Regression: the old send loop used to increment the block counter
-        // once per window in addition to the per-block increment, skipping
-        // every other block and breaking transfers larger than one window.
-        let first = Window::plan(512 * 2 + 100, 0, 1, 512, 2);
-        assert_eq!((first.offset, first.end), (0, 1024));
-        assert_eq!((first.first, first.last), (1, 2));
-        assert!(!first.is_final);
-        let second = first.next(512 * 2 + 100, 512, 2);
-        assert_eq!((second.offset, second.end), (1024, 1124));
-        assert_eq!((second.first, second.last), (3, 3));
-        assert!(second.is_final);
-    }
-
-    #[test]
-    fn exact_multiple_of_block_size_ends_with_empty_final_block() {
-        // RFC 1350: a file whose length is an exact multiple of the block size
-        // terminates with a zero-length DATA packet.
-        let first = Window::plan(1024, 0, 1, 512, 1);
-        assert!(!first.is_final);
-        let second = first.next(1024, 512, 1);
-        assert!(!second.is_final);
-        assert_eq!(second.last, 2);
-        let third = second.next(1024, 512, 1);
-        assert!(third.is_final);
-        assert_eq!(third.last, 3);
-        assert_eq!(third.end - third.offset, 0);
-    }
-
-    #[test]
-    fn empty_file_is_one_empty_final_block() {
-        let window = Window::plan(0, 0, 1, 512, 4);
-        assert!(window.is_final);
-        assert_eq!((window.first, window.last), (1, 1));
-        assert_eq!(window.end - window.offset, 0);
-    }
-
-    #[test]
-    fn block_numbers_wrap_at_u16_boundary() {
-        let window = Window::plan(1024, 0, u16::MAX, 512, 2);
-        assert_eq!((window.first, window.last), (u16::MAX, 0));
-        assert_eq!(window.next(1024, 512, 2).first, 1);
+    fn window_boundaries_include_empty_final_blocks_and_wrap() {
+        for (size, offset, first, end, last, final_block) in [
+            (0, 0, 1, 0, 1, true),
+            (512, 0, 1, 512, 2, true),
+            (1024, 0, u16::MAX, 1024, 0, false),
+            (1024, 1024, 3, 1024, 3, true),
+            (1124, 1024, 3, 1124, 3, true),
+        ] {
+            let window = Window::plan(size, offset, first, 512, 2);
+            assert_eq!(
+                (window.end, window.last, window.is_final),
+                (end, last, final_block)
+            );
+        }
     }
 
     #[test]

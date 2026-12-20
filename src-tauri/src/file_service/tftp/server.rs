@@ -9,31 +9,23 @@ use std::{
 };
 
 use tauri::AppHandle;
-use tokio::{
-    net::UdpSocket,
-    sync::{watch, Semaphore},
-    task::JoinSet,
-    time::timeout,
-};
+use tokio::{net::UdpSocket, sync::watch, task::JoinSet, time::timeout};
 
 use crate::{
-    elevated::{self, BindSpec, BoundSocket, ServiceRule},
+    elevated::{self, BindSpec, BoundSocket},
     file_service::{
-        firewall,
-        models::{
-            canonical_shared_dir, emit_file_service_config, emit_file_transfer, parse_bind_address,
-            FileServiceConfig, TransferRegistry,
-        },
+        models::FileServicePublicConfig, runtime::Runtime, transfer, FileServiceProtocol,
     },
     logging,
 };
 
 use super::{
     packet::{parse_request, Opcode, MAX_PACKET_SIZE},
-    session::{send_error, serve_session, ActiveRequests, SessionContext},
+    session::{send_error, serve_session, SessionContext},
 };
 
 const TFTP_MAX_SESSIONS: usize = 64;
+const MAX_RECEIVE_FAILURES: u32 = 50;
 const TFTP_TASK_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Identifies an in-flight request so retransmitted RRQ/WRQ packets (clients
@@ -41,134 +33,156 @@ const TFTP_TASK_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 /// spawn competing sessions for the same transfer.
 type ActiveRequestKey = (SocketAddr, Opcode, String);
 
-pub(crate) struct TftpRuntimeHandle {
-    shutdown_tx: watch::Sender<bool>,
-    pub(crate) accept_tasks: Vec<tauri::async_runtime::JoinHandle<()>>,
+type ActiveRequests = Arc<parking_lot::Mutex<HashSet<ActiveRequestKey>>>;
+
+// 预留和去重在同一个临界区内完成。任务取消或 panic 时也必须释放名额。
+struct Reservation {
+    active: ActiveRequests,
+    key: ActiveRequestKey,
+}
+
+impl Reservation {
+    fn try_new(active: &ActiveRequests, key: ActiveRequestKey) -> Option<Self> {
+        let mut requests = active.lock();
+        if requests.len() >= TFTP_MAX_SESSIONS || !requests.insert(key.clone()) {
+            return None;
+        }
+        Some(Self {
+            active: active.clone(),
+            key,
+        })
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.active.lock().remove(&self.key);
+    }
 }
 
 pub(crate) async fn start_runtime(
     app: AppHandle,
-    config: FileServiceConfig,
-) -> Result<TftpRuntimeHandle, String> {
-    let bind_addr = parse_bind_address("TFTP", &config.bind_ip, config.port)?;
-    let root = canonical_shared_dir("TFTP", &config.shared_dir).await?;
-    let bind_specs = if !bind_addr.ip().is_unspecified() {
+    config: FileServicePublicConfig,
+    root: std::path::PathBuf,
+    bind_addr: SocketAddr,
+) -> Result<Runtime, String> {
+    let protocol = FileServiceProtocol::Tftp;
+    let listeners = elevated::bind_service_sockets(
+        protocol.rule(config.port),
+        listener_specs(bind_addr),
+        Some(BindSpec::udp(bind_addr, false)),
+    )
+    .await?;
+    // 完成所有可能失败的初始化之后再派发任务，避免部分网卡已开始接收请求。
+    let listeners = match prepare_listeners(listeners) {
+        Ok(listeners) => listeners,
+        Err(error) => return Err(protocol.rollback(config.port, error).await),
+    };
+    let active = ActiveRequests::default();
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let mut tasks = JoinSet::new();
+    let emitter = transfer::emitter(app.clone());
+    for (socket, local_ip) in listeners {
+        let context = SessionContext {
+            emitter: emitter.clone(),
+            root: root.clone(),
+            local_ip,
+        };
+        tasks.spawn(accept_loop(
+            socket,
+            context,
+            active.clone(),
+            shutdown_rx.clone(),
+        ));
+    }
+    Ok(Runtime::monitor(
+        app,
+        config,
+        protocol,
+        shutdown_tx,
+        supervise(tasks, shutdown_rx),
+    ))
+}
+
+fn listener_specs(bind_addr: SocketAddr) -> Vec<BindSpec> {
+    if !bind_addr.ip().is_unspecified() {
         vec![BindSpec::udp(bind_addr, false)]
     } else {
         local_listener_ips(bind_addr.is_ipv4())
             .into_iter()
             .map(|ip| BindSpec::udp(SocketAddr::new(ip, bind_addr.port()), true))
             .collect()
-    };
-    let listeners = elevated::bind_service_sockets(
-        ServiceRule {
-            prefix: firewall::TFTP_RULE_PREFIX,
-            action: "tftp.firewall.allow",
-            protocol: crate::firewall::FirewallProtocol::Udp,
-            ports: vec![config.port],
-        },
-        bind_specs,
-        Some(BindSpec::udp(bind_addr, false)),
-    )
-    .await?
-    .into_iter()
-    .map(|socket| match socket {
-        BoundSocket::Udp(socket) => UdpSocket::from_std(socket)
-            .map_err(|error| format!("failed to prepare TFTP server socket: {error}")),
-        BoundSocket::Tcp(_) => Err("The TFTP listener protocol was invalid.".to_string()),
-    })
-    .collect::<Result<Vec<_>, _>>()?;
-
-    let shared = TransferRegistry::new();
-    let active_requests: ActiveRequests = Arc::new(parking_lot::Mutex::new(HashSet::new()));
-    let session_permits = Arc::new(Semaphore::new(TFTP_MAX_SESSIONS));
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let stopped_config = config.clone();
-    let mut accept_tasks = Vec::new();
-    for socket in listeners {
-        let local_ip = socket.local_addr().map_err(|error| error.to_string())?.ip();
-        let emitter_app = app.clone();
-        let context = SessionContext {
-            emitter: Arc::new(move |event| emit_file_transfer(&emitter_app, event)),
-            shared: shared.clone(),
-            root: root.clone(),
-            local_ip,
-            session_permits: session_permits.clone(),
-            active_requests: active_requests.clone(),
-        };
-        let task_app = app.clone();
-        let task_config = stopped_config.clone();
-        let loop_shutdown = shutdown_rx.clone();
-        accept_tasks.push(tauri::async_runtime::spawn(async move {
-            // A failed accept loop means the socket is gone; re-emit the
-            // config so the UI reflects that the service is no longer running.
-            if accept_loop(socket, context, loop_shutdown).await {
-                emit_file_service_config(&task_app, task_config);
-            }
-        }));
-    }
-
-    logging::event("tftp.runtime", "tftp.start.success")
-        .field("bind_addr", bind_addr)
-        .field("shared_dir", &config.shared_dir)
-        .info();
-    Ok(TftpRuntimeHandle {
-        shutdown_tx,
-        accept_tasks,
-    })
-}
-
-pub(crate) async fn stop_runtime<R: tauri::Runtime>(
-    _app: &AppHandle<R>,
-    runtime: TftpRuntimeHandle,
-    port: u16,
-) -> Result<(), String> {
-    let _ = runtime.shutdown_tx.send(true);
-    for task in runtime.accept_tasks {
-        await_runtime_task("tftp.accept", task).await;
-    }
-    firewall::remove_tftp_port_rule(port)
-        .await
-        .map_err(|error| error.user_message.clone())?;
-    Ok(())
-}
-
-async fn await_runtime_task(name: &'static str, task: tauri::async_runtime::JoinHandle<()>) {
-    use crate::runtime_task::RuntimeTaskOutcome;
-    if let RuntimeTaskOutcome::JoinFailed(error) =
-        crate::runtime_task::await_runtime_task(task, TFTP_TASK_DRAIN_TIMEOUT).await
-    {
-        logging::event("tftp.runtime", "tftp.task.join_failed")
-            .field("task", name)
-            .field("error", error.to_string())
-            .warn();
     }
 }
 
-/// Returns true when the loop ended because receiving on the socket failed
-/// (as opposed to a requested shutdown).
+fn prepare_listeners(sockets: Vec<BoundSocket>) -> Result<Vec<(UdpSocket, IpAddr)>, String> {
+    if sockets.is_empty() {
+        return Err("The TFTP listener was not created.".into());
+    }
+    sockets
+        .into_iter()
+        .map(|socket| {
+            let BoundSocket::Udp(socket) = socket else {
+                return Err("The TFTP listener protocol was invalid.".to_string());
+            };
+            let ip = socket.local_addr().map_err(|e| e.to_string())?.ip();
+            let socket = UdpSocket::from_std(socket)
+                .map_err(|error| format!("failed to prepare TFTP server socket: {error}"))?;
+            Ok((socket, ip))
+        })
+        .collect()
+}
+
+// 多网卡共享服务状态，只有全部监听器退出后才能通知前端。
+async fn supervise(mut tasks: JoinSet<()>, shutdown: watch::Receiver<bool>) -> Result<(), String> {
+    while let Some(result) = tasks.join_next().await {
+        if let Err(error) = result {
+            logging::event("tftp.runtime", "tftp.listener.task_failed")
+                .field("error", error)
+                .warn();
+        }
+    }
+    if *shutdown.borrow() {
+        Ok(())
+    } else {
+        Err("All TFTP listeners stopped".into())
+    }
+}
+
 async fn accept_loop(
     socket: UdpSocket,
     context: SessionContext,
+    active: ActiveRequests,
     mut shutdown_rx: watch::Receiver<bool>,
-) -> bool {
+) {
     let mut packet = [0u8; MAX_PACKET_SIZE];
     let mut sessions = JoinSet::new();
-    let mut failed = false;
+    let mut failures = 0u32;
     loop {
         tokio::select! {
-            changed = shutdown_rx.changed() => {
-                if changed.is_err() || *shutdown_rx.borrow() { break; }
-            }
+            _ = shutdown_rx.changed() => break,
             received = socket.recv_from(&mut packet) => {
                 let (size, peer) = match received {
-                    Ok(received) => received,
+                    Ok(received) => {
+                        failures = 0;
+                        received
+                    }
                     Err(error) => {
-                        logging::event("tftp.runtime", "tftp.accept.failed")
-                            .field("error", error.to_string())
-                            .warn();
-                        failed = true;
-                        break;
+                        failures += 1;
+                        if failures == 1 || failures == MAX_RECEIVE_FAILURES {
+                            logging::event("tftp.runtime", "tftp.accept.failed")
+                                .field("local_ip", context.local_ip)
+                                .field("consecutive_failures", failures)
+                                .field("error", error)
+                                .warn();
+                        }
+                        if failures >= MAX_RECEIVE_FAILURES {
+                            break;
+                        }
+                        tokio::select! {
+                            _ = shutdown_rx.changed() => break,
+                            _ = tokio::time::sleep(Duration::from_millis(100)) => continue,
+                        }
                     }
                 };
                 let request = match parse_request(&packet[..size]) {
@@ -189,21 +203,16 @@ async fn accept_loop(
                     }
                 };
                 let key: ActiveRequestKey = (peer, request.opcode, request.filename.clone());
-                if !context.active_requests.lock().insert(key.clone()) {
-                    // A retransmission of a request that already owns a
-                    // session; that session retransmits its response on its
-                    // own timer, so a competing session would only leak a
-                    // phantom transfer entry.
-                    continue;
-                }
+                // 重复或满载时丢弃请求，客户端会按 TFTP 的重试计时器重新发送。
+                let Some(reservation) = Reservation::try_new(&active, key) else { continue; };
                 let session_context = context.clone();
                 let session_shutdown = shutdown_rx.clone();
-                let active_requests = context.active_requests.clone();
                 sessions.spawn(async move {
                     let result =
                         serve_session(session_context, peer, request, session_shutdown).await;
-                    active_requests.lock().remove(&key);
+                    drop(reservation);
                     if let Err(error) = result {
+                        if matches!(error, super::error::TransferError::Shutdown) { return; }
                         logging::event("tftp.runtime", "tftp.transfer.failed")
                             .field("peer", peer)
                             .field("error", error)
@@ -224,10 +233,12 @@ async fn accept_loop(
     // give them a brief window to terminate transfers politely before aborting.
     let drain = async { while sessions.join_next().await.is_some() {} };
     if timeout(TFTP_TASK_DRAIN_TIMEOUT, drain).await.is_err() {
-        sessions.abort_all();
-        while sessions.join_next().await.is_some() {}
+        logging::event("tftp.runtime", "tftp.sessions.drain_timeout")
+            .field("local_ip", context.local_ip)
+            .field("remaining", sessions.len())
+            .warn();
+        sessions.shutdown().await;
     }
-    failed
 }
 
 /// Binds the request socket(s).  A specific bind address uses a single
@@ -273,30 +284,6 @@ fn packet_preview(packet: &[u8]) -> String {
 }
 
 #[cfg(test)]
-async fn bind_listeners(bind_addr: SocketAddr) -> Result<Vec<UdpSocket>, String> {
-    if !bind_addr.ip().is_unspecified() {
-        return UdpSocket::bind(bind_addr)
-            .await
-            .map(|socket| vec![socket])
-            .map_err(|error| error.to_string());
-    }
-    let mut sockets = Vec::new();
-    for ip in local_listener_ips(bind_addr.is_ipv4()) {
-        if let Ok(socket) = UdpSocket::bind(SocketAddr::new(ip, bind_addr.port())).await {
-            sockets.push(socket);
-        }
-    }
-    if sockets.is_empty() {
-        sockets.push(
-            UdpSocket::bind(bind_addr)
-                .await
-                .map_err(|error| error.to_string())?,
-        );
-    }
-    Ok(sockets)
-}
-
-#[cfg(test)]
 mod tests {
     use std::{net::Ipv4Addr, sync::Arc, time::Duration};
 
@@ -304,11 +291,68 @@ mod tests {
 
     use super::{
         super::packet::TFTP_MAX_BLOCK_SIZE, super::session::SessionContext, accept_loop,
-        bind_listeners, ActiveRequests,
+        listener_specs, prepare_listeners, ActiveRequests, BoundSocket,
     };
-    use crate::{file_service::models::TransferRegistry, ids};
+    use crate::ids;
 
     const IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+    #[tokio::test]
+    async fn reservations_limit_all_listeners_and_recover_after_abort() {
+        use super::{Opcode, Reservation, TFTP_MAX_SESSIONS};
+        let active = ActiveRequests::default();
+        let key = |i| {
+            (
+                "127.0.0.1:1234".parse().unwrap(),
+                Opcode::Read,
+                format!("{i}"),
+            )
+        };
+        let first = Reservation::try_new(&active, key(0)).unwrap();
+        assert!(Reservation::try_new(&active, key(0)).is_none());
+        let task = tokio::spawn(async move {
+            let _reservation = first;
+            std::future::pending::<()>().await;
+        });
+        let rest: Vec<_> = (1..TFTP_MAX_SESSIONS)
+            .map(|i| Reservation::try_new(&active, key(i)).unwrap())
+            .collect();
+        assert!(Reservation::try_new(&active, key(99)).is_none());
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(Reservation::try_new(&active, key(0)).is_some());
+        drop(rest);
+        assert!(active.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn partial_listener_failure_waits_for_last_interface() {
+        for stop in [false, true] {
+            let (shutdown, rx) = watch::channel(false);
+            let (release, wait) = tokio::sync::oneshot::channel();
+            let mut listeners = super::JoinSet::new();
+            listeners.spawn(async {});
+            listeners.spawn(async move {
+                wait.await.unwrap();
+            });
+            let mut supervisor = tokio::spawn(super::supervise(listeners, rx));
+            assert!(timeout(Duration::from_millis(50), &mut supervisor)
+                .await
+                .is_err());
+            if stop {
+                shutdown.send(true).unwrap();
+            }
+            release.send(()).unwrap();
+            assert_eq!(
+                timeout(IO_TIMEOUT, supervisor)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .is_ok(),
+                stop
+            );
+        }
+    }
 
     fn request_packet(opcode: u16, filename: &str) -> Vec<u8> {
         let mut packet = opcode.to_be_bytes().to_vec();
@@ -363,16 +407,18 @@ mod tests {
         let listener = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let listen_addr = listener.local_addr().unwrap();
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let active_requests: ActiveRequests = Arc::new(parking_lot::Mutex::new(Default::default()));
+        let active_requests = ActiveRequests::default();
         let context = SessionContext {
             emitter: Arc::new(|_| {}),
-            shared: TransferRegistry::new(),
             root: directory.clone(),
             local_ip: Ipv4Addr::LOCALHOST.into(),
-            session_permits: Arc::new(tokio::sync::Semaphore::new(4)),
-            active_requests: active_requests.clone(),
         };
-        let server = tokio::spawn(accept_loop(listener, context, shutdown_rx));
+        let server = tokio::spawn(accept_loop(
+            listener,
+            context,
+            active_requests.clone(),
+            shutdown_rx,
+        ));
 
         let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let mut buffer = [0u8; 2048];
@@ -502,16 +548,25 @@ mod tests {
 
     #[tokio::test]
     async fn wildcard_bind_creates_one_listener_per_interface() {
-        let sockets = bind_listeners("0.0.0.0:0".parse().unwrap()).await.unwrap();
+        let specs = listener_specs("0.0.0.0:0".parse().unwrap());
+        let sockets = specs
+            .into_iter()
+            .filter_map(|spec| {
+                assert!(spec.optional);
+                let socket = std::net::UdpSocket::bind(spec.addr).ok()?;
+                socket.set_nonblocking(true).unwrap();
+                Some(BoundSocket::Udp(socket))
+            })
+            .collect();
+        let sockets = prepare_listeners(sockets).unwrap();
         assert!(!sockets.is_empty());
-        for socket in &sockets {
+        for (socket, ip) in &sockets {
             let addr = socket.local_addr().unwrap();
-            assert!(!addr.ip().is_unspecified());
+            assert_eq!(addr.ip(), *ip);
+            assert!(!ip.is_unspecified());
         }
         assert!(
-            sockets
-                .iter()
-                .any(|socket| socket.local_addr().unwrap().ip().is_loopback()),
+            sockets.iter().any(|(_, ip)| ip.is_loopback()),
             "wildcard listeners should include loopback for local clients"
         );
     }
