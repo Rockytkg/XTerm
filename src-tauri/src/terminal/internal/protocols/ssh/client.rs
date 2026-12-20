@@ -19,6 +19,7 @@ pub(super) struct SshShellTransport {
 
 pub(super) struct SshSessionTransport {
     pub(super) transport: SshShellTransport,
+    pub(super) pixel_resize: bool,
     pub(super) initial_size: TerminalSize,
 }
 
@@ -28,7 +29,7 @@ impl SessionTransportRuntime for SshSessionTransport {
     }
 
     fn supports_pixel_resize(&self) -> bool {
-        true
+        self.pixel_resize
     }
 
     fn supports_raw_bytes(&self) -> bool {
@@ -64,6 +65,31 @@ impl RusshClient {
 
 impl russh::client::Handler for RusshClient {
     type Error = russh::Error;
+
+    async fn disconnected(
+        &mut self,
+        reason: russh::client::DisconnectReason<Self::Error>,
+    ) -> Result<(), Self::Error> {
+        use russh::client::DisconnectReason;
+        // 不记录远端可控的描述或终端内容，并保留 russh 默认错误传播行为。
+        match reason {
+            DisconnectReason::ReceivedDisconnect(info) => {
+                log::info!(target: "ssh.transport", "SSH disconnect received code={:?}", info.reason_code);
+                Ok(())
+            }
+            DisconnectReason::Error(error) => {
+                let cause = match &error {
+                    russh::Error::KeepaliveTimeout => "keepalive_timeout",
+                    russh::Error::HUP => "hangup",
+                    russh::Error::IO(_) => "io_error",
+                    russh::Error::Disconnect => "disconnect",
+                    _ => "protocol_error",
+                };
+                log::info!(target: "ssh.transport", "SSH transport ended cause={cause}");
+                Err(error)
+            }
+        }
+    }
 
     async fn check_server_key(
         &mut self,

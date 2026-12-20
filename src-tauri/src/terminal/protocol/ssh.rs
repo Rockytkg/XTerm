@@ -68,18 +68,17 @@ impl ProtocolDriver for SshProtocolDriver {
             let connection_id = request.connection_id.clone();
             // 会话选项可关闭运行时指标：仅支持单通道 shell 的设备（部分交换机）
             // 会在 exec 探测时被远端断开整个会话，此处直接忽略启动请求。
-            let metrics_enabled = state
-                .sessions()
+            let sessions = state.sessions();
+            if !sessions
                 .get(&session_id)
-                .map(|session| session.capabilities.metrics)
-                .unwrap_or(false);
-            if !metrics_enabled {
+                .is_some_and(|s| s.capabilities.metrics)
+            {
                 return Ok(());
             }
-            if state.monitor_task(&session_id).is_some() {
+            let Some(guard) = state.try_bind_monitor_task(&session_id) else {
                 return Ok(());
-            }
-            let guard = state.bind_new_monitor_task(&session_id);
+            };
+            drop(sessions);
             tauri::async_runtime::spawn(async move {
                 if let Err(error) =
                     run_runtime_metrics_monitor(app, connection_id, session_id, guard).await

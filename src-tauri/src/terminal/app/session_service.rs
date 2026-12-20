@@ -422,11 +422,10 @@ impl SessionApplicationService {
                 .get_mut(session_id)
                 .ok_or_else(|| TerminalApiError::invalid("session not found"))?;
             session.capabilities.metrics = enabled;
-        }
-        // 关闭时立即停掉采样循环：目标可能是只允许单通道的设备，
-        // 继续 exec 探测会被远端断开整个会话。
-        if !enabled {
-            state.remove_monitor_task(session_id);
+            // 与启动保持相同锁顺序，避免关闭操作误停随后重新启用的任务。
+            if !enabled {
+                state.remove_monitor_task(session_id);
+            }
         }
         logging::event("terminal.session_service", "session.metrics_enabled")
             .field("session_id", session_id)

@@ -114,7 +114,8 @@ fn ssh_client_config(allow_legacy_algorithms: bool) -> russh::client::Config {
             russh::client::GexParams::default()
         },
         inactivity_timeout: None,
-        keepalive_interval: Some(Duration::from_secs(30)),
+        // 旧设备可能在收到 OpenSSH 扩展全局请求时直接断开。
+        keepalive_interval: (!allow_legacy_algorithms).then_some(Duration::from_secs(30)),
         keepalive_max: 3,
         nodelay: true,
         ..Default::default()
@@ -1012,6 +1013,7 @@ impl SshConnectionFactory {
                         early_data: connected.early_data,
                     },
                     initial_size: TerminalSize { cols, rows },
+                    pixel_resize: !request.ssh_allow_legacy_algorithms.unwrap_or(false),
                 }),
                 capabilities,
                 codec: open_context.codec,
@@ -1043,6 +1045,15 @@ mod tests {
     use russh::{server, Channel, ChannelId, Pty};
     use super::{authenticate_russh_session, open_authenticated_shell_channel, ssh_client_config};
     use crate::terminal::internal::{ssh_auth::SshAuth, ssh_client::RusshClient};
+
+    #[test]
+    fn legacy_sessions_avoid_unsolicited_keepalives() {
+        assert_eq!(ssh_client_config(true).keepalive_interval, None);
+        assert_eq!(
+            ssh_client_config(false).keepalive_interval,
+            Some(Duration::from_secs(30))
+        );
+    }
 
     #[derive(Default)]
     struct TestServer {

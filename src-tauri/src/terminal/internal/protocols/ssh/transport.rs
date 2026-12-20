@@ -26,6 +26,7 @@ pub(super) fn spawn_ssh_transport_actor(
             return;
         }
         log::debug!(target: "ssh.transport", "backend SSH actor for '{session_id}' started");
+        let started = Instant::now();
         let (mut read_half, write_half) = transport.channel.split();
         let mut writer = write_half.make_writer();
 
@@ -42,33 +43,39 @@ pub(super) fn spawn_ssh_transport_actor(
         };
         tokio::pin!(writes);
         let mut ending = ShellEnding::default();
-        let end = loop {
+        let (cause, end) = loop {
             // 只在等待下一条消息时竞争写端。已取出的数据必须完整进入 FIFO，
             // 不能在 send 等待背压时被并发写失败取消。
             let message = tokio::select! {
-                _ = event_tx.closed() => break SessionWorkerEvent::Closed(None),
+                _ = event_tx.closed() => break ("consumer_closed", SessionWorkerEvent::Closed(None)),
                 result = &mut writes, if ending.deadline.is_none() => match result {
                     SessionWorkerEvent::Failed(error) => {
                         ending.begin(Some(SessionWorkerEvent::Failed(error)));
                         continue;
                     }
-                    end => break end,
+                    end => break ("local_close", end),
                 },
                 message = read_half.wait() => message,
                 _ = async { tokio::time::sleep_until(ending.deadline.unwrap()).await },
-                    if ending.deadline.is_some() => break ending.finish(false),
+                    if ending.deadline.is_some() => break ("drain_deadline", ending.finish(false)),
             };
             match message {
                 Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
                     if !send_transport_data(&event_tx, data).await {
-                        break SessionWorkerEvent::Closed(None);
+                        break ("consumer_closed", SessionWorkerEvent::Closed(None));
                     }
                 }
-                Some(ChannelMsg::Close) => break ending.finish(true),
-                None => break ending.finish(false),
+                Some(ChannelMsg::Close) => break ("remote_close", ending.finish(true)),
+                None => break ("stream_ended", ending.finish(false)),
                 Some(message) => ending.observe(message),
             }
         };
+        log::info!(
+            target: "ssh.transport",
+            "event=ssh.shell.end session_id={session_id} cause={cause} failed={} elapsed_ms={}",
+            matches!(end, SessionWorkerEvent::Failed(_)),
+            started.elapsed().as_millis()
+        );
         let _ = event_tx.send(end).await;
         let _ = disconnect_ssh_session(&transport.session).await;
     });

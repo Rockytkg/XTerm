@@ -1,6 +1,5 @@
 use super::ssh_runtime_metrics_script::{
     runtime_metrics_script_version, runtime_metrics_stream_command, SAMPLE_BLOCK_DELIMITER,
-    SAMPLE_INTERVAL_SECONDS,
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -218,6 +217,9 @@ impl MetricsMonitorContext<'_> {
     }
 
     fn emit_unavailable(&self) {
+        if !self.is_active() {
+            return;
+        }
         let mut metrics = empty_runtime_metrics();
         metrics.connection_id = self.connection_id.to_string();
         metrics.session_id = self.session_id.to_string();
@@ -241,19 +243,33 @@ fn take_sample_block(buffer: &mut String) -> Option<String> {
 
 async fn open_metrics_stream(
     session: &SharedSshSession,
-) -> Result<russh::Channel<russh::client::Msg>, String> {
+    guard: &MonitorTaskGuard,
+) -> Result<Option<russh::Channel<russh::client::Msg>>, String> {
     let channel = {
-        let session = session.lock().await;
+        let session = tokio::select! {
+            biased;
+            _ = guard.stopped() => return Ok(None),
+            session = session.lock() => session,
+        };
+        // OPEN 已提交后等待确认，停止时也要拿到通道才能显式关闭它。
         session
             .channel_open_session()
             .await
             .map_err(|error| format!("failed to open runtime metrics channel: {error}"))?
     };
-    channel
-        .exec(true, runtime_metrics_stream_command())
-        .await
-        .map_err(|error| format!("failed to start runtime metrics stream: {error}"))?;
-    Ok(channel)
+    let result = tokio::select! {
+        biased;
+        _ = guard.stopped() => None,
+        result = channel.exec(true, runtime_metrics_stream_command()) => Some(result),
+    };
+    match result {
+        Some(Ok(())) => Ok(Some(channel)),
+        Some(Err(error)) => Err(format!("failed to start runtime metrics stream: {error}")),
+        None => {
+            let _ = tokio::time::timeout(Duration::from_secs(2), channel.close()).await;
+            Ok(None)
+        }
+    }
 }
 
 fn process_sample(
@@ -261,7 +277,7 @@ fn process_sample(
     diff: &mut MetricsDiffState,
     block: &str,
     latency_ms: Option<f32>,
-) {
+) -> bool {
     let mut metrics = match parse_runtime_metrics(block) {
         Ok(metrics) => metrics,
         Err(error) => {
@@ -272,7 +288,7 @@ fn process_sample(
                 "runtime metrics sample parse failed for '{}': {error}",
                 ctx.session_id
             );
-            return;
+            return false;
         }
     };
     diff.complete(&mut metrics, Instant::now());
@@ -280,10 +296,11 @@ fn process_sample(
     metrics.session_id = ctx.session_id.to_string();
     metrics.latency_ms = latency_ms;
     if !ctx.is_active() {
-        return;
+        return false;
     }
     metrics.sample_timestamp_ms = unix_timestamp_ms();
     emit_ssh_runtime_metrics(ctx.app, metrics);
+    true
 }
 
 /// 单 exec 通道流式监控：远端脚本自循环推送采样块，本函数按分隔符增量解析并下发。
@@ -301,49 +318,48 @@ pub(crate) async fn run_runtime_metrics_monitor(
         "runtime metrics monitor starting for '{session_id}' script_version={}",
         runtime_metrics_script_version()
     );
-    let session = shared_ssh_session(state, &connection_id, &session_id)?;
+    let result = monitor_session(&app, state, &connection_id, &session_id, &guard).await;
+    state.finish_monitor_task(&session_id, &guard);
+    result
+}
+
+async fn monitor_session(
+    app: &AppHandle,
+    state: &AppState,
+    connection_id: &str,
+    session_id: &str,
+    guard: &MonitorTaskGuard,
+) -> Result<(), String> {
+    let session = shared_ssh_session(state, connection_id, session_id)?;
     let ctx = MetricsMonitorContext {
-        app: &app,
+        app,
         state,
-        connection_id: &connection_id,
-        session_id: &session_id,
-        guard: &guard,
+        connection_id,
+        session_id,
+        guard,
     };
 
-    // 建流失败（通道受限、远端拒绝 exec）重试数次后上报不可用，与旧实现的用户可见语义一致。
-    const MAX_STREAM_ATTEMPTS: u32 = 3;
-    let mut attempt = 0_u32;
-    let mut channel = loop {
-        attempt += 1;
-        let opened = tokio::select! {
-            _ = guard.stopped() => return Ok(()),
-            result = open_metrics_stream(&session) => result,
-        };
-        match opened {
-            Ok(channel) => break channel,
-            Err(error) => {
-                log::warn!(
-                    target: "ssh.auxiliary",
-                    "runtime metrics stream setup failed for '{session_id}' ({attempt}/{MAX_STREAM_ATTEMPTS}): {error}"
-                );
-                if attempt >= MAX_STREAM_ATTEMPTS {
-                    ctx.emit_unavailable();
-                    state.remove_monitor_task(&session_id);
-                    return Err(error);
-                }
-                tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_secs(SAMPLE_INTERVAL_SECONDS)) => {}
-                    _ = guard.stopped() => {
-                        log::info!(target: "ssh.auxiliary", "runtime metrics monitor stopped for '{session_id}'");
-                        return Ok(());
-                    }
-                }
-            }
+    // 设备拒绝第二个会话通道时不要连续重试，避免影响交互 shell。
+    let opened = tokio::time::timeout(
+        Duration::from_secs(10),
+        open_metrics_stream(&session, guard),
+    )
+    .await
+    .unwrap_or_else(|_| Err("runtime metrics setup timed out".into()));
+    let mut channel = match opened {
+        Ok(Some(channel)) => channel,
+        Ok(None) => return Ok(()),
+        Err(error) => {
+            ctx.emit_unavailable();
+            return Err(error);
         }
     };
 
     // 将探测放在同一个 select 循环里，慢响应不会阻塞样本读取或停止操作。
     // 任一时刻最多一次探测，退出时随监控任务取消。
+    // exec 入队成功不代表设备支持脚本，首个有效样本之前不发送全局探测。
+    let first_sample_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let mut stream_ready = false;
     let mut latency_ms = None;
     let probe_session = &session;
     let probe = |delay| async move {
@@ -360,7 +376,11 @@ pub(crate) async fn run_runtime_metrics_monitor(
             break;
         }
         let message = tokio::select! {
-            result = &mut latency_probe => {
+            _ = tokio::time::sleep_until(first_sample_deadline), if !stream_ready => {
+                stream_error = Some("runtime metrics first sample timed out".to_string());
+                break;
+            }
+            result = &mut latency_probe, if stream_ready => {
                 latency_ms = result;
                 latency_probe.set(probe(Duration::from_secs(5)));
                 continue;
@@ -387,23 +407,22 @@ pub(crate) async fn run_runtime_metrics_monitor(
                     let Some(block) = take_sample_block(&mut buffer) else {
                         break;
                     };
-                    process_sample(&ctx, &mut diff, &block, latency_ms);
+                    stream_ready |= process_sample(&ctx, &mut diff, &block, latency_ms);
                 }
             }
-            russh::ChannelMsg::Eof | russh::ChannelMsg::Close => {}
+            russh::ChannelMsg::Failure | russh::ChannelMsg::Eof | russh::ChannelMsg::Close => {
+                stream_error = Some("runtime metrics exec rejected or ended".to_string());
+                break;
+            }
             _ => {}
         }
     }
     drop(latency_probe);
     // 主动关闭通道，让远端采样循环立即退出，而不是等下一次写时才收到 SIGPIPE。
-    let _ = channel.close().await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), channel.close()).await;
     if let Some(error) = stream_error {
         ctx.emit_unavailable();
-        state.remove_monitor_task(&session_id);
         return Err(error);
-    }
-    if ctx.is_active() {
-        state.remove_monitor_task(&session_id);
     }
     log::info!(target: "ssh.auxiliary", "runtime metrics monitor stopped for '{session_id}'");
     Ok(())

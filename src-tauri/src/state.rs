@@ -420,30 +420,28 @@ impl AppState {
         }
     }
 
-    pub fn monitor_task(&self, session_id: &str) -> Option<Arc<MonitorTaskSlot>> {
-        lock(&self.terminal.monitor_tasks).get(session_id).cloned()
-    }
-
-    fn bind_monitor_task(&self, session_id: &str, slot: Arc<MonitorTaskSlot>) {
-        // 覆盖旧绑定时显式停止旧监控：旧任务持有自己的停止接收端，直接收到信号，
-        // 不再靠身份失配的轮询发现被替换。
-        if let Some(replaced) =
-            lock(&self.terminal.monitor_tasks).insert(session_id.to_string(), slot)
-        {
-            let _ = replaced.stop.send(true);
+    pub fn try_bind_monitor_task(&self, session_id: &str) -> Option<MonitorTaskGuard> {
+        let mut tasks = lock(&self.terminal.monitor_tasks);
+        if tasks.contains_key(session_id) {
+            return None;
         }
-        logging::event("state.monitor_tasks", "monitor_task.bind")
-            .field("session_id", session_id)
-            .debug();
-    }
-
-    pub fn bind_new_monitor_task(&self, session_id: &str) -> MonitorTaskGuard {
         let (stop, stop_receiver) = watch::channel(false);
         let slot = Arc::new(MonitorTaskSlot { stop });
-        self.bind_monitor_task(session_id, slot.clone());
-        MonitorTaskGuard {
+        tasks.insert(session_id.to_owned(), slot.clone());
+        Some(MonitorTaskGuard {
             slot,
             stop: stop_receiver,
+        })
+    }
+
+    // 旧任务可能在停止、重新启动之后才退出，不能按会话 ID 删除新任务。
+    pub fn finish_monitor_task(&self, session_id: &str, guard: &MonitorTaskGuard) {
+        let mut tasks = lock(&self.terminal.monitor_tasks);
+        if tasks
+            .get(session_id)
+            .is_some_and(|slot| Arc::ptr_eq(slot, &guard.slot))
+        {
+            tasks.remove(session_id);
         }
     }
 
@@ -1008,6 +1006,33 @@ mod tests {
         let store = crate::storage::Store::open(&dir).expect("temp store should open");
         let state = AppState::new(store, crate::paths::AppPaths::for_tests(dir.clone()));
         (state, dir)
+    }
+
+    #[test]
+    fn monitor_registration_and_cleanup_are_generation_safe() {
+        let (state, dir) = temp_app_state();
+        let first = {
+            let barrier = std::sync::Barrier::new(2);
+            std::thread::scope(|workers| {
+                let start = || {
+                    barrier.wait();
+                    state.try_bind_monitor_task("s")
+                };
+                let other = workers.spawn(start);
+                let guards = [start(), other.join().unwrap()];
+                assert_eq!(guards.iter().flatten().count(), 1);
+                guards.into_iter().flatten().next().unwrap()
+            })
+        };
+        assert!(state.try_bind_monitor_task("s").is_none());
+        state.remove_monitor_task("s");
+        let second = state.try_bind_monitor_task("s").unwrap();
+        state.finish_monitor_task("s", &first);
+        assert!(state.monitor_task_matches("s", &second));
+        state.finish_monitor_task("s", &second);
+        assert!(!state.monitor_task_matches("s", &second));
+        drop(state);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn transient_connection(id: &str) -> ResolvedConnection {
