@@ -5,7 +5,7 @@
  * CPU 消耗；后端会话与 replay cache 继续运行）；回前台立即 resume。渲染层
  * 无需配套处置：xterm 的 IntersectionObserver 在终端不可见时已自动暂停渲染。
  * 快速来回切换时 suspend 计时会被取消；attach/detach 本身的串行化由
- * TerminalSessionRuntimeController 的 transitionChain 保证，这里只产生决策。
+ * TerminalSessionRuntimeController 的 transitionTo 保证，这里只产生决策。
  */
 
 const TERMINAL_BACKGROUND_SUSPEND_DELAY_MS = 30_000;

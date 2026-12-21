@@ -59,15 +59,17 @@ class TauriTerminalTransport {
     }
   }
 
-  async detach(sessionId, channelId = null) {
-    const subscription = this.findSubscription(sessionId, channelId);
+  async detach(sessionId, channelId, subscriptionId) {
+    const subscription = this.outputSubscriptions.get(
+      leaseKey({ sessionId, channelId, subscriptionId }),
+    );
     try {
       // 已接受的按键必须先于 detach 到达；写入失败仍需释放订阅。
       await this.frames.drain(sessionId)?.catch(() => {});
       await this.invokeDetach({
         sessionId,
         channelId,
-        subscriptionId: subscription?.lease?.subscriptionId ?? null,
+        subscriptionId,
       });
     } finally {
       if (subscription) {
@@ -96,15 +98,6 @@ class TauriTerminalTransport {
     );
   }
 
-  findSubscription(sessionId, channelId = null) {
-    for (const subscription of this.outputSubscriptions.values()) {
-      if (subscription.lease.sessionId !== sessionId) continue;
-      if (channelId !== null && subscription.lease.channelId !== channelId) continue;
-      return subscription;
-    }
-    return null;
-  }
-
   detachOutputSubscription(subscription) {
     if (!subscription) return;
     subscription.channel.onmessage = null;
@@ -117,23 +110,9 @@ class TauriTerminalTransport {
    * 残留到组件卸载才回收。
    */
   dropSubscription(sessionId, channelId = null, subscriptionId = null) {
-    // stale attach 场景下同一会话可能同时存在多个订阅（旧 channel 仍登记在
-    // Map 中），按 sessionId+channelId 首匹配会丢错对象；能拿到本次 attach
-    // 的 subscriptionId 时按它精确丢弃。
-    const subscription =
-      subscriptionId != null
-        ? this.findSubscriptionById(subscriptionId)
-        : this.findSubscription(sessionId, channelId);
-    if (subscription) {
-      this.detachOutputSubscription(subscription);
-    }
-  }
-
-  findSubscriptionById(subscriptionId) {
-    for (const subscription of this.outputSubscriptions.values()) {
-      if (subscription.lease.subscriptionId === subscriptionId) return subscription;
-    }
-    return null;
+    this.detachOutputSubscription(
+      this.outputSubscriptions.get(leaseKey({ sessionId, channelId, subscriptionId })),
+    );
   }
 
   send(frame) {
@@ -141,7 +120,7 @@ class TauriTerminalTransport {
       case TERMINAL_FRAME_TYPES.ATTACH:
         return this.attach(frame.sessionId, frame.onOutput);
       case TERMINAL_FRAME_TYPES.DETACH:
-        return this.detach(frame.sessionId, frame.channelId);
+        return this.detach(frame.sessionId, frame.channelId, frame.subscriptionId);
       case TERMINAL_FRAME_TYPES.INPUT_TEXT:
       case TERMINAL_FRAME_TYPES.INPUT_BYTES:
       case TERMINAL_FRAME_TYPES.RESIZE:

@@ -59,10 +59,10 @@ class TerminalSessionRuntimeController {
     this.channel = null;
     this.closingChannel = { sessionId: "", channelId: null };
     this.activationKey = 0;
-    this.transitionChain = Promise.resolve();
+    this.transition = null;
     this.pendingConnectionStatuses = [];
     this.pendingInputs = [];
-    this.inputBarrierSessionId = "";
+    this.detaching = false;
     this.nextInputSequence = 1;
     this.suspended = false;
   }
@@ -93,7 +93,14 @@ class TerminalSessionRuntimeController {
 
   canSyncBackend() {
     const context = this.currentContext();
-    return !!this.channel && !!context.isForeground && connectionCan(context, "resize");
+    return (
+      !this.detaching &&
+      !context.disposed &&
+      !!context.sessionId &&
+      this.channel?.sessionId === context.sessionId &&
+      !!context.isForeground &&
+      connectionCan(context, "resize")
+    );
   }
 
   outputPayloadState(extra = {}) {
@@ -111,50 +118,21 @@ class TerminalSessionRuntimeController {
     this.closingChannel = { sessionId: "", channelId: null };
   }
 
-  acceptsOutputPayload(payload, sessionId, channelId = null) {
-    if (!payload || payload.sessionId !== sessionId) return false;
-    if (channelId === null || channelId === undefined) return true;
-    return Number(payload.channelId) === Number(channelId);
-  }
-
-  acceptsLeasePayload(payload, lease) {
-    return leaseOwnsPayload(lease, payload);
-  }
-
-  activeInputTarget(data) {
-    const context = this.currentContext();
-    const channel = this.channel;
-    if (
-      !channel ||
-      this.suspended ||
-      context.disposed ||
-      this.inputBarrierSessionId === context.sessionId ||
-      context.connectionPhase === CONNECTION_PHASE.SERIAL_BAUD_DETECTION ||
-      !context.isForeground ||
-      context.connectionStatus !== "connected" ||
-      !context.sessionId ||
-      channel.sessionId !== context.sessionId ||
-      !data
-    ) {
-      return null;
-    }
-    return {
-      sessionId: channel.sessionId,
-      channelId: channel.channelId,
-    };
-  }
-
-  canBufferInput(data) {
-    const context = this.currentContext();
+  inputEnabled(context) {
     return (
       !this.suspended &&
-      !!data &&
-      !!context.isForeground &&
+      !context.disposed &&
+      context.isForeground &&
       context.connectionPhase !== CONNECTION_PHASE.SERIAL_BAUD_DETECTION &&
       context.connectionStatus === "connected" &&
-      !!context.sessionId &&
-      !context.disposed
+      !!context.sessionId
     );
+  }
+
+  activeInputTarget(context) {
+    const channel = this.channel;
+    if (this.detaching || channel?.sessionId !== context.sessionId) return null;
+    return { sessionId: channel.sessionId, channelId: channel.channelId };
   }
 
   sendInput(target, data, createFrame, errorLabel) {
@@ -167,13 +145,16 @@ class TerminalSessionRuntimeController {
   }
 
   queueInput(data, createFrame, errorLabel) {
-    const target = this.activeInputTarget(data);
+    const context = this.currentContext();
+    if (!data || !this.inputEnabled(context)) return;
+    const target = this.activeInputTarget(context);
     if (target) {
       if (this.pendingInputs.length) this.flushPendingInputs();
       this.sendInput(target, data, createFrame, errorLabel);
       return;
     }
-    if (!this.canBufferInput(data)) return;
+    if (this.pendingInputs.length && this.pendingInputs[0].sessionId !== context.sessionId)
+      this.pendingInputs = [];
     // attach 挂起时不能移除已接收的命令前缀，否则可能执行含义不同的后缀。
     if (this.pendingInputs.length >= MAX_PENDING_INPUTS) {
       this.onInputError?.();
@@ -183,7 +164,7 @@ class TerminalSessionRuntimeController {
       createFrame,
       data,
       errorLabel,
-      sessionId: this.currentContext().sessionId,
+      sessionId: context.sessionId,
     });
     void this.activate();
   }
@@ -203,11 +184,21 @@ class TerminalSessionRuntimeController {
 
   syncRuntimeResources() {
     const context = this.currentContext();
-    if (context.connectionId && context.sessionId) {
-      void this.activate();
+    if (context.connectionStatus === "closed" || context.connectionStatus === "failed") {
+      if (this.channel || this.pendingInputs.length || this.transition?.sessionId) {
+        this.clearChannelLocally({ recordClosing: true });
+      }
       return;
     }
-    void this.deactivate();
+    // 断开中的会话仍可能收到尾部输出，保留订阅直到解绑或终态。
+    if (
+      context.connectionStatus === "disconnecting" &&
+      context.sessionId &&
+      !context.disposed &&
+      !this.suspended
+    )
+      return;
+    return this.transitionTo(this.canActivate(context) ? context.sessionId : null);
   }
 
   handleConnectionStatus(status, phase) {
@@ -251,7 +242,6 @@ class TerminalSessionRuntimeController {
   }
 
   applyConnectionStatus(status, phase) {
-    const context = this.currentContext();
     if (phase === CONNECTION_PHASE.HOST_KEY_CHALLENGE) {
       this.writeStatus?.(TERMINAL_STATUS.HOST_KEY_CONFIRMATION);
     } else if (status === "connecting") {
@@ -260,12 +250,9 @@ class TerminalSessionRuntimeController {
       this.writeStatus?.(TERMINAL_STATUS.SECURE_SESSION);
     } else if (status === "connected") {
       this.writeStatus?.(TERMINAL_STATUS.CONNECTED);
-      if (context.sessionId) void this.activate();
     } else if (status === "failed") {
-      this.clearChannelLocally({ recordClosing: true });
       this.writeStatus?.(TERMINAL_STATUS.FAILED);
     } else if (status === "closed") {
-      this.clearChannelLocally({ recordClosing: true });
       this.writeStatus?.(TERMINAL_STATUS.CLOSED);
     } else if (status === "disconnecting" || status === "idle") {
       this.releaseStatus?.();
@@ -275,69 +262,71 @@ class TerminalSessionRuntimeController {
   flushPendingInputs() {
     if (!this.pendingInputs.length) return;
     const context = this.currentContext();
-    const channel = this.channel;
-    if (
-      !channel ||
-      this.suspended ||
-      context.disposed ||
-      context.connectionPhase === CONNECTION_PHASE.SERIAL_BAUD_DETECTION ||
-      !context.isForeground ||
-      context.connectionStatus !== "connected" ||
-      channel.sessionId !== context.sessionId
-    ) {
-      this.pendingInputs = this.pendingInputs.filter(
-        (entry) => entry.sessionId === context.sessionId,
-      );
-      return;
-    }
+    if (!this.inputEnabled(context)) return;
+    const target = this.activeInputTarget(context);
+    if (!target) return;
     const pending = this.pendingInputs;
     this.pendingInputs = [];
-    const target = {
-      sessionId: channel.sessionId,
-      channelId: channel.channelId,
-    };
     for (const entry of pending) {
-      if (entry.sessionId !== channel.sessionId) continue;
+      if (entry.sessionId !== target.sessionId) continue;
       this.sendInput(target, entry.data, entry.createFrame, entry.errorLabel);
     }
   }
 
-  async activate() {
-    return this.enqueueTransition(() => this.activateNow());
-  }
-
-  enqueueTransition(action) {
-    const transition = this.transitionChain.then(action, action);
-    this.transitionChain = transition.catch(() => {});
-    return transition;
-  }
-
-  async activateNow() {
+  activate() {
     const context = this.currentContext();
-    const sessionId = context.sessionId || "";
-    if (!this.canActivate(context)) return false;
-    if (this.channel?.sessionId === sessionId) {
-      this.flushPendingInputs();
-      return true;
-    }
-    if (this.channel && !(await this.deactivateNow())) return false;
-    if (!this.canActivate() || this.currentContext().sessionId !== sessionId) return false;
-    return this.runActivation(sessionId);
+    if (!this.canActivate(context)) return Promise.resolve(false);
+    return this.transitionTo(context.sessionId);
   }
 
-  async deactivate() {
-    return this.enqueueTransition(() => this.deactivateNow());
+  deactivate() {
+    return this.transitionTo(null);
+  }
+
+  // 同一目标共享在途操作。目标改变时串行释放旧订阅，跳过尚未开始的过期任务。
+  transitionTo(sessionId) {
+    const previous = this.transition;
+    if (previous?.sessionId === sessionId) return previous.promise;
+    if (!previous && (this.channel?.sessionId ?? null) === sessionId) {
+      if (sessionId) this.flushPendingInputs();
+      return Promise.resolve(true);
+    }
+    const transition = { sessionId };
+    const run = async () => {
+      try {
+        if (this.transition !== transition) return false;
+        if (this.channel && this.channel.sessionId !== sessionId) {
+          const detached = await this.deactivateNow();
+          if (!sessionId) return detached;
+        }
+        if (!sessionId) return true;
+        const context = this.currentContext();
+        if (
+          this.transition !== transition ||
+          !this.canActivate(context) ||
+          context.sessionId !== sessionId
+        ) {
+          return false;
+        }
+        if (!this.channel) return await this.runActivation(sessionId);
+        this.flushPendingInputs();
+        return true;
+      } finally {
+        if (this.transition === transition) this.transition = null;
+      }
+    };
+    transition.promise = (previous?.promise ?? Promise.resolve()).then(run, run);
+    this.transition = transition;
+    return transition.promise;
   }
 
   async deactivateNow() {
     const channel = this.channel;
-    // 排队期间 context 可能已切到新会话，不能用它清除新会话的输入。
-    if (!channel) return true;
     const { sessionId, channelId } = channel;
-    this.inputBarrierSessionId = sessionId;
+    this.detaching = true;
     let detached = true;
     try {
-      await this.transport.send(createDetachFrame(sessionId, channelId));
+      await this.transport.send(createDetachFrame(sessionId, channelId, channel.subscriptionId));
     } catch (error) {
       detached = false;
       this.logger?.error("Failed to deactivate backend session:", error);
@@ -369,55 +358,40 @@ class TerminalSessionRuntimeController {
     return this.suspended;
   }
 
-  /**
-   * 后台挂起：detach channel，后端会话与 replay cache 继续运行。
-   * 挂起期间输入被既有 isForeground 门禁（activeInputTarget/canBufferInput）
-   * 阻断——挂起必然处于后台，输入既不发送也不缓冲，也不会唤醒 attach；
-   * 回前台时由 resumeFromBackground 统一恢复。先置标志位再入队，保证
-   * 链上排在前面的 activate 完成之后不会留下已 attach 的“挂起”会话。
-   */
   suspendForBackground() {
     this.suspended = true;
-    return this.enqueueTransition(() => this.deactivateNow());
+    return this.deactivate();
   }
 
-  /**
-   * 回前台恢复：重新 attach。前端 offset 游标未失效时，后端从
-   * delivered_offset 增量补发 + classify 游标去重，xterm 不需要 reset；
-   * 游标失效（会话重建）由 sessionId watch 走既有的 reset + 全量回放路径。
-   */
   resumeFromBackground() {
     this.suspended = false;
-    return this.enqueueTransition(() => this.activateNow());
+    return this.syncRuntimeResources();
   }
 
   async runActivation(sessionId) {
     const activationKey = ++this.activationKey;
     const pendingOutputPayloads = [];
     let outputLease = null;
-    let channelReady = false;
+    const deliver = (payload) => {
+      if (activationKey === this.activationKey && leaseOwnsPayload(outputLease, payload)) {
+        this.emit(TERMINAL_SESSION_RUNTIME_EVENTS.SESSION_DATA, payload);
+      }
+    };
     try {
       const lease = await this.transport.send(
         createAttachFrame(sessionId, (frame) => {
-          if (frame?.type === TERMINAL_FRAME_TYPES.OUTPUT) {
-            if (!this.acceptsOutputPayload(frame.payload, sessionId)) return;
-            if (channelReady) {
-              if (outputLease && this.acceptsLeasePayload(frame.payload, outputLease)) {
-                this.emit(TERMINAL_SESSION_RUNTIME_EVENTS.SESSION_DATA, frame.payload);
-              }
-            } else {
-              pendingOutputPayloads.push(frame.payload);
-            }
-          }
+          if (frame?.type !== TERMINAL_FRAME_TYPES.OUTPUT || frame.payload?.sessionId !== sessionId)
+            return;
+          if (outputLease) deliver(frame.payload);
+          else pendingOutputPayloads.push(frame.payload);
         }),
       );
       const nextChannelId = lease?.channelId;
-      const alreadyActive = lease?.alreadyActive === true;
       if (!this.isActivationFresh(activationKey, sessionId) || !Number.isFinite(nextChannelId)) {
-        const currentChannelOwnsResponse =
-          this.channel?.sessionId === sessionId && this.channel?.channelId === nextChannelId;
-        if (Number.isFinite(nextChannelId) && !alreadyActive && !currentChannelOwnsResponse) {
-          await this.transport.send(createDetachFrame(sessionId, nextChannelId)).catch(() => {});
+        if (Number.isFinite(nextChannelId) && !lease.alreadyActive) {
+          await this.transport
+            .send(createDetachFrame(sessionId, nextChannelId, lease.subscriptionId))
+            .catch(() => {});
         }
         // 无论是否发了 detach，都本地丢弃本次 attach 注册的订阅；
         // 否则其闭包 channelReady 恒为 false，pendingOutputPayloads 会无限增长。
@@ -431,7 +405,6 @@ class TerminalSessionRuntimeController {
       }
 
       const context = this.currentContext();
-      outputLease = lease;
       this.channel = {
         ...lease,
         connectionId: context.connectionId || "",
@@ -440,11 +413,8 @@ class TerminalSessionRuntimeController {
       this.setActiveSessionChannel?.(this.channel.connectionId, nextChannelId);
       this.closingChannel = { sessionId: "", channelId: null };
       this.emit(TERMINAL_SESSION_RUNTIME_EVENTS.CHANNEL_CHANGED, this.channel);
-      channelReady = true;
-      for (const payload of pendingOutputPayloads) {
-        if (!this.acceptsLeasePayload(payload, outputLease)) continue;
-        this.emit(TERMINAL_SESSION_RUNTIME_EVENTS.SESSION_DATA, payload);
-      }
+      outputLease = lease;
+      for (const payload of pendingOutputPayloads) deliver(payload);
       pendingOutputPayloads.length = 0;
       // attach 已确认通道归属。输出回放可能持续很久，输入只需保持自身顺序。
       if (!this.isActivationFresh(activationKey, sessionId)) return false;
@@ -458,6 +428,11 @@ class TerminalSessionRuntimeController {
       this.queueResizeSync?.();
       return true;
     } catch (error) {
+      // 失败批次的命令不能混入下一次用户输入。
+      const remaining = this.pendingInputs.filter((entry) => entry.sessionId !== sessionId);
+      const lostInput = remaining.length !== this.pendingInputs.length;
+      this.pendingInputs = remaining;
+      if (lostInput) this.onInputError?.();
       this.logger?.error("Failed to activate backend session:", error);
       return false;
     }
@@ -490,15 +465,24 @@ class TerminalSessionRuntimeController {
     this.channel = null;
     this.nextInputSequence = 1;
     this.setActiveSessionChannel?.(connectionId, null);
-    // 本地清理 channel 时同步丢弃 transport 侧残留订阅（failed/closed
-    // 路径不会发 detach，否则会泄漏到组件卸载才回收）；
-    // deactivate 路径已发过 detach，这里是无害的空操作。
-    this.transport.dropSubscription?.(resolvedSessionId, resolvedChannelId);
+    // 正常 detach 由 transport 的 finally 释放，后端终态只需本地释放。
+    if (recordClosing && current) {
+      this.transport.dropSubscription?.(
+        resolvedSessionId,
+        resolvedChannelId,
+        current.subscriptionId,
+      );
+    }
     this.activationKey += 1;
-    this.inputBarrierSessionId = "";
-    this.pendingInputs = this.pendingInputs.filter(
-      (entry) => entry.sessionId && entry.sessionId !== resolvedSessionId,
-    );
+    this.detaching = false;
+    // detach 等待期间恢复前台后收到的按键属于下一次订阅。
+    if (recordClosing || context.disposed) {
+      this.pendingInputs = [];
+    } else if (context.sessionId !== resolvedSessionId) {
+      this.pendingInputs = this.pendingInputs.filter(
+        (entry) => entry.sessionId !== resolvedSessionId,
+      );
+    }
     this.emit(TERMINAL_SESSION_RUNTIME_EVENTS.CHANNEL_CHANGED, null);
   }
 }

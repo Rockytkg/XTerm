@@ -44,6 +44,7 @@ import {
   TrzszAddon,
 } from "../utils/terminal/addons";
 import { createRawOutputFrame, createResizeFrame } from "../utils/terminal/protocol/frames";
+import { createSerialBaudPresentation } from "../utils/terminal/serialBaudPresentation";
 import { createBackgroundSessionSuspender } from "../utils/terminal/backgroundSessionSuspender";
 import { createTauriTerminalTransport } from "../utils/terminal/transport/TauriTerminalTransport";
 import { createTerminalShortcutHandler } from "../utils/terminal/createTerminalShortcutHandler";
@@ -135,17 +136,19 @@ let clipboardAddon;
 let trzszAddon;
 let highlightAddon;
 let disposed = false;
-let routeViewActive = true;
+const routeViewActive = ref(true);
 let setupGeneration = 0;
 let terminalOutputCursor = 0;
 let terminalOutputCursorSessionId = "";
 let sessionRuntimeController;
 let terminalSessionRuntime;
-let preserveViewportForNextBackendSession = false;
 let terminalPayloadQueue = Promise.resolve();
 let terminalPayloadQueuePending = 0;
 let terminalPayloadQueueGeneration = 0;
-let serialBaudPresentation = { sessionId: "", promise: null, resolve: null };
+const serialBaudPresentation = createSerialBaudPresentation(
+  () => terminalOutputAddon.waitForFlush(),
+  (error) => logger.error("terminal.serial_baud_status.write_failed", error),
+);
 let unregisterScriptBridge = null;
 const terminalOutputByteDecoder = createTerminalOutputByteDecoder();
 
@@ -155,7 +158,7 @@ function refreshTerminalViewport() {
 }
 
 function isForegroundRuntime() {
-  return routeViewActive && props.visible && props.runtimeMode === "active";
+  return routeViewActive.value && props.visible && props.runtimeMode === "active";
 }
 
 const terminalBg = computed(() => getTerminalTheme(props.terminalTheme).background);
@@ -274,9 +277,11 @@ const {
   focusSearchInput: () => searchPopoverRef.value?.focusInput?.(),
 });
 
+const shouldListenForDrop = () =>
+  props.transferDragUpload && props.terminalTrzsz && isForegroundRuntime();
 const terminalDragDrop = useTerminalDragDrop({
   logger,
-  shouldListen: () => props.transferDragUpload && props.terminalTrzsz && isForegroundRuntime(),
+  shouldListen: shouldListenForDrop,
   handleDrop: (paths) => {
     trzszAddon?.uploadPaths?.(paths).catch((error) => {
       logger.warn("trzsz.drag_upload.failed", error);
@@ -314,6 +319,7 @@ function applyRuntimePresentation() {
   if (isForegroundRuntime()) {
     terminalOptionalAddons.syncTerminalRenderer(setupGeneration);
     nextTick(() => {
+      if (disposed || !isForegroundRuntime()) return;
       terminalResizeAddon.scheduleFit({ immediate: true });
       refreshTerminalViewport();
       terminal?.focus();
@@ -669,24 +675,6 @@ function setupTerminal() {
   }
 
   const generation = ++setupGeneration;
-  morePromptCleanup.reset();
-  resetSearchState();
-  void sessionRuntimeController.deactivate();
-  terminalMount.value?.removeEventListener("wheel", handleTerminalWheel, { capture: true });
-  terminal?.dispose();
-  terminal = null;
-  disposeTerminalAddons();
-  terminalResizeAddon.reset();
-  if (
-    disposed ||
-    generation !== setupGeneration ||
-    !terminalMount.value ||
-    !props.activeConnection
-  ) {
-    logger.warn("setup.aborted", { generation });
-    return;
-  }
-
   terminal = new Terminal(createXtermOptions(props, isForegroundRuntime()));
   installStableTerminalAddons();
   terminal.open(terminalMount.value);
@@ -701,12 +689,13 @@ function setupTerminal() {
     passive: false,
     capture: true,
   });
-  terminalOptionalAddons.syncTerminalRenderer(generation);
   if (isForegroundRuntime()) {
     terminalResizeAddon.fitIfNeeded();
   }
   syncTerminalRuntimeResources();
   replayConnectionStatus();
+  syncSerialBaudPresentation();
+  void sessionRuntimeController.syncRuntimeResources();
 
   terminal.attachCustomKeyEventHandler((event) => {
     if (!handleBackspace(event)) return false;
@@ -838,12 +827,7 @@ registerTerminalOptionWatchers({
   isForegroundRuntime,
 });
 
-watch(
-  () => [props.visible, props.runtimeMode],
-  () => {
-    syncTerminalRuntimeResources();
-  },
-);
+watch(isForegroundRuntime, syncTerminalRuntimeResources);
 
 watch(
   () => props.terminalTrzsz,
@@ -852,18 +836,10 @@ watch(
   },
 );
 
-// shouldListen 由 transferDragUpload、terminalTrzsz 与前台状态共同决定：运行中切换任一
-// 偏好需要立即摘挂拖放监听；前后台切换由 syncTerminalRuntimeResources 统一处理
-watch(
-  () => props.transferDragUpload && props.terminalTrzsz,
-  (enabled) => {
-    if (enabled) {
-      void terminalDragDrop.attachDragDropListener();
-    } else {
-      terminalDragDrop.detachDragDropListener();
-    }
-  },
-);
+watch(shouldListenForDrop, (enabled) => {
+  if (enabled) void terminalDragDrop.attachDragDropListener();
+  else terminalDragDrop.detachDragDropListener();
+});
 
 watch(
   () => locale.value,
@@ -887,59 +863,53 @@ watch(
 watch(
   () => props.sessionId,
   (sessionId, previousSessionId) => {
-    if (sessionId !== previousSessionId) resetSearchState();
+    resetSearchState();
     // 注册表在同一轮更新中解除绑定。必须在清空旧游标前补齐尾部。
     if (!sessionId && previousSessionId) flushFinalOutput(previousSessionId);
-    void sessionRuntimeController.deactivate();
-    resetTerminalOutputCursor();
-    if (!sessionId) {
-      if (terminal && previousSessionId) {
-        resetBackendSessionState({ preserveViewport: true });
-        preserveViewportForNextBackendSession = true;
-      }
-      terminalResizeAddon.resetBackendSyncState();
-      return;
-    }
-    if (terminal) {
-      if (sessionId !== previousSessionId) {
-        const preserveViewport = !previousSessionId || preserveViewportForNextBackendSession;
-        preserveViewportForNextBackendSession = false;
-        resetBackendSessionState({ preserveViewport });
-      }
-      syncTerminalRuntimeResources();
-    }
+    if (!sessionId) terminalResizeAddon.resetBackendSyncState();
+    const preserveViewport = !sessionId || !previousSessionId;
+    resetBackendSessionState({ preserveViewport });
+  },
+);
+
+// Vue 会合并同一轮会话绑定与状态变更。状态文案重放、主题和语言切换不触发订阅。
+watch(
+  [() => props.sessionId, () => props.connectionState?.status, () => props.connectionState?.phase],
+  () => {
+    if (terminal) void sessionRuntimeController.syncRuntimeResources();
   },
 );
 
 watch(
-  () => [
-    props.connectionState?.status,
-    props.connectionState?.phase,
-    props.connectionState?.detectedBaudRate,
-    props.connectionState?.statusDetail,
-    props.connectionState?.error?.code,
-    props.connectionState?.error?.message,
-    props.connectionState?.error?.detail,
+  [
+    () => props.connectionState?.status,
+    () => props.connectionState?.phase,
+    () => props.connectionState?.detectedBaudRate,
+    () => props.connectionState?.statusDetail,
+    () => props.connectionState?.error?.code,
+    () => props.connectionState?.error?.message,
+    () => props.connectionState?.error?.detail,
   ],
   () => {
-    if (props.connectionState?.status === "connecting") {
-      serialBaudPresentation.resolve?.();
-      serialBaudPresentation = { sessionId: "", promise: null, resolve: null };
-    }
     replayConnectionStatus();
-    if (["failed", "closed"].includes(props.connectionState?.status)) {
-      serialBaudPresentation.resolve?.();
-      serialBaudPresentation.resolve = null;
-      serialBaudPresentation.promise = null;
-    } else {
-      void waitForSerialBaudPresentation();
-    }
   },
   { immediate: true },
 );
 
+// 在状态横幅入队后再等待落屏，避免每个串口数据块都重新写状态。
+watch(
+  [
+    () => props.sessionId,
+    () => props.connectionState?.status,
+    () => props.connectionState?.phase,
+    () => props.connectionState?.detectedBaudRate,
+    () => props.connectionState?.serialBaudError,
+  ],
+  syncSerialBaudPresentation,
+);
+
 function enqueueTerminalPayload(payload) {
-  const presentation = waitForSerialBaudPresentation();
+  const presentation = serialBaudPresentation.pending;
   if (!presentation && terminalPayloadQueuePending === 0) {
     try {
       handleTerminalData(payload);
@@ -1012,94 +982,42 @@ function queueTerminalText(rawData) {
   }
 }
 
-function waitForSerialBaudPresentation() {
+function syncSerialBaudPresentation() {
   const connection = props.activeConnection;
-  const connectionState = props.connectionState;
   if (
     !connectionCan(connection, "serialBaudDetection") ||
     String(connection.baudRate).toLowerCase() !== "auto"
   ) {
-    return null;
+    serialBaudPresentation.reset();
+    return;
   }
-
-  const sessionId = props.sessionId || connection.id || "";
-  if (serialBaudPresentation.sessionId !== sessionId || !serialBaudPresentation.promise) {
-    serialBaudPresentation.resolve?.();
-    let resolve;
-    const promise = new Promise((done) => {
-      resolve = done;
-    });
-    serialBaudPresentation = { sessionId, promise, resolve };
-  }
-
-  // 重探测期间状态里保留着旧速率，不能据此提前展示连接结果。
-  if (connectionState?.phase === "serialBaudDetection") {
-    return serialBaudPresentation.promise;
-  }
-
-  const baudRate = Number(connectionState?.detectedBaudRate);
-  const redetectFailed = typeof connectionState?.serialBaudError === "string" &&
-    connectionState.serialBaudError.length > 0;
-  if (
-    (baudRate > 0 || redetectFailed) &&
-    connectionState?.status === "connected" &&
-    serialBaudPresentation.resolve
-  ) {
-    if (!redetectFailed) terminalStatusAddon.write("connected");
-    const presentation = serialBaudPresentation;
-    const resolve = presentation.resolve;
-    presentation.resolve = null;
-    void terminalOutputAddon
-      .waitForFlush()
-      .then(() => {
-        presentation.promise = null;
-        resolve();
-      })
-      .catch((error) => {
-        logger.error("terminal.serial_baud_status.write_failed", error);
-        presentation.promise = null;
-        resolve();
-      });
-  }
-  return serialBaudPresentation.promise;
+  serialBaudPresentation.sync(props.sessionId, props.connectionState);
 }
 
 function syncTerminalRuntimeResources() {
   applyRuntimePresentation();
   backgroundSuspender.sync(isForegroundRuntime());
-  if (isForegroundRuntime()) {
-    // 仅前台面板挂窗口级拖放监听：后台面板attach 会被 shouldListen 拦截（幂等）
-    void terminalDragDrop.attachDragDropListener();
-  } else {
-    // 后台面板摘掉窗口级拖放监听，避免 N 个会话每个 drop 都被唤醒
-    terminalDragDrop.detachDragDropListener();
-  }
   terminalResizeAddon.observe();
-  sessionRuntimeController.syncRuntimeResources();
+  if (isForegroundRuntime()) sessionRuntimeController.flushPendingInputs();
 }
 
 onMounted(() => {
   disposed = false;
-  routeViewActive = true;
-  void terminalDragDrop.attachDragDropListener();
   unregisterScriptBridge = registerScriptBridge(
     props.activeConnection?.id || "",
     scriptBridgeAddon,
   );
   setupTerminal();
+  if (shouldListenForDrop()) void terminalDragDrop.attachDragDropListener();
 });
 
 onActivated(() => {
-  routeViewActive = true;
-  void terminalDragDrop.attachDragDropListener();
-  syncTerminalRuntimeResources();
+  routeViewActive.value = true;
 });
 
 onDeactivated(() => {
-  routeViewActive = false;
+  routeViewActive.value = false;
   trzszAddon?.stopTransfer?.();
-  terminalDragDrop.detachDragDropListener();
-  syncTerminalRuntimeResources();
 });
 
 onBeforeUnmount(() => {
@@ -1107,6 +1025,7 @@ onBeforeUnmount(() => {
   unregisterScriptBridge?.();
   unregisterScriptBridge = null;
   backgroundSuspender.dispose();
+  serialBaudPresentation.reset();
   terminalDragDrop.disposeDragDropListener();
   void sessionRuntimeController.deactivate();
   terminalSessionRuntime?.dispose();

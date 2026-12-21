@@ -218,7 +218,10 @@ test("replay failure preserves input order on the attached channel", async () =>
   });
   assert.equal(await controller.activate(), true);
   controller.queueText("second");
-  assert.deepEqual(frames.slice(1).map((frame) => frame.data), ["first", "second"]);
+  assert.deepEqual(
+    frames.slice(1).map((frame) => frame.data),
+    ["first", "second"],
+  );
 });
 
 test("foreground input cannot overtake keys buffered before a background switch", async () => {
@@ -229,7 +232,10 @@ test("foreground input cannot overtake keys buffered before a background switch"
   await controller.activate();
   context.isForeground = true;
   controller.queueText("second");
-  assert.deepEqual(frames.slice(1).map((frame) => frame.data), ["first", "second"]);
+  assert.deepEqual(
+    frames.slice(1).map((frame) => frame.data),
+    ["first", "second"],
+  );
 });
 
 test("attached input does not wait for replay or a renderer callback", async () => {
@@ -248,7 +254,138 @@ test("attached input does not wait for replay or a renderer callback", async () 
   controller.queueText("first");
   await replay;
   controller.queueText("second");
-  assert.deepEqual(frames.slice(1).map((frame) => frame.data), ["first", "second"]);
+  assert.deepEqual(
+    frames.slice(1).map((frame) => frame.data),
+    ["first", "second"],
+  );
   finish();
   await controller.activate();
+});
+
+test("presentation replay does not attach and concurrent sync shares a single request", async () => {
+  const { controller, context, frames } = runtimeFixture();
+  context.hasActiveConnection = true;
+  controller.handleConnectionStatus("connected");
+  await Promise.resolve();
+  assert.equal(frames.length, 0);
+  const first = controller.syncRuntimeResources();
+  assert.equal(controller.syncRuntimeResources(), first);
+  await first;
+  assert.deepEqual(
+    frames.map((frame) => frame.type),
+    ["terminal.attach"],
+  );
+});
+
+test("pending keystrokes do not turn an attach failure into repeated retries", async () => {
+  const { controller, frames } = runtimeFixture();
+  let attempts = 0;
+  const send = controller.transport.send;
+  controller.transport.send = (frame) => {
+    if (frame.type === "terminal.attach" && ++attempts === 1) throw new Error("offline");
+    return send(frame);
+  };
+  for (const key of "discard") controller.queueText(key);
+  assert.equal(await controller.activate(), false);
+  assert.equal(attempts, 1);
+  controller.queueText("fresh");
+  await controller.activate();
+  assert.deepEqual(
+    frames.slice(1).map((frame) => frame.data),
+    ["fresh"],
+  );
+});
+
+test("rapid session switches skip obsolete targets and release the original lease once", async () => {
+  const { controller, frames, context } = runtimeFixture();
+  await controller.activate();
+  context.sessionId = "intermediate";
+  const skipped = controller.syncRuntimeResources();
+  context.sessionId = "final";
+  await Promise.all([skipped, controller.syncRuntimeResources()]);
+  assert.deepEqual(
+    frames.map((frame) => [frame.type, frame.sessionId]),
+    [
+      ["terminal.attach", "new"],
+      ["terminal.detach", "new"],
+      ["terminal.attach", "final"],
+    ],
+  );
+});
+
+test("resume during detach preserves input and waits for a fresh subscription", async () => {
+  const { controller, frames } = runtimeFixture();
+  await controller.activate();
+  const detach = Promise.withResolvers();
+  const send = controller.transport.send;
+  controller.transport.send = (frame) => {
+    if (frame.type === "terminal.detach") return detach.promise;
+    return send(frame);
+  };
+  const suspend = controller.suspendForBackground();
+  await Promise.resolve();
+  const resume = controller.resumeFromBackground();
+  controller.queueText("x");
+  controller.flushPendingInputs();
+  assert.equal(frames.length, 1);
+  detach.resolve();
+  await Promise.all([suspend, resume]);
+  assert.deepEqual(
+    frames.map((frame) => frame.type),
+    ["terminal.attach", "terminal.attach", "terminal.input.text"],
+  );
+  assert.equal(frames.at(-1).data, "x");
+});
+
+test("a late attach releases its exact lease before opening the next session", async () => {
+  const { controller, context, frames } = runtimeFixture();
+  const attach = Promise.withResolvers();
+  const send = controller.transport.send;
+  controller.transport.send = (frame) =>
+    frame.type === "terminal.attach" && frame.sessionId === "new" ? attach.promise : send(frame);
+  const first = controller.activate();
+  await Promise.resolve();
+  context.sessionId = "next";
+  const second = controller.syncRuntimeResources();
+  attach.resolve({ sessionId: "new", channelId: 1, subscriptionId: 42 });
+  await Promise.all([first, second]);
+  assert.equal(frames[0].type, "terminal.detach");
+  assert.equal(frames[0].subscriptionId, 42);
+  assert.equal(controller.currentChannel().sessionId, "next");
+});
+
+test("disconnecting preserves tail output and replaying closed only releases the lease once", async () => {
+  const { controller, frames, context } = runtimeFixture();
+  context.hasActiveConnection = true;
+  let releases = 0;
+  controller.transport.dropSubscription = () => {
+    releases += 1;
+  };
+  await controller.activate();
+  context.connectionStatus = "disconnecting";
+  await controller.syncRuntimeResources();
+  assert.equal(controller.hasActiveChannel(), true);
+  context.connectionStatus = "closed";
+  await controller.syncRuntimeResources();
+  controller.handleConnectionStatus("closed");
+  controller.handleConnectionStatus("closed");
+  assert.equal(controller.hasActiveChannel(), false);
+  assert.equal(releases, 1);
+  assert.equal(frames.length, 1);
+});
+
+test("late callbacks cannot write after reattaching with the same channel id", async () => {
+  const { controller, frames } = runtimeFixture();
+  const data = [];
+  controller.on("session:data", (payload) => data.push(payload.data));
+  await controller.activate();
+  await controller.deactivate();
+  await controller.activate();
+  const output = (data) => ({
+    type: "terminal.output",
+    payload: { sessionId: "new", channelId: 3, data },
+  });
+  frames[0].onOutput(output("stale"));
+  frames[2].onOutput(output("current"));
+  assert.deepEqual(data, ["current"]);
 });

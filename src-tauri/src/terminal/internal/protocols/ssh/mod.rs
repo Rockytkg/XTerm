@@ -406,6 +406,28 @@ pub(crate) fn discard_pending_ssh_connection(connection_id: &str) {
     }
 }
 
+async fn connect_ssh_tcp(
+    config: Arc<russh::client::Config>,
+    address: (&str, u16),
+    client: RusshClient,
+) -> Result<russh::client::Handle<RusshClient>, russh::Error> {
+    let stream = tokio::net::TcpStream::connect(address).await?;
+    if let Err(error) = stream.set_nodelay(config.nodelay) {
+        log::warn!(target: "ssh.transport", "TCP_NODELAY failed: {error}");
+    }
+    // 未启用 SSH 全局保活请求时，仅由内核探测空闲链路。重试间隔
+    // 独立于首次探测时间，避免短暂丢包导致过早断开。
+    if config.keepalive_interval.is_none() {
+        let probes = socket2::TcpKeepalive::new()
+            .with_time(Duration::from_secs(5))
+            .with_interval(Duration::from_secs(30));
+        if let Err(error) = socket2::SockRef::from(&stream).set_tcp_keepalive(&probes) {
+            log::warn!(target: "ssh.transport", "TCP keepalive failed: {error}");
+        }
+    }
+    russh::client::connect_stream(config, stream, client).await
+}
+
 async fn connect_ssh_async(params: SshConnectParams) -> ConnectionResult<SshConnectOutcome> {
     let SshConnectParams {
         host,
@@ -425,7 +447,7 @@ async fn connect_ssh_async(params: SshConnectParams) -> ConnectionResult<SshConn
     let config = Arc::new(ssh_client_config(allow_legacy_algorithms));
     let mut session = tokio::time::timeout(
         Duration::from_millis(CONNECT_TIMEOUT_MS),
-        russh::client::connect(
+        connect_ssh_tcp(
             config,
             (host.as_str(), port),
             RusshClient::new(host_key_state.clone()),
@@ -525,7 +547,7 @@ async fn connect_jump_chain(app:&AppHandle,state:&AppState,id:&str,hops: Vec<Res
             let stream = jump_tunnel(upstream,&host,port).await?;
             tokio::time::timeout(timeout,russh::client::connect_stream(config,stream,client)).await
         } else {
-            tokio::time::timeout(timeout,russh::client::connect(config,(host.as_str(),port),client)).await
+            tokio::time::timeout(timeout,connect_ssh_tcp(config,(host.as_str(),port),client)).await
         };
         let mut session = result.map_err(|_|jump_timeout(&host,port))?.map_err(|error| ConnectionError::with_args("ssh_jump_host_connect_failed",error.to_string(),serde_json::json!({"host":host,"port":port}),false))?;
         let key = key.lock().clone().ok_or_else(|| ConnectionError::new("ssh_host_key_missing","missing jump host key",false))?;
@@ -1013,7 +1035,6 @@ impl SshConnectionFactory {
                         early_data: connected.early_data,
                     },
                     initial_size: TerminalSize { cols, rows },
-                    pixel_resize: !request.ssh_allow_legacy_algorithms.unwrap_or(false),
                 }),
                 capabilities,
                 codec: open_context.codec,

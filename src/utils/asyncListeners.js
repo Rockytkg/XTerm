@@ -30,11 +30,6 @@ export function createAsyncListenerRegistry() {
       });
   }
 
-  // 监听器被提前单独取消时从集合移除，否则 dispose 会对同一 unlisten 重复调用
-  function remove(unlisten) {
-    listeners.delete(unlisten);
-  }
-
   function dispose() {
     disposed = true;
     listeners.forEach((unlisten) => {
@@ -46,7 +41,6 @@ export function createAsyncListenerRegistry() {
   return {
     add,
     dispose,
-    remove,
     get disposed() {
       return disposed;
     },
@@ -63,62 +57,52 @@ export function createAsyncListenerLifecycle({
   subscribe,
   onSubscribeError,
 }) {
-  const registry = createAsyncListenerRegistry();
+  let disposed = false;
   let unlisten = null;
   let attachPromise = null;
   let attachRequested = false;
 
   function attach() {
-    if (registry.disposed) return Promise.resolve();
+    if (disposed || !canAttach()) {
+      detach();
+      return Promise.resolve();
+    }
     attachRequested = true;
-    if (unlisten || !canAttach()) return Promise.resolve();
     if (attachPromise) return attachPromise;
+    if (unlisten) return Promise.resolve();
     let registration;
     try {
-      registration = registry.register(subscribe());
+      registration = subscribe();
     } catch (error) {
       onSubscribeError?.(error);
       return Promise.resolve();
     }
-    // register 失败（含已 dispose）时 resolve 为 null，unlisten 保持 null，下次 attach 可重试
-    attachPromise = registration
-      .then((nextUnlisten) => {
-        unlisten = nextUnlisten;
-      })
-      .finally(() => {
+    // 只由注册完成回调决定订阅归属，避免每次 detach 都追加一个异步清理。
+    attachPromise = Promise.resolve(registration).then(
+      (release) => {
         attachPromise = null;
-      });
+        if (attachRequested && canAttach()) unlisten = release;
+        else release?.();
+      },
+      (error) => {
+        attachPromise = null;
+        onSubscribeError?.(error);
+      },
+    );
     return attachPromise;
   }
 
   function detach() {
     attachRequested = false;
-    if (attachPromise) {
-      void attachPromise.then(() => {
-        if (!attachRequested) release();
-      });
-      return;
-    }
-    release();
-  }
-
-  function release() {
-    const current = unlisten;
+    const release = unlisten;
     unlisten = null;
-    if (!current) return;
-    // dispose 已统一取消注册表内监听；在途 attach 随后 settle 时不能重复调用。
-    if (!registry.disposed) current();
-    registry.remove(current);
+    release?.();
   }
 
   function dispose() {
+    disposed = true;
     detach();
-    registry.dispose();
   }
 
-  return {
-    attach,
-    detach,
-    dispose,
-  };
+  return { attach, detach, dispose };
 }

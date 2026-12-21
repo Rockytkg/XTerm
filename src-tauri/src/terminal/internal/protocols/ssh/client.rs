@@ -19,7 +19,6 @@ pub(super) struct SshShellTransport {
 
 pub(super) struct SshSessionTransport {
     pub(super) transport: SshShellTransport,
-    pub(super) pixel_resize: bool,
     pub(super) initial_size: TerminalSize,
 }
 
@@ -29,7 +28,7 @@ impl SessionTransportRuntime for SshSessionTransport {
     }
 
     fn supports_pixel_resize(&self) -> bool {
-        self.pixel_resize
+        true
     }
 
     fn supports_raw_bytes(&self) -> bool {
@@ -81,7 +80,12 @@ impl russh::client::Handler for RusshClient {
                 let cause = match &error {
                     russh::Error::KeepaliveTimeout => "keepalive_timeout",
                     russh::Error::HUP => "hangup",
-                    russh::Error::IO(_) => "io_error",
+                    russh::Error::IO(io) => {
+                        log::warn!(target: "ssh.transport",
+                            "SSH transport ended cause=io_error kind={:?} os_code={:?}",
+                            io.kind(), io.raw_os_error());
+                        return Err(error);
+                    }
                     russh::Error::Disconnect => "disconnect",
                     _ => "protocol_error",
                 };

@@ -87,3 +87,35 @@ test("同步订阅仍在 attach Promise 在途时 dispose 只取消一次", asyn
 
   assert.equal(unlisten.mock.calls.length, 1);
 });
+
+test("an ineligible attach cannot revive a pending listener after detach", async () => {
+  const subscription = deferred();
+  const release = mock.fn();
+  let enabled = true;
+  const lifecycle = createAsyncListenerLifecycle({
+    canAttach: () => enabled,
+    subscribe: () => subscription.promise,
+  });
+  const pending = lifecycle.attach();
+  lifecycle.detach();
+  enabled = false;
+  await lifecycle.attach();
+  subscription.resolve(release);
+  await pending;
+  assert.equal(release.mock.calls.length, 1);
+  lifecycle.dispose();
+  assert.equal(release.mock.calls.length, 1);
+});
+
+test("asynchronous subscription failure is reported once and allows explicit retry", async () => {
+  const onSubscribeError = mock.fn();
+  const release = mock.fn();
+  const subscribe = mock.fn(() => release);
+  subscribe.mock.mockImplementationOnce(() => Promise.reject(new Error("registration failed")));
+  const lifecycle = createAsyncListenerLifecycle({ subscribe, onSubscribeError });
+  await Promise.all([lifecycle.attach(), lifecycle.attach()]);
+  assert.equal(onSubscribeError.mock.calls.length, 1);
+  await lifecycle.attach();
+  lifecycle.dispose();
+  assert.equal(release.mock.calls.length, 1);
+});

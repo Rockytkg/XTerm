@@ -25,7 +25,8 @@ pub(super) fn spawn_ssh_transport_actor(
         if !send_transport_data(&event_tx, transport.early_data).await {
             return;
         }
-        log::debug!(target: "ssh.transport", "backend SSH actor for '{session_id}' started");
+        log::info!(target: "ssh.transport",
+            "event=ssh.shell.start session_id={session_id} ssh_channel_id={}", transport.channel.id());
         let started = Instant::now();
         let (mut read_half, write_half) = transport.channel.split();
         let mut writer = write_half.make_writer();
@@ -136,7 +137,9 @@ impl ShellEnding {
             } else if self.eof {
                 "SSH channel reached EOF"
             } else {
-                "SSH channel stream ended"
+                return SessionWorkerEvent::Failed(
+                    "SSH transport stream ended unexpectedly".into(),
+                );
             };
             SessionWorkerEvent::Closed(Some(detail.into()))
         })
@@ -234,7 +237,7 @@ mod tests {
     #[test]
     fn dropped_receiver_does_not_imply_remote_close() {
         assert!(
-            matches!(ShellEnding::default().finish(false), SessionWorkerEvent::Closed(Some(reason)) if reason == "SSH channel stream ended")
+            matches!(ShellEnding::default().finish(false), SessionWorkerEvent::Failed(reason) if reason == "SSH transport stream ended unexpectedly")
         );
     }
 }

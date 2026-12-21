@@ -4,7 +4,7 @@ function normalizeBackendSessionId(value) {
 
 function normalizeTerminalChannelId(value) {
   const channelId = Number(value);
-  return Number.isFinite(channelId) ? channelId : null;
+  return Number.isSafeInteger(channelId) && channelId > 0 ? channelId : null;
 }
 
 export function createTerminalChannelLease({

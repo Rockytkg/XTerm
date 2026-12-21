@@ -12,8 +12,8 @@ export function createAttachFrame(sessionId, onOutput = null) {
   return { type: TERMINAL_FRAME_TYPES.ATTACH, sessionId, onOutput };
 }
 
-export function createDetachFrame(sessionId, channelId = null) {
-  return { type: TERMINAL_FRAME_TYPES.DETACH, sessionId, channelId };
+export function createDetachFrame(sessionId, channelId = null, subscriptionId = null) {
+  return { type: TERMINAL_FRAME_TYPES.DETACH, sessionId, channelId, subscriptionId };
 }
 
 export function createInputTextFrame({ sessionId, channelId, inputSequence, data }) {
