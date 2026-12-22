@@ -118,11 +118,13 @@ function openConnectDialog() {
     activation-mode="manual"
     @update:model-value="selectTab"
   >
+    <!-- Trigger 在 mousedown 选中会话，冒泡到列表后再阻止浏览器把焦点移回标签。 -->
     <TabsList
       ref="tabListRef"
       as="div"
       class="workspace-tabbar-scroll"
       :class="{ 'workspace-tabbar-scroll-dragging': dragging }"
+      @mousedown.left.prevent
     >
       <TabsTrigger
         v-for="tab in tabsWithRuntime"

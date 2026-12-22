@@ -36,7 +36,6 @@ const {
   activeConnectionId,
   canUseSftp,
   sftpSessions,
-  terminalSessions,
   runtimeModeFor,
   terminalOptions,
 } = useWorkspaceDecks({
@@ -101,7 +100,7 @@ function handleRecordChunk(connectionId, chunk) {
         :runtime-mode-for="runtimeModeFor"
         :get-recording-active="isRecordingActive"
         :search-open-token="props.searchOpenToken"
-        :sessions="terminalSessions"
+        :sessions="openSessions"
         :terminal-options="terminalOptions"
         @font-size-change="preferences.terminalFontSize = $event"
         @record-chunk="handleRecordChunk"

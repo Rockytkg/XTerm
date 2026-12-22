@@ -59,16 +59,11 @@ export function useWorkspaceDecks({
     terminalHighlightSchemes: preferences.value.terminalHighlightSchemes,
   }));
 
-  // 挂载集合即 openSessions 本身（会话 id 恒为真值），按 id 列表再过滤一遍
-  // 只是恒等筛选；sftpOpenSessions 内部已含 sftpWorkspaceActive 门禁。
-  const terminalSessions = openSessions;
-
-  const sftpOpenSessions = computed(() =>
+  const sftpSessions = computed(() =>
     sftpWorkspaceActive.value
       ? openSessions.value.filter((session) => runtimeCan(sessionRuntime?.(session.id), "sftp"))
       : [],
   );
-  const sftpSessions = sftpOpenSessions;
 
   function runtimeModeFor(connectionId) {
     if (!connectionId) return "inactive";
@@ -81,7 +76,6 @@ export function useWorkspaceDecks({
     activeConnectionId,
     canUseSftp,
     sftpSessions,
-    terminalSessions,
     runtimeModeFor,
     terminalOptions,
   };

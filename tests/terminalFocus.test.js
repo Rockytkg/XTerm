@@ -5,24 +5,15 @@ import { modalStack } from "../src/composables/modalStack.js";
 import { useTerminalFocus } from "../src/composables/useTerminalFocus.js";
 import { focusTerminal, registerScriptBridge } from "../src/services/scripting/bridges.js";
 
-test("focusTerminal delegates focus to the registered terminal bridge", () => {
-  let focusCalls = 0;
-  const bridge = {
-    focus() {
-      focusCalls += 1;
-    },
-  };
-  const unregister = registerScriptBridge("focus-test-session", bridge);
-
-  try {
-    assert.equal(focusTerminal("focus-test-session"), true);
-    assert.equal(focusCalls, 1);
-  } finally {
-    unregister();
-  }
+test("focusTerminal delegates focus to the registered terminal bridge", (t) => {
+  const focus = t.mock.fn();
+  const unregister = registerScriptBridge("focus-test-session", { focus });
+  t.after(unregister);
+  assert.equal(focusTerminal("focus-test-session"), true);
+  assert.equal(focus.mock.callCount(), 1);
 });
 
-test("focusTerminal is best-effort for missing or failing bridges", () => {
+test("focusTerminal is best-effort for missing or failing bridges", (t) => {
   assert.equal(focusTerminal("missing-focus-test-session"), false);
 
   const unregister = registerScriptBridge("failing-focus-test-session", {
@@ -31,11 +22,8 @@ test("focusTerminal is best-effort for missing or failing bridges", () => {
     },
   });
 
-  try {
-    assert.equal(focusTerminal("failing-focus-test-session"), false);
-  } finally {
-    unregister();
-  }
+  t.after(unregister);
+  assert.equal(focusTerminal("failing-focus-test-session"), false);
 });
 
 function createFocusHarness(t) {
@@ -80,10 +68,22 @@ test("缓存工作区内新建终端，挂回页面后才聚焦，后台连接�
   assert.equal(doc.activeElement, doc.body);
 });
 
+test("切换标签时，即使旧终端的隐藏输入框仍持有焦点，也能直接输入", async (t) => {
+  const { foreground, doc, textarea } = createFocusHarness(t);
+  doc.activeElement = {
+    closest: (selector) => selector.includes("textarea"),
+    getClientRects: () => [],
+  };
+  textarea.isConnected = true;
+  foreground.value = true;
+  await nextTick();
+  assert.equal(doc.activeElement, textarea);
+});
+
 test("连接完成只恢复丢失的焦点，保留搜索框和侧栏的输入", async (t) => {
   const { foreground, connected, searchOpen, doc, textarea, focus } = createFocusHarness(t);
   textarea.isConnected = true;
-  const field = { closest: (selector) => selector.includes("input") };
+  const field = { closest: (selector) => selector.includes("input"), getClientRects: () => [1] };
   doc.activeElement = field;
   foreground.value = true;
   await nextTick();
