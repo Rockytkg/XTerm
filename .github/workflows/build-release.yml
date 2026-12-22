@@ -1,4 +1,4 @@
-# 各平台只上传 Actions artifacts。全部成功后统一校验并发布。
+# 各平台只上传 Actions artifacts。独立校验各个包，有可用产物即发布。
 # 版本号策略(由 version job 统一计算,经 `tauri build --config` 注入,不改仓库文件):
 #   - 推送 tag v1.2.3             -> 版本 1.2.3,打全平台 release 包并创建 GitHub Release
 #   - 推送 main / 手动触发        -> 版本 <上一正式tag>-rc.<N> 快照(N = 距该 tag 的提交数),
@@ -254,6 +254,10 @@ jobs:
         include:
           - { leg: x64, cpu: x86_64, machine: 62 }
           - { leg: arm64, cpu: aarch64, machine: 183 }
+    # 另一架构失败时仍可使用本架构的 Linux 二进制。
+    if: >-
+      ${{ !cancelled() && github.event_name != 'pull_request' &&
+          needs.version.result == 'success' && needs.build-linux.result != 'skipped' }}
     needs: [version, build-linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -327,7 +331,11 @@ jobs:
           path: arch-build/*.pkg.tar.zst
 
   publish:
-    if: github.ref == 'refs/heads/main' || github.ref_type == 'tag'
+    # 只在整个运行取消时停止发布，单个 runner 未获分配也要收集其它产物。
+    if: >-
+      ${{ !cancelled() && needs.version.result == 'success' &&
+          (github.ref == 'refs/heads/main' || github.ref_type == 'tag') &&
+          (needs.build-linux.result != 'skipped' || needs.build-desktop.result != 'skipped') }}
     needs: [version, build-linux, build-desktop, arch]
     concurrency: xterm-publish
     runs-on: ubuntu-24.04
@@ -415,7 +423,7 @@ jobs:
           pattern: '{linux-x64,linux-arm64,windows-x64,windows-arm64,macos-x64,macos-arm64,arch-x64,arch-arm64}'
           path: packages
 
-      - name: Verify bundles and publish together
+      - name: Verify available bundles and publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -427,9 +435,15 @@ jobs:
             shift
             for ext in "$@"; do
               matches=(packages/"$leg"/**/*."$ext")
-              [[ ${#matches[@]} == 1 ]] || { echo "Expected one $leg $ext"; exit 1; }
+              if (( ${#matches[@]} != 1 )); then
+                echo "::warning::$leg .$ext expected one package, found ${#matches[@]}"
+                continue
+              fi
               file=${matches[0]}
-              [[ -s "$file" && ! -e "staged/${file##*/}" ]] || exit 1
+              if [[ ! -f "$file" || ! -s "$file" || -e "staged/${file##*/}" ]]; then
+                echo "::warning::Skipping invalid or duplicate package $file"
+                continue
+              fi
               mv "$file" staged/
             done
           }
@@ -441,6 +455,11 @@ jobs:
           done
           collect arch-x64 pkg.tar.zst
           collect arch-arm64 pkg.tar.zst
+          files=(staged/*)
+          if (( ${#files[@]} == 0 )); then
+            echo "::error::No valid packages, skipping release"
+            exit 1
+          fi
           if [[ "$IS_RELEASE" == true ]]; then
             git rev-parse --verify "refs/tags/$TAG^{commit}"
           else
@@ -464,3 +483,26 @@ jobs:
             git merge-base --is-ancestor "refs/tags/$old" HEAD || continue
             gh release delete "$old" --yes --cleanup-tag || echo "::warning::Cleanup failed for $old"
           done <<< "$tags"
+
+  cleanup:
+    name: Keep the latest three workflow runs
+    needs: [version, rust, frontend, build-linux, build-desktop, arch, publish]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: Delete older completed runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # 先完成分页再删除，避免列表移动导致漏删。当前运行也计入最近三次。
+          api="repos/$GITHUB_REPOSITORY/actions"
+          runs=$(gh api --paginate "$api/workflows/build-release.yml/runs?per_page=100" \
+            --jq '.workflow_runs[] | [.id, .status] | @tsv')
+          while read -r id status; do
+            [[ "$status" == completed && "$id" != "$GITHUB_RUN_ID" ]] || continue
+            gh api --method DELETE "$api/runs/$id" || echo "::warning::Could not delete run $id"
+          done < <(tail -n +4 <<< "$runs")
