@@ -710,17 +710,14 @@
       animation-name: sidebar-slide-in;
     }
 
-    /* toast 快照新旧内容一致：禁用默认交叉淡化，过渡期间保持静止可见，
-       避免淡入淡出造成的闪烁与双重影像。 */
+    /* 只绘制通知的新快照，避免新旧快照的半透明阴影叠加。 */
     ::view-transition-group(toast-viewport),
-    ::view-transition-old(toast-viewport),
     ::view-transition-new(toast-viewport) {
       animation: none;
     }
 
-    ::view-transition-old(toast-viewport),
-    ::view-transition-new(toast-viewport) {
-      mix-blend-mode: normal;
+    ::view-transition-old(toast-viewport) {
+      display: none;
     }
   }
 
