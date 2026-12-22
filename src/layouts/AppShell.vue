@@ -107,7 +107,7 @@ function dismissTransientFocus() {
   // 失焦时菜单不能继续覆盖其他窗口；先关闭菜单，再清理普通焦点。
   dismissContextMenu();
   blurActiveElement({
-    exclude: (element) => element.closest?.(".dialog-content"),
+    exclude: (element) => element.closest?.(".dialog-content, .terminal-workspace"),
   });
 }
 

@@ -1,4 +1,5 @@
 import { computed } from "vue";
+import { useRoute } from "vue-router";
 import { connectionCan, runtimeCan } from "../../utils/connectionCapabilities";
 
 export function useWorkspaceDecks({
@@ -11,7 +12,11 @@ export function useWorkspaceDecks({
 }) {
   const canUseSftp = computed(() => connectionCan(activeConnectionInfo.value, "sftp"));
   const activeConnectionId = computed(() => activeConnectionInfo.value?.id || "");
-  const shellWorkspaceActive = computed(() => activeTab.value === "shell");
+  // KeepAlive 缓存期间也会创建新面板，必须等路由返回工作区后才激活。
+  const route = useRoute();
+  const shellWorkspaceActive = computed(
+    () => route.name === "workspace" && activeTab.value === "shell",
+  );
   const sftpWorkspaceActive = computed(() => activeTab.value === "sftp");
 
   const resolvedTerminalTheme = computed(() => {

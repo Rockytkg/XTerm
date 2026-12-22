@@ -11,7 +11,6 @@ import { Terminal } from "@xterm/xterm";
 import {
   computed,
   nextTick,
-  onActivated,
   onBeforeUnmount,
   onDeactivated,
   onMounted,
@@ -24,6 +23,7 @@ import { openExternalUrl } from "../services/appInfo";
 import { openContextMenu } from "../services/contextMenu";
 import TerminalSearchPopover from "./TerminalSearchPopover.vue";
 import { showToast } from "../composables/useToasts";
+import { useTerminalFocus } from "../composables/useTerminalFocus";
 import { useTerminalDragDrop } from "../composables/useTerminalDragDrop";
 import { useTerminalOptionalAddons } from "../composables/useTerminalOptionalAddons";
 import { useTerminalSearchPanel } from "../composables/useTerminalSearchPanel";
@@ -136,7 +136,6 @@ let clipboardAddon;
 let trzszAddon;
 let highlightAddon;
 let disposed = false;
-const routeViewActive = ref(true);
 let setupGeneration = 0;
 let terminalOutputCursor = 0;
 let terminalOutputCursorSessionId = "";
@@ -158,7 +157,7 @@ function refreshTerminalViewport() {
 }
 
 function isForegroundRuntime() {
-  return routeViewActive.value && props.visible && props.runtimeMode === "active";
+  return props.runtimeMode === "active";
 }
 
 const terminalBg = computed(() => getTerminalTheme(props.terminalTheme).background);
@@ -270,11 +269,18 @@ const {
 } = useTerminalSearchPanel({
   props,
   t,
-  focusTerminal: () => terminal?.focus(),
+  focusTerminal: () => focusTerminal(),
   isForegroundRuntime,
   getSearchAddon: () => searchAddon,
   clearTerminalSelection: () => terminal?.clearSelection(),
   focusSearchInput: () => searchPopoverRef.value?.focusInput?.(),
+});
+
+const focusTerminal = useTerminalFocus({
+  getTerminal: () => terminal,
+  isForeground: isForegroundRuntime,
+  searchOpen,
+  isConnected: () => props.connectionState?.status === "connected",
 });
 
 const shouldListenForDrop = () =>
@@ -299,8 +305,7 @@ const terminalOptionalAddons = useTerminalOptionalAddons({
     terminalWebgl: props.terminalWebgl,
     terminalCustomGlyphs: props.terminalCustomGlyphs,
   }),
-  loadAddon: (label, createAddon, assignAddon) =>
-    loadTerminalAddon(label, createAddon, assignAddon),
+  loadAddon: loadTerminalAddon,
 });
 
 function refitTerminalAfterFontMetricsChange() {
@@ -316,19 +321,17 @@ function applyRuntimePresentation() {
   if (terminal.options.cursorBlink !== cursorBlink) terminal.options.cursorBlink = cursorBlink;
   highlightAddon?.setRules(compiledHighlightRules.value);
 
+  terminalOptionalAddons.syncTerminalRenderer(setupGeneration);
   if (isForegroundRuntime()) {
-    terminalOptionalAddons.syncTerminalRenderer(setupGeneration);
     nextTick(() => {
       if (disposed || !isForegroundRuntime()) return;
       terminalResizeAddon.scheduleFit({ immediate: true });
       refreshTerminalViewport();
-      terminal?.focus();
     });
     return;
   }
 
   resetSearchState();
-  terminalOptionalAddons.syncTerminalRenderer(setupGeneration);
   terminal.blur?.();
 }
 
@@ -406,7 +409,7 @@ const morePromptCleanup = new MorePromptCleanup({
 });
 
 // 脚本桥接：脚本引擎的输入/屏幕/输出能力都经这个 xterm 插件暴露。
-const scriptBridgeAddon = new ScriptBridgeAddon();
+const scriptBridgeAddon = new ScriptBridgeAddon(focusTerminal);
 
 const terminalStatusAddon = new TerminalStatusAddon({
   getConnection: () => props.activeConnection,
@@ -525,16 +528,14 @@ function disposeTerminalAddons() {
   terminalOptionalAddons.disposeOptionalAddons();
 }
 
-function loadTerminalAddon(label, createAddon, assignAddon) {
+function loadTerminalAddon(label, createAddon) {
   if (!terminal) return null;
   try {
     const addon = createAddon();
     terminal.loadAddon(addon);
-    assignAddon(addon);
     return addon;
   } catch (error) {
     logger.warn("addon.load.failed", { label }, error);
-    assignAddon(null);
     return null;
   }
 }
@@ -542,48 +543,23 @@ function loadTerminalAddon(label, createAddon, assignAddon) {
 function installStableTerminalAddons() {
   if (!terminal) return;
 
-  clipboardAddon = loadTerminalAddon(
-    "clipboard",
-    () => new TauriClipboardAddon(),
-    (addon) => {
-      clipboardAddon = addon;
-    },
-  );
-  searchAddon = loadTerminalAddon(
-    "search",
-    () => new SearchAddon(),
-    (addon) => {
-      searchAddon = addon;
-    },
-  );
+  clipboardAddon = loadTerminalAddon("clipboard", () => new TauriClipboardAddon());
+  searchAddon = loadTerminalAddon("search", () => new SearchAddon());
   if (searchAddon) {
     searchResultsDisposable = searchAddon.onDidChangeResults((result) => {
       setSearchResults(result);
     });
   }
-  loadTerminalAddon(
-    "progress",
-    () => new ProgressAddon(),
-    () => {},
-  );
+  loadTerminalAddon("progress", () => new ProgressAddon());
   loadTerminalAddon(
     "image",
     () =>
       new ImageAddon({
         enableSizeReports: true,
       }),
-    () => {},
   );
-  loadTerminalAddon(
-    "osc-notifications",
-    () => new OscNotificationAddon(),
-    () => {},
-  );
-  loadTerminalAddon(
-    "unicode11",
-    () => new Unicode11Addon(),
-    () => {},
-  );
+  loadTerminalAddon("osc-notifications", () => new OscNotificationAddon());
+  loadTerminalAddon("unicode11", () => new Unicode11Addon());
   if (terminal.unicode) {
     terminal.unicode.activeVersion = "11";
   }
@@ -594,35 +570,12 @@ function installStableTerminalAddons() {
         if (!isPrimaryModifier(event)) return;
         await openExternalUrl(uri);
       }),
-    () => {},
   );
-  loadTerminalAddon(
-    "output",
-    () => terminalOutputAddon,
-    () => {},
-  );
-  loadTerminalAddon(
-    "script-bridge",
-    () => scriptBridgeAddon,
-    () => {},
-  );
-  loadTerminalAddon(
-    "status",
-    () => terminalStatusAddon,
-    () => {},
-  );
-  loadTerminalAddon(
-    "resize",
-    () => terminalResizeAddon,
-    () => {},
-  );
-  highlightAddon = loadTerminalAddon(
-    "highlight",
-    () => terminalHighlightAddon,
-    (addon) => {
-      highlightAddon = addon;
-    },
-  );
+  loadTerminalAddon("output", () => terminalOutputAddon);
+  loadTerminalAddon("script-bridge", () => scriptBridgeAddon);
+  loadTerminalAddon("status", () => terminalStatusAddon);
+  loadTerminalAddon("resize", () => terminalResizeAddon);
+  highlightAddon = loadTerminalAddon("highlight", () => terminalHighlightAddon);
   trzszAddon = loadTerminalAddon(
     "trzsz",
     () =>
@@ -662,9 +615,6 @@ function installStableTerminalAddons() {
         messages: transferMessages.value,
         writeTerminal: (data, options = {}) => terminalOutputAddon.queue(data, options),
       }),
-    (addon) => {
-      trzszAddon = addon;
-    },
   );
 }
 
@@ -678,11 +628,7 @@ function setupTerminal() {
   terminal = new Terminal(createXtermOptions(props, isForegroundRuntime()));
   installStableTerminalAddons();
   terminal.open(terminalMount.value);
-  loadTerminalAddon(
-    "scrollbar-auto-hide",
-    () => new TerminalScrollbarAutoHideAddon(),
-    () => {},
-  );
+  loadTerminalAddon("scrollbar-auto-hide", () => new TerminalScrollbarAutoHideAddon());
   syncSearchOpenRequest();
   terminalOptionalAddons.schedulePostOpenTerminalAddons(generation);
   terminalMount.value.addEventListener("wheel", handleTerminalWheel, {
@@ -750,17 +696,16 @@ function invalidateHighlightCache() {
 }
 
 async function copyTerminalSelection() {
-  if (await clipboardAddon?.copySelection?.()) terminal?.clearSelection();
+  await clipboardAddon?.copySelection();
 }
 
 async function pasteClipboardIntoTerminal() {
-  if (!terminal || !props.sessionId || !clipboardAddon?.isSupported?.()) return;
-  await clipboardAddon.pasteIntoTerminal();
+  if (props.sessionId && (await clipboardAddon?.pasteIntoTerminal())) focusTerminal();
 }
 
 function selectAllTerminal() {
   terminal?.selectAll();
-  terminal?.focus();
+  focusTerminal();
 }
 
 function clearTerminalOutput() {
@@ -768,7 +713,7 @@ function clearTerminalOutput() {
   terminalStatusAddon.clear();
   terminal.clear();
   invalidateHighlightCache();
-  terminal.focus();
+  focusTerminal();
 }
 
 function resetTerminalViewportState() {
@@ -800,7 +745,7 @@ async function provideTerminalContextMenu(event) {
     items: createTerminalContextMenuItems({
       t,
       hasSelection,
-      canPaste: !!props.sessionId && !!clipboardAddon?.isSupported?.(),
+      canPaste: !!props.sessionId && !!clipboardAddon,
       hasSearch: !!searchAddon,
       copySelection: copyTerminalSelection,
       pasteClipboard: pasteClipboardIntoTerminal,
@@ -1008,15 +953,11 @@ onMounted(() => {
     scriptBridgeAddon,
   );
   setupTerminal();
+  focusTerminal();
   if (shouldListenForDrop()) void terminalDragDrop.attachDragDropListener();
 });
 
-onActivated(() => {
-  routeViewActive.value = true;
-});
-
 onDeactivated(() => {
-  routeViewActive.value = false;
   trzszAddon?.stopTransfer?.();
 });
 

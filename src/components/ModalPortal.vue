@@ -1,13 +1,9 @@
-<script>
-import { createModalStack } from "../composables/modalStack.js";
-
-const { active, exiting, push, remove } = createModalStack();
-</script>
-
 <script setup>
 import { watch, onBeforeUnmount, ref, nextTick } from "vue";
 import { DialogPortal, injectDialogRootContext } from "reka-ui";
+import { modalStack } from "../composables/modalStack.js";
 
+const { active, exiting, push, remove } = modalStack;
 const { open } = injectDialogRootContext();
 const id = Symbol();
 const container = ref(null);

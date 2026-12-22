@@ -107,13 +107,7 @@ export function useTerminalOptionalAddons({
         await import("../utils/terminal/addons/ligatures/TauriLigaturesAddon");
       const current = getContext();
       if (current.disposed || current.generation !== generation || !current.terminal) return;
-      loadAddon(
-        "ligatures",
-        () => new TauriLigaturesAddon(),
-        (addon) => {
-          ligaturesAddon = addon;
-        },
-      );
+      ligaturesAddon = loadAddon("ligatures", () => new TauriLigaturesAddon());
     })();
 
     try {

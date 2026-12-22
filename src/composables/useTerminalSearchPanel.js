@@ -104,12 +104,8 @@ export function useTerminalSearchPanel({
   }
 
   function closeSearchPanel() {
-    searchOpen.value = false;
-    searchTerm.value = "";
-    searchQueryActive = false;
-    resetSearchResult();
-    clearSearchPaint();
-    focusTerminal();
+    resetSearchState();
+    nextTick(() => focusTerminal());
   }
 
   function runSearch({ previous = false } = {}) {

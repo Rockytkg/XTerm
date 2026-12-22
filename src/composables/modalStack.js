@@ -1,5 +1,7 @@
 import { shallowRef } from "vue";
 
+export const modalStack = createModalStack();
+
 export function createModalStack() {
   const layers = [];
   const active = shallowRef(null);

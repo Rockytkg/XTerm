@@ -4,18 +4,20 @@
   .toast-viewport {
     position: fixed;
     z-index: 80;
-    top: 6px;
+    top: 0;
     left: 50%;
     display: grid;
-    inline-size: min(380px, calc(100vw - 32px));
+    inline-size: min(412px, 100vw);
     grid-auto-rows: max-content;
-    max-block-size: calc(100vh - 36px);
+    max-block-size: 100vh;
     overflow-y: auto;
     overscroll-behavior: contain;
     gap: 7px;
     margin: 0;
-    padding: 12px 16px;
-    box-sizing: content-box;
+
+    /* 滚动视口会裁剪阴影，底部还要容纳入场动画的 4px 位移。 */
+    padding: 18px 16px 24px;
+    box-sizing: border-box;
     pointer-events: none;
     list-style: none;
     outline: none;
@@ -47,9 +49,7 @@
     border-inline-start: 3px solid var(--toast-tone);
     border-radius: var(--radius-lg);
     background: var(--bg-secondary);
-    box-shadow:
-      0 10px 30px oklch(0% 0 0deg / 14%),
-      0 1px 0 oklch(100% 0 0deg / 4%) inset;
+    box-shadow: var(--shadow-sm), var(--shadow-md);
     color: var(--text-primary);
   }
 

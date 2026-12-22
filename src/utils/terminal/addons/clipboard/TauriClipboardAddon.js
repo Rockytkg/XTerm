@@ -53,24 +53,19 @@ export class TauriClipboardAddon {
     this._terminal = null;
   }
 
-  isSupported() {
-    return true;
-  }
-
   async copySelection() {
     const text = this._terminal?.getSelection();
     if (!text) return false;
     await writeTauriClipboardText(text);
-    this._terminal.clearSelection();
+    this._terminal?.clearSelection();
     return true;
   }
 
   async pasteIntoTerminal() {
     if (!this._terminal) return false;
     const text = await readTauriClipboardText();
-    if (!text) return false;
+    if (!text || !this._terminal) return false;
     this._terminal.paste(text);
-    this._terminal.focus();
     return true;
   }
 
