@@ -7,6 +7,7 @@ import { createScriptConsole } from "./scriptConsole.js";
 // 恶意死循环不再冻结界面；沙盒屏蔽清单在 Worker 内依然生效，网络由 CSP 兜底。
 // 协议：
 //   main → worker: { type: "start", code, methods, session, scriptName, blockedTemplate }
+//                  { type: "pause", paused }
 //                  { type: "result", id, ok, value | name, message, code }
 //   worker → main: { type: "call", id, method, args }
 //                  { type: "done" } | { type: "error", name, message, code }
@@ -14,6 +15,7 @@ import { createScriptConsole } from "./scriptConsole.js";
 // 带 [脚本名] 前缀，高频输出零 IPC 开销。
 
 const pendingCalls = new Map();
+let setPaused;
 let nextCallId = 0;
 
 function callRemote(method, args) {
@@ -56,6 +58,7 @@ function startRun(message) {
       return api;
     },
   });
+  setPaused = host.setPaused;
   host.done.then(
     () => self.postMessage({ type: "done" }),
     (error) => reportError(error),
@@ -65,6 +68,7 @@ function startRun(message) {
 
 self.onmessage = (event) => {
   const message = event.data || {};
+  if (message.type === "pause") return setPaused?.(message.paused);
   if (message.type === "result") {
     const entry = pendingCalls.get(message.id);
     if (!entry) return;

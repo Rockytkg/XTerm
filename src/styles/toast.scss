@@ -53,6 +53,10 @@
     color: var(--text-primary);
   }
 
+  .toast-script {
+    display: flex;
+  }
+
   .toast-root[data-state="open"] {
     animation: motion-toast-in var(--motion-duration-base) var(--motion-ease) both;
   }

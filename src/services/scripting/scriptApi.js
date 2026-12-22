@@ -164,10 +164,11 @@ function dataFileLabels(titleKey, titleOverride) {
 }
 
 /**
- * 构建脚本可见的 xterm.* API。只依赖注入的 run/context/lifecycle/trackTask/log，
+ * 构建脚本可见的 xterm.* API。只依赖注入的 run/context/lifecycle/runtime/log，
  * 不感知运行记录的存储方式（由 scriptRunner 持有）。
  */
-export function createScriptApi({ run, context, lifecycle, trackTask, log }) {
+export function createScriptApi({ run, context, lifecycle, runtime, log }) {
+  const { setTimeout, clearTimeout } = runtime.scope;
   const filterOutput = createOutputFilter();
   let outputBuffer = "";
   // pending 里的每一项：{ kind: "wait"|"sleep"|"read", resolve, reject, timer, ... }
@@ -186,7 +187,7 @@ export function createScriptApi({ run, context, lifecycle, trackTask, log }) {
   lifecycle.cleanups.push(() => cancelScriptPrompts(run.runId));
 
   function throwIfStopped() {
-    if (run.aborted) throw new ScriptStoppedError();
+    if (run.aborted || lifecycle.finished) throw new ScriptStoppedError();
   }
 
   // 统一注册挂起项：到期先摘除再回调；timeoutMs 传 null（或非有限负数）表示永不超时。
@@ -207,7 +208,17 @@ export function createScriptApi({ run, context, lifecycle, trackTask, log }) {
     outputBuffer += text;
     for (const entry of pending) {
       if (entry.kind === "wait") checkWaiter(entry, text.length);
-      if (entry.kind === "read") entry.chunks.push(text);
+      if (entry.kind === "read") {
+        entry.chunks.push(text);
+        // read 的计时也会暂停。长时间暂停时限制额外缓存，避免持续输出耗尽内存。
+        if (runtime.paused) {
+          entry.pausedChars += text.length;
+          if (entry.pausedChars > MAX_OUTPUT_BUFFER_CHARS) {
+            entry.chunks = [sliceGraphemeSuffix(entry.chunks.join(""), MAX_OUTPUT_BUFFER_CHARS / 2)];
+            entry.pausedChars = 0;
+          }
+        }
+      }
     }
     if (outputBuffer.length > MAX_OUTPUT_BUFFER_CHARS) {
       outputBuffer = sliceGraphemeSuffix(outputBuffer, MAX_OUTPUT_BUFFER_CHARS / 2);
@@ -430,12 +441,14 @@ export function createScriptApi({ run, context, lifecycle, trackTask, log }) {
   function read(timeoutMs = 1000) {
     throwIfStopped();
     return new Promise((resolve, reject) => {
-      const entry = { kind: "read", chunks: [], resolve, reject, timer: null };
+      const entry = { kind: "read", chunks: [], pausedChars: 0, resolve, reject, timer: null };
       addPending(entry, Math.max(0, Number(timeoutMs) || 0), () => resolve(entry.chunks.join("")));
     });
   }
 
   async function send(data) {
+    // 分页和重试会在 API 内部再次发送，暂停期间也必须拦住这些输入。
+    while (runtime.paused) await runtime.paused;
     throwIfStopped();
     // 经 ScriptBridgeAddon 走 xterm input，等同人工输入：前端回显 + 正常链路发往后端。
     if (!bridge.send(String(data ?? ""))) {
@@ -583,40 +596,48 @@ export function createScriptApi({ run, context, lifecycle, trackTask, log }) {
     );
   }
 
+  // 暂停时仍接收并匹配设备输出，但不启动新操作，也不把结果交回脚本。
+  async function invoke(operation, args) {
+    while (runtime.paused) await runtime.paused;
+    throwIfStopped();
+    try {
+      return await operation(...args);
+    } finally {
+      while (runtime.paused) await runtime.paused;
+      throwIfStopped();
+    }
+  }
+
+  const task =
+    (operation) =>
+    (...args) =>
+      runtime.trackTask(invoke(operation, args));
+
   return {
-    send: (data) => trackTask(send(data)),
-    sendLine: (text = "") => trackTask(send(`${text}\r`)),
-    waitFor: (...args) => trackTask(waitFor(...args)),
-    expect: (...args) => trackTask(expect(...args)),
-    expectAny: (...args) => trackTask(expectAny(...args)),
-    sendAndExpect: (...args) => trackTask(sendAndExpect(...args)),
-    runCommand: (...args) => trackTask(runCommand(...args)),
-    // 命名按键（ctrl+c / enter / 方向键 / f1-f12 等）：等同人工按键发送控制序列。
-    press: (key) => trackTask(send(keySequence(key, context.sessionInfo))),
-    waitForAny: (...args) => trackTask(waitForAny(...args)),
-    read: (...args) => trackTask(read(...args)),
+    send: task(send),
+    sendLine: task((text = "") => send(`${text}\r`)),
+    waitFor: task(waitFor),
+    expect: task(expect),
+    expectAny: task(expectAny),
+    sendAndExpect: task(sendAndExpect),
+    runCommand: task(runCommand),
+    press: task((key) => send(keySequence(key, context.sessionInfo))),
+    waitForAny: task(waitForAny),
+    read: task(read),
     getScreen,
     getBuffer,
     searchBuffer,
-    // 会话记录控制：复用工作区记录管线（输入+输出、ANSI 归一化、异步冲刷落盘），
-    // 记录文件路径始终经原生对话框由用户授权。
-    startRecording: () => trackTask(startRecording()),
-    stopRecording: () => trackTask(stopRecording()),
+    startRecording: task(startRecording),
+    stopRecording: task(stopRecording),
     isRecording: () => getRecordingBridge()?.isActive(context.targetSessionId) === true,
-    // 会话控制：串口波特率重检（仅串口），由工作区会话控制桥落到既有管线；
-    // 协议不符时抛出本地化错误。
-    redetectBaudRate: () => trackTask(redetectBaudRate()),
-    sleep: (...args) => trackTask(sleep(...args)),
-    input: (messageOrOptions, options) => trackTask(prompt("input", messageOrOptions, options)),
-    confirm: (messageOrOptions, options) =>
-      trackTask(prompt("confirm", messageOrOptions, options).then((value) => value === true)),
-    alert: (messageOrOptions, options) => trackTask(prompt("alert", messageOrOptions, options)),
-    // 自定义表单弹窗：一次收集多个字段；字段支持 required/type:"url" 校验，
-    // 取消视为取消脚本执行（抛出停止），提交返回 { key: value }。
-    form: (options) => trackTask(prompt("form", options)),
-    // 本地数据文件读写：仅文本数据，路径经原生对话框由用户授权，脚本无法自由访问文件系统。
-    readFile: (options) => trackTask(readData(options)),
-    saveFile: (data, options) => trackTask(saveData(data, options)),
+    redetectBaudRate: task(redetectBaudRate),
+    sleep: task(sleep),
+    input: task((message, options) => prompt("input", message, options)),
+    confirm: task(async (message, options) => (await prompt("confirm", message, options)) === true),
+    alert: task((message, options) => prompt("alert", message, options)),
+    form: task((options) => prompt("form", options)),
+    readFile: task(readData),
+    saveFile: task(saveData),
     log: (...args) => log(...args),
     // 会话元数据：仅暴露非敏感连接信息（协议/地址/端口/用户名），便于脚本
     // 按设备类型分支；密码、私钥等凭证绝不进入脚本作用域。
@@ -630,13 +651,9 @@ export function createScriptApi({ run, context, lifecycle, trackTask, log }) {
       backspaceSends: String(context.sessionInfo?.backspaceSends || ""),
       capabilities: Object.freeze({ ...(context.sessionInfo?.capabilities || {}) }),
     }),
-    requireCapability: (capability) => {
-      return trackTask(
-        Promise.resolve().then(() => {
-          requireCapability(String(capability || ""));
-          return true;
-        }),
-      );
-    },
+    requireCapability: task((capability) => {
+      requireCapability(String(capability || ""));
+      return true;
+    }),
   };
 }

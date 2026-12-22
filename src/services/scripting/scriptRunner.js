@@ -17,6 +17,7 @@ const runnerLogger = createLogger("frontend.scripting.runner");
 export const SCRIPT_RUN_STATUS = Object.freeze({
   QUEUED: "queued",
   RUNNING: "running",
+  PAUSED: "paused",
   DONE: "done",
   ERROR: "error",
   STOPPED: "stopped",
@@ -35,8 +36,12 @@ function errorMessage(error) {
   return String(error || i18n.global.t("scripts.errors.unknownError"));
 }
 
-function isActiveRun(run) {
-  return run.status === SCRIPT_RUN_STATUS.QUEUED || run.status === SCRIPT_RUN_STATUS.RUNNING;
+export function isActiveRun(run) {
+  return run.status === SCRIPT_RUN_STATUS.QUEUED || isExecuting(run);
+}
+
+export function isExecuting(run) {
+  return run.status === SCRIPT_RUN_STATUS.RUNNING || run.status === SCRIPT_RUN_STATUS.PAUSED;
 }
 
 function trimRunHistory() {
@@ -134,14 +139,19 @@ function drainSessionQueue(queue) {
  * @returns {Promise<object>} 运行记录（status 为 done/error/stopped）
  */
 export function runScript(script, context) {
+  return startScript(script, context).finished;
+}
+
+export function startScript(script, context) {
   const sessionId = context?.targetSessionId || "";
   const job = createRunJob(script, context, sessionId);
+  const handle = { run: job.run, finished: job.finished };
   scriptRuns.value = [job.run, ...scriptRuns.value];
   trimRunHistory();
 
   if (!sessionId) {
     settleRun(job, SCRIPT_RUN_STATUS.ERROR, i18n.global.t("scripts.errors.targetUnavailable"));
-    return job.finished;
+    return handle;
   }
 
   let queue = sessionQueues.get(sessionId);
@@ -151,23 +161,14 @@ export function runScript(script, context) {
   }
   if (queue.pending.length >= MAX_QUEUED_RUNS_PER_SESSION) {
     settleRun(job, SCRIPT_RUN_STATUS.ERROR, i18n.global.t("scripts.errors.queueFull"));
-    return job.finished;
+    return handle;
   }
 
   job.queue = queue;
-  runControls.set(job.run.runId, {
-    stop() {
-      if (stopQueuedRun(job)) return true;
-      if (job.run.status !== SCRIPT_RUN_STATUS.RUNNING) return false;
-      job.run.aborted = true;
-      job.lifecycle?.failPending?.();
-      job.lifecycle?.failRuntime?.(new ScriptStoppedError());
-      return true;
-    },
-  });
+  runControls.set(job.run.runId, job);
   queue.pending.push(job);
   drainSessionQueue(queue);
-  return job.finished;
+  return handle;
 }
 
 async function executeScript(job) {
@@ -210,7 +211,7 @@ async function executeScript(job) {
       run,
       context,
       lifecycle,
-      trackTask: runtime.trackTask,
+      runtime,
       log: scriptConsole.log,
     });
     runnerLogger.info("run.started", { script: run.scriptName, target: run.targetLabel });
@@ -225,10 +226,15 @@ async function executeScript(job) {
       formatBlockedMessage: (name) => i18n.global.t("scripts.errors.blockedApi", { api: name }),
     });
     lifecycle.cleanups.push(host.dispose);
+    lifecycle.setPaused = (paused) => {
+      host.setPaused(paused);
+      runtime.setPaused(paused);
+    };
 
     const execution = (async () => {
       await host.finished;
       await runtime.waitForBackgroundWork();
+      while (runtime.paused) await runtime.paused;
     })();
     await Promise.race([execution, runtime.failure]);
     await finish(run.aborted ? SCRIPT_RUN_STATUS.STOPPED : SCRIPT_RUN_STATUS.DONE);
@@ -248,7 +254,21 @@ async function executeScript(job) {
   return run;
 }
 
+export function setScriptPaused(runId, paused) {
+  const job = runControls.get(runId);
+  if (!job?.lifecycle?.setPaused || job.lifecycle.finished || job.run.aborted) return false;
+  job.lifecycle.setPaused(paused);
+  job.run.status = paused ? SCRIPT_RUN_STATUS.PAUSED : SCRIPT_RUN_STATUS.RUNNING;
+  return true;
+}
+
 export function stopScript(runId) {
-  const control = runControls.get(runId);
-  return control?.stop() === true;
+  const job = runControls.get(runId);
+  if (!job) return false;
+  if (stopQueuedRun(job)) return true;
+  if (!isExecuting(job.run) || job.lifecycle?.finished || job.run.aborted) return false;
+  job.run.aborted = true;
+  job.lifecycle?.failPending?.();
+  job.lifecycle?.failRuntime?.(new ScriptStoppedError());
+  return true;
 }

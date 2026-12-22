@@ -7,7 +7,7 @@ const LOADING_DURATION_MS = 600_000;
 // 退场动画（toast.scss 的 motion-toast-out）结束后才把节点移出列表。
 const REMOVAL_DELAY_MS = 180;
 // 堆叠上限：错误风暴（如批量传输失败逐条报错）不无限堆积 DOM 与定时器。
-// 超限时淘汰最旧的非 loading 提示，loading 承载进行态最后被牺牲。
+// 超限优先移除已关闭和普通通知，最后才移除带控制按钮的脚本通知。
 const MAX_TOASTS = 5;
 
 const toasts = ref([]);
@@ -66,13 +66,17 @@ export function showToast(options) {
     title: options.title || "",
     message: options.message || "",
     duration: resolveDuration(options),
+    run: options.run,
   };
 
   toasts.value = [...toasts.value.filter((item) => item.id !== id), toast];
   if (toasts.value.length > MAX_TOASTS) {
     const older = toasts.value.slice(0, -1);
-    const victim = older.find((item) => !item.open) ??
-      older.find((item) => item.type !== "loading") ?? older[0];
+    const victim =
+      older.find((item) => !item.open) ??
+      older.find((item) => item.type !== "loading" && !item.run) ??
+      older.find((item) => !item.run) ??
+      older[0];
     removeToast(victim.id);
   }
   scheduleDismiss(id, toast.duration);

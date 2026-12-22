@@ -27,8 +27,10 @@ class ScriptTaskPromise extends Promise {
 // scriptConsole 为脚本日志出口（createScriptConsole）：log/info/debug、warn、error
 // 分别映射到控制台对应级别，[脚本名] 前缀由出口统一附加。
 export function createScriptRuntime(run, scriptConsole) {
-  const timeouts = new Set();
-  const intervals = new Set();
+  const timers = new Map();
+  let nextTimer = 0;
+  let resume = null;
+  let paused = null;
   const backgroundTasks = new Set();
   let rejectFailure = null;
   let idlePromise = Promise.resolve();
@@ -47,7 +49,7 @@ export function createScriptRuntime(run, scriptConsole) {
   }
 
   function activeWorkCount() {
-    return timeouts.size + intervals.size + backgroundTasks.size;
+    return timers.size + backgroundTasks.size;
   }
 
   function markBusy() {
@@ -108,45 +110,58 @@ export function createScriptRuntime(run, scriptConsole) {
     }
   }
 
-  function runtimeSetTimeout(callback, delay = 0, ...args) {
+  // 脚本持有稳定的数字句柄，暂停时仅撤销底层定时器，恢复后接着走剩余时间。
+  function armTimer(id, timer) {
+    timer.deadline = performance.now() + timer.remaining;
+    timer.handle = globalThis.setTimeout(() => {
+      if (timer.repeat) {
+        timer.remaining = timer.delay;
+        armTimer(id, timer);
+      } else {
+        timers.delete(id);
+      }
+      invokeCallback(timer.callback, timer.args);
+      notifyIdle();
+    }, timer.remaining);
+  }
+
+  function schedule(repeat, callback, delay, ...args) {
     if (typeof callback !== "function")
-      throw new TypeError("setTimeout callback must be a function");
-    const handle = globalThis.setTimeout(
-      () => {
-        timeouts.delete(handle);
-        invokeCallback(callback, args);
-        notifyIdle();
-      },
-      Math.max(0, Number(delay) || 0),
-    );
+      throw new TypeError(`${repeat ? "setInterval" : "setTimeout"} callback must be a function`);
+    delay = Math.max(0, Number(delay) || 0);
+    const id = ++nextTimer;
+    const timer = { callback, args, repeat, delay, remaining: delay };
     markBusy();
-    timeouts.add(handle);
-    return handle;
+    timers.set(id, timer);
+    if (!paused) armTimer(id, timer);
+    return id;
   }
 
-  function runtimeClearTimeout(handle) {
-    timeouts.delete(handle);
-    globalThis.clearTimeout(handle);
+  function cancelTimer(id) {
+    const timer = timers.get(id);
+    if (!timer) return;
+    globalThis.clearTimeout(timer.handle);
+    timers.delete(id);
     notifyIdle();
   }
 
-  function runtimeSetInterval(callback, delay = 0, ...args) {
-    if (typeof callback !== "function") {
-      throw new TypeError("setInterval callback must be a function");
+  function setPaused(value) {
+    if (Boolean(paused) === value || settled) return;
+    if (value) {
+      paused = new Promise((resolve) => {
+        resume = resolve;
+      });
+      const now = performance.now();
+      for (const timer of timers.values()) {
+        globalThis.clearTimeout(timer.handle);
+        timer.remaining = Math.max(0, timer.deadline - now);
+      }
+    } else {
+      for (const [id, timer] of timers) armTimer(id, timer);
+      paused = null;
+      resume();
+      resume = null;
     }
-    const handle = globalThis.setInterval(
-      () => invokeCallback(callback, args),
-      Math.max(0, Number(delay) || 0),
-    );
-    markBusy();
-    intervals.add(handle);
-    return handle;
-  }
-
-  function runtimeClearInterval(handle) {
-    intervals.delete(handle);
-    globalThis.clearInterval(handle);
-    notifyIdle();
   }
 
   function runtimeQueueMicrotask(callback) {
@@ -210,10 +225,10 @@ export function createScriptRuntime(run, scriptConsole) {
 
   function dispose() {
     settled = true;
-    for (const handle of timeouts) globalThis.clearTimeout(handle);
-    for (const handle of intervals) globalThis.clearInterval(handle);
-    timeouts.clear();
-    intervals.clear();
+    for (const timer of timers.values()) globalThis.clearTimeout(timer.handle);
+    timers.clear();
+    paused = null;
+    resume?.();
     backgroundTasks.clear();
     resolveIdle?.();
     resolveIdle = null;
@@ -235,12 +250,16 @@ export function createScriptRuntime(run, scriptConsole) {
     dispose,
     fail,
     failure,
+    setPaused,
+    get paused() {
+      return paused;
+    },
     scope: {
       console: runtimeConsole,
-      setTimeout: runtimeSetTimeout,
-      clearTimeout: runtimeClearTimeout,
-      setInterval: runtimeSetInterval,
-      clearInterval: runtimeClearInterval,
+      setTimeout: schedule.bind(null, false),
+      clearTimeout: cancelTimer,
+      setInterval: schedule.bind(null, true),
+      clearInterval: cancelTimer,
       queueMicrotask: runtimeQueueMicrotask,
       Promise: runtimePromise,
     },

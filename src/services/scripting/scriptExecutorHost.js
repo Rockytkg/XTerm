@@ -16,7 +16,7 @@ function createDirectHost({ code, api, run, scriptConsole, hostRuntime, formatBl
   });
   // 脚本侧零散异步的失败转发给主运行时，统一走 run 的失败路径。
   exec.failure.catch((error) => hostRuntime.fail(error));
-  return { finished: exec.done, dispose: exec.dispose };
+  return { finished: exec.done, setPaused: exec.setPaused, dispose: exec.dispose };
 }
 
 // Worker 执行宿主：脚本主体在独立 Worker 线程运行，主线程仅通过 RPC 提供
@@ -106,6 +106,7 @@ function createWorkerHost({ code, api, scriptName, formatBlockedMessage }) {
 
   return {
     finished,
+    setPaused: (paused) => worker.postMessage({ type: "pause", paused }),
     dispose: () => worker.terminate(),
   };
 }

@@ -23,6 +23,7 @@ export function executeScript({
   })();
   return {
     done,
+    setPaused: runtime.setPaused,
     failure: runtime.failure,
     dispose: runtime.dispose,
   };

@@ -3,6 +3,8 @@ import test from "node:test";
 import {
   SCRIPT_RUN_STATUS,
   runScript,
+  setScriptPaused,
+  startScript,
   scriptRuns,
   stopScript,
   stripAnsi,
@@ -920,4 +922,65 @@ test("a full per-session queue rejects additional runs and remains cancellable",
   assert.equal(settled[0].status, SCRIPT_RUN_STATUS.STOPPED);
   assert.ok(settled.slice(1, 21).every((run) => run.status === SCRIPT_RUN_STATUS.STOPPED));
   assert.equal(settled[21].status, SCRIPT_RUN_STATUS.ERROR);
+});
+
+test("pause preserves output and wait deadlines, including script timers", async (t) => {
+  setup();
+  t.after(teardown);
+  const { run, finished } = startScript(
+    {
+      code: `
+    const timer = setInterval(() => {clearInterval(timer); xterm.send("timer");}, 25);
+    await xterm.waitFor("ready", 40);
+    await xterm.send("received");
+  `,
+    },
+    testContext(),
+  );
+  assert.equal(setScriptPaused(run.runId, true), true);
+  assert.equal(run.status, SCRIPT_RUN_STATUS.PAUSED);
+  await new Promise((resolve) => setTimeout(resolve, 70));
+  bridge.notifyOutput("ready");
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.deepEqual(bridge.sent, []);
+  assert.equal(setScriptPaused(run.runId, false), true);
+  assert.equal((await finished).status, SCRIPT_RUN_STATUS.DONE);
+  assert.deepEqual(bridge.sent, ["received", "timer"]);
+  assert.equal(setScriptPaused(run.runId, true), false);
+});
+
+test("stopping a paused run releases its session queue without sending pending input", async (t) => {
+  setup();
+  t.after(teardown);
+  const first = startScript(
+    { code: 'await xterm.sleep(10); await xterm.send("old");' },
+    testContext(),
+  );
+  setScriptPaused(first.run.runId, true);
+  const second = startScript({ code: 'await xterm.send("next");' }, testContext());
+  assert.equal(setScriptPaused(second.run.runId, true), false);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(second.run.status, SCRIPT_RUN_STATUS.QUEUED);
+  assert.equal(stopScript(first.run.runId), true);
+  assert.equal((await first.finished).status, SCRIPT_RUN_STATUS.STOPPED);
+  assert.equal((await second.finished).status, SCRIPT_RUN_STATUS.DONE);
+  assert.deepEqual(bridge.sent, ["next"]);
+});
+
+test("paused runCommand defers automatic pagination until resumed", async (t) => {
+  setup();
+  t.after(teardown);
+  const { run, finished } = startScript(
+    { code: 'await xterm.runCommand("dir", { prompt: "ready", more: "more", timeoutMs: 500 });' },
+    testContext(),
+  );
+  setScriptPaused(run.runId, true);
+  bridge.notifyOutput("page one more");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(bridge.sent, ["dir\r"]);
+  setScriptPaused(run.runId, false);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(bridge.sent, ["dir\r", " "]);
+  bridge.notifyOutput("page two ready");
+  assert.equal((await finished).status, SCRIPT_RUN_STATUS.DONE);
 });

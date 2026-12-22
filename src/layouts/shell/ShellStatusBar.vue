@@ -13,7 +13,7 @@ import { focusTerminal, getScriptBridge } from "../../services/scripting/bridges
 import { useScriptsStore } from "../../stores/scriptsStore";
 import { useScriptExecution } from "../../composables/useScriptExecution";
 import { openContextMenu } from "../../services/contextMenu";
-import { SCRIPT_RUN_STATUS, scriptRuns } from "../../services/scripting/scriptRunner";
+import { isExecuting, SCRIPT_RUN_STATUS, scriptRuns } from "../../services/scripting/scriptRunner";
 
 const { t } = useI18n();
 const workspace = useWorkspaceStore();
@@ -45,7 +45,7 @@ const runningScriptSessionIds = computed(
   () =>
     new Set(
       scriptRuns.value
-        .filter((run) => run.status === SCRIPT_RUN_STATUS.RUNNING)
+        .filter(isExecuting)
         .map((run) => run.targetSessionId),
     ),
 );
@@ -55,6 +55,9 @@ const isScriptRunning = (sessionId) => runningScriptSessionIds.value.has(session
 // 正在运行的脚本：状态栏右侧给出常驻指示，脚本结束后自动消失。
 const runningScripts = computed(() =>
   scriptRuns.value.filter((run) => run.status === SCRIPT_RUN_STATUS.RUNNING),
+);
+const pausedScripts = computed(() =>
+  scriptRuns.value.filter((run) => run.status === SCRIPT_RUN_STATUS.PAUSED),
 );
 const queuedScripts = computed(() =>
   scriptRuns.value.filter((run) => run.status === SCRIPT_RUN_STATUS.QUEUED),
@@ -233,6 +236,15 @@ function runButton(button) {
           :title="runningScriptNames"
         >
           {{ runningScriptsText }}
+        </span>
+        <span class="h-[10px] w-[1px] bg-border-light" />
+      </template>
+      <template v-if="pausedScripts.length">
+        <span
+          class="text-[0.7857em] text-warning"
+          :title="pausedScripts.map((run) => run.scriptName).join(', ')"
+        >
+          {{ t("statusBar.scriptsPaused", { count: pausedScripts.length }) }}
         </span>
         <span class="h-[10px] w-[1px] bg-border-light" />
       </template>
