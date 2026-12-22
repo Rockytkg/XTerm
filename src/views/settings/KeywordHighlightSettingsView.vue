@@ -33,6 +33,8 @@ import { useHighlightSchemes } from "../../composables/useHighlightSchemes";
 const { t } = useI18n();
 const {
   schemes,
+  writable,
+  loadError,
   terminalThemeOptions,
   addScheme,
   importSchemes,
@@ -115,7 +117,7 @@ function getSchemeMeta(scheme) {
 const { importRoot, preview } = useImportDrop(
   ".json",
   importSchemes,
-  () => !editingScheme.value && !schemeDialog.value && !deleteTarget.value,
+  () => writable.value && !editingScheme.value && !schemeDialog.value && !deleteTarget.value,
 );
 </script>
 
@@ -150,6 +152,7 @@ const { importRoot, preview } = useImportDrop(
           <button
             type="button"
             class="ui-button-secondary highlight-action"
+            :disabled="!writable"
             @click="importSchemes()"
           >
             <Download
@@ -161,6 +164,7 @@ const { importRoot, preview } = useImportDrop(
           <button
             type="button"
             class="ui-button-secondary highlight-action"
+            :disabled="!writable"
             @click="openCreateSchemeDialog"
           >
             <Plus
@@ -259,10 +263,11 @@ const { importRoot, preview } = useImportDrop(
           stroke-width="1.5"
           class="text-tertiary"
         />
-        <span class="settings-hint">{{ t("settings.terminal.highlightEmpty") }}</span>
+        <span class="settings-hint">{{ t(loadError ? "notifications.resourceLoadFailed" : "settings.terminal.highlightEmpty") }}</span>
         <button
           type="button"
           class="ui-button-secondary highlight-action"
+          :disabled="!writable"
           @click="openCreateSchemeDialog"
         >
           <Plus

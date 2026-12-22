@@ -3,14 +3,17 @@ mod credential_store;
 mod host_key_store;
 mod models;
 pub(crate) mod repository;
+mod resources;
 mod schema;
 mod settings;
 
+use resources::Resource;
+pub use settings::AppPreferences;
+
 pub use models::{
-    AppPreferences, ConnectionDetails, ConnectionOptions, RdpConnectionDetails,
-    SerialConnectionDetails, SshConnectionDetails, Store, StoreOpenError, StoredConnection,
-    StoredConnectionRecord, StoredCredential, StoredCredentialRecord, TelnetConnectionDetails,
-    VncConnectionDetails,
+    ConnectionDetails, ConnectionOptions, RdpConnectionDetails, SerialConnectionDetails,
+    SshConnectionDetails, Store, StoreOpenError, StoredConnection, StoredConnectionRecord,
+    StoredCredential, StoredCredentialRecord, TelnetConnectionDetails, VncConnectionDetails,
 };
 pub(crate) use repository::SettingsRepository;
 
@@ -26,7 +29,6 @@ use crate::{logging, state::AppState};
 pub(crate) struct RuntimeHighlightScheme {
     id: String,
     name: String,
-    enabled: bool,
     themes: Vec<String>,
     rules: Vec<RuntimeHighlightRule>,
 }
@@ -44,7 +46,7 @@ pub(crate) struct RuntimeHighlightRule {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ExportedHighlightScheme {
+pub(crate) struct ExportedHighlightScheme {
     name: String,
     rules: Vec<RuntimeHighlightRule>,
 }
@@ -91,23 +93,41 @@ pub(crate) async fn preferences_reset(
     state: tauri::State<'_, AppState>,
 ) -> Result<AppPreferences, String> {
     crate::paths::commands::reset_path_settings(state.inner()).await?;
-    let preferences = AppPreferences::default();
-    let saved_preferences = preferences.clone();
-    state
+    let preferences = state
         .inner()
-        .run_store_blocking(move |store| {
-            SettingsRepository::set_preferences(store, &saved_preferences)
-        })
+        .run_store_blocking(|store| store.reset_preferences())
         .await?;
     logging::event("storage.commands", "preferences.reset").warn();
     Ok(preferences)
 }
 
 #[tauri::command]
+pub(crate) async fn resource_get(
+    state: tauri::State<'_, AppState>,
+    resource: Resource,
+) -> Result<String, String> {
+    state
+        .inner()
+        .run_store_blocking(move |store| store.read_resource(resource))
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn resource_save(
+    state: tauri::State<'_, AppState>,
+    resource: Resource,
+    value: String,
+) -> Result<(), String> {
+    state
+        .inner()
+        .run_store_blocking(move |store| store.write_resource(resource, &value))
+        .await
+}
+
+#[tauri::command]
 pub(crate) async fn terminal_highlight_schemes_import(
     dropped_path: Option<std::path::PathBuf>,
     app: AppHandle,
-    state: tauri::State<'_, AppState>,
 ) -> Result<Option<Vec<RuntimeHighlightScheme>>, String> {
     let path = if let Some(path) = dropped_path {
         crate::app::take_import_drop(&app, path, "json")?
@@ -127,8 +147,7 @@ pub(crate) async fn terminal_highlight_schemes_import(
         else {
             return Ok(None);
         };
-        path
-            .into_path()
+        path.into_path()
             .map_err(|error| format!("failed to resolve selected file: {error}"))?
     };
     let raw = tokio::fs::read_to_string(&path).await.map_err(|error| {
@@ -137,23 +156,7 @@ pub(crate) async fn terminal_highlight_schemes_import(
             path.to_string_lossy()
         )
     })?;
-    let stored_schemes = state
-        .inner()
-        .run_store_blocking(|store| {
-            SettingsRepository::preferences(store).map(|value| value.terminal_highlight_schemes)
-        })
-        .await?;
-    let mut schemes = parse_runtime_highlight_schemes(&stored_schemes)?;
-    let imported = parse_imported_highlight_schemes(&raw)?;
-    schemes.extend(imported);
-    let serialized = serde_json::to_string(&schemes)
-        .map_err(|error| format!("failed to serialize highlight schemes: {error}"))?;
-    state
-        .inner()
-        .run_store_blocking(move |store| {
-            SettingsRepository::set_setting(store, "terminalHighlightSchemes", &serialized)
-        })
-        .await?;
+    let schemes = parse_imported_highlight_schemes(&raw)?;
     logging::event("storage.commands", "terminal_highlight_schemes.import")
         .field("path", path.to_string_lossy())
         .field("count", schemes.len())
@@ -164,16 +167,9 @@ pub(crate) async fn terminal_highlight_schemes_import(
 #[tauri::command]
 pub(crate) async fn terminal_highlight_schemes_export(
     app: AppHandle,
-    state: tauri::State<'_, AppState>,
-    scheme_id: String,
+    scheme: ExportedHighlightScheme,
 ) -> Result<Option<String>, String> {
-    let stored_schemes = state
-        .inner()
-        .run_store_blocking(|store| {
-            SettingsRepository::preferences(store).map(|value| value.terminal_highlight_schemes)
-        })
-        .await?;
-    let schemes = parse_stored_highlight_schemes(&stored_schemes, &scheme_id)?;
+    let schemes = [scheme];
     let (sender, receiver) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
@@ -203,7 +199,6 @@ pub(crate) async fn terminal_highlight_schemes_export(
         )
     })?;
     logging::event("storage.commands", "terminal_highlight_schemes.export")
-        .field("scheme_id", &scheme_id)
         .field("path", path.to_string_lossy())
         .info();
     Ok(Some(path.to_string_lossy().to_string()))
@@ -255,7 +250,6 @@ fn parse_imported_highlight_schemes(raw: &str) -> Result<Vec<RuntimeHighlightSch
         imported.push(RuntimeHighlightScheme {
             id: crate::ids::new_id(),
             name: scheme.name,
-            enabled: true,
             themes: Vec::new(),
             rules,
         });
@@ -344,31 +338,6 @@ fn normalize_hex_color(raw: &str) -> Option<String> {
         _ => return None,
     };
     Some(format!("#{full}").to_ascii_lowercase())
-}
-
-fn parse_runtime_highlight_schemes(raw: &str) -> Result<Vec<RuntimeHighlightScheme>, String> {
-    serde_json::from_str(raw)
-        .map_err(|error| format!("failed to parse stored highlight schemes JSON: {error}"))
-}
-
-fn parse_stored_highlight_schemes(
-    raw: &str,
-    scheme_id: &str,
-) -> Result<Vec<ExportedHighlightScheme>, String> {
-    let stored = parse_runtime_highlight_schemes(raw)?;
-    let selected: Vec<ExportedHighlightScheme> = stored
-        .into_iter()
-        .filter(|scheme| scheme.id == scheme_id)
-        .map(|scheme| ExportedHighlightScheme {
-            name: scheme.name,
-            rules: scheme.rules,
-        })
-        .collect();
-    if selected.is_empty() {
-        Err("selected highlight scheme was not found".to_string())
-    } else {
-        Ok(selected)
-    }
 }
 
 fn ensure_json_extension(path: &Path) -> PathBuf {

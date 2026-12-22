@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use redb::Database;
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 
 use super::schema::initialize_schema;
 
@@ -19,6 +19,7 @@ pub enum StoreOpenError {
 
 pub struct Store {
     pub(super) database: Database,
+    pub(super) data_dir: std::path::PathBuf,
 }
 
 impl Store {
@@ -29,80 +30,11 @@ impl Store {
             error => StoreOpenError::Failed(format!("failed to open Redb store: {error}")),
         })?;
         initialize_schema(&database).map_err(StoreOpenError::Failed)?;
-        Ok(Self { database })
+        Ok(Self {
+            database,
+            data_dir: database_dir.to_owned(),
+        })
     }
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AppPreferences {
-    pub enable_animations: bool,
-    pub ui_font_size: i64,
-    pub locale: String,
-    pub show_latency: bool,
-    pub update_notifications_enabled: bool,
-    pub update_skipped_version: String,
-    pub update_channel: String,
-    pub proxy_toolbar_enabled: bool,
-    pub file_service_toolbar_enabled: bool,
-    pub serial_redetect_baud_shortcut: String,
-    pub session_recording_shortcut: String,
-    pub terminal_theme: String,
-    pub terminal_theme_follow_app: bool,
-    pub terminal_theme_light: String,
-    pub terminal_theme_dark: String,
-    pub terminal_font_family: String,
-    pub terminal_font_size: i64,
-    pub terminal_line_height: f64,
-    pub editor_font_family: String,
-    pub editor_font_size: i64,
-    pub editor_tab_size: i64,
-    pub editor_line_wrapping: bool,
-    pub editor_highlight_active_line: bool,
-    pub editor_theme_mode: String,
-    pub terminal_scrollback: i64,
-    pub terminal_cursor_blink: bool,
-    pub terminal_cursor_style: String,
-    pub terminal_cursor_inactive_style: String,
-    pub terminal_cursor_width: i64,
-    pub terminal_scroll_sensitivity: f64,
-    pub terminal_fast_scroll_sensitivity: f64,
-    pub terminal_smooth_scroll_duration: i64,
-    pub terminal_alt_click_moves_cursor: bool,
-    pub terminal_right_click_selects_word: bool,
-    pub terminal_scroll_on_user_input: bool,
-    pub terminal_scroll_on_erase_in_display: bool,
-    pub terminal_draw_bold_text_in_bright_colors: bool,
-    pub terminal_minimum_contrast_ratio: f64,
-    pub terminal_custom_glyphs: bool,
-    pub terminal_rescale_overlapping_glyphs: bool,
-    pub terminal_mac_option_is_meta: bool,
-    pub terminal_mac_option_click_forces_selection: bool,
-    pub terminal_webgl: bool,
-    pub terminal_trzsz: bool,
-    pub transfer_drag_upload: bool,
-    pub transfer_directory_upload: bool,
-    pub transfer_max_chunk_size: i64,
-    pub transfer_drag_init_timeout: i64,
-    pub terminal_type: String,
-    pub terminal_search_shortcut: String,
-    // 前端/存储键约定为 openDevToolsShortcut；camelCase 分词会得到 openDevtoolsShortcut。
-    #[serde(rename = "openDevToolsShortcut")]
-    pub open_devtools_shortcut: String,
-    #[serde(serialize_with = "serialize_terminal_highlight_schemes")]
-    pub terminal_highlight_schemes: String,
-    pub theme: String,
-    pub credential_layout_mode: String,
-    pub ui_theme_light: String,
-    pub ui_theme_dark: String,
-}
-
-fn serialize_terminal_highlight_schemes<S>(raw: &str, serializer: S) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    let schemes = serde_json::from_str::<Vec<serde_json::Value>>(raw).unwrap_or_default();
-    schemes.serialize(serializer)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

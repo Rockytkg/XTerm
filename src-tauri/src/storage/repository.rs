@@ -7,7 +7,6 @@ pub(crate) trait SettingsRepository {
     fn log_level(&self) -> Result<Option<String>, String>;
     fn set_log_level(&self, level: &str) -> Result<(), String>;
     fn preferences(&self) -> Result<AppPreferences, String>;
-    fn set_preferences(&self, preferences: &AppPreferences) -> Result<(), String>;
     fn setting_value(&self, key: &str) -> Result<Option<String>, String>;
     fn set_setting(&self, key: &str, value: &str) -> Result<(), String>;
     /// Persists multiple settings as one unit. The default loops over
@@ -31,10 +30,6 @@ impl SettingsRepository for Store {
 
     fn preferences(&self) -> Result<AppPreferences, String> {
         Store::preferences(self)
-    }
-
-    fn set_preferences(&self, preferences: &AppPreferences) -> Result<(), String> {
-        Store::set_preferences(self, preferences)
     }
 
     fn setting_value(&self, key: &str) -> Result<Option<String>, String> {

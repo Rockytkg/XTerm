@@ -1,7 +1,5 @@
-use redb::{Database, ReadableTable, TableDefinition};
+use redb::{Database, TableDefinition};
 use serde::{de::DeserializeOwned, Serialize};
-
-use super::settings::initial_setting_entries;
 
 pub(super) const SETTINGS: TableDefinition<&str, &str> = TableDefinition::new("settings");
 pub(super) const CREDENTIALS: TableDefinition<&str, &[u8]> = TableDefinition::new("credentials");
@@ -22,20 +20,9 @@ pub(super) fn initialize_schema(database: &Database) -> Result<(), String> {
         write_txn
             .open_table(HOST_KEYS)
             .map_err(|error| format!("failed to initialize SSH host keys table: {error}"))?;
-        let mut settings = write_txn
+        write_txn
             .open_table(SETTINGS)
             .map_err(|error| format!("failed to initialize settings table: {error}"))?;
-        for entry in initial_setting_entries() {
-            if settings
-                .get(entry.key)
-                .map_err(|error| format!("failed to read setting '{}': {error}", entry.key))?
-                .is_none()
-            {
-                settings
-                    .insert(entry.key, entry.value.as_str())
-                    .map_err(|error| format!("failed to seed setting '{}': {error}", entry.key))?;
-            }
-        }
     }
     write_txn
         .commit()

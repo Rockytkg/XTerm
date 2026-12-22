@@ -18,7 +18,7 @@ import { DEFAULT_COLOR, useQuickButtons } from "../composables/useQuickButtons";
 const props = defineProps({ open: Boolean, button: { type: Object, default: null } });
 const emit = defineEmits(["update:open"]);
 const scriptsStore = useScriptsStore();
-const { upsert } = useQuickButtons();
+const { upsert, writable, loadError } = useQuickButtons();
 const { t } = useI18n();
 
 const form = reactive({ id: "", name: "", type: "send", value: "", color: DEFAULT_COLOR });
@@ -41,7 +41,7 @@ const scriptOptions = computed(() =>
   scriptsStore.scripts.map((script) => ({ label: script.name, value: script.id })),
 );
 const canSubmit = computed(() => {
-  if (!form.name.trim()) return false;
+  if (!writable.value || !form.name.trim()) return false;
   if (form.type === "script") {
     // 脚本可能被删除，id 必须仍存在于脚本库才允许保存
     return scriptOptions.value.some((option) => option.value === form.value);
@@ -99,6 +99,9 @@ function submit() {
           </div>
         </header>
 
+        <p v-if="loadError">
+          {{ t("notifications.resourceLoadFailed") }}
+        </p>
         <form
           class="conn-dialog-body"
           @submit.prevent="submit"

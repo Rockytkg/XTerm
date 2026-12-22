@@ -3,7 +3,7 @@ import { defineStore } from "pinia";
 import { createLogger } from "../utils/logger";
 import { createRuntimeId } from "../utils/runtimeIds";
 import { getSetting, setPreference } from "../services/preferences";
-import { createJsonSettingPersistence } from "../services/jsonSettingPersistence";
+import { createResourceList } from "../services/resourceList";
 import { fetchScriptText } from "../services/scripting/scriptFileLoader";
 import { DEFAULT_SCRIPT_BODY } from "../services/scripting/scriptTemplate";
 import {
@@ -14,9 +14,6 @@ import {
 
 const scriptsLogger = createLogger("frontend.scripting.store");
 
-// 脚本整体作为一个 JSON 存入 settings 表（与 terminalHighlightSchemes 同一模式），
-// 不新增存储表；setting_get/setting_set 为通用 key-value 命令。
-const SCRIPTS_SETTING_KEY = "userScripts";
 const AUTHOR_PROFILE_SETTING_KEY = "scriptAuthorProfile";
 const UPDATE_INTERVAL_SETTING_KEY = "scriptUpdateIntervalHours";
 const DEFAULT_UPDATE_INTERVAL_HOURS = 24;
@@ -45,8 +42,8 @@ function normalizeScript(raw) {
 }
 
 export const useScriptsStore = defineStore("scripts", () => {
-  const scriptsPersistence = createJsonSettingPersistence({
-    key: SCRIPTS_SETTING_KEY,
+  const scriptsPersistence = createResourceList({
+    resource: "scripts",
     normalize: normalizeScript,
     onLoadError: (error) => scriptsLogger.warn("failed to load user scripts:", error),
     onPersistError: (error) => scriptsLogger.warn("failed to persist user scripts:", error),
@@ -260,6 +257,8 @@ export const useScriptsStore = defineStore("scripts", () => {
     importScript,
     loadScripts: scriptsPersistence.load,
     loaded,
+    loadError: scriptsPersistence.loadError,
+    writable: scriptsPersistence.writable,
     persistNow: scriptsPersistence.persistNow,
     removeScript,
     saveAuthorProfile,

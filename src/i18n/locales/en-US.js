@@ -547,9 +547,9 @@ export default {
       },
       showLatency: "Show connection latency",
       showLatencyHint: "Expose round-trip timing in the sidebar and terminal header.",
-      proxyToolbarEnabled: "Enable proxy controls",
-      proxyToolbarEnabledHint: "Enable this to show the proxy button in the terminal toolbar.",
-      fileServiceToolbarEnabled: "Enable file service controls",
+      proxyToolbarEnabled: "Proxy service",
+      proxyToolbarEnabledHint: "Show the proxy service entry in the terminal toolbar.",
+      fileServiceToolbarEnabled: "File service",
       fileServiceToolbarEnabledHint: "Show the file service entry in the terminal toolbar.",
       proxyPort: "Proxy port",
       proxyPortHint:
@@ -844,6 +844,7 @@ export default {
     warning: "Warning",
   },
   notifications: {
+    resourceLoadFailed: "Could not read the resource file. Saving is disabled to protect existing data.",
     connectionDeleted: "Connection profile deleted",
     connectionDeleteFailed: "Failed to delete connection profile",
     connectionOrderSaveFailed: "Failed to save connection order",

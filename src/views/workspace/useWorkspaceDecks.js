@@ -1,3 +1,4 @@
+import { useTerminalHighlightSchemes } from "../../composables/useHighlightSchemes";
 import { computed } from "vue";
 import { useRoute } from "vue-router";
 import { connectionCan, runtimeCan } from "../../utils/connectionCapabilities";
@@ -10,6 +11,7 @@ export function useWorkspaceDecks({
   preferences,
   sessionRuntime,
 }) {
+  const schemes = useTerminalHighlightSchemes();
   const canUseSftp = computed(() => connectionCan(activeConnectionInfo.value, "sftp"));
   const activeConnectionId = computed(() => activeConnectionInfo.value?.id || "");
   // KeepAlive 缓存期间也会创建新面板，必须等路由返回工作区后才激活。
@@ -56,7 +58,7 @@ export function useWorkspaceDecks({
     transferMaxChunkSize: preferences.value.transferMaxChunkSize,
     transferDragInitTimeout: preferences.value.transferDragInitTimeout,
     terminalSearchShortcut: preferences.value.terminalSearchShortcut,
-    terminalHighlightSchemes: preferences.value.terminalHighlightSchemes,
+    terminalHighlightSchemes: schemes.value,
   }));
 
   const sftpSessions = computed(() =>

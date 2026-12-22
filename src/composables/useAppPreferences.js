@@ -26,11 +26,6 @@ let stopSystemThemeListener = null;
 
 const systemPrefersDark = ref(false);
 
-function serializePreference(value) {
-  if (value !== null && typeof value === "object") return JSON.stringify(value);
-  return String(value);
-}
-
 function replacePreferenceState(next) {
   for (const key of Object.keys(preferences)) {
     if (!(key in next)) delete preferences[key];
@@ -45,7 +40,7 @@ function replacePreferenceState(next) {
 function serializedPreferenceSnapshot(source) {
   const snapshot = {};
   for (const [key, value] of Object.entries(source)) {
-    snapshot[key] = serializePreference(value);
+    snapshot[key] = String(value);
   }
   return snapshot;
 }
@@ -57,7 +52,7 @@ function serializedPreferenceSnapshot(source) {
 function computePreferenceChanges(source) {
   const changed = {};
   for (const [key, value] of Object.entries(source)) {
-    const serialized = serializePreference(value);
+    const serialized = String(value);
     if (persistedPreferenceSnapshot[key] !== serialized) {
       changed[key] = serialized;
     }
@@ -193,11 +188,7 @@ async function hydratePreferences() {
     logger.error("hydrate.failed", error);
     throw error;
   }
-  saved = saved || {};
-  delete saved.terminalInitialCols;
-  delete saved.terminalInitialRows;
-  delete saved.terminalFontScale;
-  const normalized = { ...saved };
+  const normalized = saved || {};
   preferencesLoaded = false;
   preferenceWatchersPaused = true;
   try {
@@ -227,7 +218,7 @@ export function initializePreferences() {
 function schedulePreferenceSave(value) {
   window.clearTimeout(preferencesSaveTimer);
   preferencesSaveTimer = window.setTimeout(() => {
-    // diff 计算（全量 JSON.stringify）放在去抖回调内：高频 watch 触发时只做计时器重置。
+    // 差异计算放在去抖回调内：高频 watch 触发时只做计时器重置。
     const snapshot = computePreferenceChanges(value);
     if (Object.keys(snapshot).length === 0) {
       preferencesSaveTimer = 0;
@@ -304,10 +295,6 @@ const stopUiThemeWatch = watch(
     if (!preferenceWatchersPaused && preferencesLoaded) applyUiThemePreference(preferences);
   },
 );
-
-// `terminalHighlightSchemes` 的所有写入路径（useHighlightSchemes 的
-// updateSchemes/setter/importSchemes）都整体替换顶层数组引用，浅层
-// spread watch 必然捕获；不再需要 deep watch 逐规则遍历整棵树。
 
 export function useAppPreferences() {
   initializePreferences().catch(noop);

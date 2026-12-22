@@ -266,7 +266,7 @@ onBeforeRouteLeave(async () => {
 const { importRoot, preview } = useImportDrop(
   ".js",
   importScript,
-  () => !editingScript.value && !createDialogOpen.value && !deleteTarget.value,
+  () => scriptsStore.writable && !editingScript.value && !createDialogOpen.value && !deleteTarget.value,
 );
 </script>
 
@@ -311,6 +311,7 @@ const { importRoot, preview } = useImportDrop(
           <button
             type="button"
             class="credential-toolbar-button"
+            :disabled="!scriptsStore.writable"
             @click="importScript()"
           >
             <Upload
@@ -322,6 +323,7 @@ const { importRoot, preview } = useImportDrop(
           <button
             type="button"
             class="credential-toolbar-button credential-toolbar-primary"
+            :disabled="!scriptsStore.writable"
             @click="createDialogOpen = true"
           >
             <CirclePlus
@@ -343,7 +345,7 @@ const { importRoot, preview } = useImportDrop(
             stroke-width="1.2"
             class="text-text-tertiary mb-[12px]"
           />
-          <p>{{ t("scripts.empty") }}</p>
+          <p>{{ t(scriptsStore.loadError ? "notifications.resourceLoadFailed" : "scripts.empty") }}</p>
         </div>
 
         <div

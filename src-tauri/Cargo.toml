@@ -47,6 +47,7 @@ async-trait = "0.1"
 rand = "0.10"
 uuid = { version = "1", features = ["v4"] }
 redb = "5"
+tempfile = "3"
 semver = "1"
 keyring = "4"
 ring = "0.17"

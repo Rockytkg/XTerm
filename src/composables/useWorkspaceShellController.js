@@ -94,7 +94,7 @@ export function useWorkspaceShellController({
             },
           ]
         : []),
-      ...(preferences.value.proxyToolbarEnabled
+      ...(preferences.value.proxyToolbarEnabled !== false
         ? [
             {
               id: "panel-proxy",

@@ -41,7 +41,7 @@ XTerm 是桌面终端工作区，不是营销页或展示型网站。界面应�
 
 - `TerminalPanel.vue`：使用 XTerm.js 和 `src/utils/terminal/addons/` 下的 addon 实现真实终端体验。
 - `SftpPanel.vue`：SSH 会话下的远程文件管理和传输反馈。
-- `ShellStatusBar.vue`：状态栏，展示连接状态、远端目录、延迟等指标；左侧快捷按钮（`QuickButtonDialog.vue` 配置、右键菜单管理）可一键发送文本或运行脚本，发送内容支持 `\n` 等转义序列与 `\d<毫秒>` 暂停标记，配置以 JSON 存入 settings 表 `quickButtons` 键（与 `userScripts` 同一模式，不新增存储表）。
+- `ShellStatusBar.vue`：状态栏，展示连接状态、远端目录、延迟等指标；左侧快捷按钮（`QuickButtonDialog.vue` 配置、右键菜单管理）可一键发送文本或运行脚本，发送内容支持 `\n` 等转义序列与 `\d<毫秒>` 暂停标记，脚本、高亮方案和快捷按钮分别保存在数据目录下的 `scripts.json`、`highlight-schemes.json` 和 `quick-buttons.json`。备份时请一并保存这三个文件和 `data.redb`。
 
 ### Tauri 插件接入约束
 
@@ -267,11 +267,11 @@ SFTP 只在 SSH 会话可用时出现。
 
 **变更内容**: 状态栏左侧新增可配置快捷按钮：点击向当前会话发送文本（支持 `\n`、`\x1b` 等转义序列）或运行脚本库中的脚本；右键菜单新建/编辑/删除，编辑弹窗复用 `conn-dialog` 体系与 `UiSelect`，删除经 `ConfirmDialog` 确认。
 
-**变更理由**: 高频命令与脚本需要比"打开脚本选择器"更短的触发路径；按钮配置整体作为 JSON 存入 settings 表 `quickButtons` 键，避免扩展后端 `AppPreferences` 快照链路。
+**变更理由**: 高频命令与脚本需要比"打开脚本选择器"更短的触发路径。
 
 **影响范围**: `src/layouts/shell/ShellStatusBar.vue`、`src/components/QuickButtonDialog.vue`、`src/composables/useQuickButtons.js`、`src/utils/quickButtons.js`、`src/utils/terminalEscapes.js`。
 
-**决策依据**: 用户自定义列表沿用 `userScripts` 的 settings key-value 存储模式；发送文本经 `ScriptBridgeAddon.send` 走正常输入链路，与脚本引擎的输入语义一致。
+**决策依据**: 发送文本经 `ScriptBridgeAddon.send` 走正常输入链路，与脚本引擎的输入语义一致。
 
 #### 2026-07-14 - 终端会话生命周期与异步资源归属重构
 

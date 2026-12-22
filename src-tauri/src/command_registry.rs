@@ -100,6 +100,8 @@ macro_rules! app_invoke_handler {
             crate::storage::preferences_get,
             crate::storage::preferences_reset,
             crate::storage::setting_get,
+            crate::storage::resource_get,
+            crate::storage::resource_save,
             crate::storage::setting_set,
             crate::storage::terminal_highlight_schemes_export,
             crate::storage::terminal_highlight_schemes_import,

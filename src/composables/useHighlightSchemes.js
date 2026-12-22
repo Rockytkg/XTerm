@@ -1,7 +1,6 @@
-import { computed } from "vue";
+import { computed, onScopeDispose } from "vue";
 import { useI18n } from "vue-i18n";
-import { storeToRefs } from "pinia";
-import { useWorkspaceStore } from "../stores/workspaceStore";
+import { createResourceList } from "../services/resourceList";
 import { useToasts } from "./useToasts";
 import {
   exportTerminalHighlightScheme,
@@ -16,18 +15,30 @@ const logger = createLogger("frontend.terminal.highlight_schemes");
 
 const DEFAULT_RULE_COLOR = "#fbbf24";
 
+const highlights = createResourceList({
+  resource: "highlightSchemes",
+  normalize: (scheme) =>
+    scheme?.id && Array.isArray(scheme.themes) && Array.isArray(scheme.rules) ? scheme : null,
+  onLoadError: (error) => logger.error("load.failed", error),
+  onPersistError: (error) => logger.error("save.failed", error),
+});
+
+export function useTerminalHighlightSchemes() {
+  void highlights.load();
+  return highlights.items;
+}
+
 export function useHighlightSchemes() {
   const { t } = useI18n();
-  const { preferences } = storeToRefs(useWorkspaceStore());
+  const items = useTerminalHighlightSchemes();
+  onScopeDispose(highlights.flushPendingPersist);
   const { showToast } = useToasts();
 
   const schemes = computed({
-    get: () =>
-      Array.isArray(preferences.value.terminalHighlightSchemes)
-        ? preferences.value.terminalHighlightSchemes
-        : [],
+    get: () => items.value,
     set: (value) => {
-      preferences.value.terminalHighlightSchemes = value;
+      items.value = value;
+      highlights.schedulePersist();
     },
   });
 
@@ -78,7 +89,8 @@ export function useHighlightSchemes() {
     try {
       const imported = await importTerminalHighlightSchemes(droppedPath);
       if (!imported) return;
-      schemes.value = imported;
+      items.value = [...items.value, ...imported];
+      await highlights.persistNow();
       showToast({ type: "success", title: t("notifications.highlightSchemesImported") });
     } catch (error) {
       logger.error("highlight-schemes.import.failed", error);
@@ -92,7 +104,9 @@ export function useHighlightSchemes() {
 
   async function exportScheme(schemeId) {
     try {
-      const savedPath = await exportTerminalHighlightScheme(schemeId);
+      const scheme = schemes.value.find((item) => item.id === schemeId);
+      if (!scheme) return;
+      const savedPath = await exportTerminalHighlightScheme(scheme);
       if (!savedPath) return;
       showToast({ type: "success", title: t("notifications.highlightSchemesExported") });
     } catch (error) {
@@ -223,6 +237,8 @@ export function useHighlightSchemes() {
 
   return {
     schemes,
+    writable: highlights.writable,
+    loadError: highlights.loadError,
     terminalThemeOptions,
     addScheme,
     importSchemes,
