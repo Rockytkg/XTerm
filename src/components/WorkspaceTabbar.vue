@@ -112,7 +112,7 @@ function openConnectDialog() {
 
 <template>
   <TabsRoot
-    :model-value="activeId || undefined"
+    :model-value="activeId ?? ''"
     class="workspace-tabbar"
     orientation="horizontal"
     activation-mode="manual"
@@ -162,7 +162,8 @@ function openConnectDialog() {
           class="tab-close-btn"
           :aria-label="closeLabel"
           @pointerdown.stop
-          @mousedown.stop
+          @mousedown.left.stop.prevent
+          @keydown.enter.space.stop
           @click="closeTab($event, tab.id)"
         >
           <X v-bind="closeIconProps" />
@@ -204,6 +205,7 @@ function openConnectDialog() {
             :class="{ 'workspace-tabbar-tool-button-active': button.active }"
             :aria-label="button.label"
             :disabled="button.disabled"
+            @mousedown.left.prevent
             @click="emit('side-action', button.id)"
           >
             <component :is="button.icon" />

@@ -7,6 +7,8 @@ import { useI18n } from "vue-i18n";
 import WorkspaceSidebar from "../../components/WorkspaceSidebar.vue";
 import WorkspaceTabbar from "../../components/WorkspaceTabbar.vue";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
+import { focusTerminal } from "../../services/scripting/bridges";
+import { blurActiveElement } from "../../utils/focusGuards";
 import { readMotionDurationMs } from "../../utils/motion";
 
 const props = defineProps({
@@ -48,6 +50,18 @@ const sidebarExpanded = ref(showRightSidebar.value);
 const sidebarCollapsible = ref(!showRightSidebar.value);
 const sidebarVisible = ref(showRightSidebar.value);
 let sidebarCloseTimer = 0;
+
+function selectSession(id) {
+  // 标签阻止了鼠标默认聚焦，主动选择会话时需结束侧栏编辑。
+  if (isShellWorkspace.value) {
+    blurActiveElement({ within: ".app-right-sidebar-shell" });
+    if (id === activeConnection.value) {
+      focusTerminal(id);
+      return;
+    }
+  }
+  workspace.selectConnection(id);
+}
 
 function clearSidebarCloseTimer() {
   if (!sidebarCloseTimer) return;
@@ -122,7 +136,7 @@ onBeforeUnmount(() => {
         :new-connection-label="t('header.newConnection')"
         :no-sessions-label="t('workspace.noActiveSessions')"
         :close-label="t('actions.close')"
-        @select="workspace.selectConnection"
+        @select="selectSession"
         @close="workspace.closeSession"
         @reorder="workspace.reorderSessionTabs"
         @connect="onConnectTo"

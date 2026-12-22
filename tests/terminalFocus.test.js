@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { effectScope, nextTick, ref } from "vue";
+import { effectScope, nextTick, ref, watch } from "vue";
 import { modalStack } from "../src/composables/modalStack.js";
 import { useTerminalFocus } from "../src/composables/useTerminalFocus.js";
 import { focusTerminal, registerScriptBridge } from "../src/services/scripting/bridges.js";
@@ -26,6 +26,12 @@ test("focusTerminal is best-effort for missing or failing bridges", (t) => {
   assert.equal(focusTerminal("failing-focus-test-session"), false);
 });
 
+async function flushActivation() {
+  // 先完成组件更新，再等待前台面板的 nextTick 聚焦。
+  await nextTick();
+  await nextTick();
+}
+
 function createFocusHarness(t) {
   const scope = effectScope();
   t.after(() => scope.stop());
@@ -35,21 +41,24 @@ function createFocusHarness(t) {
   const body = {};
   const doc = { body, activeElement: body };
   const textarea = { isConnected: false, ownerDocument: doc, getClientRects: () => [1] };
+  const events = [];
   const terminal = {
     textarea,
     focus: () => {
+      events.push("focus");
       doc.activeElement = textarea;
     },
   };
   const focus = scope.run(() =>
     useTerminalFocus({
       getTerminal: () => terminal,
+      onActivate: () => events.push("fit"),
       isForeground: () => foreground.value,
       isConnected: () => connected.value,
       searchOpen,
     }),
   );
-  return { foreground, connected, searchOpen, doc, textarea, focus };
+  return { foreground, connected, searchOpen, doc, textarea, focus, events };
 }
 
 test("缓存工作区内新建终端，挂回页面后才聚焦，后台连接成功不抢焦点", async (t) => {
@@ -58,13 +67,40 @@ test("缓存工作区内新建终端，挂回页面后才聚焦，后台连接�
   assert.equal(doc.activeElement, doc.body);
   foreground.value = true;
   textarea.isConnected = true;
-  await nextTick();
+  await flushActivation();
   assert.equal(doc.activeElement, textarea);
   foreground.value = false;
   doc.activeElement = doc.body;
   connected.value = true;
   await nextTick();
   focus();
+  assert.equal(doc.activeElement, doc.body);
+});
+
+test("切换标签等待 v-show 更新并在聚焦前复核前台状态", async (t) => {
+  const { foreground, doc, textarea } = createFocusHarness(t);
+  textarea.isConnected = true;
+  let visible = false;
+  textarea.getClientRects = () => (visible ? [1] : []);
+  const stop = watch(
+    foreground,
+    (value) => {
+      visible = value;
+    },
+    { flush: "post" },
+  );
+  t.after(stop);
+  foreground.value = true;
+  await flushActivation();
+  assert.equal(doc.activeElement, textarea);
+
+  foreground.value = false;
+  await nextTick();
+  doc.activeElement = doc.body;
+  foreground.value = true;
+  await nextTick();
+  foreground.value = false;
+  await nextTick();
   assert.equal(doc.activeElement, doc.body);
 });
 
@@ -76,7 +112,7 @@ test("切换标签时，即使旧终端的隐藏输入框仍持有焦点，也�
   };
   textarea.isConnected = true;
   foreground.value = true;
-  await nextTick();
+  await flushActivation();
   assert.equal(doc.activeElement, textarea);
 });
 
@@ -86,7 +122,7 @@ test("连接完成只恢复丢失的焦点，保留搜索框和侧栏的输入",
   const field = { closest: (selector) => selector.includes("input"), getClientRects: () => [1] };
   doc.activeElement = field;
   foreground.value = true;
-  await nextTick();
+  await flushActivation();
   assert.equal(doc.activeElement, field);
   connected.value = true;
   await nextTick();
@@ -122,4 +158,25 @@ test("等待最后一层弹窗关闭再恢复当前终端", async (t) => {
   modalStack.remove(parent);
   await nextTick();
   assert.equal(doc.activeElement, textarea);
+});
+
+test("先适配再聚焦，重复请求和连接完成不干扰已有输入法焦点", async (t) => {
+  const { foreground, textarea, focus, connected, events } = createFocusHarness(t);
+  textarea.isConnected = true;
+  foreground.value = true;
+  await flushActivation();
+  focus();
+  connected.value = true;
+  await nextTick();
+  assert.deepEqual(events, ["fit", "focus"]);
+});
+
+test("等待显示期间卸载的终端不再适配或聚焦", async (t) => {
+  const { foreground, textarea, events } = createFocusHarness(t);
+  textarea.isConnected = true;
+  foreground.value = true;
+  await nextTick();
+  textarea.isConnected = false;
+  await nextTick();
+  assert.deepEqual(events, []);
 });
