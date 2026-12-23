@@ -22,6 +22,20 @@ pub struct AppMetadata {
     issues_url: &'static str,
 }
 
+#[tauri::command]
+pub fn app_metadata() -> AppMetadata {
+    AppMetadata {
+        name: APP_DISPLAY_NAME,
+        version: env!("CARGO_PKG_VERSION"),
+        author: PROJECT_AUTHOR,
+        author_url: PROJECT_AUTHOR_URL,
+        license: PROJECT_LICENSE,
+        license_url: PROJECT_LICENSE_URL,
+        repository_url: PROJECT_REPOSITORY_URL,
+        issues_url: PROJECT_ISSUES_URL,
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReleaseAsset {
