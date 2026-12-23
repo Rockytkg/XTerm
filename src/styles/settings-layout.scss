@@ -42,9 +42,8 @@
     align-items: center;
     justify-content: center;
     gap: var(--space-2);
-    inline-size: -webkit-fill-available;
-    inline-size: stretch;
-    height: 32px;
+    flex: none;
+    min-height: 32px;
     margin-top: 8px;
     border: 1px solid var(--border-light);
     border-radius: var(--radius-lg);
@@ -58,7 +57,7 @@
       border-color var(--motion-duration-base) var(--ease-default);
   }
 
-  .settings-reset-btn:hover {
+  .settings-reset-btn:enabled:hover {
     background: var(--bg-tertiary);
     color: var(--text-primary);
     border-color: var(--border);
@@ -72,7 +71,6 @@
   }
 
   .settings-detail-panel {
-    min-block-size: 100%;
     block-size: 100%;
     overflow-y: auto;
     background: var(--bg-primary);

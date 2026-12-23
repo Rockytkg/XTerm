@@ -499,6 +499,8 @@ export default {
     title: "Workspace settings",
     surfaceLabel: "Preferences",
     migration: {
+      hint: "Migrate older data and remove obsolete fields. The app will restart.",
+      action: "Migrate and clean",
       title: "Migrate and clean data",
       description:
         "Convert connections and credentials, then merge scripts, highlights and quick buttons. Current files take priority for matching IDs. Obsolete fields and settings will be permanently removed. The app will restart and disconnect sessions. Save your work and back up your data directory first.",

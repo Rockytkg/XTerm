@@ -179,6 +179,19 @@ function clearThemeTransitionOrigin() {
   rootStyle.removeProperty("--theme-transition-y");
 }
 
+async function applySavedPreferences(normalized) {
+  preferencesLoaded = false;
+  preferenceWatchersPaused = true;
+  try {
+    replacePreferenceState(normalized);
+    persistedPreferenceSnapshot = serializedPreferenceSnapshot(normalized);
+    await applyPreferenceSideEffects(normalized);
+  } finally {
+    preferenceWatchersPaused = false;
+    preferencesLoaded = true;
+  }
+}
+
 async function hydratePreferences() {
   logger.info("hydrate.start");
   let saved;
@@ -188,17 +201,7 @@ async function hydratePreferences() {
     logger.error("hydrate.failed", error);
     throw error;
   }
-  const normalized = saved || {};
-  preferencesLoaded = false;
-  preferenceWatchersPaused = true;
-  try {
-    replacePreferenceState(normalized);
-    await applyPreferenceSideEffects(normalized);
-    persistedPreferenceSnapshot = serializedPreferenceSnapshot(normalized);
-    preferencesLoaded = true;
-  } finally {
-    preferenceWatchersPaused = false;
-  }
+  await applySavedPreferences(saved || {});
   logger.info("hydrate.success", {
     theme: preferences.theme,
     locale: preferences.locale,
@@ -215,28 +218,28 @@ export function initializePreferences() {
   return initialPreferencesReady;
 }
 
+// 按批次串行保存。上一批完成后再计算差异，防止快速改回原值时漏写。
+let pendingSave = Promise.resolve();
+
+async function persistChanges(value) {
+  const changes = Object.entries(computePreferenceChanges(value));
+  await Promise.all(
+    changes.map(async ([key, serialized]) => {
+      try {
+        await setPreference(key, serialized);
+        persistedPreferenceSnapshot[key] = serialized;
+      } catch (error) {
+        logger.error("persist.failed", { key, error });
+      }
+    }),
+  );
+}
+
 function schedulePreferenceSave(value) {
   window.clearTimeout(preferencesSaveTimer);
   preferencesSaveTimer = window.setTimeout(() => {
-    // 差异计算放在去抖回调内：高频 watch 触发时只做计时器重置。
-    const snapshot = computePreferenceChanges(value);
-    if (Object.keys(snapshot).length === 0) {
-      preferencesSaveTimer = 0;
-      return;
-    }
-    logger.debug("persist.start", { keys: Object.keys(snapshot) });
-    for (const [key, value] of Object.entries(snapshot)) {
-      setPreference(key, value)
-        .then(() => {
-          persistedPreferenceSnapshot[key] = value;
-        })
-        .catch((error) => {
-          logger.error("persist.failed", {
-            key,
-            error,
-          });
-        });
-    }
+    preferencesSaveTimer = 0;
+    pendingSave = pendingSave.then(() => persistChanges(value));
   }, PREFERENCES_SAVE_DEBOUNCE_MS);
 }
 
@@ -336,28 +339,19 @@ export function useAppPreferences() {
       });
   }
 
-  function resetPreferences() {
-    logger.warn("reset.start");
+  async function resetPreferences() {
     window.clearTimeout(preferencesSaveTimer);
     preferencesSaveTimer = 0;
-    return resetPreferencesStore()
-      .then(async (defaults) => {
-        const normalized = { ...(defaults || {}) };
-        preferencesLoaded = false;
-        preferenceWatchersPaused = true;
-        try {
-          replacePreferenceState(normalized);
-          await applyPreferenceSideEffects(normalized);
-          persistedPreferenceSnapshot = serializedPreferenceSnapshot(normalized);
-          preferencesLoaded = true;
-        } finally {
-          preferenceWatchersPaused = false;
-        }
-      })
-      .catch((error) => {
-        logger.error("reset.failed", error);
-        throw error;
-      });
+    preferencesLoaded = false;
+    try {
+      await pendingSave;
+      const defaults = await resetPreferencesStore();
+      await applySavedPreferences(defaults);
+    } catch (error) {
+      preferencesLoaded = true;
+      schedulePreferenceSave({ ...preferences });
+      throw error;
+    }
   }
 
   return {

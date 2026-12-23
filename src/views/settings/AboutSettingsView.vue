@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, onMounted } from "vue";
+import { computed, ref, onActivated } from "vue";
 import { useI18n } from "vue-i18n";
 import { Bug, ExternalLink, GitBranch as Github, Info, RefreshCw } from "@lucide/vue";
 import { storeToRefs } from "pinia";
@@ -92,9 +92,9 @@ const linkRows = computed(() => {
   return rows;
 });
 
-onMounted(() => {
+onActivated(() => {
   // 元数据与更新检测互不依赖：并行发起，失败互不影响。
-  void loadMetadata();
+  if (!metadata.value) void loadMetadata();
   void checkUpdates();
 });
 

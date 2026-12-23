@@ -1,7 +1,11 @@
 <script setup>
+import { useSettingsRestart } from "../../composables/useSettingsRestart";
+import ConfirmDialog from "../../components/ConfirmDialog.vue";
+import { migrateData } from "../../services/preferences";
+
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Bug, Languages, ScrollText } from "@lucide/vue";
+import { Bug, DatabaseZap, Languages, ScrollText } from "@lucide/vue";
 import { storeToRefs } from "pinia";
 import { ToggleGroupItem, ToggleGroupRoot } from "reka-ui";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
@@ -23,6 +27,7 @@ const scriptsStore = useScriptsStore();
 const { preferences, proxyConfig } = storeToRefs(workspace);
 const { updateIntervalHours } = storeToRefs(scriptsStore);
 const logLevel = ref("info");
+const logLevelBusy = ref(true);
 const logViewerOpen = ref(false);
 const proxyPortInput = ref(String(proxyConfig.value.port || 3128));
 const savingProxyPort = ref(false);
@@ -48,20 +53,27 @@ const scriptUpdateIntervalOptions = computed(() => [
 if (!scriptsStore.loaded) void scriptsStore.loadScripts();
 
 function updateScriptInterval(hours) {
-  void scriptsStore.setUpdateInterval(hours);
+  if (hours != null && hours !== updateIntervalHours.value) void scriptsStore.setUpdateInterval(hours);
 }
 
 getLogLevel()
   .then((value) => {
     logLevel.value = value;
   })
-  .catch((error) => logger.error("log-level.load.failed", error));
+  .catch((error) => logger.error("log-level.load.failed", error))
+  .finally(() => {
+    logLevelBusy.value = false;
+  });
 
-async function updateLogLevel() {
+async function updateLogLevel(value) {
+  if (logLevelBusy.value || value === logLevel.value) return;
+  logLevelBusy.value = true;
   try {
-    logLevel.value = await setLogLevel(logLevel.value);
+    logLevel.value = await setLogLevel(value);
   } catch (error) {
     logger.error("log-level.update.failed", error);
+  } finally {
+    logLevelBusy.value = false;
   }
 }
 
@@ -69,13 +81,13 @@ watch(
   () => proxyConfig.value.port,
   (port) => {
     if (!savingProxyPort.value && !proxyPortDirty.value) {
-      proxyPortInput.value = String(port);
+      proxyPortInput.value = String(port || 3128);
     }
   },
-  { immediate: true },
 );
 
 async function commitProxyPort() {
+  if (!proxyPortDirty.value || savingProxyPort.value) return;
   const nextPort = Number(proxyPortInput.value);
   if (!Number.isInteger(nextPort) || nextPort < 1 || nextPort > 65535) {
     proxyPortInput.value = String(proxyConfig.value.port || 3128);
@@ -86,7 +98,6 @@ async function commitProxyPort() {
     });
     return;
   }
-  if (savingProxyPort.value) return;
   if (nextPort === proxyConfig.value.port) {
     proxyPortDirty.value = false;
     return;
@@ -119,6 +130,24 @@ function openDeveloperTools() {
     logger.error("devtools.open.failed", error);
   });
 }
+
+const restartWithFeedback = useSettingsRestart();
+const migrationOpen = ref(false);
+const migrating = ref(false);
+
+async function confirmMigration() {
+  if (migrating.value) return;
+  migrating.value = true;
+  try {
+    await migrateData();
+    migrationOpen.value = false;
+    await restartWithFeedback();
+  } catch (error) {
+    showToast({ type: "error", title: t("settings.migration.failed"), message: String(error) });
+  } finally {
+    migrating.value = false;
+  }
+}
 </script>
 
 <template>
@@ -146,9 +175,10 @@ function openDeveloperTools() {
       <div class="settings-field">
         <span class="settings-label">{{ t("settings.general.logLevel") }}</span>
         <UiSelect
-          v-model="logLevel"
+          :model-value="logLevel"
+          :disabled="logLevelBusy"
           :options="logLevelOptions"
-          @change="updateLogLevel"
+          @update:model-value="updateLogLevel"
         />
       </div>
       <div class="settings-toggle">
@@ -243,7 +273,35 @@ function openDeveloperTools() {
           </ToggleGroupItem>
         </ToggleGroupRoot>
       </div>
+      <div class="settings-toggle">
+        <div>
+          <span class="settings-label">{{ t("settings.migration.title") }}</span>
+          <span class="settings-hint">{{ t("settings.migration.hint") }}</span>
+        </div>
+        <button
+          type="button"
+          class="ui-button-secondary flex items-center gap-[6px] text-[0.8571em]"
+          :disabled="migrating"
+          @click="migrationOpen = true"
+        >
+          <DatabaseZap
+            :size="13"
+            stroke-width="1.8"
+          />
+          {{ t("settings.migration.action") }}
+        </button>
+      </div>
     </div>
+    <ConfirmDialog
+      v-model:open="migrationOpen"
+      tone="warning"
+      :loading="migrating"
+      :title="t('settings.migration.title')"
+      :description="t('settings.migration.description')"
+      :confirm-text="t('settings.migration.confirm')"
+      :confirm-icon="DatabaseZap"
+      @confirm="confirmMigration"
+    />
     <LogViewerDialog v-model:open="logViewerOpen" />
   </section>
 </template>

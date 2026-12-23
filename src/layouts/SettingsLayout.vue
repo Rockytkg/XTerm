@@ -3,7 +3,6 @@ import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   BrushCleaning,
-  DatabaseZap,
   Code2,
   FolderCog,
   Info,
@@ -18,8 +17,7 @@ import {
 import { TabsList, TabsRoot, TabsTrigger } from "reka-ui";
 import { useWorkspaceStore } from "../stores/workspaceStore";
 import { useToasts } from "../composables/useToasts";
-import { migrateData } from "../services/preferences";
-import { restartApp } from "../services/appInfo";
+import { useSettingsRestart } from "../composables/useSettingsRestart";
 import { createLogger } from "../utils/logger";
 import { motionEnabled } from "../utils/motion";
 import ConfirmDialog from "../components/ConfirmDialog.vue";
@@ -37,30 +35,14 @@ import "../styles/settings-fields.scss";
 
 const { t } = useI18n();
 const workspace = useWorkspaceStore();
-const { resetPreferences } = workspace;
 const { showToast } = useToasts();
 const logger = createLogger("frontend.settings.layout");
 
+const restartWithFeedback = useSettingsRestart();
 const activeSection = ref("general");
-const migrationOpen = ref(false);
-const migrating = ref(false);
-
-async function confirmMigration() {
-  if (migrating.value) return;
-  migrating.value = true;
-  try {
-    await migrateData();
-    migrationOpen.value = false;
-    await confirmRestartApp();
-  } catch (error) {
-    showToast({ type: "error", title: t("settings.migration.failed"), message: String(error) });
-  } finally {
-    migrating.value = false;
-  }
-}
-
 const resetConfirmOpen = ref(false);
 const restartConfirmOpen = ref(false);
+const resetting = ref(false);
 
 const sections = [
   { id: "general", icon: Languages },
@@ -97,8 +79,10 @@ function setActiveSection(section) {
 }
 
 async function confirmResetPreferences() {
+  if (resetting.value) return;
+  resetting.value = true;
   try {
-    await resetPreferences();
+    await workspace.resetPreferences();
     resetConfirmOpen.value = false;
     restartConfirmOpen.value = true;
     showToast({ type: "success", title: t("notifications.preferencesReset") });
@@ -109,21 +93,11 @@ async function confirmResetPreferences() {
       title: t("notifications.preferencesResetFailed"),
       message: String(error),
     });
+  } finally {
+    resetting.value = false;
   }
 }
 
-async function confirmRestartApp() {
-  try {
-    await restartApp();
-  } catch (error) {
-    logger.error("settings.app.restart.failed", error);
-    showToast({
-      type: "error",
-      title: t("notifications.appRestartFailed"),
-      message: String(error),
-    });
-  }
-}
 </script>
 
 <template>
@@ -162,17 +136,7 @@ async function confirmRestartApp() {
       <button
         type="button"
         class="settings-reset-btn"
-        @click="migrationOpen = true"
-      >
-        <DatabaseZap
-          :size="13"
-          stroke-width="1.8"
-        />
-        {{ t("settings.migration.title") }}
-      </button>
-      <button
-        type="button"
-        class="settings-reset-btn"
+        :disabled="resetting"
         @click="resetConfirmOpen = true"
       >
         <SlidersHorizontal
@@ -185,39 +149,22 @@ async function confirmRestartApp() {
 
     <div class="settings-detail">
       <Transition
-        v-if="settingsPanelMotionEnabled"
         name="settings-panel"
         mode="out-in"
+        :css="settingsPanelMotionEnabled"
       >
         <KeepAlive>
           <component
             :is="activeSectionComponent"
-            :key="activeSection"
             class="settings-detail-panel"
           />
         </KeepAlive>
       </Transition>
-      <KeepAlive v-else>
-        <component
-          :is="activeSectionComponent"
-          :key="activeSection"
-          class="settings-detail-panel"
-        />
-      </KeepAlive>
     </div>
 
     <ConfirmDialog
-      v-model:open="migrationOpen"
-      tone="warning"
-      :loading="migrating"
-      :title="t('settings.migration.title')"
-      :description="t('settings.migration.description')"
-      :confirm-text="t('settings.migration.confirm')"
-      :confirm-icon="DatabaseZap"
-      @confirm="confirmMigration"
-    />
-    <ConfirmDialog
       v-model:open="resetConfirmOpen"
+      :loading="resetting"
       tone="warning"
       :title="t('settings.resetConfirm.title')"
       :description="t('settings.resetConfirm.description')"
@@ -233,7 +180,7 @@ async function confirmRestartApp() {
       :confirm-text="t('settings.paths.restartConfirm.restartNow')"
       :cancel-text="t('settings.paths.restartConfirm.later')"
       :confirm-icon="Power"
-      @confirm="confirmRestartApp"
+      @confirm="restartWithFeedback"
     />
   </TabsRoot>
 </template>

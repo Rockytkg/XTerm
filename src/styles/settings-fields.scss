@@ -39,10 +39,6 @@
     border-bottom: 1px solid var(--border-light);
   }
 
-  .settings-field:last-child {
-    border-bottom: none;
-  }
-
   .settings-toggle {
     display: flex;
     align-items: center;
@@ -52,8 +48,26 @@
     border-bottom: 1px solid var(--border-light);
   }
 
+  .settings-field:last-child,
   .settings-toggle:last-child {
     border-bottom: none;
+  }
+
+  .settings-toggle > :first-child {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+
+  @container settings-detail (max-width: 480px) {
+    .settings-toggle,
+    .settings-section-header {
+      flex-wrap: wrap;
+      gap: var(--space-3);
+    }
+
+    .settings-path-row {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 
   .settings-label {
