@@ -37,8 +37,9 @@ mod windows_impl {
         UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         UI::WindowsAndMessaging::{
             EnumWindows, FlashWindowEx, GetPropW, IsIconic, IsWindow, IsWindowVisible, RemovePropW,
-            SendMessageTimeoutW, SetForegroundWindow, SetPropW, ShowWindowAsync, FLASHWINFO, FLASHW_ALL,
-            FLASHW_TIMERNOFG, SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOW, WM_COPYDATA, WM_NCDESTROY,
+            SendMessageTimeoutW, SetForegroundWindow, SetPropW, ShowWindowAsync, FLASHWINFO,
+            FLASHW_ALL, FLASHW_TIMERNOFG, SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOW, WM_COPYDATA,
+            WM_NCDESTROY,
         },
     };
 
@@ -475,7 +476,10 @@ mod relay {
             UnixStream::connect(SOCKET_PATH)
                 .map_err(|error| {
                     use std::io::ErrorKind::{ConnectionRefused, NotFound};
-                    (matches!(error.kind(), ConnectionRefused | NotFound), error.to_string())
+                    (
+                        matches!(error.kind(), ConnectionRefused | NotFound),
+                        error.to_string(),
+                    )
                 })?
                 .write_all(payload.as_bytes())
                 .map_err(|error| (false, error.to_string()))

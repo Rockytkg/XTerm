@@ -51,16 +51,22 @@ pub fn prune_daily_logs(dir: &Path) -> Result<usize, String> {
     let mut logs = daily_log_files(dir)?;
     // Reserve the first slot for today's writer even after a clock rollback.
     logs.sort_unstable_by_key(|(date, _)| (*date != today, std::cmp::Reverse(*date)));
-    remove_logs(logs.into_iter().enumerate().filter_map(|(index, (date, path))| {
-        (index >= DAILY_LOG_MAX_FILES || date < oldest_kept).then_some(path)
-    }))
+    remove_logs(
+        logs.into_iter()
+            .enumerate()
+            .filter_map(|(index, (date, path))| {
+                (index >= DAILY_LOG_MAX_FILES || date < oldest_kept).then_some(path)
+            }),
+    )
 }
 
 pub(super) fn clear_old_daily_logs(dir: &Path) -> Result<usize, String> {
     let today = Local::now().date_naive();
-    remove_logs(daily_log_files(dir)?.into_iter().filter_map(|(date, path)| {
-        (date != today).then_some(path)
-    }))
+    remove_logs(
+        daily_log_files(dir)?
+            .into_iter()
+            .filter_map(|(date, path)| (date != today).then_some(path)),
+    )
 }
 
 fn remove_logs(paths: impl Iterator<Item = PathBuf>) -> Result<usize, String> {
@@ -172,7 +178,10 @@ mod tests {
         write_file(&dir, "other.log", b"other");
         assert_eq!(clear_old_daily_logs(&dir).unwrap(), 3);
         assert_eq!(clear_old_daily_logs(&dir).unwrap(), 0);
-        assert_eq!(fs::read(dir.join(today.format("%Y%m%d.log").to_string())).unwrap(), b"log");
+        assert_eq!(
+            fs::read(dir.join(today.format("%Y%m%d.log").to_string())).unwrap(),
+            b"log"
+        );
         assert!(dir.join("panic.log").exists());
         assert!(dir.join("other.log").exists());
     }

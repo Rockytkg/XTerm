@@ -166,7 +166,10 @@ impl TelnetEngine {
                     // pushing byte by byte.
                     match memchr(IAC, &data[index..]) {
                         Some(offset) => {
-                            self.append_application_data(&data[index..index + offset], pending_data);
+                            self.append_application_data(
+                                &data[index..index + offset],
+                                pending_data,
+                            );
                             if data.get(index + offset + 1) != Some(&IAC) {
                                 flush_data(events, pending_data);
                             }

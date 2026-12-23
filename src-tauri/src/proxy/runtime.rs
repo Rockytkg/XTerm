@@ -304,7 +304,8 @@ async fn stats_loop(
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     let mut last_emit = Instant::now();
-    let mut interval = tokio::time::interval_at(last_emit + STATS_IDLE_INTERVAL, STATS_IDLE_INTERVAL);
+    let mut interval =
+        tokio::time::interval_at(last_emit + STATS_IDLE_INTERVAL, STATS_IDLE_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
@@ -1023,7 +1024,10 @@ mod tests {
         peer.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
             .await
             .unwrap();
-        timeout(Duration::from_secs(2), service).await.unwrap().unwrap();
+        timeout(Duration::from_secs(2), service)
+            .await
+            .unwrap()
+            .unwrap();
         let mut reply = String::new();
         peer.read_to_string(&mut reply).await.unwrap();
         assert!(reply.starts_with("HTTP/1.1 400"));

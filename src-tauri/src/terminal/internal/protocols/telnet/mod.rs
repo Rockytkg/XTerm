@@ -417,9 +417,12 @@ fn collect_protocol_writes(events: Vec<EngineEvent>) -> Vec<u8> {
 
 async fn write_telnet_socket(writer: &mut TcpStream, bytes: &[u8]) -> Result<(), String> {
     if !bytes.is_empty() {
-        tokio::time::timeout(WRITE_STALL_TIMEOUT, write_all_transport(writer, bytes, "telnet"))
-            .await
-            .map_err(|_| "telnet write timed out".to_string())??;
+        tokio::time::timeout(
+            WRITE_STALL_TIMEOUT,
+            write_all_transport(writer, bytes, "telnet"),
+        )
+        .await
+        .map_err(|_| "telnet write timed out".to_string())??;
     }
     Ok(())
 }
@@ -574,7 +577,12 @@ fn linemode_mode_ack(payload: &[u8]) -> Option<[u8; 2]> {
 }
 
 pub(super) fn normalize_terminal_type(value: Option<&str>) -> String {
-    match value.unwrap_or_default().trim().to_ascii_lowercase().as_str() {
+    match value
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "xterm" => "xterm",
         "xterm-256color" => "xterm-256color",
         "xterm-color" => "xterm-color",

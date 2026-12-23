@@ -1243,7 +1243,11 @@ fn serialize_jump_hosts(jump_hosts: Option<&Vec<JumpHostHop>>) -> Result<Option<
                 // 密码原样加密入库（含空串）：空密码跳板机免登。
                 password: hop.password.as_deref().map(encrypt_secret).transpose()?,
                 private_key: hop.private_key.as_deref().map(encrypt_secret).transpose()?,
-                key_passphrase: hop.key_passphrase.as_deref().map(encrypt_secret).transpose()?,
+                key_passphrase: hop
+                    .key_passphrase
+                    .as_deref()
+                    .map(encrypt_secret)
+                    .transpose()?,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;

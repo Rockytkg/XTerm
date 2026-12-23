@@ -787,7 +787,9 @@ mod tests {
         for (expected, end) in [("gbk", 3), ("utf-8", 4)] {
             let batch = plan_output_batch(&mut delivery, 7, 1024).unwrap();
             assert_eq!(batch.end_offset(), end);
-            assert!(matches!(batch, OutputBatch::RawBytes { encoding, .. } if encoding == expected));
+            assert!(
+                matches!(batch, OutputBatch::RawBytes { encoding, .. } if encoding == expected)
+            );
             delivery.delivered_offset = end;
         }
     }

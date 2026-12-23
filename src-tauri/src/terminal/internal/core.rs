@@ -641,7 +641,7 @@ pub struct SshSessionResources {
 
 #[derive(Clone)]
 pub struct SerialSessionResources {
-    pub(crate) device_id: Option<[u8;16]>,
+    pub(crate) device_id: Option<[u8; 16]>,
     pub(crate) port_name: String,
     /// 串口传输 actor 释放 fd 后置位的信号,可多路订阅。POSIX 下串口以
     /// TIOCEXCL + 独占 flock 打开,fd 不释放,任何后续 open 都会得到 EBUSY;
@@ -691,7 +691,7 @@ impl TerminalSessionResources {
 
     pub(crate) fn serial(
         port_name: String,
-        device_id: Option<[u8;16]>,
+        device_id: Option<[u8; 16]>,
         port_release: std::sync::Arc<tokio::sync::watch::Sender<bool>>,
     ) -> Self {
         // 常驻接收端见 SerialSessionResources::_port_release_seen 字段注释。
@@ -1339,7 +1339,8 @@ mod tests {
         // actor 可能因传输错误先行退出,当时还没有任何等待方;watch 在无接收者
         // 时会丢弃 send 的值,资源内的常驻接收端保证置位保留给迟到订阅者。
         let (tx, _) = watch::channel(false);
-        let resources = TerminalSessionResources::serial("COM1".to_string(), None, Arc::new(tx.clone()));
+        let resources =
+            TerminalSessionResources::serial("COM1".to_string(), None, Arc::new(tx.clone()));
         let _ = tx.send(true);
         drop(tx);
         let late = resources

@@ -123,7 +123,12 @@ pub(super) fn update_record(
         "password" => {
             let password = input
                 .password
-                .or_else(|| record.password.take().filter(|_| previous_type == "password"))
+                .or_else(|| {
+                    record
+                        .password
+                        .take()
+                        .filter(|_| previous_type == "password")
+                })
                 .ok_or_else(|| "credential password is required".to_string())?;
             record.name = name.to_string();
             record.cred_type = "password".to_string();

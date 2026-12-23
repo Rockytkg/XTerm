@@ -163,7 +163,10 @@ pub fn run() {
     app.run(|app, event| {
         // 系统退出请求可能绕过主窗口的 CloseRequested。允许清理完成后的
         // app.exit(0) 和显式重启请求通过，避免再次触发退出流程。
-        if let tauri::RunEvent::ExitRequested { code: None, api, .. } = event {
+        if let tauri::RunEvent::ExitRequested {
+            code: None, api, ..
+        } = event
+        {
             api.prevent_exit();
             begin_application_shutdown(app.clone());
         }
@@ -535,14 +538,24 @@ fn configure_webview_permissions<R: tauri::Runtime>(_window: &tauri::WebviewWind
 #[derive(Default)]
 struct ImportDrops(std::sync::Mutex<Vec<std::path::PathBuf>>);
 
-pub(crate) fn take_import_drop(app: &tauri::AppHandle, path: std::path::PathBuf, extension: &str) -> Result<std::path::PathBuf, String> {
+pub(crate) fn take_import_drop(
+    app: &tauri::AppHandle,
+    path: std::path::PathBuf,
+    extension: &str,
+) -> Result<std::path::PathBuf, String> {
     let state = app.state::<ImportDrops>();
     let mut paths = state.0.lock().map_err(|_| "drop state unavailable")?;
-    let index = paths.iter().position(|item| item.as_os_str() == path.as_os_str())
+    let index = paths
+        .iter()
+        .position(|item| item.as_os_str() == path.as_os_str())
         .ok_or("file was not dropped")?;
     let path = paths.swap_remove(index);
     drop(paths);
-    if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(extension)) || !path.is_file() {
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+        || !path.is_file()
+    {
         return Err(format!("expected a .{extension} file"));
     }
     Ok(path)

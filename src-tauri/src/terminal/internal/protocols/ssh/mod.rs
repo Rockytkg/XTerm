@@ -165,7 +165,11 @@ fn resolve_jump_hop_chain(
         return resolve_connection_jump_chain(state, connection_id, stack);
     }
 
-    Ok(vec![resolve_manual_jump_hop(state, hop, inherited_allow_legacy)?])
+    Ok(vec![resolve_manual_jump_hop(
+        state,
+        hop,
+        inherited_allow_legacy,
+    )?])
 }
 
 fn resolve_connection_jump_chain(
@@ -264,7 +268,11 @@ fn resolve_profile_as_jump_chain(
         private_key: None,
         key_passphrase: None,
     };
-    hops.push(resolve_manual_jump_hop(state, &hop, allow_legacy_algorithms)?);
+    hops.push(resolve_manual_jump_hop(
+        state,
+        &hop,
+        allow_legacy_algorithms,
+    )?);
     Ok(hops)
 }
 
@@ -273,8 +281,28 @@ fn resolve_manual_jump_hop(
     hop: &JumpHostHop,
     allow_legacy_algorithms: bool,
 ) -> Result<ResolvedJumpHop, ConnectionError> {
-    let host = filtered_jump_value(Some(&hop.host)).ok_or_else(|| ConnectionError::with_args("jump_host_missing_host", "missing jump host", serde_json::json!({"name":"SSH"}), false))?;
-    let port = filtered_jump_value(hop.port.as_deref()).as_deref().unwrap_or("22").parse::<u16>().ok().filter(|p| *p>0).ok_or_else(|| ConnectionError::with_args("jump_port_invalid","invalid jump port",serde_json::json!({"host":host}),false))?;
+    let host = filtered_jump_value(Some(&hop.host)).ok_or_else(|| {
+        ConnectionError::with_args(
+            "jump_host_missing_host",
+            "missing jump host",
+            serde_json::json!({"name":"SSH"}),
+            false,
+        )
+    })?;
+    let port = filtered_jump_value(hop.port.as_deref())
+        .as_deref()
+        .unwrap_or("22")
+        .parse::<u16>()
+        .ok()
+        .filter(|p| *p > 0)
+        .ok_or_else(|| {
+            ConnectionError::with_args(
+                "jump_port_invalid",
+                "invalid jump port",
+                serde_json::json!({"host":host}),
+                false,
+            )
+        })?;
     let auth = resolve_jump_auth(state, hop)?;
     let username = resolve_jump_username(hop, &host)?;
     Ok(ResolvedJumpHop {
@@ -304,10 +332,7 @@ fn resolve_jump_username(hop: &JumpHostHop, host: &str) -> Result<String, Connec
     ))
 }
 
-fn resolve_jump_auth(
-    state: &AppState,
-    hop: &JumpHostHop,
-) -> ConnectionResult<jump::Credential> {
+fn resolve_jump_auth(state: &AppState, hop: &JumpHostHop) -> ConnectionResult<jump::Credential> {
     use jump::Credential;
     let method = hop.auth_method.as_deref().unwrap_or("password");
     if let Some(credential_id) = hop
@@ -316,39 +341,52 @@ fn resolve_jump_auth(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        let secret = credential_secret_by_id(state, credential_id)
-            .map_err(|error| {
-                ConnectionError::with_args(
-                    "jump_host_credential_lookup_failed",
-                    format!("jump host credential lookup failed: {error}"),
-                    serde_json::json!({ "detail": error.to_string() }),
-                    false,
-                )
-            })?;
-        let Some(secret) = secret else {
-            return Ok(Credential::Missing(if method == "key" { "key" } else { "password" }));
-        };
-        return auth_from_secret(secret).map(Credential::Ready).map_err(|error| {
+        let secret = credential_secret_by_id(state, credential_id).map_err(|error| {
             ConnectionError::with_args(
-                "jump_host_auth_invalid",
-                error.to_string(),
+                "jump_host_credential_lookup_failed",
+                format!("jump host credential lookup failed: {error}"),
                 serde_json::json!({ "detail": error.to_string() }),
                 false,
             )
-        });
+        })?;
+        let Some(secret) = secret else {
+            return Ok(Credential::Missing(if method == "key" {
+                "key"
+            } else {
+                "password"
+            }));
+        };
+        return auth_from_secret(secret)
+            .map(Credential::Ready)
+            .map_err(|error| {
+                ConnectionError::with_args(
+                    "jump_host_auth_invalid",
+                    error.to_string(),
+                    serde_json::json!({ "detail": error.to_string() }),
+                    false,
+                )
+            });
     }
     match method {
         "password" => Ok(Credential::Ready(SshAuth::Password(
             hop.password.clone().unwrap_or_default(),
         ))),
-        "key" => match hop.private_key.as_ref().filter(|key| !key.trim().is_empty()) {
+        "key" => match hop
+            .private_key
+            .as_ref()
+            .filter(|key| !key.trim().is_empty())
+        {
             Some(key) => Ok(Credential::Ready(SshAuth::Key {
                 private_key: key.clone(),
                 passphrase: hop.key_passphrase.clone().filter(|p| !p.is_empty()),
             })),
             None => Ok(Credential::Missing("key")),
         },
-        _ => Err(ConnectionError::new("jump_host_auth_invalid", "unknown auth method", false)),
+        _ => Err(ConnectionError::new(
+            "jump_host_auth_invalid",
+            "unknown auth method",
+            false,
+        )),
     }
 }
 
@@ -523,37 +561,98 @@ async fn connect_ssh_async(params: SshConnectParams) -> ConnectionResult<SshConn
     }))
 }
 
-async fn jump_tunnel(upstream: &SharedSshSession, host: &str, port:u16) -> ConnectionResult<russh::ChannelStream<russh::client::Msg>> {
+async fn jump_tunnel(
+    upstream: &SharedSshSession,
+    host: &str,
+    port: u16,
+) -> ConnectionResult<russh::ChannelStream<russh::client::Msg>> {
     tokio::time::timeout(Duration::from_millis(CONNECT_TIMEOUT_MS), async {
-        upstream.lock().await.channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0u32).await
-    }).await.map_err(|_| jump_timeout(host,port))?
+        upstream
+            .lock()
+            .await
+            .channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0u32)
+            .await
+    })
+    .await
+    .map_err(|_| jump_timeout(host, port))?
     .map(|channel| channel.into_stream())
-    .map_err(|error| ConnectionError::with_args("ssh_jump_tunnel_failed",error.to_string(),serde_json::json!({"host":host,"port":port}),false))
+    .map_err(|error| {
+        ConnectionError::with_args(
+            "ssh_jump_tunnel_failed",
+            error.to_string(),
+            serde_json::json!({"host":host,"port":port}),
+            false,
+        )
+    })
 }
 
-fn jump_timeout(host:&str,port:u16)->ConnectionError {
-    ConnectionError::with_args("ssh_connect_timeout",format!("jump_host={host}:{port}; timeout"),serde_json::json!({"host":host,"port":port}),true)
+fn jump_timeout(host: &str, port: u16) -> ConnectionError {
+    ConnectionError::with_args(
+        "ssh_connect_timeout",
+        format!("jump_host={host}:{port}; timeout"),
+        serde_json::json!({"host":host,"port":port}),
+        true,
+    )
 }
 
-async fn connect_jump_chain(app:&AppHandle,state:&AppState,id:&str,hops: Vec<ResolvedJumpHop>) -> ConnectionResult<Vec<SharedSshSession>> {
+async fn connect_jump_chain(
+    app: &AppHandle,
+    state: &AppState,
+    id: &str,
+    hops: Vec<ResolvedJumpHop>,
+) -> ConnectionResult<Vec<SharedSshSession>> {
     let mut sessions = Vec::with_capacity(hops.len());
     for (index, hop) in hops.into_iter().enumerate() {
-        let ResolvedJumpHop{host,port,username,auth,allow_legacy_algorithms} = hop;
+        let ResolvedJumpHop {
+            host,
+            port,
+            username,
+            auth,
+            allow_legacy_algorithms,
+        } = hop;
         let config = Arc::new(ssh_client_config(allow_legacy_algorithms));
         let key = Arc::new(Mutex::new(None));
         let client = RusshClient::new(key.clone());
         let timeout = Duration::from_millis(CONNECT_TIMEOUT_MS);
         let result = if let Some(upstream) = sessions.last() {
-            let stream = jump_tunnel(upstream,&host,port).await?;
-            tokio::time::timeout(timeout,russh::client::connect_stream(config,stream,client)).await
+            let stream = jump_tunnel(upstream, &host, port).await?;
+            tokio::time::timeout(
+                timeout,
+                russh::client::connect_stream(config, stream, client),
+            )
+            .await
         } else {
-            tokio::time::timeout(timeout,connect_ssh_tcp(config,(host.as_str(),port),client)).await
+            tokio::time::timeout(
+                timeout,
+                connect_ssh_tcp(config, (host.as_str(), port), client),
+            )
+            .await
         };
-        let mut session = result.map_err(|_|jump_timeout(&host,port))?.map_err(|error| ConnectionError::with_args("ssh_jump_host_connect_failed",error.to_string(),serde_json::json!({"host":host,"port":port}),false))?;
-        let key = key.lock().clone().ok_or_else(|| ConnectionError::new("ssh_host_key_missing","missing jump host key",false))?;
-        let context = jump::Context { app, state, id, host:&host, port, index:index+1 };
+        let mut session = result
+            .map_err(|_| jump_timeout(&host, port))?
+            .map_err(|error| {
+                ConnectionError::with_args(
+                    "ssh_jump_host_connect_failed",
+                    error.to_string(),
+                    serde_json::json!({"host":host,"port":port}),
+                    false,
+                )
+            })?;
+        let key = key.lock().clone().ok_or_else(|| {
+            ConnectionError::new("ssh_host_key_missing", "missing jump host key", false)
+        })?;
+        let context = jump::Context {
+            app,
+            state,
+            id,
+            host: &host,
+            port,
+            index: index + 1,
+        };
         context.verify(&key.algorithm, &key.fingerprint).await?;
-        context.authenticate(&mut session,username,auth,allow_legacy_algorithms).await?;
+        context
+            .authenticate(&mut session, username, auth, allow_legacy_algorithms)
+            .await?;
         sessions.push(Arc::new(tokio::sync::Mutex::new(session)));
     }
     Ok(sessions)
@@ -585,12 +684,14 @@ async fn connect_via_jump_chain(
         .map(|hop| format!("{}:{}", hop.host, hop.port))
         .collect::<Vec<_>>()
         .join(" -> ");
-    let chain_sessions = connect_jump_chain(app,state,id,jump_hops).await?;
+    let chain_sessions = connect_jump_chain(app, state, id, jump_hops).await?;
 
     let host_key_state = Arc::new(Mutex::new(None));
     let config = Arc::new(ssh_client_config(allow_legacy_algorithms));
-    let session = chain_sessions.last().ok_or_else(|| ConnectionError::new("jump_host_required","empty jump chain",false))?;
-    let tunnel_channel = jump_tunnel(session,&host,port).await?;
+    let session = chain_sessions
+        .last()
+        .ok_or_else(|| ConnectionError::new("jump_host_required", "empty jump chain", false))?;
+    let tunnel_channel = jump_tunnel(session, &host, port).await?;
     let mut session = tokio::time::timeout(
         Duration::from_millis(CONNECT_TIMEOUT_MS),
         russh::client::connect_stream(
@@ -919,8 +1020,14 @@ impl SshConnectionFactory {
             })?
             .to_string();
         if request.auth_method.as_deref() == Some("key")
-            && !request.inline_private_key.as_deref().is_some_and(|key| !key.is_empty())
-            && !request.saved_credential_id.as_deref().is_some_and(|id| !id.trim().is_empty())
+            && !request
+                .inline_private_key
+                .as_deref()
+                .is_some_and(|key| !key.is_empty())
+            && !request
+                .saved_credential_id
+                .as_deref()
+                .is_some_and(|id| !id.trim().is_empty())
         {
             return Err(ConnectionError::new(
                 "ssh_credential_required",
@@ -1062,10 +1169,10 @@ impl SshConnectionFactory {
 mod tests {
     use std::{sync::Arc, time::Duration};
 
-    use parking_lot::Mutex;
-    use russh::{server, Channel, ChannelId, Pty};
     use super::{authenticate_russh_session, open_authenticated_shell_channel, ssh_client_config};
     use crate::terminal::internal::{ssh_auth::SshAuth, ssh_client::RusshClient};
+    use parking_lot::Mutex;
+    use russh::{server, Channel, ChannelId, Pty};
 
     #[test]
     fn legacy_sessions_avoid_unsolicited_keepalives() {

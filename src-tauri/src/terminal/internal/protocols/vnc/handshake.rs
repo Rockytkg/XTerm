@@ -72,7 +72,6 @@ pub(super) async fn probe_server_handshake(
 
     let (security_types, security_raw) = read_security_types(stream, minor, target).await?;
 
-
     let vnc_auth_offered = security_types.contains(&SECURITY_VNC_AUTH);
     let none_offered = security_types.contains(&SECURITY_NONE);
     // VNC auth is preferred while we hold a password.  Without one, a server

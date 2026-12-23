@@ -1,8 +1,4 @@
-use std::{
-    collections::VecDeque,
-    future::poll_fn,
-    time::Duration,
-};
+use std::{collections::VecDeque, future::poll_fn, time::Duration};
 
 use bytes::{Buf, Bytes};
 use tokio::io::AsyncWrite;
@@ -18,7 +14,6 @@ use super::{
         send_transport_ready, supervise_transport,
     },
 };
-
 
 pub(super) fn spawn_serial_transport_actor(
     session_id: String,
@@ -247,12 +242,20 @@ async fn serial_io(
                         Poll::Ready(Err(error)) if is_windows_operation_aborted(&error) => {
                             // PurgeComm 后可能残留一次取消完成，连续取消按故障处理。
                             if !*recovery {
-                                return Poll::Ready(Err(format!("failed to read serial data: {error}")));
+                                return Poll::Ready(Err(format!(
+                                    "failed to read serial data: {error}"
+                                )));
                             }
                             *recovery = false;
                         }
-                        Poll::Ready(Err(error)) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Poll::Ready(Err(error)) => return Poll::Ready(Err(format!("failed to read serial data: {error}"))),
+                        Poll::Ready(Err(error))
+                            if error.kind() == std::io::ErrorKind::Interrupted =>
+                        {
+                            continue
+                        }
+                        Poll::Ready(Err(error)) => {
+                            return Poll::Ready(Err(format!("failed to read serial data: {error}")))
+                        }
                     }
                 }
             } else if !writing.is_empty() {
@@ -293,12 +296,19 @@ mod tests {
             tokio::task::yield_now().await;
             peer.write_all(b"x").await.unwrap();
         };
-        let (result, _) = tokio::time::timeout(limit, async { tokio::join!(read, send) }).await.unwrap();
+        let (result, _) = tokio::time::timeout(limit, async { tokio::join!(read, send) })
+            .await
+            .unwrap();
         assert!(matches!(result, Ok(SerialIo::Read(1))));
         assert_eq!(buffer[0], b'x');
         drop(peer);
-        assert!(tokio::time::timeout(limit, serial_io(&mut port, &mut buffer, &mut recovery, &[], false))
-            .await.unwrap().is_err());
+        assert!(tokio::time::timeout(
+            limit,
+            serial_io(&mut port, &mut buffer, &mut recovery, &[], false)
+        )
+        .await
+        .unwrap()
+        .is_err());
     }
 
     #[cfg(unix)]
@@ -321,9 +331,11 @@ mod tests {
             assert_eq!(received, expected);
             tx.send(TransportCommand::Close).unwrap();
         };
-        tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(actor, client) })
-            .await
-            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(actor, client)
+        })
+        .await
+        .unwrap();
     }
 
     #[cfg(unix)]
@@ -341,18 +353,25 @@ mod tests {
             tx.send(TransportCommand::Write(vec![42; 1024 * 1024].into()))
                 .unwrap();
             let mut first = [0];
-            tokio::io::AsyncReadExt::read_exact(&mut peer, &mut first).await.unwrap();
+            tokio::io::AsyncReadExt::read_exact(&mut peer, &mut first)
+                .await
+                .unwrap();
             assert_eq!(first, [42]);
             peer.write_all(b"!").await.unwrap();
             assert!(
                 matches!(output.recv().await, Some(SessionWorkerEvent::Data(bytes)) if &bytes[..] == b"!")
             );
             tx.send(TransportCommand::Close).unwrap();
-            assert!(matches!(output.recv().await, Some(SessionWorkerEvent::Closed(None))));
+            assert!(matches!(
+                output.recv().await,
+                Some(SessionWorkerEvent::Closed(None))
+            ));
         };
-        tokio::time::timeout(Duration::from_secs(1), async { tokio::join!(actor, client) })
-            .await
-            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            tokio::join!(actor, client)
+        })
+        .await
+        .unwrap();
     }
 
     #[test]
@@ -386,10 +405,15 @@ mod tests {
                 assert!(matches!(read, Ok(SerialIo::Read(1))));
                 assert_eq!(buffer[0], key[0]);
             };
-            tokio::time::timeout(Duration::from_secs(1), echo).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(1), echo)
+                .await
+                .unwrap();
             samples.push(start.elapsed());
         }
         samples.sort_unstable();
-        eprintln!("echo p50={:?} p95={:?} max={:?}", samples[49], samples[94], samples[99]);
+        eprintln!(
+            "echo p50={:?} p95={:?} max={:?}",
+            samples[49], samples[94], samples[99]
+        );
     }
 }

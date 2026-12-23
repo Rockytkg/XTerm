@@ -26,7 +26,9 @@ pub(super) fn decode_connection_entry(
         ConnectionDetails::Rdp(_) => "rdp",
     };
     if entry.connection.protocol != expected {
-        return Err(format!("connection '{id}' has inconsistent protocol details"));
+        return Err(format!(
+            "connection '{id}' has inconsistent protocol details"
+        ));
     }
     Ok(entry)
 }

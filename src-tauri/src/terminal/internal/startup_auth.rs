@@ -78,7 +78,10 @@ impl StartupAuthState {
         let prompt = prompt.trim();
         if looks_like_password_prompt(prompt) {
             self.phase = StartupAuthPhase::Done;
-            return Some(credential_line(self.auth.password.as_deref()?, self.auth.line_ending));
+            return Some(credential_line(
+                self.auth.password.as_deref()?,
+                self.auth.line_ending,
+            ));
         }
         if self.phase == StartupAuthPhase::AwaitPrompt && looks_like_username_prompt(prompt) {
             if let Some(username) = self.auth.username.as_deref() {
@@ -273,14 +276,19 @@ fn looks_like_username_prompt(prompt: &str) -> bool {
     let Some(label) = prompt.strip_suffix(':').map(str::trim_end) else {
         return false;
     };
-    if matches!(label, "login" | "username" | "user name" | "user" | "enter username") {
+    if matches!(
+        label,
+        "login" | "username" | "user name" | "user" | "enter username"
+    ) {
         return true;
     }
     // Unix 控制台常见的主机名前缀。
     label.strip_suffix(" login").is_some_and(|host| {
         !host.is_empty()
             && host != "last"
-            && host.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
     })
 }
 
@@ -397,10 +405,18 @@ mod tests {
     #[test]
     fn informational_labels_do_not_consume_login() {
         let mut state = StartupAuthState::new(auth(Some("admin"), "secret"));
-        for label in ["Last login:", "Login failed:", "New password:", "Password policy:"] {
+        for label in [
+            "Last login:",
+            "Login failed:",
+            "New password:",
+            "Password policy:",
+        ] {
             assert_eq!(state.observe(&format!("\r\n{label}")), None);
         }
-        assert_eq!(state.observe("\r\nrouter-1 login: "), Some(b"admin\r".to_vec()));
+        assert_eq!(
+            state.observe("\r\nrouter-1 login: "),
+            Some(b"admin\r".to_vec())
+        );
         assert_eq!(state.observe("PASSWORD :"), Some(b"secret\r".to_vec()));
     }
 
@@ -426,7 +442,10 @@ mod tests {
         assert_eq!(blank.observe("Password:"), None);
         for value in ["  ", " a+b "] {
             let mut state = StartupAuthState::new(auth(None, value));
-            assert_eq!(state.observe("Password:"), Some(format!("{value}\r").into_bytes()));
+            assert_eq!(
+                state.observe("Password:"),
+                Some(format!("{value}\r").into_bytes())
+            );
         }
     }
 

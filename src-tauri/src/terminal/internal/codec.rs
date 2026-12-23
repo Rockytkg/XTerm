@@ -428,7 +428,8 @@ fn precheck_utf8(
                 });
             }
             // 采样窗口可能从续字节开始，向前推进到下一个字符边界。
-            let start = text.ceil_char_boundary(text.len().saturating_sub(DETECTION_SAMPLE_MAX_BYTES));
+            let start =
+                text.ceil_char_boundary(text.len().saturating_sub(DETECTION_SAMPLE_MAX_BYTES));
             let sample = &text[start..];
             let confidence = utf8_sample_confidence(sample.as_bytes(), sample);
             apply_decode_feedback(codec, UTF_8, confidence, true, false, bytes.len());

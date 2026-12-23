@@ -70,8 +70,7 @@ pub(crate) async fn script_pick_file(
         else {
             return Ok(None);
         };
-        path
-            .into_path()
+        path.into_path()
             .map_err(|error| format!("failed to resolve selected file: {error}"))?
     };
     let code = read_text_file_lossy(&path).await.map_err(|error| {

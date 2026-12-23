@@ -14,11 +14,13 @@ pub(crate) struct NetworkInterface {
 }
 
 pub(crate) fn resolve_network_interfaces() -> Result<Vec<NetworkInterface>, String> {
-    let mut addresses = std::collections::BTreeMap::<IpAddr, std::collections::BTreeSet<String>>::new();
+    let mut addresses =
+        std::collections::BTreeMap::<IpAddr, std::collections::BTreeSet<String>>::new();
     for interface in get_if_addrs().map_err(|error| format!("failed to enumerate NICs: {error}"))? {
         let ip = interface.ip();
         // SocketAddr built from IpAddr cannot carry a link-local scope ID.
-        if ip.is_unspecified() || ip.is_multicast()
+        if ip.is_unspecified()
+            || ip.is_multicast()
             || matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local())
         {
             continue;
@@ -50,7 +52,8 @@ pub(crate) fn effective_bind_ip(value: &str) -> String {
     if ip.is_unspecified() || ip.is_loopback() {
         return ip.to_string();
     }
-    if ip.is_multicast() || matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local())
+    if ip.is_multicast()
+        || matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local())
         || get_if_addrs().is_ok_and(|list| !list.iter().any(|nic| nic.ip() == ip))
     {
         return DEFAULT_WILDCARD_BIND_IP.into();
@@ -58,7 +61,10 @@ pub(crate) fn effective_bind_ip(value: &str) -> String {
     ip.to_string()
 }
 
-pub(crate) fn load_bind_ip(store: &impl crate::storage::repository::SettingsRepository, key: &str) -> String {
+pub(crate) fn load_bind_ip(
+    store: &impl crate::storage::repository::SettingsRepository,
+    key: &str,
+) -> String {
     let Ok(Some(saved)) = store.setting_value(key) else {
         return DEFAULT_WILDCARD_BIND_IP.into();
     };

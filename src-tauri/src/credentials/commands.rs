@@ -126,9 +126,7 @@ pub(crate) fn credentials_update(
     update_record(&mut record, credential)?;
     let metadata = metadata_for(&record);
     let stored = StoredCredential::try_from_record(&record)?;
-    state
-        .store()
-        .update_credential(&record.id, &stored)?;
+    state.store().update_credential(&record.id, &stored)?;
     logging::event("credentials.commands", "credentials.update.success")
         .field("credential_id", &metadata.id)
         .field("credential_type", metadata.cred_type())

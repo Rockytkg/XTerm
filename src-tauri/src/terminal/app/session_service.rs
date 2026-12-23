@@ -499,7 +499,9 @@ impl SessionApplicationService {
             })?
             .map_err(TerminalApiError::from)?;
         if result.confirmed {
-            let device = state.sessions().get(session_id)
+            let device = state
+                .sessions()
+                .get(session_id)
                 .and_then(|s| s.resources.serial.as_ref()?.device_id);
             if let Some(id) = device {
                 crate::terminal::internal::remember_baud(state, id, result.baud_rate).await;

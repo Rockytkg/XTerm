@@ -227,11 +227,13 @@ impl Store {
                 .open_table(CREDENTIALS)
                 .map_err(|error| format!("failed to open credentials table: {error}"))?;
             let mut credential = c.clone();
-            credential.position = table.get(id)
+            credential.position = table
+                .get(id)
                 .map_err(|error| format!("failed to read credential '{id}': {error}"))?
                 .map(|current| decode_credential(id, current.value()))
                 .transpose()?
-                .ok_or_else(|| format!("credential '{id}' not found"))?.position;
+                .ok_or_else(|| format!("credential '{id}' not found"))?
+                .position;
             let bytes = encode_record(&format!("credential '{id}'"), &credential)?;
             table
                 .insert(id, bytes.as_slice())
@@ -280,7 +282,9 @@ impl Store {
                 let mut entry =
                     super::connection_store::decode_connection_entry(key.value(), value.value())?;
                 let mut touched = false;
-                if connection_saved_credential_id(&entry.connection).as_deref().map(str::trim)
+                if connection_saved_credential_id(&entry.connection)
+                    .as_deref()
+                    .map(str::trim)
                     == Some(credential_id)
                 {
                     set_connection_saved_credential_id(&mut entry.connection, None);
@@ -378,11 +382,14 @@ impl Store {
     }
 
     pub fn delete_unused_credentials(&self) -> Result<Vec<String>, String> {
-        let txn = self.database.begin_write()
+        let txn = self
+            .database
+            .begin_write()
             .map_err(|error| format!("failed to start credential cleanup: {error}"))?;
         let mut used = HashSet::new();
         {
-            let connections = txn.open_table(CONNECTIONS)
+            let connections = txn
+                .open_table(CONNECTIONS)
                 .map_err(|error| format!("failed to open connections table: {error}"))?;
             visit_references(&connections, |id, _, _, _| {
                 used.insert(id.to_owned());
@@ -390,13 +397,15 @@ impl Store {
         }
         let mut unused = Vec::new();
         {
-            let mut table = txn.open_table(CREDENTIALS)
+            let mut table = txn
+                .open_table(CREDENTIALS)
                 .map_err(|error| format!("failed to open credentials table: {error}"))?;
-            for row in table.iter()
+            for row in table
+                .iter()
                 .map_err(|error| format!("failed to iterate credentials: {error}"))?
             {
-                let (key, value) = row
-                    .map_err(|error| format!("failed to read credential row: {error}"))?;
+                let (key, value) =
+                    row.map_err(|error| format!("failed to read credential row: {error}"))?;
                 let id = key.value();
                 // Keep unreadable records for recovery, as in the credential list.
                 if !used.contains(id) && decode_credential(id, value.value()).is_ok() {
@@ -404,7 +413,8 @@ impl Store {
                 }
             }
             for id in &unused {
-                table.remove(id.as_str())
+                table
+                    .remove(id.as_str())
                     .map_err(|error| format!("failed to delete credential '{id}': {error}"))?;
             }
         }
@@ -424,8 +434,7 @@ fn visit_references(
     {
         let (key, value) =
             row.map_err(|error| format!("failed to read connection row: {error}"))?;
-        let entry =
-            super::connection_store::decode_connection_entry(key.value(), value.value())?;
+        let entry = super::connection_store::decode_connection_entry(key.value(), value.value())?;
         if let Some(id) = connection_saved_credential_id(&entry.connection)
             .as_deref()
             .map(str::trim)
@@ -433,8 +442,7 @@ fn visit_references(
         {
             visit(id, key.value(), &entry.connection.name, "connection");
         }
-        for id in jump_host_credential_ids(connection_jump_hosts(&entry.connection).as_deref())?
-        {
+        for id in jump_host_credential_ids(connection_jump_hosts(&entry.connection).as_deref())? {
             visit(&id, key.value(), &entry.connection.name, "jumpHost");
         }
     }
@@ -536,7 +544,9 @@ mod tests {
     fn cleanup_preserves_direct_and_jump_references_until_detached() {
         let (mut store, dir) = temp_store();
         for id in ["direct", "jump", "unused"] {
-            store.insert_credential(id, &password_credential(id)).unwrap();
+            store
+                .insert_credential(id, &password_credential(id))
+                .unwrap();
         }
         let mut connection = ssh_connection(Some(" direct "));
         set_connection_jump_hosts(
@@ -557,7 +567,9 @@ mod tests {
     #[test]
     fn malformed_jump_hosts_block_unused_credential_cleanup() {
         let (mut store, dir) = temp_store();
-        store.insert_credential("id-a", &password_credential("a")).unwrap();
+        store
+            .insert_credential("id-a", &password_credential("a"))
+            .unwrap();
         let mut connection = ssh_connection(None);
         set_connection_jump_hosts(&mut connection, Some("[".to_owned()));
         store.insert_connection("conn-1", &connection).unwrap();
