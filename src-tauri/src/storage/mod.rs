@@ -1,6 +1,7 @@
 mod connection_store;
 mod credential_store;
 mod host_key_store;
+mod migration;
 mod models;
 pub(crate) mod repository;
 mod resources;
@@ -418,4 +419,12 @@ mod tests {
         assert_eq!(normalize_hex_color("blue"), None);
         assert_eq!(normalize_hex_color("#ff"), None);
     }
+}
+
+#[tauri::command]
+pub(crate) async fn migrate_data(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    state
+        .inner()
+        .run_store_blocking(|store| store.migrate_data().map_err(|error| error.to_string()))
+        .await
 }

@@ -139,8 +139,7 @@ export default {
       noConnections: "No other SSH connections are available.",
       inheritsConnection:
         "This hop inherits the host, user, credential, and jump chain from the selected SSH connection.",
-      manualCredentialHint:
-        "Add private keys in Credentials before selecting them here.",
+      manualCredentialHint: "Add private keys in Credentials before selecting them here.",
     },
     serialParity: {
       none: "None",
@@ -224,8 +223,7 @@ export default {
       jumpHostsRequired: "Enter at least one jump server host or remove the blank hop.",
       jumpHostSelectionRequired:
         "Choose an SSH connection for each connection-based jump hop, or remove the blank hop.",
-      jumpHostCredentialRequired:
-        "Choose a valid credential or switch to password authentication.",
+      jumpHostCredentialRequired: "Choose a valid credential or switch to password authentication.",
       jumpHostUsernameRequired: "Enter an SSH username for each manual jump host.",
       jumpHostSelfReference: "A connection cannot use itself as a jump server.",
       serialPortRequired: "Select a serial port.",
@@ -500,6 +498,13 @@ export default {
   settings: {
     title: "Workspace settings",
     surfaceLabel: "Preferences",
+    migration: {
+      title: "Migrate and clean data",
+      description:
+        "Convert connections and credentials, then merge scripts, highlights and quick buttons. Current files take priority for matching IDs. Obsolete fields and settings will be permanently removed. The app will restart and disconnect sessions. Save your work and back up your data directory first.",
+      confirm: "Migrate and restart",
+      failed: "Data migration failed",
+    },
     reset: "Reset to defaults",
     resetConfirm: {
       title: "Reset preferences?",
@@ -848,7 +853,8 @@ export default {
     warning: "Warning",
   },
   notifications: {
-    resourceLoadFailed: "Could not read the resource file. Saving is disabled to protect existing data.",
+    resourceLoadFailed:
+      "Could not read the resource file. Saving is disabled to protect existing data.",
     connectionDeleted: "Connection profile deleted",
     connectionDeleteFailed: "Failed to delete connection profile",
     connectionOrderSaveFailed: "Failed to save connection order",
@@ -1113,7 +1119,8 @@ export default {
     fullscreen: "Fullscreen",
   },
   rdpDesktop: {
-    clipboardTimeout: "Remote copy is paused until the delayed reply arrives. Click to reconnect the entire desktop.",
+    clipboardTimeout:
+      "Remote copy is paused until the delayed reply arrives. Click to reconnect the entire desktop.",
     reconnectClipboard: "Clipboard timed out · Reconnect desktop",
     disconnectedUnexpectedly: "The connection to the RDP bridge dropped unexpectedly.",
     ctrlAltDel: "Send Ctrl+Alt+Del",
@@ -1131,10 +1138,13 @@ export default {
     internal_error: "The backend failed while opening the connection. Check the logs for details.",
     io_error: "Network or device I/O failed. Check the address, port, cable, or device state.",
     jump_port_invalid: "Invalid port for {host}. Use 1–65535.",
-    jump_auth_rejected: "Hop {index} ({host}:{port}) rejected authentication for {user}. Check the hop or referenced SSH profile credentials and retry.",
-    jump_key_invalid: "Hop {index} ({host}:{port}) could not decode the key. Check the key and passphrase.",
+    jump_auth_rejected:
+      "Hop {index} ({host}:{port}) rejected authentication for {user}. Check the hop or referenced SSH profile credentials and retry.",
+    jump_key_invalid:
+      "Hop {index} ({host}:{port}) could not decode the key. Check the key and passphrase.",
     jump_trust_failed: "Cannot read or save jump host fingerprint.",
-    jump_auth_failed: "Authentication interrupted at hop {index} ({host}:{port}). Check connectivity.",
+    jump_auth_failed:
+      "Authentication interrupted at hop {index} ({host}:{port}). Check connectivity.",
     jump_host_auth_invalid: "The saved jump host credential cannot be used for SSH authentication.",
     jump_host_credential_lookup_failed: "Failed to read the jump host credential.",
     jump_host_credential_not_found:

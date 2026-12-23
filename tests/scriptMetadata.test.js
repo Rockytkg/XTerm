@@ -55,7 +55,27 @@ test("exported headers preserve every field on reimport", () => {
 });
 
 test("import accepts BOM, CRLF and compact markers, ignoring text outside the block", () => {
-  const code = "\uFEFF//==XTermScript==\r\n//@name 交换机\r\n//  ==/XTermScript==\r\n// @name wrong";
+  const code =
+    "\uFEFF//==XTermScript==\r\n//@name 交换机\r\n//  ==/XTermScript==\r\n// @name wrong";
   assert.equal(parseScriptMetadata(code).name, "交换机");
   assert.equal(parseScriptMetadata(code.split("//  ==")[0]).name, "");
+});
+
+test("a second opening marker cannot close a header", () => {
+  const malformed = SAMPLE.replace("==/XTermScript==", "==XTermScript==");
+  assert.deepEqual(parseScriptMetadata(malformed), parseScriptMetadata(""));
+});
+
+test("only name is required and it may come last", () => {
+  const parse = (fields) =>
+    parseScriptMetadata(`// ==XTermScript==\n${fields}\n// ==/XTermScript==`);
+  const empty = parseScriptMetadata("");
+  assert.deepEqual(parse("// @name demo"), { ...empty, name: "demo" });
+  assert.deepEqual(parse("// @version 2\n// @author\n// @NAME demo"), {
+    ...empty,
+    name: "demo",
+    version: "2",
+  });
+  assert.deepEqual(parse("// @name   \n// @version 2"), empty);
+  assert.deepEqual(parse("// @name demo\nrun();\n// @version 2"), empty);
 });

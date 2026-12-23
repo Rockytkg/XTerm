@@ -99,6 +99,7 @@ macro_rules! app_invoke_handler {
             crate::scripting::script_write_data_file,
             crate::storage::preferences_get,
             crate::storage::preferences_reset,
+            crate::storage::migrate_data,
             crate::storage::setting_get,
             crate::storage::resource_get,
             crate::storage::resource_save,

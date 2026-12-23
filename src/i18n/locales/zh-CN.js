@@ -485,6 +485,13 @@ export default {
   settings: {
     title: "工作区设置",
     surfaceLabel: "偏好设置",
+    migration: {
+      title: "迁移并清理数据",
+      description:
+        "将旧连接和凭证转换为当前格式，合并脚本、高亮方案和快捷按钮。同 ID 保留当前文件中的内容。将永久移除无关字段和旧设置，完成后立即重启并断开会话。请先保存工作并备份数据目录。",
+      confirm: "迁移并重启",
+      failed: "数据迁移失败",
+    },
     reset: "恢复默认设置",
     resetConfirm: {
       title: "恢复默认设置？",
@@ -528,8 +535,7 @@ export default {
         openDir: "打开日志目录",
         prune: "清理旧日志",
         pruneConfirmTitle: "清理旧日志文件？",
-        pruneConfirmDescription:
-          "将删除除今天以外的全部每日日志。崩溃和启动错误日志会保留。",
+        pruneConfirmDescription: "将删除除今天以外的全部每日日志。崩溃和启动错误日志会保留。",
         empty: "暂无日志文件。",
         emptyContent: "日志文件为空。",
       },
@@ -1082,7 +1088,8 @@ export default {
     internal_error: "后端处理连接时出错，请查看日志获取诊断信息。",
     io_error: "网络或设备 I/O 失败，请检查地址、端口、线缆或设备占用状态。",
     jump_port_invalid: "跳板机 {host} 的端口应为 1–65535。",
-    jump_auth_rejected: "第 {index} 跳 {host}:{port} 拒绝了用户 {user} 的认证。请检查该节点或所引用 SSH 连接的凭证后重试。",
+    jump_auth_rejected:
+      "第 {index} 跳 {host}:{port} 拒绝了用户 {user} 的认证。请检查该节点或所引用 SSH 连接的凭证后重试。",
     jump_key_invalid: "第 {index} 跳 {host}:{port} 无法读取私钥，请检查密钥及口令。",
     jump_trust_failed: "无法读取或保存跳板机指纹。",
     jump_auth_failed: "第 {index} 跳 {host}:{port} 认证中断，请检查该节点的连接。",

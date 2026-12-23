@@ -18,8 +18,6 @@ const AUTHOR_PROFILE_SETTING_KEY = "scriptAuthorProfile";
 const UPDATE_INTERVAL_SETTING_KEY = "scriptUpdateIntervalHours";
 const DEFAULT_UPDATE_INTERVAL_HOURS = 24;
 
-// 元数据以脚本头（==XTermScript== 块）为准：这里只负责把代码里的头解析出来，
-// 与存储字段合并（头里有的字段覆盖存储值），保证导入/手改头都能生效。
 function normalizeScript(raw) {
   if (!raw || typeof raw !== "object") return null;
   const code = typeof raw.code === "string" ? raw.code : "";
@@ -29,13 +27,9 @@ function normalizeScript(raw) {
   return {
     id: String(raw.id || createRuntimeId()),
     code,
+    ...header,
     name,
-    author: header.author || String(raw.author || ""),
-    homepage: header.homepage || String(raw.homepage || ""),
-    description: header.description || String(raw.description || ""),
-    version: header.version || String(raw.version || ""),
-    updateUrl: header.updateUrl || String(raw.updateUrl || ""),
-    updateAvailableVersion: String(raw.updateAvailableVersion || ""),
+    updateAvailableVersion: header.updateUrl ? String(raw.updateAvailableVersion || "") : "",
     createdAt: Number(raw.createdAt) || Date.now(),
     updatedAt: Number(raw.updatedAt) || Date.now(),
   };

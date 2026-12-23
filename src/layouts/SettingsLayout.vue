@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   BrushCleaning,
+  DatabaseZap,
   Code2,
   FolderCog,
   Info,
@@ -17,6 +18,7 @@ import {
 import { TabsList, TabsRoot, TabsTrigger } from "reka-ui";
 import { useWorkspaceStore } from "../stores/workspaceStore";
 import { useToasts } from "../composables/useToasts";
+import { migrateData } from "../services/preferences";
 import { restartApp } from "../services/appInfo";
 import { createLogger } from "../utils/logger";
 import { motionEnabled } from "../utils/motion";
@@ -40,6 +42,23 @@ const { showToast } = useToasts();
 const logger = createLogger("frontend.settings.layout");
 
 const activeSection = ref("general");
+const migrationOpen = ref(false);
+const migrating = ref(false);
+
+async function confirmMigration() {
+  if (migrating.value) return;
+  migrating.value = true;
+  try {
+    await migrateData();
+    migrationOpen.value = false;
+    await confirmRestartApp();
+  } catch (error) {
+    showToast({ type: "error", title: t("settings.migration.failed"), message: String(error) });
+  } finally {
+    migrating.value = false;
+  }
+}
+
 const resetConfirmOpen = ref(false);
 const restartConfirmOpen = ref(false);
 
@@ -143,6 +162,17 @@ async function confirmRestartApp() {
       <button
         type="button"
         class="settings-reset-btn"
+        @click="migrationOpen = true"
+      >
+        <DatabaseZap
+          :size="13"
+          stroke-width="1.8"
+        />
+        {{ t("settings.migration.title") }}
+      </button>
+      <button
+        type="button"
+        class="settings-reset-btn"
         @click="resetConfirmOpen = true"
       >
         <SlidersHorizontal
@@ -176,6 +206,16 @@ async function confirmRestartApp() {
       </KeepAlive>
     </div>
 
+    <ConfirmDialog
+      v-model:open="migrationOpen"
+      tone="warning"
+      :loading="migrating"
+      :title="t('settings.migration.title')"
+      :description="t('settings.migration.description')"
+      :confirm-text="t('settings.migration.confirm')"
+      :confirm-icon="DatabaseZap"
+      @confirm="confirmMigration"
+    />
     <ConfirmDialog
       v-model:open="resetConfirmOpen"
       tone="warning"

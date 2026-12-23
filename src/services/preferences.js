@@ -51,3 +51,9 @@ export function resetPreferencesStore() {
     successLevel: "info",
   });
 }
+
+export function migrateData() {
+  return runPreferenceRequest("migrate_data", undefined, {
+    action: "preferences.migrate",
+  });
+}

@@ -5,17 +5,8 @@
 const SCRIPT_HEADER_OPEN = "// ==XTermScript==";
 const SCRIPT_HEADER_CLOSE = "// ==/XTermScript==";
 
-const HEADER_KEYS = Object.freeze({
-  name: "name",
-  author: "author",
-  homepage: "homepage",
-  description: "description",
-  version: "version",
-  updateurl: "updateUrl",
-});
-
-const HEADER_LINE_RE = /^\/\/\s*@([a-zA-Z]+)\s+(.*\S)\s*$/;
-
+const HEADER_MARKER = /^==\s*(\/?)XTermScript\s*==$/i;
+const HEADER_FIELD = /^@([a-z]+)\s+(.+)$/i;
 const EMPTY_SCRIPT_METADATA = Object.freeze({
   name: "",
   author: "",
@@ -24,23 +15,34 @@ const EMPTY_SCRIPT_METADATA = Object.freeze({
   version: "",
   updateUrl: "",
 });
+const HEADER_KEYS = new Map(
+  Object.keys(EMPTY_SCRIPT_METADATA).map((key) => [key.toLowerCase(), key]),
+);
 
 export function parseScriptMetadata(code) {
   const metadata = { ...EMPTY_SCRIPT_METADATA };
-  const text = String(code || "");
-  const open = /^[^\S\r\n]*\/\/[ \t]*==[ \t]*XTermScript[ \t]*==[ \t]*$/im.exec(text);
-  if (!open) return metadata;
-  const body = text.slice(open.index + open[0].length);
-  const end = body.search(/^[ \t]*\/\/[ \t]*==[ \t]*\/XTermScript[ \t]*==[ \t]*$/im);
-  if (end < 0) return metadata;
-
-  for (const line of body.slice(0, end).split(/[\r\n]+/)) {
-    const match = HEADER_LINE_RE.exec(line.trim());
-    if (!match) continue;
-    const key = HEADER_KEYS[match[1].toLowerCase()];
-    if (typeof key === "string") metadata[key] = match[2].trim();
+  let inHeader = false;
+  // 只扫描头部注释，遇到正文立即停止，避免把脚本里的示例当作元数据。
+  for (const [raw] of String(code ?? "").matchAll(/[^\r\n\u2028\u2029]+/g)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (!line.startsWith("//")) break;
+    const comment = line.slice(2).trimStart();
+    const marker = HEADER_MARKER.exec(comment);
+    if (!inHeader) {
+      inHeader = marker?.[1] === "";
+      continue;
+    }
+    if (marker) {
+      if (marker[1] && metadata.name) return metadata;
+      break;
+    }
+    const field = HEADER_FIELD.exec(comment);
+    if (!field) continue;
+    const key = HEADER_KEYS.get(field[1].toLowerCase());
+    if (key) metadata[key] = field[2];
   }
-  return metadata;
+  return { ...EMPTY_SCRIPT_METADATA };
 }
 
 export function buildScriptHeader(metadata = {}) {

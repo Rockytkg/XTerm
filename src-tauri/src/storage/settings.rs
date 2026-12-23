@@ -91,7 +91,7 @@ macro_rules! define_preference_mappings {
             }
         }
 
-        const PREFERENCE_KEYS: &[&str] = &[$($key,)*];
+        pub(super) const PREFERENCE_KEYS: &[&str] = &[$($key,)*];
 
         impl Store {
             pub fn preferences(&self) -> Result<AppPreferences, String> {
