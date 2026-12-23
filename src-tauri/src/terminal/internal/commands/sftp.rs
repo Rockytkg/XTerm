@@ -12,8 +12,7 @@ use crate::{
             SftpChooseDownloadPathRequest, SftpChooseUploadFilesRequest, SftpCloseSessionRequest,
             SftpCreateDirRequest, SftpCreateFileRequest, SftpDeleteRequest, SftpEntry,
             SftpFileStatResult, SftpListRemoteRequest, SftpListResult, SftpReadFileRequest,
-            SftpRenameRequest, SftpSavePreviewResourceRequest, SftpStatFileRequest,
-            SftpWriteFileRequest,
+            SftpRenameRequest, SftpStatFileRequest, SftpWriteFileRequest,
         },
         sftp::{
             delete_remote_path, join_remote_path, read_remote_file_bytes, remote_file_kind,
@@ -22,9 +21,7 @@ use crate::{
             sniff_remote_file_mime, sort_sftp_entries, SftpNameConflictAction, SFTP_EDIT_MAX_BYTES,
             SFTP_PREVIEW_MAX_BYTES,
         },
-        sftp_dialogs::{
-            choose_sftp_download_path, choose_sftp_upload_files, save_sftp_preview_resource,
-        },
+        sftp_dialogs::{choose_sftp_download_path, choose_sftp_upload_files},
         ssh_aux::get_or_create_sftp_session,
     },
 };
@@ -404,18 +401,6 @@ pub(crate) async fn sftp_choose_download_path(
         .field("default_file_name", request.default_file_name.clone())
         .debug();
     choose_sftp_download_path(&app, &request).await
-}
-
-#[tauri::command]
-pub(crate) async fn sftp_save_preview_resource(
-    app: AppHandle,
-    request: SftpSavePreviewResourceRequest,
-) -> Result<Option<String>, String> {
-    logging::event("terminal.sftp", "sftp.save_preview_resource")
-        .maybe_field("title", request.title.clone())
-        .field("default_file_name", request.default_file_name.clone())
-        .debug();
-    save_sftp_preview_resource(&app, &request).await
 }
 
 #[tauri::command]

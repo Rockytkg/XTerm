@@ -34,11 +34,6 @@ export function chooseSftpDownloadPath(request) {
   return invokeLoggedIpc("sftp_choose_download_path", { request });
 }
 
-// 预览内部子资源（如邮件附件）的保存：内容已在前端，由后端弹保存对话框并落盘
-export function saveSftpPreviewResource(request) {
-  return invokeLoggedIpc("sftp_save_preview_resource", { request });
-}
-
 export function chooseSftpUploadFiles(request) {
   return invokeLoggedIpc("sftp_choose_upload_files", { request });
 }

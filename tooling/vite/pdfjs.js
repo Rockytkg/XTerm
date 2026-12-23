@@ -1,15 +1,23 @@
-import { cpSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
 
-// pdfjs 的 CMap 与标准字体默认从 jsdelivr CDN 加载，桌面端 CSP 不允许外网请求；
-// 同步进 publicDir（已 gitignore）后，dev 由 Vite 直接静态服务、build 随 public 拷入 dist，
-// 预览插件以 /pdfjs/cmaps/、/pdfjs/standard_fonts/ 引用。
-export function syncPdfjsAssets() {
-  const pkgDir = path.dirname(createRequire(import.meta.url).resolve("pdfjs-dist/package.json"));
-  const targetRoot = fileURLToPath(new URL("../../public/pdfjs", import.meta.url));
-  for (const dir of ["cmaps", "standard_fonts"]) {
-    cpSync(path.join(pkgDir, dir), path.join(targetRoot, dir), { recursive: true });
-  }
-}
+// PDF.js 按原始文件名请求离线资源。直接交给 Vite 输出，避免写入 public 或残留旧版资源。
+export const pdfjsAssets = {
+  name: "xterm:pdf-assets",
+  apply: "build",
+  generateBundle() {
+    const root = dirname(createRequire(import.meta.url).resolve("pdfjs-dist/package.json"));
+    for (const dir of ["cmaps", "standard_fonts", "iccs", "wasm"]) {
+      for (const file of readdirSync(join(root, dir))) {
+        // 预览没有启用 PDF 脚本沙箱。保留图像解码器、非 WASM 回退及许可证。
+        if (dir === "wasm" && file.startsWith("quickjs-eval.")) continue;
+        this.emitFile({
+          type: "asset",
+          fileName: `pdfjs/${dir}/${file}`,
+          source: readFileSync(join(root, dir, file)),
+        });
+      }
+    }
+  },
+};

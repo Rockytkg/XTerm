@@ -55,9 +55,6 @@ export async function chooseSftpDownloadPath(...args) {
   return invokeMock("chooseSftpDownloadPath", args, () => null);
 }
 
-export async function saveSftpPreviewResource(...args) {
-  return invokeMock("saveSftpPreviewResource", args, () => undefined);
-}
 
 export async function chooseSftpUploadFiles(...args) {
   return invokeMock("chooseSftpUploadFiles", args, () => []);

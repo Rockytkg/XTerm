@@ -35,12 +35,11 @@ const PREVIEW_VIDEO_MIME_BY_EXTENSION = {
   wmv: "video/x-ms-wmv",
   webm: "video/webm",
   m4v: "video/mp4",
-  // .ts 按 TypeScript 源码处理（与 isEditableTextFile 一致），不作为 MPEG-TS 视频：
-  // 该 mime 会成为预览 Blob 的 type，而预览库优先采用 blob.type 匹配插件，会把源码送进视频插件
+  // .ts 留给 TypeScript 源码，视频只映射 .m2ts。
   m2ts: "video/mp2t",
 };
 
-// 预览 Blob 的 mime 提示：基础识别靠文件名扩展名，未知类型留空由预览库自行探测；
+// 预览 Blob 的 mime 提示：基础识别靠文件名扩展名，未知类型留空；
 // 后端魔数嗅探命中具体类型时覆盖此映射（见 resolveSniffedPreview）
 const PREVIEW_MIME_BY_EXTENSION = {
   ...PREVIEW_IMAGE_MIME_BY_EXTENSION,
@@ -115,17 +114,48 @@ export function resolveSniffedPreview(name, size, sniffedMime) {
   const bytes = Number(size);
   const withinEditLimit = !(Number.isFinite(bytes) && bytes > PREVIEW_TEXT_MAX_BYTES);
   const mime = typeof sniffedMime === "string" && sniffedMime ? sniffedMime : null;
-  // 具体的 text/* 都是文本内容，标记为可编辑（双击/编辑入口进 CodeMirror，
-  // 预览则交给预览库的文本插件渲染）。
-  // text/plain 仍在下方作为弱信号处理，避免覆盖可靠的扩展名/魔数判断。
-  if (mime?.startsWith("text/") && mime !== "text/plain") {
-    return { mime, editable: withinEditLimit };
-  }
   if (mime && mime !== "text/plain") {
-    return { mime, editable: false };
+    return { mime, editable: withinEditLimit && mime.startsWith("text/") };
   }
   if (extensionOfFileName(name)) {
     return { mime: null, editable: isEditableTextFile(name) && withinEditLimit };
   }
-  return { mime, editable: !!mime && mime.startsWith("text/") && withinEditLimit };
+  return { mime, editable: mime === "text/plain" && withinEditLimit };
+}
+
+const DOCUMENT_KINDS = new Map([
+  ["application/pdf", "pdf"],
+  ["application/msword", "doc"],
+  ["application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx"],
+  ["application/vnd.ms-excel", "sheet"],
+  ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "sheet"],
+  ["application/vnd.oasis.opendocument.spreadsheet", "sheet"],
+  ["text/markdown", "markdown"],
+  ["text/csv", "csv"],
+  ["text/tab-separated-values", "csv"],
+]);
+
+export function previewKind(name, mime = "") {
+  const known = DOCUMENT_KINDS.get(mime);
+  if (known) return known;
+  for (const kind of ["image", "audio", "video"]) {
+    if (mime.startsWith(kind + "/")) return kind;
+  }
+
+  // 只有通用容器类型需要按后缀进一步区分，避免把改名的二进制文件按文本渲染。
+  const ext = extensionOfFileName(name);
+  if (!mime || mime === "application/x-ole-storage") {
+    if (ext === "doc") return "doc";
+    if (ext === "xls") return "sheet";
+  }
+  if (!mime || mime === "application/zip") {
+    if (ext === "docx") return "docx";
+    if (ext === "xlsx" || ext === "ods") return "sheet";
+  }
+  if (mime && mime !== "text/plain") {
+    return mime.startsWith("text/") || mime === "application/json" ? "text" : "unsupported";
+  }
+  if (ext === "md" || ext === "markdown") return "markdown";
+  if (ext === "csv" || ext === "tsv") return "csv";
+  return mime || isEditableTextFile(name) ? "text" : "unsupported";
 }

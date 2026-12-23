@@ -11,6 +11,7 @@ import { remoteNameFromPath } from "./sftpRemoteOperations";
 import {
   classifySftpPreview,
   PREVIEW_BINARY_MAX_BYTES,
+  previewKind,
   resolveSniffedPreview,
 } from "../utils/filePreview";
 
@@ -53,47 +54,31 @@ export function useSftpOpenFiles({
     return !!a && !!b && a.id === b.id;
   }
 
-  // modified/mtime 用 ?? 回退：mtime 为 0（epoch）是合法值，|| 会错误回退
+  // modified 用 ?? 回退：mtime 为 0（epoch）是合法值，|| 会错误回退
   function statPatch(stat, fallback = {}) {
     return {
       size: Number.isFinite(Number(stat?.size)) ? Number(stat.size) : (fallback.size ?? null),
       modified: stat?.modified ?? fallback.modified ?? null,
-      mtime: stat?.modified ?? fallback.mtime ?? null,
     };
   }
 
   function createTab(entry, mode) {
-    const { editable, mime, tooLarge } = classifySftpPreview({
-      name: entry.name,
-      size: entry.size,
-    });
+    const name = entry.name || remoteNameFromPath(entry.path);
     return {
       id: ++nextTabId,
       path: entry.path,
-      name: entry.name || remoteNameFromPath(entry.path),
+      name,
       mode,
-      editable,
-      mime,
+      ...classifySftpPreview({ name, size: entry.size }),
+      ...statPatch(entry),
       content: "",
       contentLoaded: false,
       blob: null,
       savedContent: "",
-      modified: entry.modified ?? null,
       loading: true,
       saving: false,
       error: "",
-      tooLarge,
-      size: Number.isFinite(Number(entry.size)) ? Number(entry.size) : null,
-      mtime: entry.modified ?? null,
     };
-  }
-
-  async function loadTextContent(path, session, knownStat) {
-    const stat =
-      knownStat ?? (await statRemoteSftpFile(session.connectionId, session.sessionId, path, false));
-    if (isStaleSession(session)) throw new Error("SFTP session changed");
-    const content = await readRemoteSftpFile(session.connectionId, session.sessionId, path);
-    return { content, stat };
   }
 
   async function loadPreviewTab(tab, session) {
@@ -101,55 +86,29 @@ export function useSftpOpenFiles({
       const stat = await statRemoteSftpFile(session.connectionId, session.sessionId, tab.path);
       if (!isCurrent(tab, session)) return;
       const meta = statPatch(stat, tab);
-      // 类型判定以内容为准：魔数嗅探命中具体类型时 mime/editable 均以嗅探结果为准
-      // （覆盖扩展名映射与"转编辑"入口）；否则维持扩展名判定并吸收无扩展名的嗅探结果。
-      // 嗅探为文本时保持预览模式：内容包成文本 Blob 交给预览库的文本插件渲染，
-      // editable 仅驱动"转编辑"入口，不再自动切换进编辑器。
       const sniffed = resolveSniffedPreview(tab.name, meta.size, stat?.mime);
       const mime = sniffed.mime || tab.mime;
-      const weakTextMime = stat?.mime === "text/plain" ? stat.mime : "";
-      const blobType = mime || weakTextMime;
-      const tooLarge = Number(meta.size ?? 0) > PREVIEW_BINARY_MAX_BYTES;
-      if (tooLarge) {
-        patchTab(tab, {
-          ...meta,
-          mime,
-          editable: sniffed.editable,
-          tooLarge: true,
-          loading: false,
-        });
-        return;
-      }
-
-      if (sniffed.editable) {
-        const { content, stat: textStat } = await loadTextContent(tab.path, session, stat);
-        if (!isCurrent(tab, session)) return;
-        patchTab(tab, {
-          ...statPatch(textStat, meta),
-          blob: new Blob([content], { type: blobType || "text/plain" }),
-          mime,
-          editable: true,
-          tooLarge: false,
-          loading: false,
-          error: "",
-        });
-        return;
-      }
-      const bytes = await readRemoteSftpFileBytes(
-        session.connectionId,
-        session.sessionId,
-        tab.path,
-      );
-      if (!isCurrent(tab, session)) return;
-      patchTab(tab, {
+      // text/plain 只给未知类型兜底，不能覆盖按扩展名确定的图片等格式。
+      const type = mime || (sniffed.editable || stat?.mime === "text/plain" ? "text/plain" : "");
+      const kind = previewKind(tab.name, type);
+      const tooLarge = meta.size > PREVIEW_BINARY_MAX_BYTES;
+      const preview = {
         ...meta,
-        tooLarge: false,
         mime,
+        previewKind: kind,
         editable: sniffed.editable,
-        blob: new Blob([bytes], { type: blobType }),
+        tooLarge,
         loading: false,
-        error: "",
-      });
+      };
+      // 无法展示时只保留元数据，下载仍由 SFTP 传输队列处理。
+      if (tooLarge || kind === "unsupported") {
+        patchTab(tab, preview);
+        return;
+      }
+      const read = sniffed.editable ? readRemoteSftpFile : readRemoteSftpFileBytes;
+      const content = await read(session.connectionId, session.sessionId, tab.path);
+      if (!isCurrent(tab, session)) return;
+      patchTab(tab, { ...preview, blob: new Blob([content], { type }) });
     } catch (error) {
       if (!isCurrent(tab, session)) return;
       patchTab(tab, {
@@ -191,15 +150,15 @@ export function useSftpOpenFiles({
   // 预览始终进入预览模式（文本亦如此，经"转编辑"按钮或双击进编辑器），
   // 不再按扩展名把可编辑文本分流到 openEditor。
   async function openPreview(entries) {
-    const files = (Array.isArray(entries) ? entries : [entries]).filter(
-      (entry) => entry && entry.kind !== "dir" && entry.path,
+    const file = (Array.isArray(entries) ? entries : [entries]).findLast(
+      (entry) => entry?.path && entry.kind !== "dir",
     );
-    if (!files.length) return;
+    if (!file) return;
 
     const session = currentSession();
     if (!session || isStaleSession(session)) return;
 
-    const tab = await replaceOpenFile(files[files.length - 1], "preview", session);
+    const tab = await replaceOpenFile(file, "preview", session);
     if (!tab) return;
     await loadPreviewTab(tab, session);
   }
@@ -222,25 +181,7 @@ export function useSftpOpenFiles({
     const tab = await replaceOpenFile(entry, "edit", session);
     if (!tab) return;
 
-    try {
-      const { content, stat } = await loadTextContent(entry.path, session);
-      if (!isCurrent(tab, session)) return;
-      patchTab(tab, {
-        content,
-        contentLoaded: true,
-        savedContent: content,
-        ...statPatch(stat, { modified: entry.modified, mtime: entry.modified }),
-        loading: false,
-        error: "",
-      });
-    } catch (error) {
-      if (!isCurrent(tab, session)) return;
-      patchTab(tab, {
-        contentLoaded: false,
-        loading: false,
-        error: `${t("sftp.editor.openFailed")}: ${safeMessage(error)}`,
-      });
-    }
+    await loadEditor(tab, session);
   }
 
   // saveEditor/convertToEdit 自身会先 patchTab（saving/loading 置位）替换 openFile，
@@ -260,8 +201,15 @@ export function useSftpOpenFiles({
     const session = currentSession();
     if (!session || isStaleSession(session)) return false;
     patchTab(tab, { loading: true, error: "" });
+    return loadEditor(tab, session);
+  }
+
+  async function loadEditor(tab, session) {
     try {
-      const { content, stat } = await loadTextContent(tab.path, session);
+      const { connectionId, sessionId } = session;
+      const stat = await statRemoteSftpFile(connectionId, sessionId, tab.path, false);
+      if (!currentTab(tab, session)) return false;
+      const content = await readRemoteSftpFile(connectionId, sessionId, tab.path);
       const current = currentTab(tab, session);
       if (!current) return false;
       patchTab(current, {
@@ -334,7 +282,6 @@ export function useSftpOpenFiles({
         savedContent: content,
         size: saved?.size ?? current.size,
         modified,
-        mtime: modified,
         saving: false,
         error: "",
       });

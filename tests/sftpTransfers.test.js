@@ -232,6 +232,17 @@ test("deferred list 不回滚已收到的非终态进度", async () => {
   assert.equal(api.transfers.value[0].progress, 70);
 });
 
+test("预览下载使用已打开文件的完整路径，不改变列表选择", async () => {
+  const { api, selectedNames } = await mountTransfers();
+  const selected = [...selectedNames.value];
+  const file = { name: "a.txt", path: "/previous/a.txt", kind: "file" };
+  await api.startDownload(file);
+  assert.equal(calls("chooseSftpDownloadPath")[0].args[0].defaultFileName, file.name);
+  assert.equal(calls("transferSftp")[0].args[0].remotePath, file.path);
+  assert.deepEqual([...selectedNames.value], selected);
+  assert.equal(api.transfers.value[0].name, file.name);
+});
+
 test("downloadEntry 显式下载传入项而不是多选中的其他选中项", async () => {
   const { api, selectedNames } = await mountTransfers();
   let closed = 0;

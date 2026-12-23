@@ -18,7 +18,7 @@ import { useSftpOpenFiles } from "../composables/useSftpOpenFiles";
 import { useSftpTransfers } from "../composables/useSftpTransfers";
 import { dismissContextMenu, openContextMenu } from "../services/contextMenu";
 import { writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
-import { closeSftpSession, saveSftpPreviewResource } from "../services/sftp";
+import { closeSftpSession } from "../services/sftp";
 import { useWorkspaceStore } from "../stores/workspaceStore";
 import { contextMenuItem, isEditableContextTarget } from "../utils/editableContext";
 import { resolveEditorTheme } from "../utils/editorThemeMode";
@@ -503,6 +503,10 @@ const {
   requestOverwriteAction: requestOverwriteEditorAction,
 });
 
+const showPreviewQueue = computed(
+  () => openFile.value?.mode === "preview" && transfers.value.length > 0,
+);
+
 watch(
   [activeTransfers, () => transfers.value.length],
   ([count], [previousCount] = []) => {
@@ -520,24 +524,6 @@ watch(
 
 function downloadEntry(entry = selectedEntry.value) {
   return downloadEntryViaTransfers(entry, dismissContextMenu);
-}
-
-function downloadOpenFile(file) {
-  const entry = remoteFileByName.value.get(file.name) || {
-    name: file.name,
-    path: file.path,
-    kind: "file",
-  };
-  return downloadEntry(entry);
-}
-
-// 预览内部子资源（如邮件附件）没有远端路径，内容已在前端：经保存对话框落盘
-function downloadPreviewResource({ name, contentBase64 }) {
-  return saveSftpPreviewResource({
-    defaultFileName: name,
-    contentBase64,
-    title: t("sftp.chooseDownloadTitle"),
-  });
 }
 
 // 双击/回车的默认打开方式：目录进入，可编辑文本进编辑器，其余进预览
@@ -608,6 +594,7 @@ function setTableBodyRef(element) {
     :class="{
       'is-dragging': dragActive || !!moveDestination,
       'sftp-root-editor-mode': hasOpenFile,
+      'sftp-root-preview-queue': showPreviewQueue,
       'sftp-root-queue-collapsed': queueCollapsed,
     }"
     @contextmenu="provideContextMenu"
@@ -616,13 +603,12 @@ function setTableBodyRef(element) {
       v-if="hasOpenFile"
       :close-file="closeEditor"
       :convert-to-edit="convertToEdit"
-      :download-file="downloadOpenFile"
-      :download-resource="downloadPreviewResource"
+      :download-file="startDownload"
+      :format-modified="formatModified"
       :file="openFile"
       :font-size-change="(size) => (preferences.editorFontSize = size)"
       :preferences="preferences"
       :resolved-editor-theme="resolvedEditorTheme"
-      :resolved-theme="resolvedTheme"
       :save-file="saveEditor"
       :save-file-and-close="saveEditorAndClose"
       :update-content="updateEditorContent"
@@ -710,29 +696,30 @@ function setTableBodyRef(element) {
         @suppress-move-click="suppressMoveClick"
         @update-inline-edit-value="updateInlineEditValue"
       />
-
-      <SftpTransferQueue
-        v-model:is-collapsed="queueCollapsed"
-        :active-transfers="activeTransfers"
-        :clear-completed-label="t('sftp.clearCompleted')"
-        :collapse-label="t('common.collapse')"
-        :completed-label="t('sftp.completed')"
-        :completed-transfers="completedTransfers"
-        :expand-label="t('common.expand')"
-        :no-transfers-label="t('sftp.noTransfers')"
-        :running-label="t('sftp.active')"
-        :title="t('sftp.transferQueue')"
-        :transfers="transfers"
-        :cancel-label="t('sftp.cancelTransfer')"
-        :pause-label="t('sftp.pauseTransfer')"
-        :resume-label="t('sftp.resumeTransfer')"
-        @cancel="cancelTransfer"
-        @clear-completed="clearCompletedTransfers"
-        @pause="pauseTransfer"
-        @remove="removeTransfer"
-        @resume="resumeTransfer"
-      />
     </template>
+
+    <SftpTransferQueue
+      v-if="!hasOpenFile || showPreviewQueue"
+      v-model:is-collapsed="queueCollapsed"
+      :active-transfers="activeTransfers"
+      :clear-completed-label="t('sftp.clearCompleted')"
+      :collapse-label="t('common.collapse')"
+      :completed-label="t('sftp.completed')"
+      :completed-transfers="completedTransfers"
+      :expand-label="t('common.expand')"
+      :no-transfers-label="t('sftp.noTransfers')"
+      :running-label="t('sftp.active')"
+      :title="t('sftp.transferQueue')"
+      :transfers="transfers"
+      :cancel-label="t('sftp.cancelTransfer')"
+      :pause-label="t('sftp.pauseTransfer')"
+      :resume-label="t('sftp.resumeTransfer')"
+      @cancel="cancelTransfer"
+      @clear-completed="clearCompletedTransfers"
+      @pause="pauseTransfer"
+      @remove="removeTransfer"
+      @resume="resumeTransfer"
+    />
 
     <ConfirmDialog
       :open="deleteDialog.open"

@@ -6,6 +6,7 @@ export default [
   {
     ignores: [
       "dist/**",
+      "public/pdfjs/**",
       "node_modules/**",
       "src-tauri/target/**",
       "src-tauri/gen/**",

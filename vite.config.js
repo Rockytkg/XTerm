@@ -1,5 +1,4 @@
-import { syncPdfjsAssets } from "./tooling/vite/pdfjs.js";
-import { fileURLToPath } from "node:url";
+import { pdfjsAssets } from "./tooling/vite/pdfjs.js";
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 import UnoCSS from "unocss/vite";
@@ -10,42 +9,27 @@ export default defineConfig({
     __VUE_I18N_LEGACY_API__: false,
     __VUE_I18N_FULL_INSTALL__: false,
   },
-  resolve: {
-    alias: {
-      util: fileURLToPath(new URL("./tooling/vite/shims/node-util.js", import.meta.url)),
-      buffer: fileURLToPath(new URL("./tooling/vite/shims/node-buffer.js", import.meta.url)),
-    },
-  },
-  plugins: [
-    { name: "xterm:pdf-assets", configResolved: syncPdfjsAssets },
-    UnoCSS({ inspector: false }),
-    vue(),
-  ],
+  plugins: [pdfjsAssets, UnoCSS({ inspector: false }), vue()],
+  // 静态文件由模块导入或插件输出，不再打包旧版生成的 public/pdfjs。
+  publicDir: false,
   clearScreen: false,
+  // 文档 Worker 按格式动态导入解析库，需要 ES 模块分包。
+  worker: { format: "es" },
   optimizeDeps: {
-    // pdfjs-dist 的 Node 专用可选依赖（原生 .node 二进制），开发预打包必须排除
     exclude: ["@napi-rs/canvas"],
   },
   build: {
-    sourcemap: false,
-    minify: "oxc",
-    cssMinify: "lightningcss",
     reportCompressedSize: false,
-    chunkSizeWarningLimit: 1500,
+    chunkSizeWarningLimit: 650,
     rolldownOptions: {
-      checks: {
-        invalidAnnotation: false,
-        pluginTimings: false,
-      },
-      // pdfjs-dist 的 Node 专用可选依赖（原生 .node 二进制）：仅在 isNodeJS 的
-      // NodeCanvasFactory 内通过 createRequire 触达，浏览器构建置为 external
-      external: [/^@napi-rs\/canvas/],
       output: {
-        minifyInternalExports: true,
-        // 跟随动态 import 划分功能边界，避免按包名合并懒加载的语言和预览引擎。
-        entryFileNames: "assets/[hash].js",
-        chunkFileNames: "assets/[hash].js",
-        assetFileNames: "assets/[hash][extname]",
+        codeSplitting: {
+          // 只合并首屏已有的共享模块，避免把终端、语言包和预览引擎提前加载。
+          groups: [
+            { name: "vendor", tags: ["$initial"], test: /[\\/]node_modules[\\/]/, priority: 1 },
+            { name: "shared", tags: ["$initial"], minShareCount: 2 },
+          ],
+        },
       },
     },
   },

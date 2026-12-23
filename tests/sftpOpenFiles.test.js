@@ -2,18 +2,13 @@
 // 覆盖打开即加载完成、打开即替换的核心语义——也是 ref 深响应式代理导致
 // 对象同一性守卫（openFile.value === tab）失效、加载结果全部被丢弃的回归防护。
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { register } from "node:module";
 import test from "node:test";
 
 register("./helpers/mockSftpServiceLoader.mjs", import.meta.url);
 
-const { createSSRApp, nextTick, reactive } = await import("vue");
-const { compileScript, parse } = await import("vue/compiler-sfc");
-const { renderToString } = await import("vue/server-renderer");
-const { createI18n } = await import("vue-i18n");
-const { mockSftpState, resetMockSftpState, saveSftpPreviewResource } =
-  await import("./helpers/mockSftpService.mjs");
+const { nextTick, reactive } = await import("vue");
+const { mockSftpState, resetMockSftpState } = await import("./helpers/mockSftpService.mjs");
 const { PREVIEW_BINARY_MAX_BYTES, PREVIEW_TEXT_MAX_BYTES } =
   await import("../src/utils/filePreview.js");
 const { useSftpOpenFiles } = await import("../src/composables/useSftpOpenFiles.js");
@@ -48,119 +43,6 @@ function createDeferred() {
 
 function serviceCalls(name) {
   return mockSftpState.calls.filter((call) => call.name === name);
-}
-
-function dataModule(source) {
-  return `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
-}
-
-const viewerPluginNames = [
-  "archivePlugin",
-  "audioPlugin",
-  "cadPlugin",
-  "drawingPlugin",
-  "emailPlugin",
-  "fallbackPlugin",
-  "imagePlugin",
-  "model3dPlugin",
-  "officePlugin",
-  "pdfPlugin",
-  "textPlugin",
-  "videoPlugin",
-  "xmindPlugin",
-];
-const sfcImportReplacements = {
-  vue: import.meta.resolve("vue"),
-  "vue-i18n": import.meta.resolve("vue-i18n"),
-  "@lucide/vue": dataModule("export const ArrowLeft = {};"),
-  "@open-file-viewer/core": dataModule(
-    viewerPluginNames.map((name) => `export const ${name} = () => ({});`).join("\n"),
-  ),
-  "@open-file-viewer/vue": dataModule("export const OpenFileViewer = {};"),
-  "pdfjs-dist/build/pdf.worker.min.mjs?url": dataModule('export default "pdf-worker";'),
-  "../../utils/base64.js": new URL("../src/utils/base64.js", import.meta.url).href,
-  "../../utils/formatBytes": new URL("../src/utils/formatBytes.js", import.meta.url).href,
-  "../../utils/logger": dataModule("export const createLogger = () => ({ warn() {} });"),
-};
-const sfcModuleCache = new Map();
-
-async function loadSfc(path) {
-  if (sfcModuleCache.has(path.href)) return sfcModuleCache.get(path.href);
-  const loading = (async () => {
-    const source = await readFile(path, "utf8");
-    const { descriptor } = parse(source, { filename: path.href });
-    let compiled = compileScript(descriptor, { id: "sftp-test", inlineTemplate: false }).content;
-    compiled = compiled.replace(/^import\s+["'][^"']+\.(?:css|scss)["'];?\s*$/gm, "");
-    for (const [specifier, replacement] of Object.entries(sfcImportReplacements)) {
-      compiled = compiled.replaceAll(`"${specifier}"`, JSON.stringify(replacement));
-    }
-    return import(dataModule(compiled));
-  })();
-  sfcModuleCache.set(path.href, loading);
-  return loading;
-}
-
-async function setupSfc(path, props) {
-  const { default: component } = await loadSfc(path);
-  let bindings;
-  const app = createSSRApp({
-    setup() {
-      bindings = component.setup(props, {
-        attrs: {},
-        emit() {},
-        expose() {},
-        slots: {},
-      });
-      return () => null;
-    },
-  });
-  app.use(
-    createI18n({
-      legacy: false,
-      locale: "en-US",
-      messages: {
-        "en-US": {
-          sftp: {
-            chooseDownloadTitle: "Save resource",
-            preview: { saveFailed: "Resource save failed" },
-          },
-        },
-      },
-    }),
-  );
-  await renderToString(app);
-  return bindings;
-}
-
-function openFileViewProps() {
-  const noop = () => {};
-  return {
-    closeFile: noop,
-    convertToEdit: noop,
-    downloadFile: noop,
-    downloadResource: ({ name, contentBase64 }) =>
-      saveSftpPreviewResource({
-        defaultFileName: name,
-        contentBase64,
-        title: "Save resource",
-      }),
-    file: null,
-    fontSizeChange: noop,
-    preferences: {},
-    saveFile: noop,
-    saveFileAndClose: noop,
-    updateContent: noop,
-  };
-}
-
-function downloadAnchor(name, attachment = true) {
-  const anchor = {
-    href: "blob:attachment",
-    getAttribute: () => name,
-    closest: (selector) =>
-      attachment && selector === ".ofv-email-attachment-item" ? anchor : null,
-  };
-  return anchor;
 }
 
 test("openPreview 对已知文本保持预览并标记可转编辑", async () => {
@@ -292,7 +174,6 @@ test("stat 的 modified 为 0 时不回退到列表时间戳", async () => {
     const api = createApi();
     await api.openEditor({ ...fileEntry("b.txt"), modified: 1700000123 });
     assert.equal(api.openFile.value.modified, 0);
-    assert.equal(api.openFile.value.mtime, 0);
   } finally {
     resetMockSftpState();
   }
@@ -397,6 +278,27 @@ test("关闭加载中的预览后不再读取或重新打开", async () => {
   assert.equal(mockSftpState.statCalls, 1);
   assert.equal(mockSftpState.readCalls, 0);
   assert.equal(serviceCalls("readRemoteSftpFileBytes").length, 0);
+});
+
+test("不支持的格式与超大文件仅查询元数据，不读取正文", async () => {
+  const api = createApi();
+  mockSftpState.stat = { size: 1024, modified: 0, mime: "application/zip" };
+  await api.openPreview(fileEntry("archive.md"));
+  const archive = api.openFile.value;
+  assert.equal(archive.previewKind, "unsupported");
+  assert.equal(archive.editable, false);
+  assert.equal(archive.modified, 0);
+  assert.equal(archive.loading, false);
+  assert.equal(archive.blob, null);
+
+  mockSftpState.stat = { size: PREVIEW_BINARY_MAX_BYTES + 1, mime: "application/pdf" };
+  await api.openPreview(fileEntry("large.pdf"));
+  assert.equal(api.openFile.value.tooLarge, true);
+  assert.equal(api.openFile.value.blob, null);
+  assert.deepEqual(
+    mockSftpState.calls.map(({ name }) => name),
+    ["statRemoteSftpFile", "statRemoteSftpFile"],
+  );
 });
 
 test("预览以新鲜 stat 覆盖列表中的旧大小和编辑能力", async () => {
@@ -592,80 +494,6 @@ test("convert 失败保留预览 blob 且可重试", async () => {
   assert.equal(converted.contentLoaded, true);
   assert.equal(converted.blob, null);
   assert.equal(converted.error, "");
-});
-
-test("OpenFileView 将 mtime=0 格式化为 epoch 时间", async () => {
-  const view = await setupSfc(
-    new URL("../src/components/sftp/SftpOpenFileView.vue", import.meta.url),
-    openFileViewProps(),
-  );
-
-  assert.equal(view.formatMtime({ mtime: 0 }), new Date(0).toLocaleString("en-US"));
-  assert.equal(view.formatMtime({ mtime: null }), "-");
-});
-
-test("同名邮件附件优先保存资源且 fetch/保存错误进入 OpenFileView", async () => {
-  const view = await setupSfc(
-    new URL("../src/components/sftp/SftpOpenFileView.vue", import.meta.url),
-    openFileViewProps(),
-  );
-  let mainDownloads = 0;
-  const viewer = await setupSfc(
-    new URL("../src/components/sftp/SftpOpenFileViewer.vue", import.meta.url),
-    {
-      file: new Blob(["mail"]),
-      fileName: "mail.eml",
-      onDownload: () => {
-        mainDownloads += 1;
-      },
-      onDownloadResource: view.saveResource,
-      onResourceError: view.showResourceError,
-    },
-  );
-  const originalFetch = globalThis.fetch;
-  let fetches = 0;
-  const successfulFetch = async () => {
-    fetches += 1;
-    return { arrayBuffer: async () => Uint8Array.from([65, 66]).buffer };
-  };
-
-  try {
-    globalThis.fetch = successfulFetch;
-    await viewer.routeDownload(downloadAnchor("mail.eml", false));
-    assert.equal(mainDownloads, 1);
-    assert.equal(fetches, 0);
-    assert.equal(serviceCalls("saveSftpPreviewResource").length, 0);
-
-    await viewer.routeDownload(downloadAnchor("mail.eml"));
-    assert.equal(mainDownloads, 1);
-    assert.equal(fetches, 1);
-    const saveCalls = serviceCalls("saveSftpPreviewResource");
-    assert.equal(saveCalls.length, 1);
-    assert.deepEqual(saveCalls[0].args[0], {
-      defaultFileName: "mail.eml",
-      contentBase64: "QUI=",
-      title: "Save resource",
-    });
-
-    mockSftpState.handlers.saveSftpPreviewResource = async () => {
-      throw new Error("resource save denied");
-    };
-    await viewer.routeDownload(downloadAnchor("mail.eml"));
-    assert.match(view.resourceError.value, /Resource save failed: resource save denied/);
-
-    globalThis.fetch = async () => {
-      throw new Error("resource fetch denied");
-    };
-    await viewer.routeDownload(downloadAnchor("mail.eml"));
-    assert.match(view.resourceError.value, /Resource save failed: resource fetch denied/);
-
-    delete mockSftpState.handlers.saveSftpPreviewResource;
-    globalThis.fetch = successfulFetch;
-    await viewer.routeDownload(downloadAnchor("mail.eml"));
-    assert.equal(view.resourceError.value, "");
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
 });
 
 test("同一文件打开失败后再次打开会重新读取", async () => {

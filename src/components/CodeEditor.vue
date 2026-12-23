@@ -7,7 +7,7 @@ import { linter, lintGutter } from "@codemirror/lint";
 import { EditorSelection, EditorState, Compartment } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { editorSetup, activeLineExtension } from "../utils/editorSetup.js";
-import { ArrowLeft } from "@lucide/vue";
+import FileEditorHeader from "./FileEditorHeader.vue";
 import { editorChromeTheme, editorThemeExtension } from "../utils/editorTheme";
 import { isPrimaryModifier } from "../utils/platform";
 import { formatScriptWithCursor } from "../services/scripting/scriptSyntax.js";
@@ -383,44 +383,32 @@ onBeforeUnmount(() => {
       '--sftp-editor-font-size': editorFontSize(),
     }"
   >
-    <header class="sftp-editor-toolbar">
-      <button
-        type="button"
-        class="sftp-editor-back"
-        @click="$emit('back')"
-      >
-        <ArrowLeft
-          :size="16"
-          stroke-width="2"
-        />
-        <span>{{ backLabel }}</span>
-      </button>
-      <div class="sftp-editor-title">
-        <span class="sftp-editor-title-text">{{ title }}</span>
-        <span class="sftp-editor-path">{{ path }}</span>
-      </div>
-      <div class="sftp-editor-actions">
-        <slot name="actions">
-          <button
-            v-if="formattingEnabled"
-            type="button"
-            class="sftp-button"
-            :disabled="loading || saving || formatting || readonly"
-            @click="formatContent"
-          >
-            {{ formatting ? `${formatLabel}...` : formatLabel }}
-          </button>
-          <button
-            type="button"
-            class="sftp-button"
-            :disabled="loading || saving || readonly"
-            @click="$emit('saveAndBack')"
-          >
-            {{ saving ? `${saveLabel}...` : saveLabel }}
-          </button>
-        </slot>
-      </div>
-    </header>
+    <FileEditorHeader
+      :back-label="backLabel"
+      :title="title"
+      :path="path"
+      @back="$emit('back')"
+    >
+      <slot name="actions">
+        <button
+          v-if="formattingEnabled"
+          type="button"
+          class="sftp-button"
+          :disabled="loading || saving || formatting || readonly"
+          @click="formatContent"
+        >
+          {{ formatting ? `${formatLabel}...` : formatLabel }}
+        </button>
+        <button
+          type="button"
+          class="sftp-button"
+          :disabled="loading || saving || readonly"
+          @click="$emit('saveAndBack')"
+        >
+          {{ saving ? `${saveLabel}...` : saveLabel }}
+        </button>
+      </slot>
+    </FileEditorHeader>
     <div
       v-if="error"
       class="sftp-editor-error"

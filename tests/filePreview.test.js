@@ -4,6 +4,7 @@ import { base64ToBytes, bytesToBase64 } from "../src/utils/base64.js";
 import { asByteView } from "../src/utils/bytes.js";
 import {
   classifySftpPreview,
+  previewKind,
   isEditableTextFile,
   PREVIEW_BINARY_MAX_BYTES,
   PREVIEW_TEXT_MAX_BYTES,
@@ -81,7 +82,7 @@ test("classifySftpPreview disables edit for text over the editor limit", () => {
 });
 
 // 回归：.ts 是 TypeScript 源码而非 MPEG-TS 视频——该 mime 会成为预览 Blob 的 type，
-// 预览库优先用 blob.type 匹配插件，video/mp2t 会把源码文件送进视频插件（无法正常预览）。
+// 预览优先用 blob.type，video/mp2t 会把源码文件送进视频播放器（无法正常预览）。
 test("classifySftpPreview treats .ts as TypeScript source, not MPEG-TS video", () => {
   const result = classifySftpPreview({ name: "index.ts", size: 100 });
   assert.equal(result.mime, "");
@@ -157,7 +158,7 @@ test("resolveSniffedPreview keeps text/plain from overriding the extension", () 
     mime: null,
     editable: true,
   });
-  // 未知扩展名的文本文件沿用扩展名行为（预览库按文件名匹配），且可转编辑
+  // 未知扩展名的文本文件沿用扩展名行为，且可转编辑
   assert.deepEqual(resolveSniffedPreview("app.log", 100, "text/plain"), {
     mime: null,
     editable: true,
@@ -197,4 +198,30 @@ test("asByteView normalizes ArrayBuffer, views, and JSON-channel arrays", () => 
   assert.deepEqual([...asByteView([...bytes])], bytes);
   assert.deepEqual([...asByteView(null)], []);
   assert.deepEqual([...asByteView(undefined)], []);
+});
+
+test("预览使用最终 Blob 类型，只有通用 ZIP 容器按文档后缀细分", () => {
+  for (const [name, mime, expected] of [
+    ["report.md", "application/pdf", "pdf"],
+    ["photo", "image/png", "image"],
+    ["notes.MD", "text/plain", "markdown"],
+    ["LICENSE", "text/plain", "text"],
+    ["log.ts", "text/plain", "text"],
+    ["notes.md", "application/zip", "unsupported"],
+    ["legacy", "application/msword", "doc"],
+    ["old.doc", "application/x-ole-storage", "doc"],
+    ["old.xls", "application/x-ole-storage", "sheet"],
+    ["old.doc", "image/png", "image"],
+    ["report.docx", "application/zip", "docx"],
+    ["data.xlsx", "application/zip", "sheet"],
+    ["data.csv", "text/plain", "csv"],
+    ["data.md", "text/csv", "csv"],
+    ["notes.csv", "text/markdown", "markdown"],
+    ["data", "text/tab-separated-values", "csv"],
+    ["data.docx", "image/jpeg", "image"],
+    ["data", "application/vnd.ms-excel", "sheet"],
+    ["archive.7z", "", "unsupported"],
+  ]) {
+    assert.equal(previewKind(name, mime), expected, name);
+  }
 });

@@ -129,6 +129,14 @@
     --sftp-root-rows: minmax(0, 1fr);
   }
 
+  .sftp-root.sftp-root-preview-queue {
+    --sftp-root-rows: minmax(0, 1fr) clamp(54px, 24%, 180px);
+
+    &.sftp-root-queue-collapsed {
+      --sftp-root-rows: minmax(0, 1fr) auto;
+    }
+  }
+
   .sftp-path-shell.is-editing {
     grid-template-columns: minmax(0, 1fr);
     gap: 0;
@@ -657,16 +665,12 @@
 
   .sftp-preview-body {
     display: grid;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
     grid-row: 3;
     place-items: center;
     min-block-size: 0;
     overflow: hidden;
     background: var(--bg-primary);
-  }
-
-  .sftp-preview-viewer {
-    place-self: stretch;
-    min-block-size: 0;
   }
 
   .sftp-preview-fallback {
