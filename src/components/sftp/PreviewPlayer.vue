@@ -65,6 +65,7 @@ async function toggleFullscreen() {
     <component
       :is="kind"
       ref="player"
+      preload="metadata"
       :src="src"
       :volume.prop="volume"
       :muted.prop="muted"

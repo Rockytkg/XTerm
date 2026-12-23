@@ -58,8 +58,46 @@ export function readRemoteSftpFile(connectionId, sessionId, path) {
   return invokeLoggedIpc("sftp_read_file", { request: { connectionId, sessionId, path } });
 }
 
-function readRemoteSftpFileBase64(connectionId, sessionId, path) {
-  return invokeLoggedIpc("sftp_read_file_base64", { request: { connectionId, sessionId, path } });
+// 预览 id 同时是回环资源访问令牌，禁止写入 IPC 日志。
+function previewIpc(command, payload) {
+  return invokeDetailedIpc(command, payload, {
+    level: "debug",
+    summarizePayload: () => undefined,
+    summarizeResult: () => undefined,
+  });
+}
+
+export function openSftpPreview(connectionId, sessionId, path, kind, mime, size) {
+  return previewIpc("preview_open", {
+    request: { connectionId, sessionId, path },
+    kind,
+    mime,
+    size,
+  });
+}
+
+export function closeSftpPreview(id) {
+  return previewIpc("preview_close", { id });
+}
+
+export function findPreviewPage(id, query, index, backward, count) {
+  return previewIpc("preview_find", { id, query, index, backward, count });
+}
+
+export function previewSheets(id) {
+  return previewIpc("preview_sheets", { id });
+}
+
+export function previewWindow(id, range) {
+  return previewIpc("preview_window", { id, ...range });
+}
+
+export function findPreviewCell(id, query, index) {
+  return previewIpc("preview_cell_find", { id, query, index });
+}
+
+export function readPreviewPage(id, index) {
+  return previewIpc("preview_page", { id, index });
 }
 
 // Tauri 原始字节响应仅在自定义协议 IPC（Windows/Linux）下为 ArrayBuffer；macOS/iOS 的
@@ -76,14 +114,11 @@ function supportsBytesIpc() {
 }
 
 // 预览读取：优先原始字节通道，返回 Uint8Array
-export async function readRemoteSftpFileBytes(connectionId, sessionId, path) {
+export async function readRemoteSftpFileBytes(id) {
   if (!(await supportsBytesIpc())) {
-    return base64ToBytes(await readRemoteSftpFileBase64(connectionId, sessionId, path));
+    return base64ToBytes(await previewIpc("sftp_read_file_base64", { id }));
   }
-  const result = await invokeDetailedIpc("sftp_read_file_bytes", {
-    request: { connectionId, sessionId, path },
-  });
-  return asByteView(result);
+  return asByteView(await previewIpc("sftp_read_file_bytes", { id }));
 }
 
 export function writeRemoteSftpFile(connectionId, sessionId, path, content) {

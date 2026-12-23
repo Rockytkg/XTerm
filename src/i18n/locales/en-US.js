@@ -1069,6 +1069,11 @@ export default {
       unsavedFileTitle: "Save changes to {name}?",
     },
     preview: {
+      previousPage: "Previous page",
+      nextPage: "Next page",
+      page: "Page number",
+      worksheet: "Worksheet",
+      findPage: "Find on page",
       play: "Play",
       pause: "Pause",
       seek: "Seek",

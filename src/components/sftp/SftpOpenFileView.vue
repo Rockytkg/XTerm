@@ -121,8 +121,9 @@ const { t } = useI18n();
           </dl>
         </div>
         <OpenFileViewer
-          v-else-if="file.blob"
+          v-else-if="file.blob || file.source"
           :key="file.id"
+          :source="file.source"
           :file="file.blob"
           :kind="file.previewKind"
           :file-name="file.name"

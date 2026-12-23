@@ -77,6 +77,12 @@ chrono = "0.4.45"
 ironrdp = { version = "0.19", default-features = false, features = ["core", "pdu", "connector", "session", "graphics", "input", "dvc", "svc", "displaycontrol", "cliprdr"], optional = true }
 ironrdp-tokio = { version = "0.14", default-features = false, optional = true }
 ironrdp-tls = { version = "0.3", features = ["rustls-aws-lc-rs"], optional = true }
+calamine = "0.35"
+csv-core = "0.1"
+zip = { version = "7", default-features = false }
+tokio-util = "0.7"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff", "bmp"] }
+fast_image_resize = { version = "6", features = ["image"] }
 
 
 [features]

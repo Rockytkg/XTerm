@@ -1,14 +1,17 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { ChevronDown, ChevronUp, Minus, Plus, Search } from "@lucide/vue";
+import { ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Minus, Plus, Search } from "@lucide/vue";
+import PreviewGrid from "./PreviewGrid.vue";
 import PreviewPlayer from "./PreviewPlayer.vue";
 import { openWord } from "./wordPreview";
+import { findPreviewPage, readPreviewPage, previewSheets } from "../../services/sftp";
 import { renderDocument } from "./renderDocument";
 import { documentSearch } from "./documentSearch";
 
 const props = defineProps({
-  file: { type: Blob, required: true },
+  file: { type: Blob, default: null },
+  source: { type: Object, default: null },
   fileName: { type: String, required: true },
   kind: { type: String, required: true },
 });
@@ -20,8 +23,13 @@ const playable = kind === "audio" || kind === "video";
 const media = playable || kind === "image";
 const word = kind === "docx" || kind === "doc";
 const sheet = kind === "sheet" || kind === "csv";
+const sheets = ref(null);
+const grid = ref(null);
 const dimensions = ref("");
-const url = media ? URL.createObjectURL(props.file) : "";
+const url = props.source?.url || (media ? URL.createObjectURL(props.file) : "");
+const page = ref(1);
+const pageCount = ref(1);
+const paging = ref(false);
 const container = ref(null);
 const input = ref(null);
 const query = ref("");
@@ -32,6 +40,68 @@ const loading = ref(!media);
 const controller = new AbortController();
 let setZoom;
 let search;
+let pageHost;
+const scanning = ref(false);
+let generation = 0;
+
+// 输入时只定位当前页，显式查找上/下一处时才跨页扫描远程文件。
+async function navigate(direction) {
+  if (!query.value || scanning.value || paging.value) return;
+  const value = query.value;
+  const { current, total } = matches.value;
+  if (pageCount.value === 1 || (direction > 0 ? current < Number.parseInt(total) : current > 1)) {
+    search(value, direction);
+    return;
+  }
+  const ticket = ++generation;
+  scanning.value = true;
+  try {
+    const last = pageCount.value;
+    for (let offset = 1; offset < last;) {
+      const index = (page.value - 1 + last + direction * offset) % last;
+      const count = Math.min(8, last - offset, direction > 0 ? last - index : index + 1);
+      const found = await findPreviewPage(props.source.id, value, index, direction < 0, count);
+      if (ticket !== generation || controller.signal.aborted) return;
+      if (found != null) {
+        await showPage(found + 1);
+        if (direction < 0 && query.value === value && !controller.signal.aborted && !error.value) {
+          search(value, -1);
+        }
+        return;
+      }
+      offset += count;
+    }
+    search(value, direction);
+  } catch {
+    if (ticket === generation && !controller.signal.aborted) fail();
+  } finally {
+    if (ticket === generation) scanning.value = false;
+  }
+}
+
+async function showPage(number) {
+  if (paging.value || !Number.isInteger(number) || number < 1 || number > pageCount.value) return;
+  generation++;
+  scanning.value = false;
+  paging.value = true;
+  try {
+    const data = await readPreviewPage(props.source.id, number - 1);
+    if (controller.signal.aborted) return;
+    page.value = number;
+    pageCount.value = data.count;
+    pageHost.replaceChildren(data.text);
+    container.value.scrollTo(0, 0);
+    search = documentSearch(container.value, updateMatches);
+    search(query.value, 0);
+  } catch (cause) {
+    if (!controller.signal.aborted) {
+      fail();
+      if (cause === "tooLarge") error.value = "tooLarge";
+    }
+  } finally {
+    paging.value = false;
+  }
+}
 
 function updateMatches(value) {
   matches.value = value;
@@ -51,25 +121,45 @@ onMounted(async () => {
     if (kind === "pdf") {
       const { openPdf } = await import("./pdfPreview");
       if (signal.aborted) return;
-      const pdf = await openPdf(container.value, props.file, signal, updateMatches);
+      const pdf = await openPdf(container.value, url, signal, updateMatches);
       setZoom = pdf.zoom;
       search = pdf.find;
     } else if (word) {
       ({ pages, viewport } = await openWord(viewport, props.file, kind, signal, focusSearch));
     } else {
-      const content =
-        kind === "text" ? await props.file.text() : await renderDocument(props.file, kind, signal);
-      if (signal.aborted) return;
+      let content;
+      if (props.file) {
+        try {
+          content = kind === "text"
+            ? await props.file.text()
+            : await renderDocument(props.file, kind, signal);
+        } catch (cause) {
+          if (!sheet || !props.source || cause.message !== "tooLarge") throw cause;
+        }
+        if (signal.aborted) return;
+      }
+      if (content == null && sheet) {
+        sheets.value = await previewSheets(props.source.id);
+        search = (value, direction) => grid.value?.find(value, direction);
+        loading.value = false;
+        return;
+      }
       pages = document.createElement("div");
-      pages.append(content);
       viewport.append(pages);
+      if (content != null) {
+        pages.append(content);
+      } else {
+        pageHost = pages;
+        await showPage(1);
+        if (signal.aborted || error.value) return;
+      }
     }
     if (pages) {
       setZoom = (percent) => {
         const fit = word ? Math.min(1, viewport.clientWidth / (pages.offsetWidth || 1)) : 1;
         pages.style.zoom = (percent / 100) * fit;
       };
-      search = documentSearch(viewport, updateMatches);
+      search ??= documentSearch(viewport, updateMatches);
     }
     // 分栏和传输队列会改变可用空间，100% 以适合当前面板的页宽为基准。
     if (word || kind === "pdf") {
@@ -83,18 +173,20 @@ onMounted(async () => {
     if (!signal.aborted) {
       controller.abort();
       fail();
-      if (cause.message === "tooLarge") error.value = "tooLarge";
+      if (cause === "tooLarge" || cause.message === "tooLarge") error.value = "tooLarge";
     }
   }
 });
 
 onBeforeUnmount(() => {
   controller.abort();
-  if (url) URL.revokeObjectURL(url);
+  if (url.startsWith("blob:")) URL.revokeObjectURL(url);
 });
 
 watch(zoom, (value) => setZoom?.(value));
 watch(query, (value, _, cleanup) => {
+  generation++;
+  scanning.value = false;
   const timer = setTimeout(() => search(value, 0), 180);
   cleanup(() => clearTimeout(timer));
 });
@@ -142,17 +234,19 @@ function focusSearch(event) {
               ref="input"
               v-model="query"
               type="search"
-              :placeholder="t('sftp.editor.search.find')"
-              :aria-label="t('sftp.editor.search.find')"
-              @keydown.enter.prevent="search(query, $event.shiftKey ? -1 : 1)"
+              :maxlength="sheet || pageCount > 1 ? 1024 : undefined"
+              :placeholder="t(pageCount > 1 ? 'sftp.preview.findPage' : 'sftp.editor.search.find')"
+              :aria-label="t(pageCount > 1 ? 'sftp.preview.findPage' : 'sftp.editor.search.find')"
+              @keydown.enter.prevent="navigate($event.shiftKey ? -1 : 1)"
             >
-            <span v-if="query">{{ matches.current || 0 }}/{{ matches.total || 0 }}</span></label>
+            <span v-if="scanning">…</span>
+            <span v-else-if="query">{{ matches.current || 0 }}/{{ matches.total || 0 }}</span></label>
           <button
             type="button"
             class="sftp-icon-button"
             :title="t('sftp.editor.search.previous')"
-            :disabled="!query"
-            @click="search(query, -1)"
+            :disabled="!query || scanning || paging"
+            @click="navigate(-1)"
           >
             <ChevronUp />
           </button>
@@ -160,10 +254,44 @@ function focusSearch(event) {
             type="button"
             class="sftp-icon-button"
             :title="t('sftp.editor.search.next')"
-            :disabled="!query"
-            @click="search(query, 1)"
+            :disabled="!query || scanning || paging"
+            @click="navigate(1)"
           >
             <ChevronDown />
+          </button>
+        </div>
+        <div
+          v-if="pageCount > 1"
+          class="page-tools"
+        >
+          <button
+            type="button"
+            class="sftp-icon-button"
+            :title="t('sftp.preview.previousPage')"
+            :disabled="paging || page === 1"
+            @click="showPage(page - 1)"
+          >
+            <ChevronLeft />
+          </button>
+          <input
+            type="number"
+            :value="page"
+            min="1"
+            :max="pageCount"
+            :disabled="paging"
+            :aria-label="t('sftp.preview.page')"
+            @change="showPage(+$event.target.value); $event.target.value = page"
+            @keydown.enter="$event.target.blur()"
+          >
+          / {{ pageCount }}
+          <button
+            type="button"
+            class="sftp-icon-button"
+            :title="t('sftp.preview.nextPage')"
+            :disabled="paging || page === pageCount"
+            @click="showPage(page + 1)"
+          >
+            <ChevronRight />
           </button>
         </div>
         <div class="zoom-tools">
@@ -196,8 +324,17 @@ function focusSearch(event) {
         </div>
       </div>
       <div class="preview-stage">
+        <PreviewGrid
+          v-if="sheets"
+          :id="source.id"
+          ref="grid"
+          :sheets="sheets"
+          :zoom="zoom"
+          @matches="updateMatches"
+          @error="fail"
+        />
         <div
-          v-if="kind === 'image'"
+          v-else-if="kind === 'image'"
           class="preview-media"
         >
           <img
@@ -258,6 +395,7 @@ function focusSearch(event) {
 }
 
 .preview-tools,
+.page-tools,
 .search-tools,
 .zoom-tools {
   display: flex;
@@ -306,6 +444,12 @@ function focusSearch(event) {
     color: var(--text-primary);
     outline: none;
   }
+}
+
+.page-tools input {
+  width: 5em;
+  text-align: right;
+  color: var(--text-primary);
 }
 
 .zoom-tools {

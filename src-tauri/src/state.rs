@@ -1,13 +1,4 @@
-use std::{
-    collections::HashMap,
-    future::Future,
-    pin::Pin,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
-    time::Duration,
-};
+use std::{collections::HashMap, future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use parking_lot::{Mutex, MutexGuard};
 use serde::Serialize;
@@ -30,7 +21,7 @@ use crate::{
 #[derive(Clone)]
 pub struct SftpSession {
     inner: Arc<tokio::sync::Mutex<russh_sftp::client::SftpSession>>,
-    closed: Arc<AtomicBool>,
+    closed: tokio_util::sync::CancellationToken,
 }
 
 /// 监控任务守卫：身份（区分同一会话的先后绑定）与停止信号接收端。
@@ -75,7 +66,7 @@ impl SftpSession {
     pub fn new(sftp: russh_sftp::client::SftpSession) -> Self {
         let session = Self {
             inner: Arc::new(tokio::sync::Mutex::new(sftp)),
-            closed: Arc::new(AtomicBool::new(false)),
+            closed: Default::default(),
         };
         session.spawn_keepalive();
         session
@@ -150,11 +141,15 @@ impl SftpSession {
     }
 
     pub fn close(&self) {
-        self.closed.store(true, Ordering::SeqCst);
+        self.closed.cancel();
     }
 
     pub(crate) fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::SeqCst)
+        self.closed.is_cancelled()
+    }
+
+    pub(crate) fn preview_token(&self) -> tokio_util::sync::CancellationToken {
+        self.closed.child_token()
     }
 
     fn spawn_keepalive(&self) {
@@ -276,6 +271,7 @@ pub struct AppState {
     connection_runtime: Mutex<HashMap<String, ConnectionRuntimeState>>,
     connection_open_scopes: Mutex<HashMap<String, ConnectionOpenState>>,
     temporary_host_keys: Mutex<HashMap<String, TemporaryHostKeyTrust>>,
+    pub(crate) previews: crate::terminal::internal::preview::Registry,
     sftp_sessions: Mutex<HashMap<String, SftpSession>>,
     sftp_session_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     trzsz_runtime: Mutex<TrzszRuntime>,
@@ -334,6 +330,7 @@ impl AppState {
             connection_runtime: Mutex::new(HashMap::new()),
             connection_open_scopes: Mutex::new(HashMap::new()),
             temporary_host_keys: Mutex::new(HashMap::new()),
+            previews: Default::default(),
             sftp_sessions: Mutex::new(HashMap::new()),
             sftp_session_locks: Mutex::new(HashMap::new()),
             trzsz_runtime: Mutex::new(TrzszRuntime::default()),
@@ -809,6 +806,7 @@ impl AppState {
     pub(crate) fn invalidate_sftp_session(&self, session_id: &str) {
         if let Some(session) = lock(&self.sftp_sessions).remove(session_id) {
             session.close();
+            self.previews.disconnect(session_id);
             logging::event("state.sftp", "sftp_session.invalidate")
                 .field("session_id", session_id)
                 .debug();

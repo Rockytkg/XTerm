@@ -14,12 +14,12 @@ use crate::{
             SftpFileStatResult, SftpListRemoteRequest, SftpListResult, SftpReadFileRequest,
             SftpRenameRequest, SftpStatFileRequest, SftpWriteFileRequest,
         },
+        preview,
         sftp::{
             delete_remote_path, join_remote_path, read_remote_file_bytes, remote_file_kind,
             remote_modified_timestamp, remote_parent_path, rename_remote_path,
             resolve_remote_child_path, resolve_remote_input_path, sftp_file_stat_result,
             sniff_remote_file_mime, sort_sftp_entries, SftpNameConflictAction, SFTP_EDIT_MAX_BYTES,
-            SFTP_PREVIEW_MAX_BYTES,
         },
         sftp_dialogs::{choose_sftp_download_path, choose_sftp_upload_files},
         ssh_aux::get_or_create_sftp_session,
@@ -209,9 +209,7 @@ pub(crate) async fn sftp_read_file(
     sftp_session
         .run_with_timeout(SFTP_COMMAND_TIMEOUT, move |sftp| {
             Box::pin(async move {
-                let (path, bytes) =
-                    read_remote_file_bytes(sftp, &requested_path, SFTP_EDIT_MAX_BYTES, "edit")
-                        .await?;
+                let (path, bytes) = read_remote_file_bytes(sftp, &requested_path).await?;
                 String::from_utf8(bytes)
                     .map_err(|error| format!("remote file '{path}' is not valid UTF-8: {error}"))
             })
@@ -222,33 +220,19 @@ pub(crate) async fn sftp_read_file(
 #[tauri::command]
 pub(crate) async fn sftp_read_file_base64(
     state: tauri::State<'_, AppState>,
-    request: SftpReadFileRequest,
+    id: String,
 ) -> Result<String, String> {
-    logging::event("terminal.sftp", "sftp.read_file_base64.start")
-        .field("connection_id", &request.connection_id)
-        .field("session_id", &request.session_id)
-        .field("path", &request.path)
-        .debug();
-    let bytes = read_remote_preview_file(state.inner(), request).await?;
-    Ok(STANDARD_NO_PAD.encode(&bytes))
+    Ok(STANDARD_NO_PAD.encode(preview::bytes(&state, &id).await?))
 }
 
-// 与 sftp_read_file_base64 相同的内容，但以原始字节响应，免去 base64 编解码与体积膨胀。
-// 原始字节仅在自定义协议 IPC（Windows/Linux）下可用；macOS/iOS 的 WKWebView 只走
-// postMessage+JSON 通道，Raw 响应会退化为数字数组（比 base64 更差），
-// 前端经 sftp_ipc_bytes_probe 探测后自行选择命令。
 #[tauri::command]
 pub(crate) async fn sftp_read_file_bytes(
     state: tauri::State<'_, AppState>,
-    request: SftpReadFileRequest,
+    id: String,
 ) -> Result<tauri::ipc::Response, String> {
-    logging::event("terminal.sftp", "sftp.read_file_bytes.start")
-        .field("connection_id", &request.connection_id)
-        .field("session_id", &request.session_id)
-        .field("path", &request.path)
-        .debug();
-    let bytes = read_remote_preview_file(state.inner(), request).await?;
-    Ok(tauri::ipc::Response::new(bytes))
+    Ok(tauri::ipc::Response::new(
+        preview::bytes(&state, &id).await?,
+    ))
 }
 
 // IPC 原始字节通道探测：返回空 Raw 响应。自定义协议下前端收到 ArrayBuffer，
@@ -256,29 +240,6 @@ pub(crate) async fn sftp_read_file_bytes(
 #[tauri::command]
 pub(crate) fn sftp_ipc_bytes_probe() -> tauri::ipc::Response {
     tauri::ipc::Response::new(Vec::new())
-}
-
-async fn read_remote_preview_file(
-    state: &AppState,
-    request: SftpReadFileRequest,
-) -> Result<Vec<u8>, String> {
-    let sftp_session =
-        get_or_create_sftp_session(state, &request.connection_id, &request.session_id).await?;
-    let requested_path = request.path;
-    sftp_session
-        .run_with_timeout(SFTP_COMMAND_TIMEOUT, move |sftp| {
-            Box::pin(async move {
-                let (_, bytes) = read_remote_file_bytes(
-                    sftp,
-                    &requested_path,
-                    SFTP_PREVIEW_MAX_BYTES,
-                    "preview",
-                )
-                .await?;
-                Ok(bytes)
-            })
-        })
-        .await
 }
 
 #[tauri::command]
@@ -340,10 +301,7 @@ pub(crate) async fn sftp_stat_file(
                     .await
                     .map_err(|error| format!("failed to stat remote file '{path}': {error}"))?;
                 // 内容嗅探只为辅助预览分类，失败时静默降级为 None，不影响 stat 本身
-                let mime = if request.sniff.unwrap_or(true)
-                    && metadata.file_type().is_file()
-                    && metadata.len() <= SFTP_PREVIEW_MAX_BYTES
-                {
+                let mime = if request.sniff.unwrap_or(true) && metadata.file_type().is_file() {
                     match sniff_remote_file_mime(sftp, &path, metadata.len()).await {
                         Ok(mime) => Some(mime),
                         Err(error) => {

@@ -1072,6 +1072,11 @@ export default {
       unsavedFileTitle: "保存对 {name} 的修改？",
     },
     preview: {
+      previousPage: "上一页",
+      nextPage: "下一页",
+      page: "页码",
+      worksheet: "工作表",
+      findPage: "在本页查找",
       play: "播放",
       pause: "暂停",
       seek: "播放进度",

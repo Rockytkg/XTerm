@@ -1602,14 +1602,9 @@ pub(super) fn sftp_file_stat_result(
 
 const SFTP_SNIFF_MAX_BYTES: u64 = 8192;
 
-// 读取远端小文件到内存：resolve + stat + 目录/大小上限校验 + 限长读，
-// 编辑（sftp_read_file）与预览（sftp_read_file_bytes / sftp_read_file_base64）命令共用，
-// purpose 仅用于报错文案。返回解析后的路径与字节内容，调用方自行做 UTF-8/base64 转换。
 pub(super) async fn read_remote_file_bytes(
     sftp: &RusshSftpSession,
     requested_path: &str,
-    max_bytes: u64,
-    purpose: &str,
 ) -> Result<(String, Vec<u8>), String> {
     let path = resolve_remote_input_path(sftp, requested_path).await?;
     let metadata = sftp
@@ -1619,9 +1614,9 @@ pub(super) async fn read_remote_file_bytes(
     if metadata.file_type().is_dir() {
         return Err(format!("remote path '{path}' is a directory"));
     }
-    if metadata.len() > max_bytes {
+    if metadata.len() > SFTP_EDIT_MAX_BYTES {
         return Err(format!(
-            "remote file '{path}' is too large to {purpose} in memory ({} bytes)",
+            "remote file '{path}' is too large to edit in memory ({} bytes)",
             metadata.len()
         ));
     }
@@ -1631,13 +1626,13 @@ pub(super) async fn read_remote_file_bytes(
         .await
         .map_err(|error| format!("failed to open remote file '{path}': {error}"))?;
     let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
-    file.take(max_bytes.saturating_add(1))
+    file.take(SFTP_EDIT_MAX_BYTES.saturating_add(1))
         .read_to_end(&mut bytes)
         .await
         .map_err(|error| format!("failed to read remote file '{path}': {error}"))?;
-    if bytes.len() as u64 > max_bytes {
+    if bytes.len() as u64 > SFTP_EDIT_MAX_BYTES {
         return Err(format!(
-            "remote file '{path}' is too large to {purpose} in memory ({} bytes)",
+            "remote file '{path}' is too large to edit in memory ({} bytes)",
             bytes.len()
         ));
     }

@@ -1,7 +1,7 @@
 import { LanguageDescription } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 
-// 与后端读取上限保持一致：编辑走 sftp_read_file（5 MiB），预览走 sftp_read_file_bytes（20 MiB）
+// 编辑和完整 Blob 的上限。流式媒体、PDF 和分页数据使用各自的预算。
 export const PREVIEW_TEXT_MAX_BYTES = 5 * 1024 * 1024;
 export const PREVIEW_BINARY_MAX_BYTES = 20 * 1024 * 1024;
 
@@ -158,4 +158,25 @@ export function previewKind(name, mime = "") {
   if (ext === "md" || ext === "markdown") return "markdown";
   if (ext === "csv" || ext === "tsv") return "csv";
   return mime || isEditableTextFile(name) ? "text" : "unsupported";
+}
+
+export function previewSource(kind, name, size, mime) {
+  const mib = 1024 * 1024;
+  if (["pdf", "audio", "video"].includes(kind)) return { kind };
+  if (kind === "text" && size > PREVIEW_TEXT_MAX_BYTES) return { kind };
+  if (kind === "csv") {
+    const tsv =
+      mime === "text/tab-separated-values" ||
+      (mime !== "text/csv" && extensionOfFileName(name) === "tsv");
+    return { kind: tsv ? "tsv" : "csv", limit: 32 * mib };
+  }
+  if (
+    kind === "sheet" &&
+    (mime === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ||
+      extensionOfFileName(name) === "xlsx")
+  ) {
+    return { kind: "xlsx", limit: 32 * mib, blob: size <= 4 * mib };
+  }
+  if (kind === "image") return { kind, limit: 48 * mib, blob: true };
+  return { kind: "blob", limit: PREVIEW_BINARY_MAX_BYTES, blob: true };
 }

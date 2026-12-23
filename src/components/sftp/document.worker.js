@@ -5,11 +5,7 @@ async function convert(file, kind) {
     return { html: marked.parse(await file.text()) };
   }
   const { read, utils } = await import("@stackline/xlsx");
-  // CSV 保留前导零和日期原文，工作簿使用保存时的数字格式与缓存公式结果。
-  const book =
-    kind === "csv"
-      ? read(await file.text(), { type: "string", raw: true, cellHTML: false })
-      : read(await file.arrayBuffer(), { cellHTML: false, cellStyles: true });
+  const book = read(await file.arrayBuffer(), { cellHTML: false, cellStyles: true });
   let count = 0;
   const sheets = [];
   for (const name of book.SheetNames) {

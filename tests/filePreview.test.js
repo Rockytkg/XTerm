@@ -5,6 +5,7 @@ import { asByteView } from "../src/utils/bytes.js";
 import {
   classifySftpPreview,
   previewKind,
+  previewSource,
   isEditableTextFile,
   PREVIEW_BINARY_MAX_BYTES,
   PREVIEW_TEXT_MAX_BYTES,
@@ -224,4 +225,15 @@ test("预览使用最终 Blob 类型，只有通用 ZIP 容器按文档后缀细
   ]) {
     assert.equal(previewKind(name, mime), expected, name);
   }
+});
+
+test("按内容选择流式、分页和完整预览，并保留小型工作簿的样式视图", () => {
+  const mib = 1024 * 1024;
+  assert.equal(previewSource("csv", "data", 0, "text/tab-separated-values").kind, "tsv");
+  assert.equal(previewSource("csv", "data.tsv", 0, "text/csv").kind, "csv");
+  assert.equal(previewSource("text", "a.log", 100 * mib).kind, "text");
+  assert.equal(previewSource("sheet", "a.xlsx", 2 * mib).blob, true);
+  assert.equal(previewSource("sheet", "a.xlsx", 10 * mib).blob, false);
+  assert.equal(previewSource("docx", "a.docx", 100 * mib).limit, PREVIEW_BINARY_MAX_BYTES);
+  assert.equal(previewSource("video", "a.mp4", 100 * mib).limit, undefined);
 });

@@ -608,12 +608,7 @@ mod tests {
         let mut handles = Vec::new();
         for id in [1, 2] {
             let opened = session
-                .open(
-                    id,
-                    "file".to_string().into(),
-                    OpenFlags::READ,
-                    Default::default(),
-                )
+                .open(id, "file".into(), OpenFlags::READ, Default::default())
                 .await
                 .unwrap();
             handles.push(opened.handle);

@@ -1,6 +1,8 @@
 import { createLogger } from "../utils/logger.js";
 import { getCurrentInstance, onBeforeUnmount, shallowRef, watch } from "vue";
 import {
+  openSftpPreview,
+  closeSftpPreview,
   readRemoteSftpFile,
   readRemoteSftpFileBytes,
   statRemoteSftpFile,
@@ -10,7 +12,7 @@ import { createSftpSessionScope } from "./sftpSessionScope";
 import { remoteNameFromPath } from "./sftpRemoteOperations";
 import {
   classifySftpPreview,
-  PREVIEW_BINARY_MAX_BYTES,
+  previewSource,
   previewKind,
   resolveSniffedPreview,
 } from "../utils/filePreview";
@@ -38,6 +40,21 @@ export function useSftpOpenFiles({
   const { currentSession, isStaleSession, setDisposed } = createSftpSessionScope(props);
   let nextTabId = 0;
   let openRequest = 0;
+  let handle;
+
+  function release(source = handle) {
+    if (!source) return;
+    if (handle === source) handle = null;
+    void closeSftpPreview(source.id).catch((error) =>
+      sftpEditorLogger.warn("preview.close.failed", error),
+    );
+  }
+
+  watch(
+    () => openFile.value?.id,
+    () => release(),
+    { flush: "sync" },
+  );
 
   // 异步响应只在对应文件仍打开且会话未切换时生效，避免串文件/串会话写入
   function isCurrent(tab, session) {
@@ -91,7 +108,8 @@ export function useSftpOpenFiles({
       // text/plain 只给未知类型兜底，不能覆盖按扩展名确定的图片等格式。
       const type = mime || (sniffed.editable || stat?.mime === "text/plain" ? "text/plain" : "");
       const kind = previewKind(tab.name, type);
-      const tooLarge = meta.size > PREVIEW_BINARY_MAX_BYTES;
+      const source = previewSource(kind, tab.name, meta.size, type);
+      const tooLarge = source.limit != null && meta.size > source.limit;
       const preview = {
         ...meta,
         mime,
@@ -105,15 +123,37 @@ export function useSftpOpenFiles({
         patchTab(tab, preview);
         return;
       }
-      const read = sniffed.editable ? readRemoteSftpFile : readRemoteSftpFileBytes;
-      const content = await read(session.connectionId, session.sessionId, tab.path);
-      if (!isCurrent(tab, session)) return;
-      patchTab(tab, { ...preview, blob: new Blob([content], { type }) });
+      const opened = await openSftpPreview(
+        session.connectionId,
+        session.sessionId,
+        tab.path,
+        source.kind,
+        type,
+        meta.size,
+      );
+      if (!isCurrent(tab, session)) return release(opened);
+      handle = opened;
+      let blob = null;
+      if (source.blob) {
+        const bytes = await readRemoteSftpFileBytes(opened.id);
+        if (!isCurrent(tab, session)) return;
+        // 原生缩放及 TIFF 转换可能改变图片编码。
+        let contentType = type;
+        if (kind === "image") {
+          if (bytes[0] === 137 && bytes[1] === 80) contentType = "image/png";
+          if (bytes[0] === 255 && bytes[1] === 216) contentType = "image/jpeg";
+        }
+        blob = new Blob([bytes], { type: contentType });
+        if (source.kind !== "xlsx") release();
+      }
+      patchTab(tab, { ...preview, blob, source: handle });
     } catch (error) {
       if (!isCurrent(tab, session)) return;
+      release();
       patchTab(tab, {
         loading: false,
-        error: `${t("sftp.preview.loadFailed")}: ${safeMessage(error)}`,
+        tooLarge: error === "tooLarge",
+        error: error === "tooLarge" ? "" : `${t("sftp.preview.loadFailed")}: ${safeMessage(error)}`,
       });
     }
   }
@@ -212,11 +252,13 @@ export function useSftpOpenFiles({
       const content = await readRemoteSftpFile(connectionId, sessionId, tab.path);
       const current = currentTab(tab, session);
       if (!current) return false;
+      release();
       patchTab(current, {
         mode: "edit",
         content,
         contentLoaded: true,
         savedContent: content,
+        source: null,
         blob: null,
         ...statPatch(stat, current),
         loading: false,
@@ -321,6 +363,7 @@ export function useSftpOpenFiles({
 
   if (getCurrentInstance()) {
     onBeforeUnmount(() => {
+      release();
       setDisposed(true);
     });
   }

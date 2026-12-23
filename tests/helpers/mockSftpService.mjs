@@ -95,3 +95,11 @@ export async function statRemoteSftpFile(...args) {
 export async function renameRemoteSftp(...args) {
   return invokeMock("renameRemoteSftp", args, () => undefined);
 }
+
+export async function openSftpPreview(...args) {
+  return invokeMock("openSftpPreview", args, () => ({ id: "preview", url: null }));
+}
+
+export async function closeSftpPreview(...args) {
+  return invokeMock("closeSftpPreview", args, () => undefined);
+}

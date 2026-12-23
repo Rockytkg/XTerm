@@ -56,7 +56,7 @@ test("openPreview 对已知文本保持预览并标记可转编辑", async () =>
   assert.equal(file.loading, false);
   assert.equal(file.error, "");
   assert.equal(mockSftpState.statCalls, 1);
-  assert.equal(mockSftpState.readCalls, 1);
+  assert.equal(serviceCalls("readRemoteSftpFileBytes").length, 1);
 });
 
 test("openPreview 通过内容嗅探识别无扩展名文本并保持预览", async () => {
@@ -251,12 +251,12 @@ test("openPreview 多选只打开最后一个有效文件", async () => {
 
   assert.equal(api.openFile.value.path, "/home/last.txt");
   assert.equal(mockSftpState.statCalls, 1);
-  assert.equal(mockSftpState.readCalls, 1);
+  assert.equal(serviceCalls("readRemoteSftpFileBytes").length, 1);
   assert.deepEqual(
     mockSftpState.calls.map((call) => call.name),
-    ["statRemoteSftpFile", "readRemoteSftpFile"],
+    ["statRemoteSftpFile", "openSftpPreview", "readRemoteSftpFileBytes", "closeSftpPreview"],
   );
-  assert.ok(mockSftpState.calls.every((call) => call.args[2] === "/home/last.txt"));
+  assert.ok(mockSftpState.calls.slice(0, 2).every((call) => call.args[2] === "/home/last.txt"));
 });
 
 test("关闭加载中的预览后不再读取或重新打开", async () => {
@@ -291,8 +291,8 @@ test("不支持的格式与超大文件仅查询元数据，不读取正文", as
   assert.equal(archive.loading, false);
   assert.equal(archive.blob, null);
 
-  mockSftpState.stat = { size: PREVIEW_BINARY_MAX_BYTES + 1, mime: "application/pdf" };
-  await api.openPreview(fileEntry("large.pdf"));
+  mockSftpState.stat = { size: PREVIEW_BINARY_MAX_BYTES + 1, mime: "application/msword" };
+  await api.openPreview(fileEntry("large.doc"));
   assert.equal(api.openFile.value.tooLarge, true);
   assert.equal(api.openFile.value.blob, null);
   assert.deepEqual(
@@ -309,7 +309,7 @@ test("预览以新鲜 stat 覆盖列表中的旧大小和编辑能力", async ()
   assert.equal(api.openFile.value.tooLarge, false);
   assert.equal(api.openFile.value.editable, true);
   assert.ok(api.openFile.value.blob instanceof Blob);
-  assert.equal(mockSftpState.readCalls, 1);
+  assert.equal(serviceCalls("readRemoteSftpFileBytes").length, 1);
 });
 
 test("新鲜 stat 超过编辑上限时忽略列表里的旧 editable", async () => {
@@ -324,7 +324,7 @@ test("新鲜 stat 超过编辑上限时忽略列表里的旧 editable", async ()
   assert.equal(api.openFile.value.tooLarge, false);
   assert.equal(api.openFile.value.editable, false);
   assert.equal(mockSftpState.readCalls, 0);
-  assert.equal(serviceCalls("readRemoteSftpFileBytes").length, 1);
+  assert.equal(serviceCalls("openSftpPreview").length, 1);
 });
 
 test("弱 text/plain 提示让未知扩展名可预览但不覆盖 file.mime", async () => {
@@ -352,15 +352,11 @@ test("同路径关闭重开后旧 convert 不得污染新实例", async () => {
   const originalId = api.openFile.value.id;
   const oldRead = createDeferred();
   const oldReadStarted = createDeferred();
-  let firstRead = true;
   mockSftpState.handlers.readRemoteSftpFile = () => {
-    if (firstRead) {
-      firstRead = false;
-      oldReadStarted.resolve();
-      return oldRead.promise;
-    }
-    return "new preview";
+    oldReadStarted.resolve();
+    return oldRead.promise;
   };
+  mockSftpState.handlers.readRemoteSftpFileBytes = () => new TextEncoder().encode("new preview");
 
   const converting = api.convertToEdit();
   await oldReadStarted.promise;
@@ -562,4 +558,44 @@ test("关闭时选择保存，写入期间继续输入应保留编辑器", async
   assert.equal(await saving, false);
   assert.equal(api.openFile.value.content, "typed during refresh");
   assert.notEqual(api.openFile.value.savedContent, api.openFile.value.content);
+});
+
+test("大型 PDF 和媒体只打开流，替换和关闭及时释放句柄", async () => {
+  const api = createApi();
+  for (const [name, mime] of [
+    ["a.pdf", "application/pdf"],
+    ["v.mp4", "video/mp4"],
+    ["a.mp3", "audio/mpeg"],
+  ]) {
+    mockSftpState.stat = { size: 2 ** 32, mime };
+    mockSftpState.handlers.openSftpPreview = () => ({ id: name, url: "http://127.0.0.1/resource" });
+    await api.openPreview(fileEntry(name));
+    assert.equal(api.openFile.value.tooLarge, false);
+    assert.equal(api.openFile.value.source.id, name);
+    assert.equal(api.openFile.value.blob, null);
+  }
+  await api.closeEditor();
+  assert.deepEqual(
+    serviceCalls("closeSftpPreview").map(({ args }) => args[0]),
+    ["a.pdf", "v.mp4", "a.mp3"],
+  );
+  assert.equal(serviceCalls("readRemoteSftpFileBytes").length, 0);
+});
+
+test("打开预览期间关闭，迟到的句柄立即释放", async () => {
+  const api = createApi();
+  const pending = createDeferred();
+  const started = createDeferred();
+  mockSftpState.stat = { size: 1024, mime: "application/pdf" };
+  mockSftpState.handlers.openSftpPreview = () => {
+    started.resolve();
+    return pending.promise;
+  };
+  const loading = api.openPreview(fileEntry("a.pdf"));
+  await started.promise;
+  await api.closeEditor();
+  pending.resolve({ id: "late" });
+  await loading;
+  assert.equal(api.openFile.value, null);
+  assert.deepEqual(serviceCalls("closeSftpPreview")[0].args, ["late"]);
 });

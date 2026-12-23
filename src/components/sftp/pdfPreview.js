@@ -5,11 +5,10 @@ import "pdfjs-dist/web/pdf_viewer.css";
 GlobalWorkerOptions.workerSrc = workerSrc;
 const assetRoot = import.meta.env.DEV ? "/node_modules/pdfjs-dist" : "/pdfjs";
 
-export async function openPdf(container, file, signal, updateMatches) {
+export async function openPdf(container, url, signal, updateMatches) {
   // viewer 在模块初始化时读取 pdfjsLib，必须等核心模块加载完成。
   const { EventBus, PDFFindController, PDFLinkService, PDFViewer } =
     await import("pdfjs-dist/web/pdf_viewer.mjs");
-  const data = await file.arrayBuffer();
   signal.throwIfAborted();
   const eventBus = new EventBus();
   const linkService = new PDFLinkService({ eventBus });
@@ -25,7 +24,10 @@ export async function openPdf(container, file, signal, updateMatches) {
   });
   linkService.setViewer(viewer);
   const task = getDocument({
-    data,
+    url,
+    disableStream: true,
+    disableAutoFetch: true,
+    rangeChunkSize: 256 * 1024,
     cMapUrl: `${assetRoot}/cmaps/`,
     cMapPacked: true,
     standardFontDataUrl: `${assetRoot}/standard_fonts/`,

@@ -15,14 +15,6 @@ async function convert(kind, bytes) {
   return result;
 }
 
-test("CSV 保留中文、前导零和字面量", async () => {
-  const { sheets } = await convert("csv", "名称,编号\n中文,0012\n<img>,1");
-  const { rows } = sheets[0];
-  assert.equal(rows[1].cells[0].text, "中文");
-  assert.equal(rows[1].cells[1].text, "0012");
-  assert.equal(rows[2].cells[0].text, "<img>");
-});
-
 test("XLSX 保留合并单元格、格式化数值、行高和列宽", async () => {
   const book = utils.book_new();
   const sheet = utils.aoa_to_sheet([["合计"], [0.75, "第二列"]]);

@@ -5,6 +5,7 @@ mod delivery;
 #[path = "protocols/loopback_bridge.rs"]
 pub(crate) mod loopback_bridge;
 mod osc;
+pub(crate) mod preview;
 #[cfg(feature = "rdp")]
 #[path = "protocols/rdp/mod.rs"]
 mod rdp;
