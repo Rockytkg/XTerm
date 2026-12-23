@@ -78,3 +78,15 @@ test("falls back to release page when assets are missing", () => {
   );
   assert.equal(pickUpdateAssetUrl(null), "");
 });
+
+test("never downloads an installer for a different CPU", () => {
+  assert.equal(
+    pickUpdateAssetUrl({
+      platform: "windows",
+      arch: "aarch64",
+      releaseUrl: RELEASE_URL,
+      assets: [asset("XTerm_1.2.3_x64-setup.exe")],
+    }),
+    RELEASE_URL,
+  );
+});

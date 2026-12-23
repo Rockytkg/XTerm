@@ -16,6 +16,14 @@ export function checkForUpdates(channel) {
   return invokeIpc("check_for_updates", { channel });
 }
 
+export function getUpdateReleaseNotes(latest) {
+  return invokeIpc("update_release_notes", { latest });
+}
+
+export function resolveUpdateDownload(url) {
+  return invokeIpc("resolve_update_download", { url });
+}
+
 export function openExternalUrl(url) {
   return invokeIpc("plugin:opener|open_url", { url });
 }

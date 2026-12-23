@@ -794,6 +794,8 @@ export default {
           notes: "更新内容",
           noNotes: "该版本暂无更新说明。",
           publishedAt: "发布于 {date}",
+          loadingNotes: "正在加载版本间的变更…",
+          connecting: "正在连接…",
           download: "下载更新",
           later: "稍后",
           skipVersion: "暂不提醒",

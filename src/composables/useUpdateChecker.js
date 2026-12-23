@@ -1,5 +1,5 @@
 import { reactive, toRefs } from "vue";
-import { checkForUpdates, openExternalUrl } from "../services/appInfo";
+import { checkForUpdates, openExternalUrl, resolveUpdateDownload } from "../services/appInfo";
 import { preferences } from "./useAppPreferences";
 import { pickUpdateAssetUrl } from "../utils/updateAssets";
 import { createLogger } from "../utils/logger";
@@ -42,8 +42,10 @@ function hasFreshResult(channel) {
 
 function requestUpdateCheck(channel) {
   if (inflightCheck?.channel === channel) return inflightCheck.promise;
+  if (channel !== lastCheckedChannel) state.status = null;
   const promise = checkForUpdates(channel)
     .then((status) => {
+      if (inflightCheck?.promise !== promise || currentUpdateChannel() !== channel) return status;
       state.status = status;
       lastCheckedChannel = channel;
       lastCheckedAt = Date.now();
@@ -79,7 +81,7 @@ export function scheduleAutoUpdateCheck(delayMs = 4000) {
   setTimeout(() => {
     runUpdateCheck({ reuseFreshResult: true })
       .then((status) => {
-        if (shouldAutoNotify(status)) state.dialogOpen = true;
+        if (state.status?.latestVersion === status?.latestVersion && shouldAutoNotify(status)) state.dialogOpen = true;
       })
       .catch((error) => logger.error("updates.auto-check.failed", error));
   }, delayMs);
@@ -95,7 +97,7 @@ export function runSilentUpdateCheck() {
 // 不受总开关与跳过版本限制。
 export function runManualUpdateCheck() {
   return runUpdateCheck().then((status) => {
-    if (status?.updateAvailable) state.dialogOpen = true;
+    if (status?.updateAvailable && state.status?.latestVersion === status.latestVersion) state.dialogOpen = true;
     return status;
   });
 }
@@ -115,7 +117,12 @@ export function skipUpdateVersion() {
 export async function downloadUpdate() {
   const url = pickUpdateAssetUrl(state.status);
   if (!url) return;
-  await openExternalUrl(url);
+  const asset = state.status.assets?.find((item) => item.downloadUrl === url);
+  if (asset) {
+    const link = await resolveUpdateDownload(url).catch(() => null);
+    if (link) return openExternalUrl(link);
+  }
+  return openExternalUrl(url);
 }
 
 export function openUpdateReleasePage() {

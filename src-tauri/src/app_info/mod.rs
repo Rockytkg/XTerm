@@ -1,5 +1,6 @@
 use semver::Version;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 const PROJECT_REPOSITORY_URL: &str = "https://github.com/Rockytkg/xterm";
 const PROJECT_ISSUES_URL: &str = "https://github.com/Rockytkg/xterm/issues";
@@ -8,8 +9,6 @@ const PROJECT_LICENSE_URL: &str = "https://github.com/Rockytkg/xterm/blob/main/L
 const PROJECT_LICENSE: &str = "MIT";
 const PROJECT_AUTHOR: &str = "Rockytkg";
 const APP_DISPLAY_NAME: &str = "XTerm";
-const GITHUB_RELEASES_URL: &str =
-    "https://api.github.com/repos/Rockytkg/xterm/releases?per_page=30";
 
 #[derive(Serialize)]
 pub struct AppMetadata {
@@ -48,14 +47,12 @@ pub struct UpdateStatus {
 #[derive(Deserialize, Clone)]
 struct GithubAsset {
     name: String,
-    browser_download_url: Option<String>,
 }
 
 #[derive(Deserialize, Clone)]
 struct GithubRelease {
     tag_name: String,
     name: Option<String>,
-    html_url: Option<String>,
     body: Option<String>,
     published_at: Option<String>,
     draft: bool,
@@ -71,36 +68,181 @@ enum UpdateChannel {
     Dev,
 }
 
-impl UpdateChannel {
-    /// 未携带或无法识别的值一律回落 stable：宁可少提示，不错推快照。
-    fn from_param(raw: Option<String>) -> Self {
-        match raw.as_deref() {
-            Some("dev") => Self::Dev,
-            _ => Self::Stable,
-        }
-    }
-
-    fn accepts(self, release: &GithubRelease) -> bool {
-        !release.draft && (self == Self::Dev || !release.prerelease)
+pub(crate) fn default_update_channel(raw: &str) -> &'static str {
+    if Version::parse(raw)
+        .ok()
+        .and_then(|v| snapshot_number(&v))
+        .is_some()
+    {
+        "dev"
+    } else {
+        "stable"
     }
 }
 
-/// Returns compile-time app metadata used by the About screen.
-///
-/// The version comes from Cargo package metadata, so release builds display the
-/// version that was compiled instead of a duplicated frontend constant.
-#[tauri::command]
-pub fn app_metadata() -> AppMetadata {
-    AppMetadata {
-        name: APP_DISPLAY_NAME,
-        version: env!("CARGO_PKG_VERSION"),
-        author: PROJECT_AUTHOR,
-        author_url: PROJECT_AUTHOR_URL,
-        license: PROJECT_LICENSE,
-        license_url: PROJECT_LICENSE_URL,
-        repository_url: PROJECT_REPOSITORY_URL,
-        issues_url: PROJECT_ISSUES_URL,
+impl UpdateChannel {
+    fn from_param(raw: Option<String>) -> Self {
+        match raw
+            .as_deref()
+            .unwrap_or_else(|| default_update_channel(env!("CARGO_PKG_VERSION")))
+        {
+            "dev" => Self::Dev,
+            _ => Self::Stable,
+        }
     }
+}
+
+const PROXY: &str = "https://gh-proxy.org/";
+const API: &str = "https://api.github.com/repos/Rockytkg/xterm";
+
+async fn api_json<T: serde::de::DeserializeOwned>(path: &str, proxy: bool) -> Result<T, String> {
+    let prefix = if proxy { PROXY } else { "" };
+    crate::http::shared_client()?
+        .get(format!("{prefix}{API}/{path}"))
+        .timeout(Duration::from_secs(if proxy { 5 } else { 7 }))
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|e| e.to_string())?
+        .json()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+async fn fetch_releases(
+    channel: UpdateChannel,
+    fallback: bool,
+) -> Result<Vec<GithubRelease>, String> {
+    match channel {
+        UpdateChannel::Stable => api_json("releases/latest", !fallback)
+            .await
+            .map(|item| vec![item]),
+        UpdateChannel::Dev => api_json("releases?per_page=10", !fallback).await,
+    }
+}
+
+#[derive(Deserialize)]
+struct Comparison {
+    total_commits: usize,
+    status: String,
+    commits: Vec<CommitEntry>,
+}
+#[derive(Deserialize)]
+struct CommitEntry {
+    commit: CommitMessage,
+}
+#[derive(Deserialize)]
+struct CommitMessage {
+    message: String,
+}
+
+// CI 会删除旧快照标签。rc.N 是从正式标签起算的提交数，Compare 按时间正序分页。
+fn comparison_start(current: &Version) -> (String, usize) {
+    let base = Version::new(current.major, current.minor, current.patch);
+    (
+        format!("v{base}"),
+        snapshot_number(current).unwrap_or_default() as usize,
+    )
+}
+
+// CI 构建保留提交 SHA，即使旧标签被清理也能按提交图准确比较。
+fn comparison_range(current: &Version, sha: Option<&str>) -> (String, usize) {
+    if let Some(hash) = sha.filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return (hash.to_owned(), 0);
+    }
+    comparison_start(current)
+}
+
+#[tauri::command]
+pub async fn update_release_notes(latest: String) -> Option<String> {
+    let current = Version::parse(env!("CARGO_PKG_VERSION")).ok()?;
+    let target = Version::parse(&latest).ok()?;
+    if !is_remote_version_newer(&current, &target) {
+        return None;
+    }
+    let (base, skip) = comparison_range(&current, option_env!("GITHUB_SHA"));
+    tokio::time::timeout(
+        Duration::from_secs(14),
+        cumulative_notes(&base, skip, &target),
+    )
+    .await
+    .ok()
+    .flatten()
+}
+
+async fn cumulative_notes(base: &str, mut start: usize, target: &Version) -> Option<String> {
+    let mut notes = Vec::new();
+    let mut expected = None;
+    let mut proxy = true;
+    loop {
+        let page = start / 100 + 1;
+        let path = format!("compare/{base}...v{target}?per_page=100&page={page}");
+        let data: Comparison = match api_json(&path, proxy).await {
+            Ok(data) => data,
+            Err(_) if proxy => {
+                proxy = false;
+                api_json(&path, false).await.ok()?
+            }
+            Err(_) => return None,
+        };
+        if data.status != "ahead"
+            || data.total_commits <= start
+            || *expected.get_or_insert(data.total_commits) != data.total_commits
+            || data.commits.len() != (data.total_commits - (page - 1) * 100).min(100)
+        {
+            return None;
+        }
+        for entry in data.commits.into_iter().skip(start % 100) {
+            let subject = entry.commit.message.lines().next()?.trim();
+            if !subject.is_empty() {
+                notes.push(format!("- {subject}"));
+            }
+            start += 1;
+        }
+        if start == data.total_commits {
+            notes.reverse();
+            return (!notes.is_empty()).then(|| notes.join("\n"));
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn resolve_update_download(url: String) -> Option<String> {
+    let path = url.strip_prefix("https://github.com/Rockytkg/xterm/releases/download/")?;
+    let (tag, name) = path.split_once('/')?;
+    Version::parse(tag.strip_prefix('v')?).ok()?;
+    if !valid_filename(name) {
+        return None;
+    }
+    let link = format!("{PROXY}{url}");
+    let mut response = crate::http::shared_client()
+        .ok()?
+        .get(&link)
+        .header(reqwest::header::RANGE, "bytes=0-0")
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await
+        .ok()?;
+    if !matches!(response.status().as_u16(), 200 | 206)
+        || response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)?
+            .to_str()
+            .ok()?
+            .starts_with("text/")
+        || response.chunk().await.ok()??.is_empty()
+    {
+        return None;
+    }
+    Some(link)
+}
+
+fn valid_filename(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
 }
 
 /// Checks the GitHub releases feed and compares it with the compiled app
@@ -115,22 +257,23 @@ pub fn app_metadata() -> AppMetadata {
 pub async fn check_for_updates(channel: Option<String>) -> Result<UpdateStatus, String> {
     let channel = UpdateChannel::from_param(channel);
     let current_version = env!("CARGO_PKG_VERSION").to_string();
-    let client = crate::http::shared_client()
-        .map_err(|error| format!("failed to create update client: {error}"))?;
-
-    let releases = client
-        .get(GITHUB_RELEASES_URL)
-        .timeout(std::time::Duration::from_secs(12))
-        .send()
-        .await
-        .map_err(|error| format!("failed to request releases: {error}"))?
-        .error_for_status()
-        .map_err(|error| format!("releases request failed: {error}"))?
-        .json::<Vec<GithubRelease>>()
-        .await
-        .map_err(|error| format!("failed to parse releases: {error}"))?;
-
-    let status = select_update(&current_version, channel, releases);
+    let mut result = Err("no matching release".to_owned());
+    for fallback in [false, true] {
+        result = fetch_releases(channel, fallback)
+            .await
+            .and_then(|releases| {
+                let status = select_update(&current_version, channel, releases);
+                status
+                    .latest_version
+                    .is_some()
+                    .then_some(status)
+                    .ok_or_else(|| "no matching release".to_owned())
+            });
+        if result.is_ok() {
+            break;
+        }
+    }
+    let status = result?;
     log::info!(
         target: "app.update",
         "checked updates: channel={:?}, current={}, latest={:?}, available={}",
@@ -154,10 +297,14 @@ fn select_update(
     // 与"已是最新时可展示的最近发布"。
     let latest = releases
         .into_iter()
-        .filter(|release| channel.accepts(release))
+        .filter(|release| !release.draft && (channel == UpdateChannel::Dev || !release.prerelease))
         .filter_map(|release| {
             Version::parse(&normalize_version(&release.tag_name))
                 .ok()
+                .filter(|v| {
+                    v.pre.is_empty()
+                        || (channel == UpdateChannel::Dev && snapshot_number(v).is_some())
+                })
                 .map(|version| (release, version))
         })
         .max_by(|(_, a), (_, b)| remote_rank(a).cmp(&remote_rank(b)));
@@ -175,18 +322,23 @@ fn select_update(
         match latest {
             Some((release, remote)) => (
                 Some(remote.to_string()),
-                release.html_url,
+                Some(format!(
+                    "{PROJECT_REPOSITORY_URL}/releases/tag/{}",
+                    release.tag_name
+                )),
                 release.name,
                 release.body,
                 release.published_at,
                 release
                     .assets
                     .into_iter()
-                    .filter_map(|asset| {
-                        asset.browser_download_url.map(|url| ReleaseAsset {
-                            name: asset.name,
-                            download_url: url,
-                        })
+                    .filter(|asset| valid_filename(&asset.name))
+                    .map(|asset| ReleaseAsset {
+                        download_url: format!(
+                            "{PROJECT_REPOSITORY_URL}/releases/download/{}/{}",
+                            release.tag_name, asset.name
+                        ),
+                        name: asset.name,
                     })
                     .collect(),
             ),
@@ -230,36 +382,18 @@ fn snapshot_number(version: &Version) -> Option<u64> {
         .ok()
 }
 
-fn base_version(version: &Version) -> Version {
-    Version::new(version.major, version.minor, version.patch)
-}
-
-/// 候选版本排序键:基版本越高越新;同基版本快照高于正式版(快照构建自该 tag
-/// 之后的提交);快照之间比序号。
-fn remote_rank(version: &Version) -> (u64, u64, u64, u8, u64) {
+// RC 构建来自正式版标签之后的提交。忽略不影响先后顺序的构建元数据。
+fn remote_rank(version: &Version) -> (u64, u64, u64, Option<u64>) {
     (
         version.major,
         version.minor,
         version.patch,
-        u8::from(snapshot_number(version).is_some()),
-        snapshot_number(version).unwrap_or(0),
+        snapshot_number(version),
     )
 }
 
 fn is_remote_version_newer(current: &Version, remote: &Version) -> bool {
-    match (snapshot_number(current), snapshot_number(remote)) {
-        // 当前为快照:正式版只有基版本更高才算覆盖(同基版本正式版发布于快照
-        // 所基于的 tag,代码并不比快照新)
-        (Some(_), None) => *remote > base_version(current),
-        // 快照对快照:基版本更高,或同基版本序号更大
-        (Some(current_n), Some(remote_n)) => {
-            let (current_base, remote_base) = (base_version(current), base_version(remote));
-            remote_base > current_base || (remote_base == current_base && remote_n > current_n)
-        }
-        (None, None) => remote > current,
-        // 当前为正式版:同基版本或更高基版本的快照都构建自更晚的提交,算更新
-        (None, Some(_)) => base_version(remote) >= *current,
-    }
+    remote_rank(remote) > remote_rank(current)
 }
 
 #[cfg(test)]
@@ -274,13 +408,26 @@ mod tests {
         GithubRelease {
             tag_name: tag.to_string(),
             name: None,
-            html_url: None,
             body: None,
             published_at: None,
             draft: false,
             prerelease,
             assets: Vec::new(),
         }
+    }
+
+    #[test]
+    fn comparison_prefers_exact_build_over_snapshot_count() {
+        let sha = "a".repeat(40);
+        let v = v("1.2.3-rc.10");
+        assert_eq!(comparison_range(&v, Some(&sha)), (sha, 0));
+        assert_eq!(comparison_range(&v, Some("invalid")), ("v1.2.3".into(), 10));
+    }
+
+    #[test]
+    fn deleted_snapshot_uses_stable_base_and_offset() {
+        assert_eq!(comparison_start(&v("1.2.3-rc.10")), ("v1.2.3".into(), 10));
+        assert!(!valid_filename("../other.exe"));
     }
 
     #[test]
@@ -372,6 +519,7 @@ mod tests {
         let releases = vec![
             release("v1.0.8", false),
             release("v1.0.8-rc.2", true),
+            release("v1.0.8-rc.1", false),
             release("v1.0.7", false),
         ];
         let status = select_update("1.0.7", UpdateChannel::Stable, releases.clone());
@@ -389,6 +537,7 @@ mod tests {
         let releases = vec![
             release("v1.0.8", false),
             release("v1.0.8-rc.2", true),
+            release("v1.0.8-rc.1", false),
             release("v1.0.8-rc.1", true),
         ];
         // 同基版本快照高于正式版:rc.2 构建自 v1.0.8 之后
@@ -419,11 +568,15 @@ mod tests {
     }
 
     #[test]
-    fn channel_param_defaults_to_stable() {
-        assert!(matches!(
+    fn channel_defaults_and_overrides() {
+        assert_eq!(default_update_channel("1.0.8-rc.12+42"), "dev");
+        assert_eq!(default_update_channel("1.0.8"), "stable");
+        assert_eq!(
             UpdateChannel::from_param(None),
-            UpdateChannel::Stable
-        ));
+            UpdateChannel::from_param(Some(
+                default_update_channel(env!("CARGO_PKG_VERSION")).into()
+            ))
+        );
         assert!(matches!(
             UpdateChannel::from_param(Some("stable".to_string())),
             UpdateChannel::Stable

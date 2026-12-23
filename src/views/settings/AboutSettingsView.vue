@@ -117,21 +117,25 @@ const updateStatusText = computed(() => {
   return t("settings.about.update.current");
 });
 
+let checkSequence = 0;
+
 async function checkUpdates({ manual = false } = {}) {
+  const sequence = ++checkSequence;
   checkingUpdates.value = true;
   updateError.value = false;
   try {
     // 手动检测命中更新时由全局模态框承接提示，无需再弹 toast
     const status = manual ? await runManualUpdateCheck() : await runSilentUpdateCheck();
-    if (manual && !status?.updateAvailable) {
+    if (sequence === checkSequence && manual && status && !status.updateAvailable) {
       showToast({ type: "success", title: t("settings.about.update.current") });
     }
   } catch (error) {
+    if (sequence !== checkSequence) return;
     logger.error("updates.check.failed", error);
     updateError.value = true;
     if (manual) showToast({ type: "error", title: t("settings.about.update.failed") });
   } finally {
-    checkingUpdates.value = false;
+    if (sequence === checkSequence) checkingUpdates.value = false;
   }
 }
 

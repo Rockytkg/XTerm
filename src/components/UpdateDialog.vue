@@ -1,7 +1,8 @@
 <script setup>
 import { DialogContent } from "./ModalContent.js";
 import ModalPortal from "./ModalPortal.vue";
-import { computed, defineAsyncComponent } from "vue";
+import { computed, defineAsyncComponent, ref, watch } from "vue";
+import { getUpdateReleaseNotes } from "../services/appInfo";
 import { useI18n } from "vue-i18n";
 import {
   DialogDescription,
@@ -35,15 +36,43 @@ const publishedAtText = computed(() => {
   return date.toLocaleString();
 });
 
-const releaseNotes = computed(() => (status.value?.releaseNotes || "").trim());
+const cumulativeNotes = ref("");
+const loadingNotes = ref(false);
+const releaseNotes = computed(() => cumulativeNotes.value || status.value?.releaseNotes?.trim());
+
+watch(
+  () => (dialogOpen.value ? status.value?.latestVersion : null),
+  async (version, _, onCleanup) => {
+    cumulativeNotes.value = "";
+    loadingNotes.value = Boolean(version);
+    if (!version) return;
+    let active = true;
+    onCleanup(() => {
+      active = false;
+    });
+    const notes = await getUpdateReleaseNotes(version).catch(() => null);
+    if (!active) return;
+    cumulativeNotes.value = notes || "";
+    loadingNotes.value = false;
+  },
+  { immediate: true },
+);
 
 function setOpen(value) {
   if (!value) closeUpdateDialog();
 }
 
-function handleDownload() {
-  void downloadUpdate();
-  closeUpdateDialog();
+const resolving = ref(false);
+
+async function handleDownload() {
+  if (resolving.value) return;
+  resolving.value = true;
+  try {
+    await downloadUpdate();
+    closeUpdateDialog();
+  } finally {
+    resolving.value = false;
+  }
 }
 </script>
 
@@ -83,8 +112,14 @@ function handleDownload() {
             {{ t("settings.about.update.dialog.notes") }}
           </span>
           <div class="min-h-[120px] max-h-[46vh] overflow-auto rounded-[6px] bg-[var(--bg-secondary)] px-[16px] py-[14px] text-[0.9286em] leading-[1.7] text-[var(--text-secondary)] select-text">
+            <span
+              v-if="loadingNotes"
+              role="status"
+            >
+              {{ t("settings.about.update.dialog.loadingNotes") }}
+            </span>
             <ReleaseNotes
-              v-if="releaseNotes"
+              v-else-if="releaseNotes"
               :source="releaseNotes"
             />
             <template v-else>
@@ -126,13 +161,14 @@ function handleDownload() {
           <button
             type="button"
             class="ui-button-primary flex items-center gap-[6px]"
+            :disabled="resolving"
             @click="handleDownload"
           >
             <Download
               :size="13"
               stroke-width="1.8"
             />
-            {{ t("settings.about.update.dialog.download") }}
+            {{ resolving ? t("settings.about.update.dialog.connecting") : t("settings.about.update.dialog.download") }}
           </button>
         </footer>
       </DialogContent>

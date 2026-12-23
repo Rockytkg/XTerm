@@ -116,7 +116,7 @@ define_preference_mappings! {
     show_latency: bool = true => "showLatency";
     update_notifications_enabled: bool = true => "updateNotificationsEnabled";
     update_skipped_version: String = String::new() => "updateSkippedVersion";
-    update_channel: String = "stable".to_string() => "updateChannel";
+    update_channel: String = crate::app_info::default_update_channel(env!("CARGO_PKG_VERSION")).to_owned() => "updateChannel";
     proxy_toolbar_enabled: bool = true => "proxyToolbarEnabled";
     file_service_toolbar_enabled: bool = true => "fileServiceToolbarEnabled";
     serial_redetect_baud_shortcut: String = "Ctrl+Alt+B".to_string() => "serialRedetectBaudShortcut";

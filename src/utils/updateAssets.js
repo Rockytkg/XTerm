@@ -26,11 +26,10 @@ export function pickUpdateAssetUrl(status) {
     const name = (asset.name || "").toLowerCase();
     return archTokens.some((token) => name.includes(token));
   });
-  const pool = archMatched.length ? archMatched : assets;
 
   const extensions = PLATFORM_EXTENSIONS[status?.platform] || [];
   for (const ext of extensions) {
-    const hit = pool.find((asset) => (asset.name || "").toLowerCase().endsWith(ext));
+    const hit = archMatched.find((asset) => (asset.name || "").toLowerCase().endsWith(ext));
     if (hit?.downloadUrl) return hit.downloadUrl;
   }
   return releaseUrl;

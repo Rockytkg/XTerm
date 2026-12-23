@@ -834,6 +834,8 @@ export default {
           notes: "Release notes",
           noNotes: "No release notes for this version.",
           publishedAt: "Published {date}",
+          loadingNotes: "Loading changes between versions…",
+          connecting: "Connecting…",
           download: "Download update",
           later: "Later",
           skipVersion: "Skip this version",
