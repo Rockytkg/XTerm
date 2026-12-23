@@ -8,11 +8,9 @@ const PROJECT_AUTHOR_URL: &str = "https://github.com/Rockytkg";
 const PROJECT_LICENSE_URL: &str = "https://github.com/Rockytkg/xterm/blob/main/LICENSE";
 const PROJECT_LICENSE: &str = "MIT";
 const PROJECT_AUTHOR: &str = "Rockytkg";
-const APP_DISPLAY_NAME: &str = "XTerm";
 
 #[derive(Serialize)]
 pub struct AppMetadata {
-    name: &'static str,
     version: &'static str,
     author: &'static str,
     author_url: &'static str,
@@ -25,7 +23,6 @@ pub struct AppMetadata {
 #[tauri::command]
 pub fn app_metadata() -> AppMetadata {
     AppMetadata {
-        name: APP_DISPLAY_NAME,
         version: env!("CARGO_PKG_VERSION"),
         author: PROJECT_AUTHOR,
         author_url: PROJECT_AUTHOR_URL,

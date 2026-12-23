@@ -25,7 +25,7 @@ test.beforeEach(() => {
 
 test("concurrent metadata reads share one request and stay cached after success", async () => {
   const service = await freshAppInfoService();
-  const metadata = { name: "XTerm", version: "1.0.7" };
+  const metadata = { version: "1.0.7" };
   const first = service.getAppMetadata();
   const second = service.getAppMetadata();
   assert.strictEqual(first, second);
@@ -46,8 +46,8 @@ test("a failed metadata read clears the cache so a later read retries", async ()
   const retry = service.getAppMetadata();
   assert.notStrictEqual(retry, failing);
   assert.equal(metadataCalls().length, 2);
-  resolveNext("app_metadata", { name: "XTerm", version: "1.0.7" });
-  assert.deepEqual(await retry, { name: "XTerm", version: "1.0.7" });
+  resolveNext("app_metadata", { version: "1.0.7" });
+  assert.deepEqual(await retry, { version: "1.0.7" });
 });
 
 test("checkForUpdates forwards the channel to the backend", async () => {
