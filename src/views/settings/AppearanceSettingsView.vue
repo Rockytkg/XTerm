@@ -8,7 +8,6 @@ import { useWorkspaceStore } from "../../stores/workspaceStore";
 // Per-view import: this component renders independently from other consumers of this stylesheet.
 import "../../styles/settings-tab-switcher.scss";
 import UiSelect from "../../components/UiSelect.vue";
-import UiSwitch from "../../components/UiSwitch.vue";
 import { normalizeNumberPreference } from "../../utils/numberPreference";
 
 const { t } = useI18n();
@@ -92,13 +91,6 @@ const uiThemeOptionsDark = computed(() => [
           v-model="preferences.uiThemeDark"
           :options="uiThemeOptionsDark"
         />
-      </div>
-      <div class="settings-toggle">
-        <div>
-          <span class="settings-label">{{ t("settings.appearance.enableAnimations") }}</span>
-          <span class="settings-hint">{{ t("settings.appearance.enableAnimationsHint") }}</span>
-        </div>
-        <UiSwitch v-model="preferences.enableAnimations" />
       </div>
       <div class="settings-toggle">
         <span class="settings-label">{{ t("settings.appearance.uiFontSize") }}</span>

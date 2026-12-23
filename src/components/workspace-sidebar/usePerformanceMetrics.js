@@ -1,10 +1,9 @@
-import { computed, ref, watch } from "vue";
+import { computed, shallowRef, watch } from "vue";
 import { ArrowDown, ArrowUp, Cpu, HardDrive, MemoryStick } from "@lucide/vue";
 import { formatBytes, formatRate as byteRate } from "../../utils/formatBytes";
 import {
   boundedPercent,
   formatDuration,
-  formatInteger,
   formatNetworkRate,
   formatPercent,
 } from "./performanceFormatters";
@@ -17,7 +16,13 @@ function usageText(used, total) {
   return total && used != null ? `${formatBytes(used)} / ${formatBytes(total)}` : "-";
 }
 
-export function usePerformanceMetrics(props, t) {
+export function usePerformanceMetrics(props, t, locale) {
+  const integerFormatter = computed(() => new Intl.NumberFormat(locale.value));
+  function formatInteger(value) {
+    const number = value == null ? NaN : Number(value);
+    return Number.isFinite(number) ? integerFormatter.value.format(number) : "-";
+  }
+
   const runtimeUnavailable = computed(() => !!props.runtimeMetrics?.unavailable);
 
   const latencyMs = computed(() => props.runtimeMetrics?.latencyMs);
@@ -63,7 +68,7 @@ export function usePerformanceMetrics(props, t) {
     ];
   });
 
-  const samples = ref([]);
+  const samples = shallowRef([]);
   watch(
     [() => props.activeConnection?.id, () => props.runtimeMetrics],
     ([id, metrics], [previousId]) => {
@@ -80,7 +85,15 @@ export function usePerformanceMetrics(props, t) {
   );
 
   // 两个方向共用最近 30 次采样的峰值刻度，便于比较实际吞吐量。
-  const peak = computed(() => Math.max(1, ...samples.value.flat().filter(Number.isFinite)));
+  const peak = computed(() => {
+    let max = 1;
+    for (const pair of samples.value) {
+      for (const rate of pair) {
+        if (Number.isFinite(rate) && rate > max) max = rate;
+      }
+    }
+    return max;
+  });
   function trend(direction) {
     let command = "M";
     let path = "";
@@ -121,10 +134,13 @@ export function usePerformanceMetrics(props, t) {
     const hasIoRate = metrics.diskReadRate != null || metrics.diskWriteRate != null;
     return [
       [t("overview.runtime.load"), load || "-"],
-      [t("overview.runtime.uptime"), formatDuration(metrics.uptimeSeconds)],
+      [t("overview.runtime.uptime"), formatDuration(metrics.uptimeSeconds, t)],
       [t("overview.runtime.processes"), formatInteger(metrics.processCount)],
       [t("overview.runtime.threads"), formatInteger(metrics.threadCount)],
-      [t("overview.runtime.available"), metrics.memoryAvailable == null ? "-" : formatBytes(metrics.memoryAvailable)],
+      [
+        t("overview.runtime.available"),
+        metrics.memoryAvailable == null ? "-" : formatBytes(metrics.memoryAvailable),
+      ],
       [
         t("overview.runtime.swap"),
         metrics.swapTotal ? usageText(metrics.swapUsed, metrics.swapTotal) : "-",

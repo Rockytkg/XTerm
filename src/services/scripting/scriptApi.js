@@ -214,7 +214,9 @@ export function createScriptApi({ run, context, lifecycle, runtime, log }) {
         if (runtime.paused) {
           entry.pausedChars += text.length;
           if (entry.pausedChars > MAX_OUTPUT_BUFFER_CHARS) {
-            entry.chunks = [sliceGraphemeSuffix(entry.chunks.join(""), MAX_OUTPUT_BUFFER_CHARS / 2)];
+            entry.chunks = [
+              sliceGraphemeSuffix(entry.chunks.join(""), MAX_OUTPUT_BUFFER_CHARS / 2),
+            ];
             entry.pausedChars = 0;
           }
         }
@@ -267,7 +269,10 @@ export function createScriptApi({ run, context, lifecycle, runtime, log }) {
         );
         entry.literalMatcher = buildLiteralMatcher(entry.patterns);
       }
-      entry.overlap = Math.max(0, (entry.literalMatcher?.maxLength ?? entry.pattern?.length ?? 1) - 1);
+      entry.overlap = Math.max(
+        0,
+        (entry.literalMatcher?.maxLength ?? entry.pattern?.length ?? 1) - 1,
+      );
       const timeout = Number(timeoutMs);
       // timeout<=0 表示永不超时；非有限输入（如 "abc"→NaN）回退默认超时，
       // 避免静默变成永不超时。自定义错误信息优先，缺省走 i18n。

@@ -1,14 +1,12 @@
 <script setup>
-import { computed } from "vue";
 import { storeToRefs } from "pinia";
 import { useWorkspaceStore } from "../stores/workspaceStore";
-import SftpWorkspacePane from "./workspace/SftpWorkspacePane.vue";
+import SftpPanel from "../components/SftpPanel.vue";
 import TerminalWorkspacePane from "./workspace/TerminalWorkspacePane.vue";
 import WorkspaceEmptyState from "./workspace/WorkspaceEmptyState.vue";
 import { useWorkspaceDecks } from "./workspace/useWorkspaceDecks";
 
 const workspace = useWorkspaceStore();
-const { sessionRuntime } = workspace;
 
 const props = defineProps({
   searchOpenToken: { type: Number, default: 0 },
@@ -19,32 +17,17 @@ const {
   activeRemoteWorkingDirectory,
   activeTab,
   activeTerminalSize,
-  connections,
   isDark,
   openSessions,
   preferences,
   sessionRecordings,
 } = storeToRefs(workspace);
 
-const showEmptyState = computed(
-  () =>
-    connections.value.length === 0 ||
-    openSessions.value.length === 0 ||
-    !activeConnectionInfo.value,
-);
-const {
-  activeConnectionId,
-  canUseSftp,
-  sftpSessions,
-  runtimeModeFor,
-  terminalOptions,
-} = useWorkspaceDecks({
+const { activeConnectionId, sftpConnection, runtimeModeFor, terminalOptions } = useWorkspaceDecks({
   activeConnectionInfo,
   activeTab,
   isDark,
-  openSessions,
   preferences,
-  sessionRuntime,
 });
 
 // “无 SFTP 能力则切回 shell”由常驻的 AppShell 壳层控制器
@@ -76,20 +59,11 @@ function handleTerminalResize(sessionId, size) {
 function isRecordingActive(sessionId) {
   return !!sessionRecordings.value.get(sessionId)?.active;
 }
-
-/**
- * Forwards a recorded terminal output chunk to the workspace store.
- * @param {string} connectionId - The connection that produced the chunk
- * @param {string} chunk - The recorded terminal output chunk
- */
-function handleRecordChunk(connectionId, chunk) {
-  workspace.recordTerminalChunk(connectionId, chunk);
-}
 </script>
 
 <template>
   <div class="flex ui-fill-block flex-col overflow-hidden">
-    <WorkspaceEmptyState v-if="showEmptyState" />
+    <WorkspaceEmptyState v-if="!activeConnectionInfo" />
 
     <template v-else>
       <!-- v-show (not v-if): xterm.js addon attaches to the DOM and cannot
@@ -103,19 +77,25 @@ function handleRecordChunk(connectionId, chunk) {
         :sessions="openSessions"
         :terminal-options="terminalOptions"
         @font-size-change="preferences.terminalFontSize = $event"
-        @record-chunk="handleRecordChunk"
+        @record-chunk="workspace.recordTerminalChunk"
         @resize="handleTerminalResize"
         @retry-connection="workspace.reconnectSession"
         @terminal-ready="workspace.markTerminalPresentationReady"
       />
 
-      <!-- v-if: SFTP pane has no persistent DOM attachment; safe to destroy/recreate on tab switch -->
-      <SftpWorkspacePane
-        v-if="activeTab === 'sftp' && canUseSftp"
-        :active-connection-id="activeConnectionId"
-        :sessions="sftpSessions"
-        :working-directory="activeRemoteWorkingDirectory"
-      />
+      <section
+        v-if="sftpConnection"
+        class="relative flex flex-1 min-h-0 overflow-hidden"
+      >
+        <SftpPanel
+          :key="activeConnectionId"
+          class="absolute inset-0"
+          :connection="sftpConnection"
+          :session-id="sftpConnection.sessionId"
+          :working-directory="activeRemoteWorkingDirectory"
+          visible
+        />
+      </section>
     </template>
   </div>
 </template>

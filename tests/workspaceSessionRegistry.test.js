@@ -1,3 +1,4 @@
+import { computed } from "vue";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CONNECTION_EVENT } from "../src/stores/connectionStateMachine.js";
@@ -128,4 +129,26 @@ test("reconnecting discards unconsumed output from the previous session", () => 
   });
   registry.beginSessionAttempt("tab", "profile", 2, "second");
   assert.equal(registry.takeFinalOutput("tab"), null);
+});
+
+test("metrics updates invalidate only subscribers to that session's metrics", () => {
+  const registry = createWorkspaceSessionRegistry();
+  registry.beginSessionAttempt("a", "profile", 1, "request");
+  let reads = 0;
+  const state = computed(() => {
+    reads++;
+    return registry.getConnectionState("a");
+  });
+  const metrics = computed(() => registry.getRuntimeMetrics("a"));
+  const first = state.value;
+  assert.equal(metrics.value, null);
+  registry.setRuntimeMetrics("a", { latencyMs: 1 });
+  assert.equal(metrics.value.latencyMs, 1);
+  registry.setRuntimeMetrics("a", null);
+  assert.equal(metrics.value, null);
+  registry.beginSessionAttempt("b", "profile", 2, "other");
+  assert.equal(state.value, first);
+  assert.equal(reads, 1);
+  registry.clearConnectionRuntime("a");
+  assert.notEqual(state.value, first);
 });

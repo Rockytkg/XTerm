@@ -150,7 +150,11 @@ function checked(cmd, output, expected) {
 }
 
 function matchedLine(text) {
-  return stripControl(text).trimEnd().split(/\r\n|\r|\n/).pop().trim();
+  return stripControl(text)
+    .trimEnd()
+    .split(/\r\n|\r|\n/)
+    .pop()
+    .trim();
 }
 
 function detectState(text) {
@@ -261,15 +265,22 @@ async function identify(expected) {
   // 型号字段优先。明确列出未知型号时，不能用其它行的版本信息代替。
   const fields = lines
     .map((line) =>
-      /^(?:(?:device|product|hardware|system|chassis)\s+)?(?:model(?:\s+(?:name|number|no\.?))?|product name|device type|设备型号|产品型号|型号)\s*[:：=]\s*(.*)$/i.exec(line),
+      /^(?:(?:device|product|hardware|system|chassis)\s+)?(?:model(?:\s+(?:name|number|no\.?))?|product name|device type|设备型号|产品型号|型号)\s*[:：=]\s*(.*)$/i.exec(
+        line,
+      ),
     )
     .filter(Boolean);
   const candidates = fields.length
     ? fields.map((match) => match[1])
-    : lines.filter((line) => !/\b(?:image|bootfile|filename|hostname|uptime|neighbor|supported)\b/i.test(line));
+    : lines.filter(
+        (line) => !/\b(?:image|bootfile|filename|hostname|uptime|neighbor|supported)\b/i.test(line),
+      );
   const matches = new Set();
   for (const line of candidates) {
-    const value = line.replace(/^(?:(?:DCN|Digital China|神州数码)\s+)?(?:(?:switch|router|firewall|AC)\s+)?/i, "");
+    const value = line.replace(
+      /^(?:(?:DCN|Digital China|神州数码)\s+)?(?:(?:switch|router|firewall|AC)\s+)?/i,
+      "",
+    );
     const devices = Object.values(DEVICES).filter((device) =>
       device.patterns.some((pattern) => {
         const match = pattern.exec(value);
@@ -278,7 +289,8 @@ async function identify(expected) {
         return /^(?:[A-Z]{1,3})?(?:[-_][A-Z0-9]+)*(?=$|[\s,(，])/i.test(suffix);
       }),
     );
-    if (fields.length && !devices.length) throw new Error("型号字段无法识别，请核对 show version 输出");
+    if (fields.length && !devices.length)
+      throw new Error("型号字段无法识别，请核对 show version 输出");
     if (!devices.length) continue;
     for (const device of Object.values(DEVICES)) {
       if (device.patterns.some((pattern) => pattern.test(value))) matches.add(device);

@@ -1,30 +1,15 @@
 import { ref } from "vue";
 
-const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
+const reducedMotion = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)");
+const motionActive = ref(!reducedMotion?.matches);
 
-let motionPreferenceEnabled = true;
-
-// 模块加载即初始化 matchMedia：若惰性到首次读取才创建，下面的 change 监听器
-// 会在查询对象存在之前执行注册，系统级 reduced-motion 切换将永远收不到回调。
-// 非浏览器环境（node --test 单测）无 window/document，全部按 null 回退。
-const reducedMotionQuery =
-  typeof window === "undefined" ? null : (window.matchMedia?.(REDUCED_MOTION_QUERY) ?? null);
-
-// 响应式镜像：偏好/系统设置变化时写入，computed/watch 读取 motionEnabled()
-// 才能获得重算依赖（直接读模块级布尔值不会被 Vue 追踪）。
-const motionActive = ref(true);
-
-function setRootMotionState() {
-  const enabled = motionPreferenceEnabled && !reducedMotionQuery?.matches;
-  if (typeof document !== "undefined") {
-    document.documentElement.dataset.motion = enabled ? "on" : "off";
-  }
-  motionActive.value = enabled;
+function updateMotion(event) {
+  motionActive.value = !event.matches;
 }
 
-export function setMotionPreferenceEnabled(enabled) {
-  motionPreferenceEnabled = !!enabled;
-  setRootMotionState();
+reducedMotion?.addEventListener("change", updateMotion);
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => reducedMotion?.removeEventListener("change", updateMotion));
 }
 
 export function motionEnabled() {
@@ -53,6 +38,3 @@ export function getSortableMotion() {
     easing: readMotionToken("--motion-ease", "cubic-bezier(0.25, 0.1, 0.25, 1)"),
   };
 }
-
-setRootMotionState();
-reducedMotionQuery?.addEventListener?.("change", setRootMotionState);

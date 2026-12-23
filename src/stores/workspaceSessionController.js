@@ -52,8 +52,6 @@ export function createWorkspaceSessionController({
   patchConnection,
   preferences,
   refreshConnectionList,
-  addSessionToTabOrder,
-  removeSessionFromTabOrder,
   removeExternalConnection,
   removeSessionInstance,
   removeProfile,
@@ -128,7 +126,10 @@ export function createWorkspaceSessionController({
   });
 
   function firstOpenConnectionId() {
-    return [...activeSessions.value].find((sessionId) => getSessionInstance(sessionId)) ?? "";
+    for (const id of activeSessions.value) {
+      if (getSessionInstance(id)) return id;
+    }
+    return "";
   }
 
   function connectionIdForSession(sessionId) {
@@ -157,8 +158,7 @@ export function createWorkspaceSessionController({
       // An early failed/closed event was replayed during binding.
       clearSessionInstanceTerminalSession?.(session.id);
     }
-    activeSessions.value = new Set([...activeSessions.value, session.id]);
-    addSessionToTabOrder?.(session.id);
+    activeSessions.value.add(session.id);
     activeConnection.value = session.id;
     activeTab.value = options.preserveActiveTab ? activeTab.value : "shell";
     logger.info("session.frontend.opened", {
@@ -177,8 +177,7 @@ export function createWorkspaceSessionController({
     const existing = existingSessionId ? getSessionInstance(existingSessionId) : null;
     const session = existing || createPendingSessionInstance?.(connectionId);
     if (!session) return null;
-    activeSessions.value = new Set([...activeSessions.value, session.id]);
-    addSessionToTabOrder?.(session.id);
+    activeSessions.value.add(session.id);
     activeConnection.value = session.id;
     activeTab.value = options.preserveActiveTab ? activeTab.value : "shell";
     logger.info("session.frontend.pending_opened", {
@@ -358,9 +357,8 @@ export function createWorkspaceSessionController({
       } finally {
         serialSessionProfiles.delete(id);
         sessionRegistry.clearConnectionRuntime(id);
-        activeSessions.value = new Set([...activeSessions.value].filter((s) => s !== id));
+        activeSessions.value.delete(id);
         removeSessionInstance?.(id);
-        removeSessionFromTabOrder?.(id);
         if (activeConnection.value === id) {
           activeConnection.value = firstOpenConnectionId();
         }
@@ -443,8 +441,7 @@ export function createWorkspaceSessionController({
             connectionId,
             sessionId: reusableSerialSession.id,
           });
-          activeSessions.value = new Set([...activeSessions.value, reusableSerialSession.id]);
-          addSessionToTabOrder?.(reusableSerialSession.id);
+          activeSessions.value.add(reusableSerialSession.id);
           activeConnection.value = reusableSerialSession.id;
           activeTab.value = options.preserveActiveTab ? activeTab.value : "shell";
           return true;
@@ -489,10 +486,7 @@ export function createWorkspaceSessionController({
       });
       if (prepared.created) {
         removeSessionInstance?.(frontendSessionId);
-        activeSessions.value = new Set(
-          [...activeSessions.value].filter((s) => s !== frontendSessionId),
-        );
-        removeSessionFromTabOrder?.(frontendSessionId);
+        activeSessions.value.delete(frontendSessionId);
       }
       return false;
     }
@@ -563,8 +557,7 @@ export function createWorkspaceSessionController({
     const sessionId = session?.id || "";
     const terminalSessionId = session?.sessionId || "";
     if (!sessionId || !terminalSessionId || connectionRuntime.isPending(sessionId)) return false;
-    activeSessions.value = new Set([...activeSessions.value, sessionId]);
-    addSessionToTabOrder?.(sessionId);
+    activeSessions.value.add(sessionId);
     activeConnection.value = sessionId;
     activeTab.value = "shell";
     redetectSerialAutoBaud(sessionId).catch((error) => {

@@ -21,7 +21,7 @@ import {
 
 const ReleaseNotes = defineAsyncComponent(() => import("./ReleaseNotes.vue"));
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const { status, dialogOpen } = useUpdateChecker();
 
 const releaseTitle = computed(
@@ -33,7 +33,7 @@ const publishedAtText = computed(() => {
   if (!raw) return "";
   const date = new Date(raw);
   if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleString();
+  return date.toLocaleString(locale.value);
 });
 
 const cumulativeNotes = ref("");

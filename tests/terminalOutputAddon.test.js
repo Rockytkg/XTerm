@@ -39,7 +39,6 @@ test("output queued before the terminal is activated is dropped", async () => {
   const addon = createAddon();
   addon.queue("before-activate");
 
-
   const terminal = createTerminal();
   addon.activate(terminal);
   await addon.waitForFlush();
@@ -172,7 +171,10 @@ test("serial submits both echoes before the first parse callback and releases on
   const first = addon.waitForFlush();
   addon.queue("b");
   const second = addon.waitForFlush();
-  assert.deepEqual(writes.map(({ data }) => data), ["a", "b"]);
+  assert.deepEqual(
+    writes.map(({ data }) => data),
+    ["a", "b"],
+  );
   writes[0].done();
   await first;
   addon.drop();

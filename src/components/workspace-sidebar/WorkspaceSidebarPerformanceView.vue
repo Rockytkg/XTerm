@@ -10,9 +10,9 @@ const props = defineProps({
   runtimeMetrics: { type: Object, default: null },
 });
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const { detailRows, latencyMs, networkRates, runtimeUnavailable, statCards } =
-  usePerformanceMetrics(props, t);
+  usePerformanceMetrics(props, t, locale);
 </script>
 
 <template>

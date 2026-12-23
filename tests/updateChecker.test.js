@@ -4,9 +4,8 @@ import { test } from "node:test";
 
 register("./helpers/mockIpcCoreLoader.mjs", import.meta.url);
 
-const { ipcCoreState, resetIpcCoreState, resolveNext, rejectNext } = await import(
-  "./helpers/mockIpcCore.mjs"
-);
+const { ipcCoreState, resetIpcCoreState, resolveNext, rejectNext } =
+  await import("./helpers/mockIpcCore.mjs");
 const { preferences } = await import("../src/composables/useAppPreferences.js");
 
 // 每个用例一份独立的 checker 模块实例：模块级缓存（新鲜度、in-flight）互不影响；
@@ -88,10 +87,7 @@ test("manual check always requests and opens the dialog on update", async () => 
 
   const manual = checker.runManualUpdateCheck();
   assert.equal(checkCalls().length, 2);
-  resolveNext(
-    "check_for_updates",
-    updateStatus({ latestVersion: "1.1.0", updateAvailable: true }),
-  );
+  resolveNext("check_for_updates", updateStatus({ latestVersion: "1.1.0", updateAvailable: true }));
   const status = await manual;
   assert.equal(status.updateAvailable, true);
   assert.equal(dialogOpen.value, true);

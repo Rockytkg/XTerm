@@ -32,7 +32,7 @@ XTerm 是桌面终端工作区，不是营销页或展示型网站。界面应�
 
 - `src/layouts/AppShell.vue`：桌面窗口壳层，负责标题栏、主导航和路由出口。
 - `SessionsView.vue`（`/sessions`）：连接列表、连接新增/编辑/删除和进入工作区。
-- `DashboardView.vue`（`/workspace`）：活动工作区，由 `src/views/workspace/` 下的终端面板（`TerminalWorkspacePane.vue`）和按连接类型出现的 SFTP 面板（`SftpWorkspacePane.vue`）组成。
+- `DashboardView.vue`（`/workspace`）：活动工作区，由终端面板（`TerminalWorkspacePane.vue`）和按当前会话能力挂载的 SFTP 面板（`SftpPanel.vue`）组成。
 - `KeysView.vue`（`/keys`）：密码和 SSH 私钥凭证管理，内嵌 `CredentialGraphView.vue` 凭证关系图谱视图（`/credential-graph` 重定向到 `/keys`）。
 - `ScriptsView.vue`（`/scripts`）：脚本库，管理终端自动化脚本（新建、编辑、导入导出、更新检测）。
 - `SettingsLayout.vue`（`/settings`）：设置壳层，子页面位于 `src/views/settings/`。
@@ -216,7 +216,7 @@ SFTP 只在 SSH 会话可用时出现。
 - 终端输入、输出、滚动、尺寸同步和 xterm 渲染链路禁止接入应用级动效。
 - SFTP 传输进度、加载旋转（共享 `motion-spin` keyframes + `--motion-duration-spin`）、按钮 hover/focus 等局部状态使用 CSS token。
 - 图谱布局、拖拽排序等领域库自带运动只保留必要参数；sortablejs 的拖拽时长/缓动经 `getSortableMotion()` 运行时读取 CSS token，保持单一来源。
-- 所有应用级动效必须同时尊重系统 `prefers-reduced-motion`（JS 写入 `data-motion="off"`，CSS 另有纯媒体查询兜底）和应用内 `enableAnimations` 偏好。
+- 应用动效跟随系统 `prefers-reduced-motion`。CSS 使用媒体查询，JS 通过 `motionEnabled()` 读取并响应系统设置变化。
 
 ### 国际化
 

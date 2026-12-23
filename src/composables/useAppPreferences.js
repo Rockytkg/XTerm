@@ -1,11 +1,11 @@
-import { computed, nextTick, reactive, ref, watch } from "vue";
-import { commitLocale, loadLocaleMessages, resolveLocale } from "../i18n";
+import { computed, effectScope, nextTick, reactive, ref, watch } from "vue";
+import { commitLocale, resolveLocale } from "../i18n";
 import { getPreferences, resetPreferencesStore, setPreference } from "../services/preferences";
 import { setWindowBackgroundColor } from "../services/system";
 import { cssColorToRgb } from "../utils/color";
 import { createLogger } from "../utils/logger";
 import { noop } from "../utils/noop";
-import { motionEnabled, setMotionPreferenceEnabled } from "../utils/motion";
+import { motionEnabled } from "../utils/motion";
 import { applyUiTheme, resolveEffectiveTheme, resolveUiThemeAttribute } from "../utils/uiThemes";
 
 const logger = createLogger("frontend.preferences");
@@ -14,15 +14,14 @@ const PREFERENCES_SAVE_DEBOUNCE_MS = 300;
 const THEME_TRANSITION_CLASS = "theme-transition-running";
 
 export const preferences = reactive({});
-let preferencesLoaded = false;
+const preferenceScope = effectScope(true);
+let resetRequest = null;
 let windowBackgroundReady = false;
 let preferencesSaveTimer = 0;
 let persistedPreferenceSnapshot = {};
 let themeTransitionActive = false;
 let pendingTheme = null;
-let localeApplySequence = 0;
 let initialPreferencesReady = null;
-let preferenceWatchersPaused = false;
 let systemThemeQuery = null;
 let stopSystemThemeListener = null;
 
@@ -33,33 +32,6 @@ function replacePreferenceState(next) {
     if (!(key in next)) delete preferences[key];
   }
   Object.assign(preferences, next);
-}
-
-/**
- * Full serialization of every registered preference key — used to seed the
- * persisted snapshot at startup / reset.
- */
-function serializedPreferenceSnapshot(source) {
-  const snapshot = {};
-  for (const [key, value] of Object.entries(source)) {
-    snapshot[key] = String(value);
-  }
-  return snapshot;
-}
-
-/**
- * Compute which preferences have changed vs the last persisted snapshot,
- * and return only the changed entries.
- */
-function computePreferenceChanges(source) {
-  const changed = {};
-  for (const [key, value] of Object.entries(source)) {
-    const serialized = String(value);
-    if (persistedPreferenceSnapshot[key] !== serialized) {
-      changed[key] = serialized;
-    }
-  }
-  return changed;
 }
 
 const resolvedTheme = computed(() =>
@@ -87,16 +59,6 @@ function startSystemThemeListener() {
     systemThemeQuery = null;
     stopSystemThemeListener = null;
   };
-}
-
-async function applyLocale(locale) {
-  const resolvedLocale = resolveLocale(locale);
-  const sequence = ++localeApplySequence;
-  await loadLocaleMessages(resolvedLocale);
-  if (sequence === localeApplySequence) {
-    commitLocale(resolvedLocale);
-    if (preferences.locale !== resolvedLocale) preferences.locale = resolvedLocale;
-  }
 }
 
 function applyUiFontSize(value) {
@@ -132,15 +94,6 @@ export function syncWindowBackgroundColor() {
   });
 }
 
-async function applyPreferenceSideEffects(source) {
-  setMotionPreferenceEnabled(source.enableAnimations);
-  applyCurrentTheme();
-  applyUiFontSize(source.uiFontSize);
-  await applyLocale(source.locale).catch((error) => {
-    logger.error("locale.apply.failed", error);
-  });
-}
-
 /**
  * 在根元素上记录扩散原点（视口百分比）。
  *
@@ -169,17 +122,27 @@ function clearThemeTransitionOrigin() {
   rootStyle.removeProperty("--theme-transition-y");
 }
 
-async function applySavedPreferences(normalized) {
-  preferencesLoaded = false;
-  preferenceWatchersPaused = true;
-  try {
-    replacePreferenceState(normalized);
-    persistedPreferenceSnapshot = serializedPreferenceSnapshot(normalized);
-    await applyPreferenceSideEffects(normalized);
-  } finally {
-    preferenceWatchersPaused = false;
-    preferencesLoaded = true;
-  }
+function applySavedPreferences(saved) {
+  const next = { ...saved, locale: resolveLocale(saved?.locale) };
+  replacePreferenceState(next);
+  persistedPreferenceSnapshot = Object.fromEntries(
+    Object.entries(next).map(([key, value]) => [key, String(value)]),
+  );
+}
+
+// 首次读取完成后才启动副作用。重置与普通编辑共用同一组监听器。
+function watchPreferences() {
+  const immediate = { immediate: true };
+  watch([resolvedTheme, activeUiTheme], applyCurrentTheme, immediate);
+  watch(() => preferences.uiFontSize, applyUiFontSize, immediate);
+  watch(
+    () => preferences.locale,
+    (value) => {
+      preferences.locale = commitLocale(value);
+    },
+    immediate,
+  );
+  watch(preferences, schedulePreferenceSave, { deep: 1, flush: "post" });
 }
 
 async function hydratePreferences() {
@@ -191,7 +154,8 @@ async function hydratePreferences() {
     logger.error("hydrate.failed", error);
     throw error;
   }
-  await applySavedPreferences(saved || {});
+  applySavedPreferences(saved);
+  preferenceScope.run(watchPreferences);
   logger.info("hydrate.success", {
     theme: preferences.theme,
     locale: preferences.locale,
@@ -212,130 +176,100 @@ export function initializePreferences() {
 // 按批次串行保存。上一批完成后再计算差异，防止快速改回原值时漏写。
 let pendingSave = Promise.resolve();
 
-async function persistChanges(value) {
-  const changes = Object.entries(computePreferenceChanges(value));
-  await Promise.all(
-    changes.map(async ([key, serialized]) => {
-      try {
-        await setPreference(key, serialized);
-        persistedPreferenceSnapshot[key] = serialized;
-      } catch (error) {
-        logger.error("persist.failed", { key, error });
-      }
-    }),
-  );
+async function persistChanges() {
+  const writes = [];
+  for (const [key, value] of Object.entries(preferences)) {
+    const serialized = String(value);
+    if (persistedPreferenceSnapshot[key] === serialized) continue;
+    writes.push(
+      setPreference(key, serialized).then(
+        () => {
+          persistedPreferenceSnapshot[key] = serialized;
+        },
+        (error) => logger.error("persist.failed", { key, error }),
+      ),
+    );
+  }
+  await Promise.all(writes);
 }
 
-function schedulePreferenceSave(value) {
+function schedulePreferenceSave() {
+  if (resetRequest) return;
   window.clearTimeout(preferencesSaveTimer);
   preferencesSaveTimer = window.setTimeout(() => {
     preferencesSaveTimer = 0;
-    pendingSave = pendingSave.then(() => persistChanges(value));
+    pendingSave = pendingSave.then(persistChanges);
   }, PREFERENCES_SAVE_DEBOUNCE_MS);
 }
 
-const stopPreferencePersistenceWatch = watch(
-  () => ({ ...preferences }),
-  (value) => {
-    if (preferencesLoaded) {
-      schedulePreferenceSave(value);
-    }
-  },
-  { flush: "post" },
-);
+function toggleTheme(event) {
+  const cycle = { light: "dark", dark: "auto", auto: "light" };
+  const current = pendingTheme ?? preferences.theme;
+  const next = cycle[current] ?? "light";
+  logger.info("theme.toggle", { current, next });
 
-const stopLocaleWatch = watch(
-  () => preferences.locale,
-  (locale) => {
-    if (preferenceWatchersPaused || !preferencesLoaded) return;
-    applyLocale(locale).catch((error) => {
-      logger.error("locale.apply.failed", error);
+  // 快照回调前的连续点击合并为最后一次选择，避免旧回调覆盖新状态。
+  if (pendingTheme !== null) {
+    pendingTheme = next;
+    return;
+  }
+
+  if (
+    themeTransitionActive ||
+    !motionEnabled() ||
+    typeof document.startViewTransition !== "function" ||
+    resolveEffectiveTheme(next, systemPrefersDark.value) === resolvedTheme.value
+  ) {
+    preferences.theme = next;
+    return;
+  }
+
+  themeTransitionActive = true;
+  pendingTheme = next;
+  setThemeTransitionOrigin(event);
+  function commitPendingTheme() {
+    if (pendingTheme !== null && preferences.theme === current) preferences.theme = pendingTheme;
+    pendingTheme = null;
+    return nextTick();
+  }
+  void transitionTheme(commitPendingTheme);
+}
+
+async function transitionTheme(commit) {
+  const root = document.documentElement;
+  root.classList.add(THEME_TRANSITION_CLASS);
+  try {
+    await document.startViewTransition(commit).finished;
+  } catch (error) {
+    await commit();
+    logger.warn("theme.transition.failed", error);
+  } finally {
+    root.classList.remove(THEME_TRANSITION_CLASS);
+    clearThemeTransitionOrigin();
+    themeTransitionActive = false;
+  }
+}
+
+function resetPreferences() {
+  if (resetRequest) return resetRequest;
+  window.clearTimeout(preferencesSaveTimer);
+  preferencesSaveTimer = 0;
+  pendingTheme = null;
+  resetRequest = pendingSave
+    .then(() => resetPreferencesStore())
+    .then(applySavedPreferences)
+    .finally(() => {
+      resetRequest = null;
+    })
+    .catch((error) => {
+      schedulePreferenceSave();
+      throw error;
     });
-  },
-);
-
-const stopThemeWatch = watch([resolvedTheme, activeUiTheme], applyCurrentTheme);
-
-const stopAnimationWatch = watch(
-  () => preferences.enableAnimations,
-  (enabled) => {
-    if (!preferenceWatchersPaused && preferencesLoaded) setMotionPreferenceEnabled(enabled);
-  },
-);
-
-const stopUiFontSizeWatch = watch(
-  () => preferences.uiFontSize,
-  (value) => {
-    if (!preferenceWatchersPaused && preferencesLoaded) applyUiFontSize(value);
-  },
-);
+  return resetRequest;
+}
 
 export function useAppPreferences() {
-  initializePreferences().catch(noop);
-
-  function toggleTheme(event) {
-    const cycle = { light: "dark", dark: "auto", auto: "light" };
-    const current = pendingTheme ?? preferences.theme;
-    const next = cycle[current] ?? "light";
-    logger.info("theme.toggle", { current, next });
-
-    // 快照回调前的连续点击合并为最后一次选择，避免旧回调覆盖新状态。
-    if (pendingTheme !== null) {
-      pendingTheme = next;
-      return;
-    }
-
-    if (
-      themeTransitionActive ||
-      !motionEnabled() ||
-      typeof document.startViewTransition !== "function" ||
-      resolveEffectiveTheme(next, systemPrefersDark.value) === resolvedTheme.value
-    ) {
-      preferences.theme = next;
-      return;
-    }
-
-    themeTransitionActive = true;
-    pendingTheme = next;
-    setThemeTransitionOrigin(event);
-    function commitPendingTheme() {
-      if (pendingTheme !== null && preferences.theme === current) preferences.theme = pendingTheme;
-      pendingTheme = null;
-      return nextTick();
-    }
-    void transitionTheme(commitPendingTheme);
-  }
-
-  async function transitionTheme(commit) {
-    const root = document.documentElement;
-    root.classList.add(THEME_TRANSITION_CLASS);
-    try {
-      await document.startViewTransition(commit).finished;
-    } catch (error) {
-      await commit();
-      logger.warn("theme.transition.failed", error);
-    } finally {
-      root.classList.remove(THEME_TRANSITION_CLASS);
-      clearThemeTransitionOrigin();
-      themeTransitionActive = false;
-    }
-  }
-
-  async function resetPreferences() {
-    window.clearTimeout(preferencesSaveTimer);
-    preferencesSaveTimer = 0;
-    preferencesLoaded = false;
-    try {
-      await pendingSave;
-      const defaults = await resetPreferencesStore();
-      await applySavedPreferences(defaults);
-    } catch (error) {
-      preferencesLoaded = true;
-      schedulePreferenceSave({ ...preferences });
-      throw error;
-    }
-  }
-
+  if (!initialPreferencesReady) initializePreferences().catch(noop);
   return {
     activeUiTheme,
     isDark,
@@ -348,11 +282,7 @@ export function useAppPreferences() {
 
 if (import.meta.hot) {
   import.meta.hot.dispose(() => {
-    stopPreferencePersistenceWatch();
-    stopLocaleWatch();
-    stopThemeWatch();
-    stopAnimationWatch();
-    stopUiFontSizeWatch();
+    preferenceScope.stop();
     stopSystemThemeListener?.();
     window.clearTimeout(preferencesSaveTimer);
     preferencesSaveTimer = 0;

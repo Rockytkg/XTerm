@@ -1,25 +1,16 @@
 import { useTerminalHighlightSchemes } from "../../composables/useHighlightSchemes";
 import { computed } from "vue";
 import { useRoute } from "vue-router";
-import { connectionCan, runtimeCan } from "../../utils/connectionCapabilities";
+import { connectionCan } from "../../utils/connectionCapabilities";
 
-export function useWorkspaceDecks({
-  activeConnectionInfo,
-  activeTab,
-  isDark,
-  openSessions,
-  preferences,
-  sessionRuntime,
-}) {
+export function useWorkspaceDecks({ activeConnectionInfo, activeTab, isDark, preferences }) {
   const schemes = useTerminalHighlightSchemes();
-  const canUseSftp = computed(() => connectionCan(activeConnectionInfo.value, "sftp"));
   const activeConnectionId = computed(() => activeConnectionInfo.value?.id || "");
   // KeepAlive 缓存期间也会创建新面板，必须等路由返回工作区后才激活。
   const route = useRoute();
   const shellWorkspaceActive = computed(
     () => route.name === "workspace" && activeTab.value === "shell",
   );
-  const sftpWorkspaceActive = computed(() => activeTab.value === "sftp");
 
   const resolvedTerminalTheme = computed(() => {
     if (!preferences.value.terminalThemeFollowApp) return preferences.value.terminalTheme;
@@ -61,11 +52,11 @@ export function useWorkspaceDecks({
     terminalHighlightSchemes: schemes.value,
   }));
 
-  const sftpSessions = computed(() =>
-    sftpWorkspaceActive.value
-      ? openSessions.value.filter((session) => runtimeCan(sessionRuntime?.(session.id), "sftp"))
-      : [],
-  );
+  const sftpConnection = computed(() => {
+    const session = activeConnectionInfo.value;
+    if (activeTab.value !== "sftp" || !connectionCan(session, "sftp")) return null;
+    return { ...session, id: session.connectionId };
+  });
 
   function runtimeModeFor(connectionId) {
     if (!connectionId) return "inactive";
@@ -76,8 +67,7 @@ export function useWorkspaceDecks({
 
   return {
     activeConnectionId,
-    canUseSftp,
-    sftpSessions,
+    sftpConnection,
     runtimeModeFor,
     terminalOptions,
   };

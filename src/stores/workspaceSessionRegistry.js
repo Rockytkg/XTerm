@@ -1,4 +1,4 @@
-import { shallowRef, triggerRef } from "vue";
+import { shallowReactive } from "vue";
 import {
   CONNECTION_EVENT,
   IDLE_CONNECTION_STATE,
@@ -23,7 +23,7 @@ function sameValue(a, b) {
 }
 
 function hasRuntimeMetricChanges(previous, next) {
-  if (!previous) return true;
+  if (!previous || !next) return previous !== next;
   const previousKeys = Object.keys(previous);
   const nextKeys = Object.keys(next);
   if (previousKeys.length !== nextKeys.length) return true;
@@ -31,19 +31,19 @@ function hasRuntimeMetricChanges(previous, next) {
 }
 
 export function createWorkspaceSessionRegistry({ onRetireBackendSession } = {}) {
-  const records = shallowRef(new Map());
+  const records = shallowReactive(new Map());
   const frontendSessionByBackendSession = new Map();
   const frontendSessionByOpenRequest = new Map();
   const pendingBackendEvents = new Map();
   const retiredBackendSessions = new Set();
 
-  function emptyRecord(connectionId = "") {
+  function emptyRecord() {
     return {
       activeChannelId: null,
       attemptToken: null,
       backendSessionId: "",
       capabilities: EMPTY_CONNECTION_CAPABILITIES,
-      connectionId,
+      connectionId: "",
       connectionState: IDLE_CONNECTION_STATE,
       finalOutput: null,
       openRequestId: "",
@@ -55,27 +55,15 @@ export function createWorkspaceSessionRegistry({ onRetireBackendSession } = {}) 
   }
 
   function recordFor(frontendSessionId) {
-    return frontendSessionId ? records.value.get(frontendSessionId) : undefined;
+    return frontendSessionId ? records.get(frontendSessionId) : undefined;
   }
 
-  function ensureRecord(frontendSessionId, connectionId = "") {
-    if (!frontendSessionId) return null;
-    const existing = records.value.get(frontendSessionId);
-    if (existing) return existing;
-    const next = emptyRecord(connectionId);
-    records.value.set(frontendSessionId, next);
-    triggerRef(records);
-    return next;
-  }
-
+  // Map 按会话追踪，记录按字段追踪。指标采样不应触发标签和连接状态更新。
   function patchRecord(frontendSessionId, patch) {
-    const previous = ensureRecord(frontendSessionId, patch.connectionId || "");
-    if (!previous) return null;
-    const next = { ...previous, ...patch };
-    if (Object.keys(patch).every((key) => Object.is(previous[key], next[key]))) return previous;
-    records.value.set(frontendSessionId, next);
-    triggerRef(records);
-    return next;
+    if (!frontendSessionId) return;
+    const record = records.get(frontendSessionId);
+    if (record) Object.assign(record, patch);
+    else records.set(frontendSessionId, shallowReactive({ ...emptyRecord(), ...patch }));
   }
 
   function rememberRetiredBackendSession(backendSessionId) {
@@ -310,8 +298,7 @@ export function createWorkspaceSessionRegistry({ onRetireBackendSession } = {}) 
     const openRequestId = recordFor(frontendSessionId)?.openRequestId || "";
     if (openRequestId) frontendSessionByOpenRequest.delete(openRequestId);
     unbindBackendSession(frontendSessionId);
-    records.value.delete(frontendSessionId);
-    triggerRef(records);
+    records.delete(frontendSessionId);
   }
 
   function setRuntimeMetrics(frontendSessionId, metrics) {

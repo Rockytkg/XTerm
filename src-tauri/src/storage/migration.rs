@@ -271,14 +271,14 @@ mod tests {
             .write_resource(Resource::Scripts, r#"[{"id":"a","code":"new"}]"#)
             .unwrap();
         store.set_setting("proxyPort", "8888").unwrap();
-        store.set_setting("unused", "x").unwrap();
+        store.set_setting("enableAnimations", "false").unwrap();
         for _ in 0..2 {
             store.migrate_data().unwrap();
             assert_eq!(
                 store.setting_value("proxyPort").unwrap().as_deref(),
                 Some("8888")
             );
-            for key in ["unused", "userScripts"] {
+            for key in ["enableAnimations", "userScripts"] {
                 assert!(store.setting_value(key).unwrap().is_none());
             }
             assert_eq!(
@@ -293,9 +293,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store.set_setting("quickButtons", "broken").unwrap();
-        store.set_setting("unused", "x").unwrap();
+        store.set_setting("enableAnimations", "false").unwrap();
         assert!(store.migrate_data().is_err());
-        assert!(store.setting_value("unused").unwrap().is_some());
+        assert!(store.setting_value("enableAnimations").unwrap().is_some());
     }
     #[test]
     fn flat_connection_preserves_credential() {

@@ -46,26 +46,28 @@ const endpointLabel = computed(() => {
   return `${props.connection.user ? `${props.connection.user}@` : ""}${host}`;
 });
 
-// 虚拟列表滚动会对同一秒级时间戳反复触发格式化，缓存结果避免重复 toLocaleString
-const MODIFIED_TIME_CACHE_LIMIT = 256;
-const modifiedTimeCache = new Map();
-
-function formatModified(seconds) {
-  if (seconds == null) return "-";
-  const cached = modifiedTimeCache.get(seconds);
-  if (cached !== undefined) return cached;
-  const formatted = new Date(seconds * 1000).toLocaleString();
-  if (modifiedTimeCache.size >= MODIFIED_TIME_CACHE_LIMIT) {
-    // Map 按插入序迭代，淘汰最旧的条目
-    modifiedTimeCache.delete(modifiedTimeCache.keys().next().value);
-  }
-  modifiedTimeCache.set(seconds, formatted);
-  return formatted;
-}
-
-// 语言切换会改变本地化日期格式，缓存随之失效
-watch(locale, () => {
-  modifiedTimeCache.clear();
+// 复用当前语言的格式化器，切换语言时同时替换缓存和传给表格的函数。
+const formatModified = computed(() => {
+  const formatter = new Intl.DateTimeFormat(locale.value, {
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "numeric",
+    second: "numeric",
+  });
+  const cache = new Map();
+  return (seconds) => {
+    if (seconds == null) return "-";
+    const cached = cache.get(seconds);
+    if (cached !== undefined) return cached;
+    const date = new Date(seconds * 1000);
+    if (Number.isNaN(date.getTime())) return "-";
+    const formatted = formatter.format(date);
+    if (cache.size >= 256) cache.delete(cache.keys().next().value);
+    cache.set(seconds, formatted);
+    return formatted;
+  };
 });
 
 function fileTypeLabel(entry) {

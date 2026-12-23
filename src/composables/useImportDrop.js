@@ -17,9 +17,12 @@ export function useImportDrop(ext, importFile, enabled) {
   }
 
   function inside(position) {
-    if (!Number.isFinite(position?.x) || !Number.isFinite(position?.y) || !available()) return false;
+    if (!Number.isFinite(position?.x) || !Number.isFinite(position?.y) || !available())
+      return false;
     const scale = window.devicePixelRatio || 1;
-    return importRoot.value.contains(document.elementFromPoint(position.x / scale, position.y / scale));
+    return importRoot.value.contains(
+      document.elementFromPoint(position.x / scale, position.y / scale),
+    );
   }
 
   function select(paths) {

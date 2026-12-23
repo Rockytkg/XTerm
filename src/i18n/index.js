@@ -13,6 +13,7 @@ export const languageOptions = languageConfigs.map(({ label, value }) => ({ labe
 
 export const i18n = createI18n({
   legacy: false,
+  globalInjection: false,
   locale: DEFAULT_LOCALE,
   fallbackLocale: "en-US",
   messages: Object.fromEntries(languageConfigs.map(({ value, messages }) => [value, messages])),
@@ -26,36 +27,9 @@ export function resolveLocale(locale) {
     : DEFAULT_LOCALE;
 }
 
-function setGlobalLocale(locale) {
-  const globalLocale = i18n.global.locale;
-  if (globalLocale && typeof globalLocale === "object" && "value" in globalLocale) {
-    globalLocale.value = locale;
-  } else {
-    i18n.global.locale = locale;
-  }
-}
-
-export function currentLocale() {
-  const globalLocale = i18n.global.locale;
-  return resolveLocale(
-    globalLocale && typeof globalLocale === "object" && "value" in globalLocale
-      ? globalLocale.value
-      : globalLocale,
-  );
-}
-
-/**
- * Resolves a locale and returns it via a microtask so callers can await it
- * uniformly. Messages are statically bundled, so no actual network preload
- * is necessary.
- */
-export function loadLocaleMessages(locale) {
-  return Promise.resolve(resolveLocale(locale));
-}
-
 export function commitLocale(locale) {
-  const resolvedLocale = resolveLocale(locale);
-  setGlobalLocale(resolvedLocale);
-  document.documentElement.lang = resolvedLocale;
-  return resolvedLocale;
+  const resolved = resolveLocale(locale);
+  i18n.global.locale.value = resolved;
+  document.documentElement.lang = resolved;
+  return resolved;
 }

@@ -5,6 +5,11 @@ import vue from "@vitejs/plugin-vue";
 import UnoCSS from "unocss/vite";
 
 export default defineConfig({
+  // 全部翻译通过 Composition API 使用，不注册全局组件和指令。
+  define: {
+    __VUE_I18N_LEGACY_API__: false,
+    __VUE_I18N_FULL_INSTALL__: false,
+  },
   resolve: {
     alias: {
       util: fileURLToPath(new URL("./tooling/vite/shims/node-util.js", import.meta.url)),

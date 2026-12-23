@@ -232,24 +232,20 @@ const connectionStatusDetail = computed(() => {
   return typeof detail === "string" ? detail.trim() : "";
 });
 
-const transferMessages = computed(() => {
-  const currentLocale = locale.value;
-  return {
-    currentLocale,
-    chooseUploadTitle: t("terminal.transfer.chooseUploadTitle"),
-    chooseUploadDirectoryTitle: t("terminal.transfer.chooseUploadDirectoryTitle"),
-    chooseDownloadDirectoryTitle: t("terminal.transfer.chooseDownloadDirectoryTitle"),
-    allFilesLabel: t("terminal.transfer.allFilesLabel"),
-    formatSavedFiles: (fileNames, destination) => {
-      const suffix = fileNames.length > 1 ? "Many" : "One";
-      const key = destination
-        ? `terminal.transfer.saved${suffix}To`
-        : `terminal.transfer.saved${suffix}`;
-      const label = t(key, { count: fileNames.length, destination });
-      return [label, ...fileNames].join("\r\n- ");
-    },
-  };
-});
+const transferMessages = computed(() => ({
+  chooseUploadTitle: t("terminal.transfer.chooseUploadTitle"),
+  chooseUploadDirectoryTitle: t("terminal.transfer.chooseUploadDirectoryTitle"),
+  chooseDownloadDirectoryTitle: t("terminal.transfer.chooseDownloadDirectoryTitle"),
+  allFilesLabel: t("terminal.transfer.allFilesLabel"),
+  formatSavedFiles: (fileNames, destination) => {
+    const suffix = fileNames.length > 1 ? "Many" : "One";
+    const key = destination
+      ? `terminal.transfer.saved${suffix}To`
+      : `terminal.transfer.saved${suffix}`;
+    const label = t(key, { count: fileNames.length, destination });
+    return [label, ...fileNames].join("\r\n- ");
+  },
+}));
 
 const isDisconnectedState = computed(() =>
   ["closed", "failed"].includes(props.connectionState?.status),
@@ -786,7 +782,7 @@ watch(shouldListenForDrop, (enabled) => {
 });
 
 watch(
-  () => locale.value,
+  locale,
   () => {
     trzszAddon?.setMessages(transferMessages.value);
     replayConnectionStatus();

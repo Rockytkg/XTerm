@@ -87,3 +87,43 @@ test("SSH legacy algorithms are opt-in and round-trip through the connection dia
   });
   assert.equal("sshAllowLegacyAlgorithms" in cleared.options, false);
 });
+
+test("catalog tracks individual records and isolates transient connections", () => {
+  const catalog = createWorkspaceConnectionCatalog();
+  catalog.setProfiles([{ id: "a" }, { id: "b" }]);
+  let reads = 0;
+  const session = computed(() => {
+    reads++;
+    return catalog.getConnection("a");
+  });
+  const initial = session.value;
+  catalog.patchRecord("b", { name: "changed" });
+  const profiles = catalog.profileConnections.value;
+  catalog.upsertExternal({ id: "temp" });
+  assert.strictEqual(catalog.profileConnections.value, profiles);
+  assert.strictEqual(session.value, initial);
+  assert.equal(reads, 1);
+  assert.equal(catalog.upsertExternal({ id: "a" }), false);
+  catalog.removeExternal("a");
+  assert.strictEqual(session.value, initial);
+  catalog.setProfiles([{ id: "temp" }, { id: "temp" }]);
+  assert.equal(session.value, null);
+  assert.equal(catalog.connections.value.length, 1);
+  assert.equal(catalog.getConnection("temp").external, false);
+});
+
+test("reorder rollback preserves edits and ignores missing and duplicate IDs", () => {
+  const catalog = createWorkspaceConnectionCatalog();
+  catalog.setProfiles([{ id: "a" }, { id: "b" }, { id: "c" }]);
+  const change = catalog.reorderProfiles(["b", "gone", "b"]);
+  assert.deepEqual(change.next, ["b", "a", "c"]);
+  catalog.patchRecord("a", { name: "new" });
+  catalog.removeProfile("c");
+  catalog.reorderProfiles(change.previous);
+  assert.deepEqual(
+    catalog.profileConnections.value.map(({ id }) => id),
+    ["a", "b"],
+  );
+  assert.equal(catalog.getConnection("a").name, "new");
+  assert.equal(catalog.reorderProfiles(["a"]), null);
+});

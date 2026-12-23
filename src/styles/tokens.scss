@@ -311,9 +311,4 @@
     --text-terminal: #e6edf3;
     --text-terminal-dim: #9198a1;
   }
-
-  /* --- Reduced Motion --- */
-  :root[data-motion="off"] {
-    --theme-transition-duration: 0ms;
-  }
 }

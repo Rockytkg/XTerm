@@ -37,7 +37,11 @@ if (!/^[1-9]\d{0,3}$/.test(vlan) || Number(vlan) > 4094) {
 const summary = "主机名 " + hostname + "，VLAN " + vlan;
 if (await xterm.confirm(summary + (values.save ? "，保存全部当前配置？" : "，仅修改运行配置？"))) {
   const userView = /^<[^<>\r\n]+>[ \t]*$/;
-  const lastLine = (await xterm.getScreen()).trimEnd().split(/[\r\n]/).pop().trim();
+  const lastLine = (await xterm.getScreen())
+    .trimEnd()
+    .split(/[\r\n]/)
+    .pop()
+    .trim();
   if (!userView.test(lastLine)) {
     await xterm.sendAndExpect("", [/(?:^|[\r\n])<[^<>\r\n]+>[ \t]*(?=[\r\n]|$)/], {
       timeout: 3000,

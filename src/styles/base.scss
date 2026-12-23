@@ -33,15 +33,6 @@
     cursor: not-allowed;
   }
 
-  :root[data-motion="off"] *,
-  :root[data-motion="off"] *::before,
-  :root[data-motion="off"] *::after {
-    scroll-behavior: auto !important;
-    transition: none !important;
-    animation: none !important;
-  }
-
-  /* 纯 CSS 兜底：data-motion 由 JS 写入，脚本尚未执行时系统级减动效也要生效 */
   @media (prefers-reduced-motion: reduce) {
     *,
     *::before,

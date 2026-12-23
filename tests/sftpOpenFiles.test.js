@@ -600,7 +600,7 @@ test("OpenFileView 将 mtime=0 格式化为 epoch 时间", async () => {
     openFileViewProps(),
   );
 
-  assert.equal(view.formatMtime({ mtime: 0 }), new Date(0).toLocaleString());
+  assert.equal(view.formatMtime({ mtime: 0 }), new Date(0).toLocaleString("en-US"));
   assert.equal(view.formatMtime({ mtime: null }), "-");
 });
 

@@ -434,6 +434,8 @@ export default {
       swap: "Swap",
       processes: "Processes",
       threads: "Threads",
+      daysHours: "{days}d {hours}h",
+      hoursMinutes: "{hours}h {minutes}m",
       uptime: "Uptime",
       inodes: "Inode usage",
       unavailable: "Live metrics are unavailable for this session.",
@@ -623,8 +625,6 @@ export default {
         githubDark: "GitHub Dark",
       },
       uiFontSize: "UI font size (px)",
-      enableAnimations: "Enable motion effects",
-      enableAnimationsHint: "Use dialog, toast, and panel transitions outside terminal rendering.",
     },
     terminal: {
       title: "Terminal",

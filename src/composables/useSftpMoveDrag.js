@@ -62,10 +62,10 @@ export function useSftpMoveDrag({
     ownsBrowser: (browser) => !!tableBodyRef.value && browser.contains(tableBodyRef.value),
     setDropTargetPath: (path) => {
       moveDropTargetPath.value = path;
-      moveDestination.value = activeDrag?.dropAllowed &&
-        activeDrag.destinationDirectory !== activeDrag.sourceDirectory
-        ? activeDrag.destinationDirectory
-        : "";
+      moveDestination.value =
+        activeDrag?.dropAllowed && activeDrag.destinationDirectory !== activeDrag.sourceDirectory
+          ? activeDrag.destinationDirectory
+          : "";
     },
   });
 

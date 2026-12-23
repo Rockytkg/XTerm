@@ -26,7 +26,3 @@ export function capabilitiesCan(capabilities, capability) {
 export function connectionCan(connection, capability) {
   return capabilitiesCan(connection?.capabilities, capability);
 }
-
-export function runtimeCan(runtime, capability) {
-  return capabilitiesCan(runtime?.capabilities, capability);
-}

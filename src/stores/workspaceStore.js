@@ -1,4 +1,4 @@
-import { computed, onScopeDispose, ref, watch } from "vue";
+import { computed, onScopeDispose, ref, shallowReactive, watch } from "vue";
 import { defineStore } from "pinia";
 import { loadWorkspaceBootstrap, reorderConnectionProfiles } from "../services/workspace";
 import { closeBackendSession } from "../services/terminalSessions";
@@ -22,7 +22,7 @@ import { createWorkspaceConnectionCatalog } from "./workspaceConnectionCatalog";
 import { createWorkspaceExternalSessionController } from "./workspaceExternalSessions";
 import { createLogger } from "../utils/logger";
 import { createRuntimeId } from "../utils/runtimeIds";
-import { sameOrder } from "../utils/listOrder";
+import { normalizeOrder, sameOrder } from "../utils/listOrder";
 import { i18n } from "../i18n";
 import { showToast } from "../composables/useToasts";
 
@@ -40,10 +40,8 @@ function notifyInitStepFailed(name, error) {
 }
 
 export const useWorkspaceStore = defineStore("workspace", () => {
-  const connectionCatalog = createWorkspaceConnectionCatalog();
   const {
     connections,
-    connectionsById,
     getConnection,
     patchRecord: patchConnection,
     profileConnections: connectionProfiles,
@@ -52,12 +50,11 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     reorderProfiles,
     setProfiles,
     upsertExternal,
-  } = connectionCatalog;
+  } = createWorkspaceConnectionCatalog();
   const activeConnection = ref("");
   const activeTab = ref("shell");
   const activeSessions = ref(new Set());
-  const sessionInstances = ref(new Map());
-  const sessionTabOrder = ref([]);
+  const sessionInstances = shallowReactive(new Map());
   const lastSerialBaudEvent = ref(null);
   const activeTerminalSize = ref({ cols: 0, rows: 0 });
   const connectionRuntime = createConnectionRuntime();
@@ -136,8 +133,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       const data = await loadWorkspaceBootstrap();
       setProfiles(data.connections);
       activeSessions.value = new Set();
-      sessionInstances.value = new Map();
-      sessionTabOrder.value = normalizeSessionTabOrder([...activeSessions.value]);
+      sessionInstances.clear();
       activeConnection.value = "";
       logger.info("hydrate.success", {
         connectionCount: connections.value.length,
@@ -165,98 +161,27 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     }
   }
 
-  function normalizeConnectionOrder(order) {
-    const existing = new Set(connectionProfiles.value.map((connection) => connection.id));
-    const seen = new Set();
-    const normalized = [];
-
-    for (const id of Array.isArray(order) ? order : []) {
-      if (!existing.has(id) || seen.has(id)) continue;
-      seen.add(id);
-      normalized.push(id);
-    }
-
-    for (const connection of connectionProfiles.value) {
-      if (seen.has(connection.id)) continue;
-      seen.add(connection.id);
-      normalized.push(connection.id);
-    }
-
-    return normalized;
-  }
-
-  function applyConnectionOrder(order) {
-    reorderProfiles(order);
-  }
-
   async function reorderConnections(order) {
-    const normalizedOrder = normalizeConnectionOrder(order);
-    if (
-      sameOrder(
-        normalizedOrder,
-        connectionProfiles.value.map((connection) => connection.id),
-      )
-    )
-      return false;
-
-    const previousProfiles = connectionProfiles.value;
-    logger.info("connections.reorder.requested", {
-      previousOrder: previousProfiles.map((connection) => connection.id),
-      nextOrder: normalizedOrder,
-    });
-    applyConnectionOrder(normalizedOrder);
+    const change = reorderProfiles(order);
+    if (!change) return false;
+    const { previous, next } = change;
+    logger.info("connections.reorder.requested", { previousOrder: previous, nextOrder: next });
     try {
-      await reorderConnectionProfiles(normalizedOrder);
-      await refreshConnectionList();
-      logger.info("connections.reorder.success", {
-        count: normalizedOrder.length,
-      });
+      await reorderConnectionProfiles(next);
       return true;
     } catch (error) {
-      setProfiles(previousProfiles);
+      // 仅回滚顺序，保留请求期间修改的连接内容。
+      reorderProfiles(previous);
       logger.error("connections.reorder.failed", error);
       throw error;
     }
   }
 
-  function normalizeSessionTabOrder(order) {
-    const activeIds = new Set(activeSessions.value);
-    const seen = new Set();
-    const normalized = [];
-
-    for (const id of Array.isArray(order) ? order : []) {
-      if (!activeIds.has(id) || !sessionInstances.value.has(id) || seen.has(id)) continue;
-      seen.add(id);
-      normalized.push(id);
-    }
-
-    for (const id of activeIds) {
-      if (!sessionInstances.value.has(id) || seen.has(id)) continue;
-      seen.add(id);
-      normalized.push(id);
-    }
-
-    return normalized;
-  }
-
-  function setSessionTabOrder(order) {
-    const normalizedOrder = normalizeSessionTabOrder(order);
-    if (!sameOrder(normalizedOrder, sessionTabOrder.value)) {
-      sessionTabOrder.value = normalizedOrder;
-    }
-  }
-
-  function addSessionToTabOrder(connectionId) {
-    if (!connectionId) return;
-    setSessionTabOrder([...sessionTabOrder.value, connectionId]);
-  }
-
-  function removeSessionFromTabOrder(connectionId) {
-    setSessionTabOrder(sessionTabOrder.value.filter((id) => id !== connectionId));
-  }
-
+  // Set 的迭代顺序即标签顺序，重连已有会话不会改变位置。
   function reorderSessionTabs(order) {
-    setSessionTabOrder(order);
+    const current = [...activeSessions.value];
+    const next = normalizeOrder(order, current);
+    if (!sameOrder(current, next)) activeSessions.value = new Set(next);
   }
 
   const workspaceEvents = startWorkspaceEventListeners({
@@ -325,17 +250,11 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     while (runtimeDisposers.length > 0) runtimeDisposers.pop()?.();
   });
 
-  function connectionRuntimeStatus(connectionId, fallbackStatus = "offline") {
-    const stateStatus = sessionRegistry.getConnectionState(connectionId)?.status;
-    return deriveConnectionRuntimeStatus(stateStatus, fallbackStatus);
-  }
-
   function createSessionInstance(connectionId, options = {}) {
     if (!connectionId) return null;
-    const existingId = options.id || options.sessionId || `terminal-${createRuntimeId()}`;
-    const existing = existingId ? sessionInstances.value.get(existingId) : null;
+    const id = options.id || options.sessionId || `terminal-${createRuntimeId()}`;
+    const existing = sessionInstances.get(id);
     if (existing) return existing;
-    const id = existingId;
     const next = {
       id,
       connectionId,
@@ -343,7 +262,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       sessionId: options.terminalSessionId || options.sessionId || "",
       terminalKey: options.terminalKey || id,
     };
-    sessionInstances.value = new Map(sessionInstances.value).set(id, next);
+    sessionInstances.set(id, next);
     return next;
   }
 
@@ -358,104 +277,70 @@ export const useWorkspaceStore = defineStore("workspace", () => {
 
   function bindSessionInstanceToTerminalSession(frontendSessionId, terminalSessionId) {
     if (!frontendSessionId || !terminalSessionId) return null;
-    const existing = sessionInstances.value.get(frontendSessionId);
+    const existing = sessionInstances.get(frontendSessionId);
     if (!existing) return null;
     const next = {
       ...existing,
       sessionId: terminalSessionId,
       terminalKey: existing.terminalKey || existing.id,
     };
-    sessionInstances.value = new Map(sessionInstances.value).set(frontendSessionId, next);
+    sessionInstances.set(frontendSessionId, next);
     return next;
   }
 
   function clearSessionInstanceTerminalSession(sessionId) {
-    if (!sessionId || !sessionInstances.value.has(sessionId)) return null;
-    const existing = sessionInstances.value.get(sessionId);
+    if (!sessionId || !sessionInstances.has(sessionId)) return null;
+    const existing = sessionInstances.get(sessionId);
     const next = { ...existing, sessionId: "" };
-    sessionInstances.value = new Map(sessionInstances.value).set(sessionId, next);
+    sessionInstances.set(sessionId, next);
     return next;
   }
 
   function removeSessionInstance(sessionId) {
-    if (!sessionId || !sessionInstances.value.has(sessionId)) return;
-    const next = new Map(sessionInstances.value);
-    next.delete(sessionId);
-    sessionInstances.value = next;
+    sessionInstances.delete(sessionId);
   }
 
   function getSessionInstance(sessionId) {
-    return sessionInstances.value.get(sessionId) || null;
+    return sessionInstances.get(sessionId) || null;
   }
 
   function findSessionInstancesByConnectionId(connectionId) {
-    return [...sessionInstances.value.values()].filter(
+    return [...sessionInstances.values()].filter(
       (session) => session.connectionId === connectionId,
     );
   }
 
-  /**
-   * Stable session list — returns connection objects WITHOUT runtime fields.
-   * Use `sessionRuntime(connectionId)` to access reactive runtime state.
-   * This separation means connection-state changes don't force rebuilding N
-   * session objects; only the specific runtime accessor re-evaluates.
-   */
-  const openSessions = computed(() =>
-    normalizeSessionTabOrder(sessionTabOrder.value)
-      .map((id) => {
-        const session = sessionInstances.value.get(id);
-        const connection = session ? connectionsById.value.get(session.connectionId) : null;
-        if (!session || !connection) return null;
-        return {
-          ...connection,
-          id: session.id,
-          sessionId: session.sessionId || "",
-          connectionId: session.connectionId,
-          terminalKey: session.terminalKey || session.id,
-        };
-      })
-      .filter(Boolean),
-  );
-
-  /**
-   * Reactive runtime fields for a single connection.
-   * Templates call `sessionRuntime(session.id)` to get status/state without
-   * baking those into every openSessions object.
-   */
-  function sessionRuntime(sessionId) {
+  function projectSession(id) {
+    const session = sessionInstances.get(id);
+    if (!session) return null;
+    const connection = getConnection(session.connectionId);
+    if (!connection) return null;
     return {
+      ...connection,
+      id,
+      sessionId: session.sessionId,
+      connectionId: session.connectionId,
+      terminalKey: session.terminalKey,
+      // 保留访问器，只有实际读取字段的组件才订阅对应的运行状态。
       get connectionState() {
-        return sessionRegistry.getConnectionState(sessionId);
+        return sessionRegistry.getConnectionState(id);
       },
       get capabilities() {
-        return sessionRegistry.getCapabilities(sessionId);
+        return sessionRegistry.getCapabilities(id);
       },
       get status() {
-        return connectionRuntimeStatus(sessionId);
-      },
-      get vncBridge() {
-        return sessionRegistry.getVncBridge(sessionId);
-      },
-      get rdpBridge() {
-        return sessionRegistry.getRdpBridge(sessionId);
+        return deriveConnectionRuntimeStatus(sessionRegistry.getConnectionState(id).status);
       },
     };
   }
 
+  const openSessions = computed(() =>
+    Array.from(activeSessions.value, projectSession).filter(Boolean),
+  );
+
   const activeConnectionInfo = computed(() => {
     const id = activeConnection.value;
-    if (!id || !activeSessions.value.has(id)) return null;
-    const session = sessionInstances.value.get(id);
-    const connection = session ? connectionsById.value.get(session.connectionId) : null;
-    if (!session || !connection) return null;
-    return {
-      ...connection,
-      id: session.id,
-      sessionId: session.sessionId || "",
-      connectionId: session.connectionId,
-      terminalKey: session.terminalKey || session.id,
-      ...sessionRuntime(id),
-    };
+    return activeSessions.value.has(id) ? projectSession(id) : null;
   });
 
   const activeRuntimeMetrics = computed(() =>
@@ -481,7 +366,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
         ? sessionRegistry.getActiveSessionChannelId(activeConnection.value)
         : null,
     getConnectionProtocol: (sessionId) =>
-      connectionsById.value.get(sessionInstances.value.get(sessionId)?.connectionId)?.protocol,
+      getConnection(sessionInstances.get(sessionId)?.connectionId)?.protocol,
   });
 
   const { recordTerminalChunk, sessionRecordings, toggleSessionRecording, closeSessionRecording } =
@@ -508,8 +393,6 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     preferences: computed(() => preferences),
     patchConnection,
     refreshConnectionList,
-    addSessionToTabOrder,
-    removeSessionFromTabOrder,
     removeExternalConnection,
     removeProfile,
     sessionRegistry,
@@ -543,10 +426,6 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   const externalSessions = createWorkspaceExternalSessionController({
     connectTo,
     upsertExternalConnection: upsertExternal,
-  });
-
-  watch([connections, activeSessions], () => {
-    setSessionTabOrder(sessionTabOrder.value);
   });
 
   watch(activeConnection, (next, previous) => {
@@ -591,7 +470,6 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     isDark,
     lastSerialBaudEvent,
     openSessions,
-    sessionRuntime,
     preferences,
     resolvedTheme,
     proxyConfig,

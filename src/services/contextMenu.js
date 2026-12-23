@@ -312,8 +312,11 @@ function defaultEditItems(context) {
       id: "global-paste",
       labelKey: "contextMenu.paste",
       icon: "paste",
-      enabled: canEdit && (context.editableTarget.selectionStart !== null ||
-        (!context.editableTarget.value && ["number", "email"].includes(context.editableTarget.type))),
+      enabled:
+        canEdit &&
+        (context.editableTarget.selectionStart !== null ||
+          (!context.editableTarget.value &&
+            ["number", "email"].includes(context.editableTarget.type))),
       shortcut: `${shortcutPrefix}V`,
       action: () => pasteIntoTarget(context),
     },
@@ -499,9 +502,11 @@ export function initializeContextMenuService() {
   asyncListeners.add(addDomListener(document, "pointerdown", preserveModalForMenuInteraction));
   asyncListeners.add(addDomListener(document, "click", preserveModalForMenuInteraction));
 
-  asyncListeners.add(addDomListener(window, "blur", () => {
-    if (contextMenuState.visible) dismissMenu();
-  }));
+  asyncListeners.add(
+    addDomListener(window, "blur", () => {
+      if (contextMenuState.visible) dismissMenu();
+    }),
+  );
 
   // 与原生菜单一致：视口缩放或菜单外滚动时收起（菜单自身滚动除外）。
   asyncListeners.add(

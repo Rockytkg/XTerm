@@ -1,10 +1,12 @@
 <script setup>
+import { useI18n } from "vue-i18n";
 import { ToastClose, ToastDescription, ToastRoot, ToastTitle, ToastViewport } from "reka-ui";
 import { AlertTriangle, CheckCircle2, CircleX, Info, LoaderCircle, X } from "@lucide/vue";
 import { useToasts } from "../composables/useToasts";
 import ScriptRunControls from "./ScriptRunControls.vue";
 import "../styles/toast.scss";
 
+const { t } = useI18n();
 const { setPaused, dismissToast, toasts } = useToasts();
 
 // 与 ConfirmDialog 的 tone 语义对齐：三角感叹号归 warning，error 用 CircleX 区分。
@@ -69,7 +71,7 @@ const icons = {
       </template>
       <ToastClose
         class="toast-close"
-        :aria-label="$t('actions.close')"
+        :aria-label="t('actions.close')"
       >
         <X
           :size="14"

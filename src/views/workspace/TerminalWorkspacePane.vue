@@ -25,61 +25,49 @@ const emit = defineEmits([
   "terminalReady",
 ]);
 
-const { sessionRuntime } = useWorkspaceStore();
+const { sessionRegistry } = useWorkspaceStore();
 
-const sessionsWithRuntime = computed(() =>
-  props.sessions.map((session) => ({
-    ...session,
-    ...sessionRuntime(session.id),
-  })),
-);
-
-// 桌面会话优先按 open 响应回读的 capabilities.video 判定；连接中 capabilities
-// 尚未到达时回退到协议判断，保证 VNC/RDP 在握手期间也能渲染桌面面板。
-const isDesktopSession = (session) =>
-  capabilitiesCan(session.capabilities, "video") ||
-  isVncProtocol(session.protocol) ||
-  isRdpProtocol(session.protocol);
-
-const desktopSessions = computed(() => sessionsWithRuntime.value.filter(isDesktopSession));
-const vncDesktopSessions = computed(() =>
-  desktopSessions.value.filter((session) => isVncProtocol(session.protocol)),
-);
-const rdpDesktopSessions = computed(() =>
-  desktopSessions.value.filter((session) => isRdpProtocol(session.protocol)),
-);
-const terminalSessions = computed(() =>
-  sessionsWithRuntime.value.filter((session) => !isDesktopSession(session)),
-);
+// 桌面协议握手期间尚无能力信息，仍需挂载对应面板。
+const panes = computed(() => {
+  const vnc = [];
+  const rdp = [];
+  const terminal = [];
+  for (const session of props.sessions) {
+    if (isVncProtocol(session.protocol)) vnc.push(session);
+    else if (isRdpProtocol(session.protocol)) rdp.push(session);
+    else if (!capabilitiesCan(session.capabilities, "video")) terminal.push(session);
+  }
+  return { vnc, rdp, terminal };
+});
 </script>
 
 <template>
   <section class="relative flex flex-1 min-h-0 overflow-hidden">
     <!-- 桌面会话渲染远程桌面面板替代终端；tab 切换复用会话切换。 -->
     <VncDesktopPane
-      v-for="session in vncDesktopSessions"
+      v-for="session in panes.vnc"
       v-show="session.id === activeConnectionId"
       :key="session.terminalKey || session.id"
       class="absolute inset-0"
       :active-connection="session"
       :connection-state="session.connectionState"
       :frontend-session-id="session.id"
-      :vnc-bridge="session.vncBridge"
+      :vnc-bridge="sessionRegistry.getVncBridge(session.id)"
       @retry-connection="(options) => emit('retryConnection', session.id, options)"
     />
     <RdpDesktopPane
-      v-for="session in rdpDesktopSessions"
+      v-for="session in panes.rdp"
       v-show="session.id === activeConnectionId"
       :key="session.terminalKey || session.id"
       class="absolute inset-0"
       :active-connection="session"
       :connection-state="session.connectionState"
       :frontend-session-id="session.id"
-      :rdp-bridge="session.rdpBridge"
+      :rdp-bridge="sessionRegistry.getRdpBridge(session.id)"
       @retry-connection="(options) => emit('retryConnection', session.id, options)"
     />
     <TerminalPanel
-      v-for="session in terminalSessions"
+      v-for="session in panes.terminal"
       v-show="session.id === activeConnectionId"
       :key="session.terminalKey || session.id"
       v-bind="terminalOptions"

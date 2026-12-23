@@ -344,7 +344,7 @@ watch(
 );
 
 watch(
-  () => locale.value,
+  locale,
   () => {
     if (!view) return;
     view.dispatch({

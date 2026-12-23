@@ -1,12 +1,11 @@
 <script setup>
-import { computed, nextTick, ref, watch } from "vue";
+import { nextTick, ref, watch } from "vue";
 import { Plus, X } from "@lucide/vue";
 import { TabsList, TabsRoot, TabsTrigger } from "reka-ui";
 import ConnectDialog from "./ConnectDialog.vue";
 import AppTooltip from "./AppTooltip.vue";
 import MarqueeText from "./MarqueeText.vue";
 import { useWorkspaceTabDragSort } from "../composables/useWorkspaceTabDragSort";
-import { useWorkspaceStore } from "../stores/workspaceStore";
 import "../styles/tabbar.scss";
 
 const props = defineProps({
@@ -20,11 +19,6 @@ const props = defineProps({
   closeLabel: { type: String, default: "Close" },
   sideButtons: { type: Array, default: () => [] },
 });
-
-const { sessionRuntime } = useWorkspaceStore();
-const tabsWithRuntime = computed(() =>
-  props.tabs.map((tab) => ({ ...tab, ...sessionRuntime(tab.id) })),
-);
 
 const emit = defineEmits([
   "select",
@@ -107,7 +101,7 @@ function openConnectDialog() {
       @mousedown.left.prevent
     >
       <TabsTrigger
-        v-for="tab in tabsWithRuntime"
+        v-for="tab in tabs"
         :key="tab.id"
         as="div"
         :value="tab.id"
@@ -142,7 +136,7 @@ function openConnectDialog() {
         </button>
       </TabsTrigger>
 
-      <template v-if="tabsWithRuntime.length === 0">
+      <template v-if="tabs.length === 0">
         <div class="workspace-empty-tabs">
           <span>{{ noSessionsLabel }}</span>
         </div>

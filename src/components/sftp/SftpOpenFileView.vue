@@ -32,8 +32,6 @@ const isDirty = computed(
 const canConvertToEdit = computed(
   () => props.file?.mode === "preview" && props.file.editable && !props.file.tooLarge,
 );
-// 预览库内置中英文案，与应用语言一一对应
-const viewerLocale = computed(() => (locale.value === "zh-CN" ? "zh-CN" : "en-US"));
 const viewerTheme = computed(() => (props.resolvedTheme === "dark" ? "dark" : "light"));
 const resourceError = ref("");
 
@@ -45,7 +43,7 @@ watch(
 );
 
 function formatMtime(file) {
-  return file?.mtime != null ? new Date(file.mtime * 1000).toLocaleString() : "-";
+  return file?.mtime != null ? new Date(file.mtime * 1000).toLocaleString(locale.value) : "-";
 }
 
 // 预览库内部下载链接（fallback 等）经 SftpOpenFileViewer 拦截后回调到这里
@@ -190,7 +188,7 @@ async function saveResource(resource) {
             :key="file.id"
             :file="file.blob"
             :file-name="file.name"
-            :locale="viewerLocale"
+            :locale="locale"
             :mime-type="file.mime || undefined"
             :on-download="downloadCurrentFile"
             :on-download-resource="saveResource"

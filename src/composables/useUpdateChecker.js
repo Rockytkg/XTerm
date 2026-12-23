@@ -81,7 +81,8 @@ export function scheduleAutoUpdateCheck(delayMs = 4000) {
   setTimeout(() => {
     runUpdateCheck({ reuseFreshResult: true })
       .then((status) => {
-        if (state.status?.latestVersion === status?.latestVersion && shouldAutoNotify(status)) state.dialogOpen = true;
+        if (state.status?.latestVersion === status?.latestVersion && shouldAutoNotify(status))
+          state.dialogOpen = true;
       })
       .catch((error) => logger.error("updates.auto-check.failed", error));
   }, delayMs);
@@ -97,7 +98,8 @@ export function runSilentUpdateCheck() {
 // 不受总开关与跳过版本限制。
 export function runManualUpdateCheck() {
   return runUpdateCheck().then((status) => {
-    if (status?.updateAvailable && state.status?.latestVersion === status.latestVersion) state.dialogOpen = true;
+    if (status?.updateAvailable && state.status?.latestVersion === status.latestVersion)
+      state.dialogOpen = true;
     return status;
   });
 }

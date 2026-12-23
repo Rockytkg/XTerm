@@ -4,9 +4,8 @@ import { test } from "node:test";
 
 register("./helpers/mockIpcCoreLoader.mjs", import.meta.url);
 
-const { ipcCoreState, resetIpcCoreState, resolveNext, rejectNext } = await import(
-  "./helpers/mockIpcCore.mjs"
-);
+const { ipcCoreState, resetIpcCoreState, resolveNext, rejectNext } =
+  await import("./helpers/mockIpcCore.mjs");
 
 // 元数据缓存是模块级状态：每个用例一份独立的服务模块实例，互不影响。
 let serviceInstanceSeq = 0;

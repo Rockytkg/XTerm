@@ -25,10 +25,7 @@ export function createWorkspaceProxyModule({ proxyConfig, proxyStats }) {
     logger.debug("proxy.hydrate.start");
     const revision = configRevision;
     try {
-      const [config, stats] = await Promise.all([
-        getProxyConfig(),
-        getProxyStats(),
-      ]);
+      const [config, stats] = await Promise.all([getProxyConfig(), getProxyStats()]);
       if (revision !== configRevision || pendingMutations > 0) return;
       applyProxyConfig(config);
       applyProxyStats(stats);

@@ -422,6 +422,8 @@ export default {
       swap: "Swap",
       processes: "进程",
       threads: "线程",
+      daysHours: "{days} 天 {hours} 小时",
+      hoursMinutes: "{hours} 小时 {minutes} 分钟",
       uptime: "运行时间",
       inodes: "Inode 使用率",
       unavailable: "当前会话没有可用的实时指标。",
@@ -604,8 +606,6 @@ export default {
         githubDark: "GitHub Dark",
       },
       uiFontSize: "界面字号（px）",
-      enableAnimations: "启用动效",
-      enableAnimationsHint: "启用弹窗、Toast 和面板过渡，不影响终端渲染。",
     },
     sessions: {
       description: "管理已保存的连接配置，支持新增、编辑和删除。",

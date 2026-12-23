@@ -110,7 +110,6 @@ macro_rules! define_preference_mappings {
 }
 
 define_preference_mappings! {
-    enable_animations: bool = true => "enableAnimations";
     ui_font_size: i64 = 14 => "uiFontSize";
     locale: String = "zh-CN".to_string() => "locale";
     show_latency: bool = true => "showLatency";

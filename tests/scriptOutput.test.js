@@ -14,7 +14,10 @@ test("提示符跨颜色码和多个标题序列时不丢失中间文本", () =>
 
 test("反复提交表单保持正则校验一致并拒绝无限数值", () => {
   const pattern = /abc/g;
-  const fields = [{ key: "name", pattern }, { key: "n", type: "number" }];
+  const fields = [
+    { key: "name", pattern },
+    { key: "n", type: "number" },
+  ];
   for (let i = 0; i < 2; i++) {
     assert.deepEqual(validateScriptFields(fields, { name: "abc", n: "1e999" }), {
       n: "invalidNumber",

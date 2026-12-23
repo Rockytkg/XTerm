@@ -510,17 +510,21 @@ export function useSftpTransfers({
     const elapsed = Math.max(1, now - item.lastAt);
     const delta = Math.max(0, transferred - item.lastBytes);
 
-    updateTransferItem(item.id, {
-      total: finalTotal,
-      transferred: finalTransferred,
-      progress: transferProgress(status, finalTransferred, finalTotal),
-      speed: transferStatusLabel(status, t) || formatRate(Math.round((delta * 1000) / elapsed)),
-      status,
-      error: canceled ? "" : payload.error || "",
-      eventRevision: payload.eventRevision || item.eventRevision || 0,
-      lastBytes: finalTransferred,
-      lastAt: now,
-    }, index);
+    updateTransferItem(
+      item.id,
+      {
+        total: finalTotal,
+        transferred: finalTransferred,
+        progress: transferProgress(status, finalTransferred, finalTotal),
+        speed: transferStatusLabel(status, t) || formatRate(Math.round((delta * 1000) / elapsed)),
+        status,
+        error: canceled ? "" : payload.error || "",
+        eventRevision: payload.eventRevision || item.eventRevision || 0,
+        lastBytes: finalTransferred,
+        lastAt: now,
+      },
+      index,
+    );
     if (done && item.direction === "upload") scheduleIncrementalRefresh();
     return true;
   }

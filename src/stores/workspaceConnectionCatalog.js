@@ -1,115 +1,72 @@
-import { computed, shallowRef, triggerRef } from "vue";
+import { computed, shallowReactive, shallowRef } from "vue";
+import { normalizeOrder, sameOrder } from "../utils/listOrder.js";
 
 export function createWorkspaceConnectionCatalog() {
-  const records = shallowRef(new Map());
+  // 按 ID 追踪读取，修改无关连接时不触发已打开会话重建。
+  const records = shallowReactive(new Map());
   const profileOrder = shallowRef([]);
   const externalOrder = shallowRef([]);
+  const profileConnections = computed(() => profileOrder.value.map(getConnection));
+  const connections = computed(() =>
+    profileConnections.value.concat(externalOrder.value.map(getConnection)),
+  );
 
-  const profileConnections = computed(() => project(profileOrder.value));
-  const connections = computed(() => project(profileOrder.value, externalOrder.value));
-  const connectionsById = records;
-
-  function project(...orders) {
-    const projected = [];
-    for (const order of orders) {
-      for (const id of order) {
-        const connection = records.value.get(id);
-        if (connection) projected.push(connection);
-      }
-    }
-    return projected;
-  }
-
-  function replaceRecord(connection) {
-    records.value.set(connection.id, connection);
-    triggerRef(records);
+  function getConnection(id) {
+    return records.get(id) ?? null;
   }
 
   function patchRecord(id, patch) {
-    const current = records.value.get(id);
+    const current = records.get(id);
     if (!current) return false;
-    replaceRecord({ ...current, ...patch });
+    records.set(id, { ...current, ...patch });
     return true;
   }
 
-  function removeRecord(id) {
-    if (!records.value.delete(id)) return;
-    triggerRef(records);
-  }
-
-  function commitRecords(nextRecords) {
-    records.value = nextRecords;
-  }
-
-  function setOrder(orderRef, order) {
-    orderRef.value = Array.isArray(order) ? [...order] : [];
-  }
-
-  function getConnection(id) {
-    return records.value.get(id) ?? null;
-  }
-
   function setProfiles(profiles) {
-    const nextProfiles = Array.isArray(profiles) ? profiles.filter(Boolean) : [];
-    const nextProfileIds = new Set(nextProfiles.map((connection) => connection.id));
-    const previousProfileIds = new Set(profileOrder.value);
-    const nextRecords = new Map(records.value);
-
-    for (const id of previousProfileIds) {
-      if (!nextProfileIds.has(id)) nextRecords.delete(id);
+    const ids = new Set();
+    for (const profile of Array.isArray(profiles) ? profiles : []) {
+      if (!profile?.id) continue;
+      ids.add(profile.id);
+      records.set(profile.id, { ...profile, source: "profile", external: false });
     }
-    for (const profile of nextProfiles) {
-      nextRecords.set(profile.id, { ...profile, source: "profile", external: false });
+    for (const id of profileOrder.value) {
+      if (!ids.has(id)) records.delete(id);
     }
-    commitRecords(nextRecords);
-
-    setOrder(
-      profileOrder,
-      nextProfiles.map((connection) => connection.id),
-    );
-    setOrder(
-      externalOrder,
-      externalOrder.value.filter((id) => !nextProfileIds.has(id)),
-    );
+    profileOrder.value = [...ids];
+    externalOrder.value = externalOrder.value.filter((id) => !ids.has(id));
   }
 
   function reorderProfiles(order) {
-    const profileIds = new Set(profileOrder.value);
-    setOrder(
-      profileOrder,
-      order.filter((id) => profileIds.has(id)),
-    );
+    const previous = profileOrder.value;
+    const next = normalizeOrder(order, previous);
+    if (sameOrder(previous, next)) return null;
+    profileOrder.value = next;
+    return { previous, next };
   }
 
   function removeProfile(id) {
-    setOrder(
-      profileOrder,
-      profileOrder.value.filter((connectionId) => connectionId !== id),
-    );
-    removeRecord(id);
+    if (records.get(id)?.external !== false) return;
+    profileOrder.value = profileOrder.value.filter((key) => key !== id);
+    records.delete(id);
   }
 
   function upsertExternal(connection) {
     if (!connection?.id) return false;
-    const next = { ...connection, source: "transient", external: true };
-    replaceRecord(next);
-    if (!externalOrder.value.includes(next.id)) {
-      setOrder(externalOrder, [next.id, ...externalOrder.value]);
-    }
+    const current = records.get(connection.id);
+    if (current && !current.external) return false;
+    records.set(connection.id, { ...connection, source: "transient", external: true });
+    if (!current) externalOrder.value = [connection.id, ...externalOrder.value];
     return true;
   }
 
   function removeExternal(id) {
-    setOrder(
-      externalOrder,
-      externalOrder.value.filter((connectionId) => connectionId !== id),
-    );
-    if (!profileOrder.value.includes(id)) removeRecord(id);
+    if (!records.get(id)?.external) return;
+    externalOrder.value = externalOrder.value.filter((key) => key !== id);
+    records.delete(id);
   }
 
   return {
     connections,
-    connectionsById,
     getConnection,
     patchRecord,
     profileConnections,

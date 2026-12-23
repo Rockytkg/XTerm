@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildLiteralMatcher, matchLiteralPatterns } from "../src/services/scripting/scriptMatcher.js";
+import {
+  buildLiteralMatcher,
+  matchLiteralPatterns,
+} from "../src/services/scripting/scriptMatcher.js";
 
 test("多模式匹配与逐项查找的起点和优先级一致", () => {
   for (const patterns of [

@@ -127,10 +127,7 @@ export function createSftpDragNavigator({
     }
 
     const rowPath = row.dataset.path || "";
-    if (
-      options.sourcePath &&
-      isSameOrChildPath(rowPath, options.sourcePath)
-    ) {
+    if (options.sourcePath && isSameOrChildPath(rowPath, options.sourcePath)) {
       return { insideBrowser: false, rowPath: "", directoryPath: "" };
     }
 
