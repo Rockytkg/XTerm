@@ -152,3 +152,15 @@ test("attach/detach wires a single keydown listener to the target", () => {
   registry.detach();
   assert.equal(listeners.size, 0);
 });
+
+test("组合输入按键不触发全局快捷键", () => {
+  const registry = createShortcutRegistry();
+  const run = () => assert.fail("IME key was consumed");
+  registry.register({ id: "search", shortcut: "Ctrl+F", run, stopPropagation: true });
+  for (const flags of [{ isComposing: true }, { keyCode: 229 }]) {
+    const event = Object.assign(keydownEvent({ key: "f", ctrlKey: true }), flags);
+    assert.equal(registry.handleEvent(event), true);
+    assert.equal(event.defaultPrevented, false);
+    assert.equal(event.propagationStopped, false);
+  }
+});

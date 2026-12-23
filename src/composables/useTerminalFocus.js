@@ -12,13 +12,7 @@ function shouldKeepFocus(current, recover) {
   );
 }
 
-export function useTerminalFocus({
-  getTerminal,
-  isForeground,
-  searchOpen,
-  isConnected,
-  onActivate,
-}) {
+export function useTerminalFocus({ getTerminal, isForeground, searchOpen, isConnected }) {
   function focus({ recover = false } = {}) {
     if (!isForeground() || modalStack.active.value || searchOpen.value) return;
     const terminal = getTerminal();
@@ -33,19 +27,12 @@ export function useTerminalFocus({
 
   watch(
     [isForeground, modalStack.active, isConnected],
-    async ([foreground, modal, connected], [wasForeground, previousModal, wasConnected]) => {
-      if (!foreground) return;
-      if (!wasForeground) {
-        // post 监听可能先于 v-show 的 updated 钩子。显示后先校准光标位置，再交给 IME。
-        await nextTick();
-        if (!isForeground() || !getTerminal()?.textarea?.isConnected) return;
-        onActivate?.();
-        focus();
-      } else if (!modal && previousModal) {
-        focus();
-      } else if (connected && !wasConnected) {
-        focus({ recover: true });
-      }
+    ([foreground, modal, connected], [wasForeground, previousModal, wasConnected]) => {
+      if (!foreground || modal) return;
+      // v-show 可能在 post 监听之后才显示面板，届时由 focus 重新检查焦点归属。
+      if (!wasForeground) void nextTick(focus);
+      else if (previousModal) focus();
+      else if (connected && !wasConnected) focus({ recover: true });
     },
     { flush: "post" },
   );

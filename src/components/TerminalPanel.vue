@@ -281,10 +281,6 @@ const focusTerminal = useTerminalFocus({
   isForeground: isForegroundRuntime,
   searchOpen,
   isConnected: () => props.connectionState?.status === "connected",
-  onActivate() {
-    terminalResizeAddon.fitIfNeeded();
-    refreshTerminalViewport();
-  },
 });
 
 const shouldListenForDrop = () =>
@@ -326,10 +322,17 @@ function applyRuntimePresentation() {
   highlightAddon?.setRules(compiledHighlightRules.value);
 
   terminalOptionalAddons.syncTerminalRenderer(setupGeneration);
-  if (!isForegroundRuntime()) {
-    resetSearchState();
-    terminal.blur();
+  if (isForegroundRuntime()) {
+    nextTick(() => {
+      if (disposed || !isForegroundRuntime()) return;
+      terminalResizeAddon.scheduleFit({ immediate: true });
+      refreshTerminalViewport();
+    });
+    return;
   }
+
+  resetSearchState();
+  terminal.blur();
 }
 
 function resetTerminalOutputCursor() {

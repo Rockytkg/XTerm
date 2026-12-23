@@ -52,7 +52,6 @@ function createFocusHarness(t) {
   const focus = scope.run(() =>
     useTerminalFocus({
       getTerminal: () => terminal,
-      onActivate: () => events.push("fit"),
       isForeground: () => foreground.value,
       isConnected: () => connected.value,
       searchOpen,
@@ -160,7 +159,7 @@ test("等待最后一层弹窗关闭再恢复当前终端", async (t) => {
   assert.equal(doc.activeElement, textarea);
 });
 
-test("先适配再聚焦，重复请求和连接完成不干扰已有输入法焦点", async (t) => {
+test("切换终端后只聚焦一次，重复请求和连接完成不干扰已有输入法焦点", async (t) => {
   const { foreground, textarea, focus, connected, events } = createFocusHarness(t);
   textarea.isConnected = true;
   foreground.value = true;
@@ -168,10 +167,10 @@ test("先适配再聚焦，重复请求和连接完成不干扰已有输入法�
   focus();
   connected.value = true;
   await nextTick();
-  assert.deepEqual(events, ["fit", "focus"]);
+  assert.deepEqual(events, ["focus"]);
 });
 
-test("等待显示期间卸载的终端不再适配或聚焦", async (t) => {
+test("等待显示期间卸载的终端不再聚焦", async (t) => {
   const { foreground, textarea, events } = createFocusHarness(t);
   textarea.isConnected = true;
   foreground.value = true;

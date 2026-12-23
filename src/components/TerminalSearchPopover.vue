@@ -1,6 +1,6 @@
 <script setup>
 import { shouldCommitEnter } from "../utils/keyboardComposition.js";
-import { onBeforeUnmount, ref } from "vue";
+import { computed, onBeforeUnmount, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { PopoverAnchor, PopoverContent, PopoverRoot } from "reka-ui";
 import { ChevronDown, ChevronUp, Search, X } from "@lucide/vue";
@@ -41,15 +41,16 @@ function updateOpen(value) {
   if (!value) closeSearch();
 }
 
-function handleInput(event) {
-  const value = event.target.value;
-  emit("update:term", value);
-  if (value) {
-    debouncedRunSearch();
-  } else {
-    runNow(false);
-  }
-}
+// 原生 input 的 v-model 会等输入法确认后才写入，避免搜索未上屏的拼音。
+const query = computed({
+  get: () => props.term,
+  set(value) {
+    if (value === props.term) return;
+    emit("update:term", value);
+    if (value) debouncedRunSearch();
+    else runNow(false);
+  },
+});
 
 onBeforeUnmount(() => {
   debouncedRunSearch.cancel();
@@ -84,11 +85,10 @@ onBeforeUnmount(() => {
           />
           <input
             ref="inputRef"
-            :value="props.term"
+            v-model="query"
             class="terminal-search-input"
             :placeholder="t('terminal.searchPlaceholder')"
             autofocus
-            @input="handleInput"
             @keydown.enter.stop="shouldCommitEnter($event) && runNow($event.shiftKey)"
           >
         </div>

@@ -1,3 +1,4 @@
+import { isCompositionKey } from "./keyboardComposition.js";
 import { eventShortcut, normalizeShortcut } from "./shortcuts.js";
 
 /**
@@ -15,7 +16,7 @@ export function createShortcutRegistry({ target = null } = {}) {
   let listening = false;
 
   function handleEvent(event) {
-    if (event?.type !== "keydown") return true;
+    if (event?.type !== "keydown" || isCompositionKey(event)) return true;
     const combo = eventShortcut(event);
     for (const entry of entries.values()) {
       if (!enabledContexts.has(entry.context)) continue;
