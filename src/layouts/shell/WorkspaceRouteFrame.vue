@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { RouterView, useRoute } from "vue-router";
 import { storeToRefs } from "pinia";
 import { SplitterGroup, SplitterPanel, SplitterResizeHandle } from "reka-ui";
@@ -9,7 +9,6 @@ import WorkspaceTabbar from "../../components/WorkspaceTabbar.vue";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { focusTerminal } from "../../services/scripting/bridges";
 import { blurActiveElement } from "../../utils/focusGuards";
-import { readMotionDurationMs } from "../../utils/motion";
 
 const props = defineProps({
   handleWorkspaceSplitLayout: { type: Function, default: () => { } },
@@ -43,13 +42,6 @@ const isWorkspace = computed(() => route.name === "workspace");
 const isShellWorkspace = computed(() => isWorkspace.value && activeTab.value === "shell");
 const showRightSidebar = computed(() => isShellWorkspace.value && props.rightSidebarOpen);
 const rightSidebarPanel = ref(null);
-// 关闭等待时长与 gutter 的 CSS 过渡时长同源（--motion-duration-slow，当前
-// 180ms）：等淡出过渡走完再 collapse；token 调整时 JS 无需跟随改动。
-const SIDEBAR_SLIDE_MS = readMotionDurationMs("--motion-duration-slow", 150);
-const sidebarExpanded = ref(showRightSidebar.value);
-const sidebarCollapsible = ref(!showRightSidebar.value);
-const sidebarVisible = ref(showRightSidebar.value);
-let sidebarCloseTimer = 0;
 
 function selectSession(id) {
   // 标签阻止了鼠标默认聚焦，主动选择会话时需结束侧栏编辑。
@@ -63,55 +55,15 @@ function selectSession(id) {
   workspace.selectConnection(id);
 }
 
-function clearSidebarCloseTimer() {
-  if (!sidebarCloseTimer) return;
-  window.clearTimeout(sidebarCloseTimer);
-  sidebarCloseTimer = 0;
-}
-
-async function openSidebarPanel() {
-  sidebarCollapsible.value = true;
-  await nextTick();
+// 等 SplitterPanel 收到新的 collapsible 后再折叠，避免动画期间反复调整终端尺寸。
+function syncSidebarPanel() {
   const panel = rightSidebarPanel.value;
   if (!panel) return;
-  clearSidebarCloseTimer();
-  sidebarExpanded.value = true;
-  sidebarVisible.value = false;
-  panel.resize(props.rightSidebarWidth);
-  panel.expand();
-  await nextTick();
-  sidebarCollapsible.value = false;
-  requestAnimationFrame(() => {
-    sidebarVisible.value = true;
-  });
+  if (showRightSidebar.value) panel.resize(props.rightSidebarWidth);
+  else panel.collapse();
 }
 
-function closeSidebarPanel() {
-  clearSidebarCloseTimer();
-  sidebarVisible.value = false;
-  sidebarCollapsible.value = true;
-  sidebarCloseTimer = window.setTimeout(() => {
-    rightSidebarPanel.value?.collapse();
-    sidebarExpanded.value = false;
-    sidebarCloseTimer = 0;
-  }, SIDEBAR_SLIDE_MS);
-}
-
-watch(
-  showRightSidebar,
-  (open) => {
-    if (open) {
-      void openSidebarPanel();
-      return;
-    }
-    closeSidebarPanel();
-  },
-  { immediate: true },
-);
-
-onBeforeUnmount(() => {
-  clearSidebarCloseTimer();
-});
+watch(showRightSidebar, syncSidebarPanel, { flush: "post" });
 </script>
 
 <template>
@@ -160,38 +112,32 @@ onBeforeUnmount(() => {
 
     <SplitterResizeHandle
       class="app-right-resize-handle"
-      :class="{
-        'app-right-resize-handle-hidden': !sidebarExpanded,
-        'app-right-resize-handle-inert': !sidebarVisible,
-      }"
-      :disabled="!sidebarVisible"
-      :tabindex="sidebarVisible ? 0 : -1"
+      :class="{ 'app-right-resize-handle-hidden': !showRightSidebar }"
+      :disabled="!showRightSidebar"
+      :tabindex="showRightSidebar ? 0 : -1"
     >
       <div class="app-right-resize-handle-grip" />
     </SplitterResizeHandle>
 
     <SplitterPanel
       ref="rightSidebarPanel"
-      :collapsible="sidebarCollapsible"
+      :collapsible="!showRightSidebar"
       :collapsed-size="0"
       :order="2"
-      :default-size="rightSidebarWidth"
+      :default-size="showRightSidebar ? rightSidebarWidth : 0"
       :min-size="rightSidebarMinWidth"
       :max-size="rightSidebarMaxWidth"
       size-unit="px"
-      class="app-right-gutter app-right-gutter-open"
-      :class="{
-        'app-right-gutter-collapsed': !sidebarExpanded,
-        'app-right-gutter-hidden': !sidebarVisible,
-      }"
+      class="app-right-gutter"
+      :class="{ 'app-right-gutter-open': showRightSidebar }"
     >
       <aside class="app-right-sidebar-shell">
         <WorkspaceSidebar
-          v-show="sidebarExpanded"
+          v-if="showRightSidebar"
           :active-connection="activeConnectionInfo"
           :active-connection-state="activeConnectionState"
           :active-view="rightSidebarView"
-          :runtime-metrics="activeRuntimeMetrics"
+          :runtime-metrics="rightSidebarView === 'performance' ? activeRuntimeMetrics : null"
           :working-directory="activeRemoteWorkingDirectory"
         />
       </aside>

@@ -1,5 +1,7 @@
 @layer components {
   .context-menu-surface {
+    --menu-muted: color-mix(in srgb, var(--text-secondary) 80%, var(--contrast));
+
     max-inline-size: calc(100vw - 16px);
     box-sizing: border-box;
     inline-size: var(--context-menu-panel-width);
@@ -13,6 +15,10 @@
     background: var(--bg-secondary);
     box-shadow: 0 8px 24px rgb(0 0 0 / 16%);
     color: var(--text-primary);
+  }
+
+  :root[data-theme="dark"] .context-menu-surface {
+    --menu-label-weight: 600;
   }
 
   .context-menu-panel {
@@ -46,7 +52,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    color: var(--text-secondary);
+    color: var(--menu-muted);
   }
 
   .ui-context-menu-label,
@@ -57,11 +63,15 @@
     white-space: nowrap;
   }
 
+  .ui-context-menu-label {
+    font-weight: var(--menu-label-weight, 500);
+  }
+
   .ui-context-menu-shortcut {
     padding: 0;
     border: 0;
     background: transparent;
-    color: var(--text-tertiary);
+    color: var(--menu-muted);
     font-size: 0.75em;
     font-family: inherit;
     line-height: 1;
@@ -74,14 +84,19 @@
   }
 
   .ui-context-menu-item[data-highlighted] {
-    background: var(--accent-light);
-    box-shadow: inset 0 0 0 1px var(--accent);
+    --menu-highlight: var(--accent);
+
+    background: color-mix(in srgb, var(--menu-highlight) 14%, var(--bg-secondary));
+    color: color-mix(in srgb, var(--menu-highlight) 65%, var(--contrast));
   }
 
   .ui-context-menu-item.is-danger[data-highlighted] {
-    background: var(--danger-bg);
-    color: var(--danger);
-    box-shadow: inset 0 0 0 1px currentcolor;
+    --menu-highlight: var(--danger);
+  }
+
+  .context-menu-surface:focus-visible .ui-context-menu-item[data-highlighted] {
+    outline: 1px solid currentcolor;
+    outline-offset: -1px;
   }
 
   .ui-context-menu-item:disabled {

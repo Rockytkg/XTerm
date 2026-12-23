@@ -1,51 +1,48 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
-import { computed, ref } from "vue";
+import { ref, shallowReactive } from "vue";
+import { useSftpVisibleRows } from "../src/composables/useSftpVisibleRows.js";
 
-const source = readFileSync(
-  new URL("../src/components/sftp/SftpFileTable.vue", import.meta.url),
-  "utf8",
-);
-const visibleRangeMatch = source.match(
-  /const visibleRange = computed\(\(\) => \{([\s\S]*?)\r?\n\}\);/,
-);
-assert.ok(visibleRangeMatch, "visibleRange implementation not found");
-
-const createVisibleRange = new Function(
-  "computed",
-  "rows",
-  "shouldVirtualize",
-  "scrollTop",
-  "viewportHeight",
-  "ROW_HEIGHT",
-  "OVERSCAN_ROWS",
-  `return computed(() => {${visibleRangeMatch[1]}\n});`,
-);
+function files(count) {
+  return Array.from({ length: count }, (_, index) => ({ path: "/file-" + index }));
+}
 
 test("虚拟列表从 1000 行收缩到 100 行时 clamp 滚动起点且保留可见行", () => {
-  const rows = ref(Array.from({ length: 1000 }));
-  const scrollTop = ref(1000 * 34);
-  const viewportHeight = ref(340);
-  const shouldVirtualize = computed(() => rows.value.length > 80);
-  const visibleRange = createVisibleRange(
-    computed,
-    rows,
-    shouldVirtualize,
-    scrollTop,
-    viewportHeight,
-    34,
-    8,
-  );
-
+  const props = shallowReactive({ filteredRemoteFiles: files(1000) });
+  const { visibleRange, visibleRows } = useSftpVisibleRows(props, ref(1000 * 34), ref(340));
   assert.equal(visibleRange.value.end, 1000);
-  rows.value = Array.from({ length: 100 });
+  props.filteredRemoteFiles = files(100);
+  assert.deepEqual(visibleRange.value, { start: 75, end: 100, top: 75 * 34, bottom: 0 });
+  assert.equal(visibleRows.value[0].key, "/file-75");
+});
 
-  assert.deepEqual(visibleRange.value, {
-    start: 75,
-    end: 100,
-    top: 75 * 34,
-    bottom: 0,
+test("虚拟滚动只读取窗口中的文件，同一行内滚动复用结果", () => {
+  let reads = 0;
+  const entries = new Proxy(files(10000), {
+    get(target, key) {
+      if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+      return target[key];
+    },
   });
-  assert.ok(visibleRange.value.start < visibleRange.value.end);
+  const props = shallowReactive({
+    filteredRemoteFiles: entries,
+    parentDirectoryEntry: { path: "/" },
+    creatingEntry: true,
+  });
+  const scroll = ref(0);
+  const { visibleRows } = useSftpVisibleRows(props, scroll, ref(340));
+  const initial = visibleRows.value;
+  assert.deepEqual(
+    initial.slice(0, 3).map((row) => row.key),
+    ["parent", "creating", "/file-0"],
+  );
+  assert.equal(reads, 23);
+  scroll.value = 12;
+  assert.equal(visibleRows.value, initial);
+  scroll.value = 34 * 100;
+  assert.equal(visibleRows.value[0].key, "/file-90");
+  assert.equal(reads, 48);
+  props.loading = true;
+  assert.deepEqual(visibleRows.value, []);
+  assert.equal(reads, 48);
 });

@@ -1,11 +1,12 @@
 import { ref } from "vue";
 import { createRuntimeId } from "../utils/runtimeIds.js";
+import { motionEnabled, readMotionDurationMs } from "../utils/motion/index.js";
 
 const DEFAULT_DURATION_MS = 3_200;
 // loading 通常等异步结果来 updateToast；结果永远不到时兜底自动消失。
 const LOADING_DURATION_MS = 600_000;
-// 退场动画（toast.scss 的 motion-toast-out）结束后才把节点移出列表。
-const REMOVAL_DELAY_MS = 180;
+// 退场动画（toast.scss 的 motion-fade-out）结束后才把节点移出列表。
+const REMOVAL_DELAY_MS = readMotionDurationMs("--motion-duration-quick", 70) + 50;
 // 堆叠上限：错误风暴（如批量传输失败逐条报错）不无限堆积 DOM 与定时器。
 // 超限优先移除已关闭和普通通知，最后才移除带控制按钮的脚本通知。
 const MAX_TOASTS = 5;
@@ -31,7 +32,11 @@ function scheduleDismiss(id, duration) {
   remaining.delete(id);
   if (!Number.isFinite(duration) || duration <= 0) return;
   remaining.set(id, paused ? duration : performance.now() + duration);
-  if (!paused) dismissTimers.set(id, window.setTimeout(() => dismissToast(id), duration));
+  if (!paused)
+    dismissTimers.set(
+      id,
+      window.setTimeout(() => dismissToast(id), duration),
+    );
 }
 
 function setPaused(value) {
@@ -106,6 +111,7 @@ function dismissToast(id) {
   clearTimer(dismissTimers, id);
   const toast = toasts.value.find((item) => item.id === id);
   if (!toast || !toast.open) return;
+  if (!motionEnabled()) return removeToast(id);
   toasts.value = toasts.value.map((item) => (item.id === id ? { ...item, open: false } : item));
   clearTimer(removalTimers, id);
   removalTimers.set(

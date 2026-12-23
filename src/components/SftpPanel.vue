@@ -13,7 +13,6 @@ import SftpTransferQueue from "./sftp/SftpTransferQueue.vue";
 import { useSftpBrowser } from "../composables/useSftpBrowser";
 import { useSftpDialogStates } from "../composables/useSftpDialogStates";
 import { useSftpDragDrop } from "../composables/useSftpDragDrop";
-import { useSftpMotion } from "../composables/useSftpMotion";
 import { useSftpMoveDrag } from "../composables/useSftpMoveDrag";
 import { useSftpOpenFiles } from "../composables/useSftpOpenFiles";
 import { useSftpTransfers } from "../composables/useSftpTransfers";
@@ -40,7 +39,6 @@ const { preferences, resolvedTheme } = storeToRefs(useWorkspaceStore());
 const logger = createLogger("frontend.sftp.panel");
 
 const queueCollapsed = ref(true);
-const queueListRef = ref(null);
 
 const endpointLabel = computed(() => {
   if (!props.connection) return "-";
@@ -119,7 +117,6 @@ const {
   filteredRemoteFiles,
   inlineEdit,
   inlineEditInput,
-  isEditingEntry,
   loading,
   openEntry,
   pathCrumbs,
@@ -504,14 +501,6 @@ const {
   requestOverwriteAction: requestOverwriteEditorAction,
 });
 
-useSftpMotion({
-  tableBodyRef,
-  queueListRef,
-  filteredRemoteFiles,
-  loading,
-  transfers,
-});
-
 watch(
   [activeTransfers, () => transfers.value.length],
   ([count], [previousCount] = []) => {
@@ -609,10 +598,6 @@ watch(
 function setTableBodyRef(element) {
   tableBodyRef.value = element;
 }
-
-function setQueueListRef(element) {
-  queueListRef.value = element;
-}
 </script>
 
 <template>
@@ -704,7 +689,6 @@ function setQueueListRef(element) {
         :filtered-remote-files="filteredRemoteFiles"
         :format-modified="formatModified"
         :inline-edit="inlineEdit"
-        :is-editing-entry="isEditingEntry"
         :labels="fileTableLabels"
         :loading="loading"
         :move-drop-target-path="moveDropTargetPath"
@@ -740,7 +724,6 @@ function setQueueListRef(element) {
         :cancel-label="t('sftp.cancelTransfer')"
         :pause-label="t('sftp.pauseTransfer')"
         :resume-label="t('sftp.resumeTransfer')"
-        :set-queue-list-ref="setQueueListRef"
         @cancel="cancelTransfer"
         @clear-completed="clearCompletedTransfers"
         @pause="pauseTransfer"

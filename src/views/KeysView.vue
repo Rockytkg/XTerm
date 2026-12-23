@@ -1,7 +1,7 @@
 <script setup>
 import { DialogContent } from "../components/ModalContent.js";
 import ModalPortal from "../components/ModalPortal.vue";
-import { ref, computed, nextTick, onBeforeUnmount, onMounted, watch } from "vue";
+import { ref, computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 import {
@@ -32,7 +32,6 @@ import "../styles/settings-tab-switcher.scss";
 import "../styles/views-relationship.scss";
 import AppTooltip from "../components/AppTooltip.vue";
 import ConfirmDialog from "../components/ConfirmDialog.vue";
-import CredentialGraphView from "./CredentialGraphView.vue";
 import { appFieldNames, NO_NATIVE_AUTOCOMPLETE } from "../utils/autocomplete";
 import {
   deleteUnusedCredentials,
@@ -63,7 +62,9 @@ const { showToast } = useToasts();
 const { preferences } = useAppPreferences();
 const logger = createLogger("frontend.keys");
 
-const graphView = ref(null);
+const CredentialGraphView = defineAsyncComponent(() => import("./CredentialGraphView.vue"));
+const loading = ref(false);
+const loadError = ref("");
 const credentials = ref([]);
 const connections = ref([]);
 const cleanupConfirmOpen = ref(false);
@@ -123,14 +124,17 @@ const credentialLayoutMode = computed({
 const isGraphLayout = computed(() => credentialLayoutMode.value === "graph");
 
 async function loadCredentialState() {
-  formError.value = "";
+  loading.value = true;
+  loadError.value = "";
   try {
     const context = await loadCredentialContext();
     credentials.value = context.credentials;
     credentialUsages.value = context.usages;
     connections.value = context.connections;
   } catch (error) {
-    formError.value = String(error);
+    loadError.value = String(error);
+  } finally {
+    loading.value = false;
   }
 }
 
@@ -185,17 +189,8 @@ async function persistCredentialSave(request) {
       ? credentials.value.map((credential, position) => (position === index ? saved : credential))
       : [...credentials.value, saved];
   await refreshCredentialUsages();
-  await graphView.value?.refreshGraph?.(credentialGraphSnapshot());
   closeEditor();
   showToast({ type: "success", title: t("notifications.credentialSaved") });
-}
-
-function credentialGraphSnapshot() {
-  return {
-    credentials: credentials.value,
-    usages: credentialUsages.value,
-    connections: connections.value,
-  };
 }
 
 async function resolveTypeChangeConfirm(action) {
@@ -247,7 +242,6 @@ async function confirmCleanupUnused() {
       credentials.value = credentials.value.filter((cred) => !deleted.has(cred.id));
     }
     await refreshCredentialUsages();
-    await graphView.value?.refreshGraph?.(credentialGraphSnapshot());
     cleanupConfirmOpen.value = false;
     showToast({
       type: "success",
@@ -341,6 +335,10 @@ const { dragging, sortableCleanup, createSortable, destroySortable } = useSortab
   },
 });
 
+function getDeleteUsages(credentialId) {
+  return normalizeCredentialUsages(credentialUsagesFor(credentialId), credentialId);
+}
+
 const {
   credentialDeleteOpen,
   pendingCredentialDelete,
@@ -352,15 +350,15 @@ const {
 } = useCredentialDeleteFlow({
   t,
   showToast,
-  getUsages: (credentialId) => normalizeCredentialUsages(credentialUsages.value, credentialId),
+  getUsages: getDeleteUsages,
   async onDeleted(pending) {
     credentials.value = credentials.value.filter((credential) => credential.id !== pending.id);
     await refreshCredentialUsages();
-    await graphView.value?.refreshGraph?.(credentialGraphSnapshot());
     if (editingId.value === pending.id) closeEditor();
   },
-  onFailed(error) {
+  async onFailed(error) {
     formError.value = String(error);
+    await refreshCredentialUsages();
   },
 });
 
@@ -378,7 +376,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="cred-root">
-    <div class="relationship-toolbar credential-management-toolbar">
+    <div class="relationship-toolbar">
       <div class="relationship-title-group">
         <ShieldCheck
           :size="18"
@@ -404,7 +402,7 @@ onBeforeUnmount(() => {
         <span>{{ t("relationshipGraph.stats.edges", { count: relationshipEdgeCount }) }}</span>
       </div>
 
-      <div class="relationship-actions credential-management-actions">
+      <div class="relationship-actions">
         <ToggleGroupRoot
           v-model="credentialLayoutMode"
           type="single"
@@ -474,8 +472,13 @@ onBeforeUnmount(() => {
     <div class="cred-content">
       <CredentialGraphView
         v-if="isGraphLayout"
-        ref="graphView"
-        @state-changed="refreshCredentialUsages"
+        :credentials="credentials"
+        :connections="graphConnections"
+        :get-usages="getDeleteUsages"
+        :loading="loading"
+        :load-error="loadError"
+        :reload="loadCredentialState"
+        @request-delete="requestRemove"
       />
 
       <section
@@ -483,10 +486,10 @@ onBeforeUnmount(() => {
         class="cred-list-pane"
       >
         <div
-          v-if="formError && !addingType"
+          v-if="loadError || (formError && !addingType)"
           class="cred-list-error"
         >
-          {{ formError }}
+          {{ loadError || formError }}
         </div>
 
         <div

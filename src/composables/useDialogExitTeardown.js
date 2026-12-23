@@ -1,5 +1,5 @@
 import { getCurrentInstance, onBeforeUnmount } from "vue";
-import { readMotionDurationMs } from "../utils/motion/index.js";
+import { motionEnabled, readMotionDurationMs } from "../utils/motion/index.js";
 
 // reka-ui 对话框的退出动画由 --motion-duration-quick(70ms) 驱动，Presence 会等
 // 动画结束才卸载内容。若关闭瞬间就清空驱动渲染的数据，弹壳会在退出途中被
@@ -21,10 +21,13 @@ export function useDialogExitTeardown() {
 
   function scheduleExitTeardown(teardown) {
     cancelExitTeardown();
-    timer = window.setTimeout(() => {
-      timer = 0;
-      teardown();
-    }, DIALOG_EXIT_MS);
+    timer = window.setTimeout(
+      () => {
+        timer = 0;
+        teardown();
+      },
+      motionEnabled() ? DIALOG_EXIT_MS : 0,
+    );
   }
 
   if (getCurrentInstance()) onBeforeUnmount(cancelExitTeardown);

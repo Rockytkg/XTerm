@@ -188,6 +188,6 @@
   > .xterm-scrollbar {
   opacity: 0;
   pointer-events: none;
-  transition: opacity 180ms ease;
+  transition: opacity var(--motion-duration-slow) var(--motion-ease);
   visibility: hidden;
 }

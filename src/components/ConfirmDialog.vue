@@ -53,9 +53,6 @@ const dialogIcon = computed(() => {
 const cancelLabel = computed(() => latchedContent.value?.cancelText || t("actions.cancel"));
 const confirmLabel = computed(() => latchedContent.value?.confirmText || t("actions.save"));
 const toneClass = computed(() => `confirm-dialog-tone-${latchedContent.value?.tone || "danger"}`);
-const toneButtonClass = computed(
-  () => `confirm-dialog-confirm-${latchedContent.value?.tone || "danger"}`,
-);
 
 function setOpen(value) {
   if (value === props.open || props.loading) return;
@@ -156,7 +153,6 @@ function focusInitialAction(event) {
             ref="confirmButton"
             type="button"
             class="confirm-dialog-action confirm-dialog-action-primary"
-            :class="toneButtonClass"
             :disabled="loading"
             @click="confirm"
           >

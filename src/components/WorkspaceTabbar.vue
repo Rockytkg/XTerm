@@ -4,7 +4,7 @@ import { Plus, X } from "@lucide/vue";
 import { TabsList, TabsRoot, TabsTrigger } from "reka-ui";
 import ConnectDialog from "./ConnectDialog.vue";
 import AppTooltip from "./AppTooltip.vue";
-import { startHoverMarquee, stopHoverMarquee } from "./MarqueeText.vue";
+import MarqueeText from "./MarqueeText.vue";
 import { useWorkspaceTabDragSort } from "../composables/useWorkspaceTabDragSort";
 import { useWorkspaceStore } from "../stores/workspaceStore";
 import "../styles/tabbar.scss";
@@ -85,26 +85,6 @@ function closeTab(e, id) {
   emit("close", id);
 }
 
-// ── Marquee scroll on hover ──
-function onLabelMouseEnter(e) {
-  if (dragging.value) return;
-  const label = e.currentTarget;
-  const track = label?.firstElementChild;
-  if (!track) return;
-
-  // Only Copy1 is visible (Copy2 is display:none), so scrollWidth == one copy width
-  startHoverMarquee(label, {
-    width: track.scrollWidth,
-    speed: 20,
-    minDuration: 3,
-    gap: 20,
-  });
-}
-
-function onLabelMouseLeave(e) {
-  stopHoverMarquee(e.currentTarget);
-}
-
 function openConnectDialog() {
   connectDialogOpen.value = true;
 }
@@ -141,20 +121,12 @@ function openConnectDialog() {
           aria-hidden="true"
         />
 
-        <!-- Zone 2: Connection label (twin-copy marquee) -->
-        <span
+        <MarqueeText
           class="session-tab-label"
-          @mouseenter="onLabelMouseEnter"
-          @mouseleave="onLabelMouseLeave"
-        >
-          <span class="session-tab-label-track">
-            <span class="session-tab-label-text">{{ tab.name }}</span>
-            <span
-              class="session-tab-label-text"
-              aria-hidden="true"
-            >{{ tab.name }}</span>
-          </span>
-        </span>
+          :text="tab.name"
+          :speed="20"
+          :disabled="dragging"
+        />
 
         <!-- Zone 3: Close button -->
         <button

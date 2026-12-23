@@ -1,4 +1,4 @@
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { storeToRefs } from "pinia";
 import {
@@ -17,7 +17,6 @@ import { useToasts } from "./useToasts";
 import { useWorkspaceUiStore } from "../stores/workspaceUiStore";
 import { createRafThrottle } from "../utils/schedulers";
 import { createLogger } from "../utils/logger";
-import { runViewTransition } from "../utils/motion";
 import { connectionCan } from "../utils/connectionCapabilities";
 import { openScriptRunPicker } from "../services/scripting/scriptRunPicker";
 import { focusTerminal } from "../services/scripting/bridges";
@@ -26,7 +25,6 @@ const RIGHT_SIDEBAR_MIN_WIDTH = 280;
 const RIGHT_SIDEBAR_MAX_WIDTH = 640;
 const RIGHT_SIDEBAR_DEFAULT_WIDTH = 336;
 const SERVICE_SIDEBAR_VIEWS = new Set(["proxy", "file-service"]);
-const WORKSPACE_SIDEBAR_TRANSITION_CLASS = "workspace-sidebar-transition-running";
 const logger = createLogger("frontend.workspace.shell");
 
 export function useWorkspaceShellController({
@@ -233,18 +231,8 @@ export function useWorkspaceShellController({
     }
   }
 
-  async function runRightSidebarTransition(updateLayout) {
-    await runViewTransition(
-      async () => {
-        updateLayout();
-        await nextTick();
-      },
-      { className: WORKSPACE_SIDEBAR_TRANSITION_CLASS },
-    );
-  }
-
   function applyWorkspaceSplitLayout(layout) {
-    if (!isShellTab.value) return;
+    if (!rightSidebarOpen.value) return;
     const sidebarWidth = Number(layout?.[1]);
     if (!Number.isFinite(sidebarWidth)) return;
     const nextWidth = Math.min(
@@ -261,13 +249,10 @@ export function useWorkspaceShellController({
   function toggleRightSidebarView(view) {
     if (!isShellTab.value) return;
     const nextView = rightSidebarOpen.value && rightSidebarView.value === view ? null : view;
-    void runRightSidebarTransition(() => {
-      if (nextView && !SERVICE_SIDEBAR_VIEWS.has(nextView) && sessionTabs.value.length === 0) {
-        rightSidebarView.value = null;
-        return;
-      }
-      rightSidebarView.value = nextView;
-    }).catch(() => {});
+    rightSidebarView.value =
+      nextView && !SERVICE_SIDEBAR_VIEWS.has(nextView) && sessionTabs.value.length === 0
+        ? null
+        : nextView;
   }
 
   function openTerminalSearch() {

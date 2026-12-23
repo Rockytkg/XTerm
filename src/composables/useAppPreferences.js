@@ -5,8 +5,8 @@ import { setWindowBackgroundColor } from "../services/system";
 import { cssColorToRgb } from "../utils/color";
 import { createLogger } from "../utils/logger";
 import { noop } from "../utils/noop";
-import { motionEnabled, runViewTransition, setMotionPreferenceEnabled } from "../utils/motion";
-import { applyUiTheme } from "../utils/uiThemes";
+import { motionEnabled, setMotionPreferenceEnabled } from "../utils/motion";
+import { applyUiTheme, resolveEffectiveTheme, resolveUiThemeAttribute } from "../utils/uiThemes";
 
 const logger = createLogger("frontend.preferences");
 
@@ -15,9 +15,11 @@ const THEME_TRANSITION_CLASS = "theme-transition-running";
 
 export const preferences = reactive({});
 let preferencesLoaded = false;
+let windowBackgroundReady = false;
 let preferencesSaveTimer = 0;
 let persistedPreferenceSnapshot = {};
 let themeTransitionActive = false;
+let pendingTheme = null;
 let localeApplySequence = 0;
 let initialPreferencesReady = null;
 let preferenceWatchersPaused = false;
@@ -60,11 +62,16 @@ function computePreferenceChanges(source) {
   return changed;
 }
 
-function resolveTheme(theme) {
-  if (theme === "dark") return "dark";
-  if (theme === "auto") return "auto";
-  return "light";
-}
+const resolvedTheme = computed(() =>
+  resolveEffectiveTheme(preferences.theme, systemPrefersDark.value),
+);
+const isDark = computed(() => resolvedTheme.value === "dark");
+const activeUiTheme = computed(() =>
+  resolveUiThemeAttribute(
+    isDark.value ? preferences.uiThemeDark : preferences.uiThemeLight,
+    resolvedTheme.value,
+  ),
+);
 
 function updateSystemThemePreference(event = systemThemeQuery) {
   systemPrefersDark.value = !!event?.matches;
@@ -80,23 +87,6 @@ function startSystemThemeListener() {
     systemThemeQuery = null;
     stopSystemThemeListener = null;
   };
-}
-
-function resolveEffectiveTheme(theme, prefersDark) {
-  const resolvedTheme = resolveTheme(theme);
-  if (resolvedTheme === "auto") return prefersDark ? "dark" : "light";
-  return resolvedTheme;
-}
-
-function applyTheme(theme) {
-  const resolvedTheme = resolveTheme(theme);
-  // color-scheme 由 tokens.scss 的 :root 规则全权处理（含显式亮/暗与 auto
-  // 媒体查询），这里只维护 data-theme 属性，不再写内联 style。
-  if (resolvedTheme === "auto") {
-    delete document.documentElement.dataset.theme;
-    return;
-  }
-  document.documentElement.dataset.theme = resolvedTheme;
 }
 
 async function applyLocale(locale) {
@@ -119,13 +109,13 @@ function applyUiFontSize(value) {
   document.documentElement.style.setProperty("--ui-font-size", `${normalized}px`);
 }
 
-function applyUiThemePreference(source) {
-  const mode = resolveEffectiveTheme(source.theme, systemPrefersDark.value);
-  applyUiTheme(mode, {
-    presetLight: source.uiThemeLight,
-    presetDark: source.uiThemeDark,
-  });
-  syncWindowBackgroundColor();
+function applyCurrentTheme() {
+  if (
+    applyUiTheme(document.documentElement, resolvedTheme.value, activeUiTheme.value) &&
+    windowBackgroundReady
+  ) {
+    syncWindowBackgroundColor();
+  }
 }
 
 /**
@@ -134,6 +124,7 @@ function applyUiThemePreference(source) {
  * transparent，cssColorToRgb 返回 null 跳过；main.js 在样式门控后补一次。
  */
 export function syncWindowBackgroundColor() {
+  windowBackgroundReady = true;
   const rgb = cssColorToRgb(getComputedStyle(document.body).backgroundColor);
   if (!rgb) return;
   setWindowBackgroundColor(rgb).catch((error) => {
@@ -143,8 +134,7 @@ export function syncWindowBackgroundColor() {
 
 async function applyPreferenceSideEffects(source) {
   setMotionPreferenceEnabled(source.enableAnimations);
-  applyTheme(source.theme);
-  applyUiThemePreference(source);
+  applyCurrentTheme();
   applyUiFontSize(source.uiFontSize);
   await applyLocale(source.locale).catch((error) => {
     logger.error("locale.apply.failed", error);
@@ -210,6 +200,7 @@ async function hydratePreferences() {
 
 export function initializePreferences() {
   if (!initialPreferencesReady) {
+    startSystemThemeListener();
     initialPreferencesReady = hydratePreferences().catch((error) => {
       initialPreferencesReady = null;
       throw error;
@@ -263,12 +254,7 @@ const stopLocaleWatch = watch(
   },
 );
 
-const stopThemeWatch = watch(
-  () => preferences.theme,
-  (theme) => {
-    if (!preferenceWatchersPaused && preferencesLoaded) applyTheme(theme);
-  },
-);
+const stopThemeWatch = watch([resolvedTheme, activeUiTheme], applyCurrentTheme);
 
 const stopAnimationWatch = watch(
   () => preferences.enableAnimations,
@@ -284,59 +270,55 @@ const stopUiFontSizeWatch = watch(
   },
 );
 
-// The resolved `data-ui-theme` attribute depends on the effective light/dark
-// mode, so it must also re-apply when the theme preference or the OS-level
-// color scheme (used by "auto") changes.
-const stopUiThemeWatch = watch(
-  [
-    () => preferences.uiThemeLight,
-    () => preferences.uiThemeDark,
-    () => preferences.theme,
-    systemPrefersDark,
-  ],
-  () => {
-    if (!preferenceWatchersPaused && preferencesLoaded) applyUiThemePreference(preferences);
-  },
-);
-
 export function useAppPreferences() {
   initializePreferences().catch(noop);
-  startSystemThemeListener();
-
-  const resolvedTheme = computed(() =>
-    resolveEffectiveTheme(preferences.theme, systemPrefersDark.value),
-  );
-  const isDark = computed(() => resolvedTheme.value === "dark");
 
   function toggleTheme(event) {
     const cycle = { light: "dark", dark: "auto", auto: "light" };
-    const next = cycle[preferences.theme] ?? "light";
-    logger.info("theme.toggle", {
-      current: preferences.theme,
-      next,
-    });
+    const current = pendingTheme ?? preferences.theme;
+    const next = cycle[current] ?? "light";
+    logger.info("theme.toggle", { current, next });
 
-    if (themeTransitionActive || !motionEnabled()) {
+    // 快照回调前的连续点击合并为最后一次选择，避免旧回调覆盖新状态。
+    if (pendingTheme !== null) {
+      pendingTheme = next;
+      return;
+    }
+
+    if (
+      themeTransitionActive ||
+      !motionEnabled() ||
+      typeof document.startViewTransition !== "function" ||
+      resolveEffectiveTheme(next, systemPrefersDark.value) === resolvedTheme.value
+    ) {
       preferences.theme = next;
-      applyTheme(next);
       return;
     }
 
     themeTransitionActive = true;
+    pendingTheme = next;
     setThemeTransitionOrigin(event);
-    runViewTransition(
-      async () => {
-        preferences.theme = next;
-        applyTheme(next);
-        await nextTick();
-      },
-      { className: THEME_TRANSITION_CLASS },
-    )
-      .catch(noop)
-      .finally(() => {
-        clearThemeTransitionOrigin();
-        themeTransitionActive = false;
-      });
+    function commitPendingTheme() {
+      if (pendingTheme !== null && preferences.theme === current) preferences.theme = pendingTheme;
+      pendingTheme = null;
+      return nextTick();
+    }
+    void transitionTheme(commitPendingTheme);
+  }
+
+  async function transitionTheme(commit) {
+    const root = document.documentElement;
+    root.classList.add(THEME_TRANSITION_CLASS);
+    try {
+      await document.startViewTransition(commit).finished;
+    } catch (error) {
+      await commit();
+      logger.warn("theme.transition.failed", error);
+    } finally {
+      root.classList.remove(THEME_TRANSITION_CLASS);
+      clearThemeTransitionOrigin();
+      themeTransitionActive = false;
+    }
   }
 
   async function resetPreferences() {
@@ -355,6 +337,7 @@ export function useAppPreferences() {
   }
 
   return {
+    activeUiTheme,
     isDark,
     preferences,
     resolvedTheme,
@@ -370,7 +353,6 @@ if (import.meta.hot) {
     stopThemeWatch();
     stopAnimationWatch();
     stopUiFontSizeWatch();
-    stopUiThemeWatch();
     stopSystemThemeListener?.();
     window.clearTimeout(preferencesSaveTimer);
     preferencesSaveTimer = 0;

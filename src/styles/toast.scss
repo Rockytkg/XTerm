@@ -22,11 +22,6 @@
     list-style: none;
     outline: none;
     transform: translateX(-50%);
-
-    /* 独立快照层：默认会被并入 root 快照，过渡期间被不透明的 app-shell
-       快照遮住，表现为通知消失、结束后重现。命名后绘制在 app-shell 之上
-       （AppToasts 在文档序上位于 AppShell 之后）。 */
-    view-transition-name: toast-viewport;
   }
 
   /* 各类型只覆盖两个 tone 变量（与 confirm-dialog 的 --confirm-tone 同一惯例），
@@ -58,14 +53,14 @@
   }
 
   .toast-root[data-state="open"] {
-    animation: motion-toast-in var(--motion-duration-base) var(--motion-ease) both;
+    animation: motion-toast-in var(--motion-duration-base) var(--motion-ease);
   }
 
   .toast-root[data-state="closed"] {
     /* 退场动画播完后节点要等 useToasts 的移除定时器才真正离开列表，
        期间不得再拦截指针事件。 */
     pointer-events: none;
-    animation: motion-toast-out var(--motion-duration-quick) var(--motion-ease-exit) both;
+    animation: motion-fade-out var(--motion-duration-quick) var(--motion-ease-exit) both;
   }
 
   .toast-icon,

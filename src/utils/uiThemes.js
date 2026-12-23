@@ -19,19 +19,16 @@ export function resolveUiThemeAttribute(preset, mode) {
   return `${normalized}-${mode === "dark" ? "dark" : "light"}`;
 }
 
-/**
- * Apply the resolved UI theme to the document. `mode` is the effective
- * light/dark mode (already resolved from the "auto" preference), so this must
- * be re-run whenever the effective mode changes.
- */
-export function applyUiTheme(mode, options = {}) {
-  if (typeof document === "undefined") return;
-  const root = document.documentElement;
-  const preset = normalizeUiThemePreset(mode === "dark" ? options.presetDark : options.presetLight);
-  const attribute = resolveUiThemeAttribute(preset, mode);
-  if (attribute) {
-    root.dataset.uiTheme = attribute;
-  } else {
-    delete root.dataset.uiTheme;
-  }
+export function resolveEffectiveTheme(theme, prefersDark) {
+  return theme === "dark" || (theme === "auto" && prefersDark) ? "dark" : "light";
+}
+
+// 自动模式也写入实际明暗值，保证原生控件、组件和预设在同一轮更新。
+export function applyUiTheme(root, mode, attribute) {
+  const { dataset } = root;
+  if (dataset.theme === mode && (dataset.uiTheme ?? "") === attribute) return false;
+  if (dataset.theme !== mode) dataset.theme = mode;
+  if (attribute) dataset.uiTheme = attribute;
+  else if (dataset.uiTheme !== undefined) delete dataset.uiTheme;
+  return true;
 }

@@ -1,5 +1,4 @@
 @layer components {
-  /* 截断文本：默认省略号，悬浮且溢出时双副本无缝滚动（与工作区标签页同款）。 */
   .marquee-text {
     display: block;
     overflow: hidden;
@@ -8,34 +7,20 @@
   }
 
   .marquee-text-track {
-    display: inline-flex;
-    max-width: 100%;
-    white-space: nowrap;
-  }
-
-  .marquee-text-copy {
+    display: block;
     overflow: hidden;
     text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
-  /* 隐藏尾随副本，仅在滚动时显示 */
-  .marquee-text-copy + .marquee-text-copy {
-    display: none;
-  }
-
+  /* 只移动超出容器的距离，停在末尾以便阅读扩展名。 */
   .marquee-text-track.is-overflow {
-    max-width: none;
-    animation: marquee-scroll var(--marquee-duration, 4s) linear infinite;
+    width: max-content;
+    animation: marquee-scroll var(--marquee-duration) linear 350ms forwards;
   }
 
-  .marquee-text-track.is-overflow .marquee-text-copy {
-    overflow: visible;
-    padding-right: 24px;
-    text-overflow: clip;
-  }
-
-  .marquee-text-track.is-overflow .marquee-text-copy + .marquee-text-copy {
-    display: inline-block;
+  @keyframes marquee-scroll {
+    to {
+      transform: translateX(var(--marquee-offset));
+    }
   }
 }

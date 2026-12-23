@@ -29,20 +29,14 @@
           z-index: 9999;
           display: grid;
           place-items: center;
-          background: oklch(0.982 0.005 255);
+          background: var(--bg-primary, var(--splash-bg, oklch(0.982 0.005 255)));
           opacity: 1;
           pointer-events: none;
         }
 
-        /* light-dark() fallback for old webviews: explicit dark theme and
-           auto mode following a dark OS. */
-        html[data-theme="dark"] .startup-splash {
-          background: oklch(0.16 0.012 260);
-        }
-
         @media (prefers-color-scheme: dark) {
-          html:not([data-theme="light"]) .startup-splash {
-            background: oklch(0.16 0.012 260);
+          .startup-splash {
+            --splash-bg: oklch(0.16 0.012 260);
           }
         }
 

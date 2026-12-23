@@ -69,36 +69,36 @@ export default defineConfig({
     "ui-status-dot-offline": "ui-status-dot bg-[var(--text-tertiary)]",
     // Nav rail
     "ui-nav-item":
-      "relative flex items-center gap-[8px] h-[36px] px-[7px] border-none rounded-[8px] bg-transparent text-[var(--text-tertiary)] transition-[background-color,color] duration-150 ease-[var(--ease-default)] whitespace-nowrap overflow-hidden cursor-pointer hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]",
+      "relative flex items-center gap-[8px] h-[36px] px-[7px] border-none rounded-[8px] bg-transparent text-[var(--text-tertiary)] transition-[background-color,color] duration-[var(--motion-duration-base)] ease-[var(--ease-default)] whitespace-nowrap overflow-hidden cursor-pointer hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]",
     "ui-nav-item-active": "bg-[var(--accent-light)]! text-[var(--accent)]!",
     // Workspace session tabs. Window dragging is handled by
     // `data-tauri-drag-region` in the template; `-webkit-app-region` is
     // Electron-only and has no effect under Tauri.
     "ui-session-tab":
-      "inline-flex items-center gap-[7px] h-[30px] pl-[9px] pr-[7px] border border-transparent rounded-[7px] bg-transparent text-[var(--text-tertiary)] text-[0.8571em] whitespace-nowrap flex-shrink-0 cursor-grab outline-none transition-[background-color,color,border-color,box-shadow] duration-150 ease-[var(--ease-default)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-secondary)]",
+      "inline-flex items-center gap-[7px] h-[30px] pl-[9px] pr-[7px] border border-transparent rounded-[7px] bg-transparent text-[var(--text-tertiary)] text-[0.8571em] whitespace-nowrap flex-shrink-0 cursor-grab outline-none transition-[background-color,color,border-color,box-shadow] duration-[var(--motion-duration-base)] ease-[var(--ease-default)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-secondary)]",
     "ui-session-tab-active":
       "border-[var(--border)]! bg-[var(--bg-primary)]! text-[var(--text-primary)]! font-500! shadow-[0_1px_3px_oklch(0%_0_0deg_/_8%)]!",
     // Settings sidebar nav
     "ui-settings-nav-link":
-      "flex items-center gap-[8px] h-[34px] px-[10px] border-none rounded-[8px] bg-transparent text-[var(--text-secondary)] text-[0.8929em] text-left cursor-pointer transition-[background-color,color] duration-150 ease-[var(--ease-default)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]",
+      "flex items-center gap-[8px] h-[34px] px-[10px] border-none rounded-[8px] bg-transparent text-[var(--text-secondary)] text-[0.8929em] text-left cursor-pointer transition-[background-color,color] duration-[var(--motion-duration-base)] ease-[var(--ease-default)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]",
     "ui-settings-nav-link-active":
       "bg-[var(--accent-light)]! text-[var(--accent)]! font-500! hover:bg-[var(--accent-light)]! hover:text-[var(--accent)]!",
     "ui-button":
-      "inline-flex items-center justify-center gap-[6px] h-[38px] rounded-[8px] px-[20px] text-[0.9286em] font-500 transition-[background-color,color,border-color,box-shadow,transform,opacity] duration-200 ease-[var(--ease-default)] focus-visible:outline-none focus-visible:shadow-[var(--focus-ring)] disabled:pointer-events-none disabled:opacity-40",
+      "inline-flex items-center justify-center gap-[6px] h-[38px] rounded-[8px] px-[20px] text-[0.9286em] font-500 transition-[background-color,color,border-color,box-shadow,transform,opacity] duration-[var(--motion-duration-base)] ease-[var(--ease-default)] focus-visible:outline-none focus-visible:shadow-[var(--focus-ring)] disabled:pointer-events-none disabled:opacity-40",
     "ui-button-primary":
-      "ui-button border-0 bg-[var(--accent)] text-white shadow-[0_2px_8px_var(--accent-shadow)] hover:bg-[var(--accent-hover)] hover:-translate-y-[1px] active:bg-[var(--accent-active)] active:translate-y-0",
+      "ui-button border-0 bg-[var(--accent)] text-[var(--on-solid)] shadow-[0_2px_8px_var(--accent-shadow)] hover:bg-[var(--accent-hover)] hover:-translate-y-[1px] active:bg-[var(--accent-active)] active:translate-y-0",
     "ui-button-secondary":
       "ui-button border border-[var(--border)] bg-[var(--bg-tertiary)] text-[var(--text-primary)] hover:bg-[var(--bg-secondary)] active:bg-[var(--bg-tertiary)]",
     "ui-fill-inline": "[inline-size:-webkit-fill-available] [inline-size:stretch]",
     "ui-fill-block": "[block-size:-webkit-fill-available] [block-size:stretch]",
     "ui-input":
-      "h-[40px] rounded-[8px] border-[1.5px] border-transparent bg-[var(--bg-tertiary)] px-[14px] text-[0.9286em] text-[var(--text-primary)] outline-none transition-[background-color,border-color,box-shadow,opacity] duration-200 ease-[var(--ease-default)] placeholder:text-[var(--text-tertiary)] focus:border-[var(--accent)] focus:bg-[var(--bg-secondary)] focus:shadow-[var(--focus-ring)] disabled:opacity-50",
+      "h-[40px] rounded-[8px] border-[1.5px] border-transparent bg-[var(--bg-tertiary)] px-[14px] text-[0.9286em] text-[var(--text-primary)] outline-none transition-[background-color,border-color,box-shadow,opacity] duration-[var(--motion-duration-base)] ease-[var(--ease-default)] placeholder:text-[var(--text-tertiary)] focus:border-[var(--accent)] focus:bg-[var(--bg-secondary)] focus:shadow-[var(--focus-ring)] disabled:opacity-50",
     "ui-input-inline":
-      "h-[32px] w-[96px] shrink-0 rounded-[7px] border-[1.5px] border-transparent bg-[var(--bg-tertiary)] px-[10px] text-[0.9286em] text-[var(--text-primary)] outline-none transition-[background-color,border-color,box-shadow,opacity] duration-200 ease-[var(--ease-default)] focus:border-[var(--accent)] focus:bg-[var(--bg-secondary)] focus:shadow-[var(--focus-ring)]",
+      "h-[32px] w-[96px] shrink-0 rounded-[7px] border-[1.5px] border-transparent bg-[var(--bg-tertiary)] px-[10px] text-[0.9286em] text-[var(--text-primary)] outline-none transition-[background-color,border-color,box-shadow,opacity] duration-[var(--motion-duration-base)] ease-[var(--ease-default)] focus:border-[var(--accent)] focus:bg-[var(--bg-secondary)] focus:shadow-[var(--focus-ring)]",
     "ui-overline":
       "text-[0.7857em] font-500 uppercase tracking-[0.7px] text-[var(--text-tertiary)]",
     "ui-icon-button":
-      "inline-flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-[8px] text-[var(--text-secondary)] transition-[background-color,color,box-shadow,transform] duration-200 ease-[var(--ease-default)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:shadow-[var(--focus-ring)]",
+      "inline-flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-[8px] text-[var(--text-secondary)] transition-[background-color,color,box-shadow,transform] duration-[var(--motion-duration-base)] ease-[var(--ease-default)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:shadow-[var(--focus-ring)]",
     // Shared layout primitives
     "ui-page-header":
       "shrink-0 flex items-center justify-between gap-[16px] border-b border-border-light bg-bg-secondary px-[24px] pb-[16px] pt-[20px]",
@@ -107,7 +107,7 @@ export default defineConfig({
     "ui-page-desc": "m-0 mt-[2px] text-[0.8571em] text-text-secondary",
     "ui-empty-state": "flex flex-col items-center justify-center text-center text-text-tertiary",
     "ui-row-action":
-      "inline-flex h-[28px] min-w-[28px] shrink-0 items-center justify-center gap-[5px] whitespace-nowrap rounded-[7px] border border-transparent bg-transparent px-[7px] text-text-tertiary transition-[background-color,color,border-color] duration-150 hover:border-border hover:bg-bg-tertiary hover:text-text-primary",
+      "inline-flex h-[28px] min-w-[28px] shrink-0 items-center justify-center gap-[5px] whitespace-nowrap rounded-[7px] border border-transparent bg-transparent px-[7px] text-text-tertiary transition-[background-color,color,border-color] duration-[var(--motion-duration-base)] hover:border-border hover:bg-bg-tertiary hover:text-text-primary",
     "ui-row-action-danger": "hover:border-transparent hover:bg-danger-bg hover:text-danger",
     // Credentials view. 与 styles.scss / views-relationship.scss 的同名类按属性逐条
     // 去重过（components 层在 utilities 之后，SCSS 恒胜）：这里只保留 SCSS 中没有
@@ -116,7 +116,7 @@ export default defineConfig({
     "cred-content": "flex-1 grid-cols-[minmax(0,1fr)]",
     "cred-list-pane": "min-w-0",
     "cred-file-btn":
-      "inline-flex h-[24px] items-center gap-[5px] rounded-[6px] border border-border-light bg-bg-primary px-[9px] text-[0.7857em] text-text-secondary transition-[background-color,color,border-color] duration-150 hover:border-border hover:bg-bg-tertiary hover:text-text-primary",
+      "inline-flex h-[24px] items-center gap-[5px] rounded-[6px] border border-border-light bg-bg-primary px-[9px] text-[0.7857em] text-text-secondary transition-[background-color,color,border-color] duration-[var(--motion-duration-base)] hover:border-border hover:bg-bg-tertiary hover:text-text-primary",
     "cred-list-error": "shrink-0 leading-[1.4]",
     "cred-list": "min-h-0",
     "cred-card": "grid grid-cols-[minmax(0,1fr)] gap-0",
@@ -133,21 +133,21 @@ export default defineConfig({
       "inline-flex h-[30px] w-[30px] items-center justify-center rounded-[8px] bg-accent-light text-accent",
     "sftp-toolbar-actions": "ml-auto flex items-center gap-[8px]",
     "sftp-button":
-      "min-w-[112px] h-[30px] inline-flex items-center justify-center gap-[7px] rounded-[7px] border border-border bg-bg-primary px-[11px] text-[0.8214em] text-text-secondary transition-[background-color,color,border-color] duration-150 hover:border-accent hover:bg-accent-light hover:text-accent disabled:cursor-not-allowed disabled:opacity-45",
+      "min-w-[112px] h-[30px] inline-flex items-center justify-center gap-[7px] rounded-[7px] border border-border bg-bg-primary px-[11px] text-[0.8214em] text-text-secondary transition-[background-color,color,border-color] duration-[var(--motion-duration-base)] hover:border-accent hover:bg-accent-light hover:text-accent disabled:cursor-not-allowed disabled:opacity-45",
     "sftp-button-primary":
-      "border-[color-mix(in_oklch,var(--accent)_62%,var(--border))] bg-accent-light text-accent hover:bg-accent hover:text-white",
+      "border-[color-mix(in_oklch,var(--accent)_62%,var(--border))] bg-accent-light text-accent hover:bg-accent hover:text-[var(--on-solid)]",
     "sftp-icon-button":
-      "inline-flex h-[30px] w-[30px] items-center justify-center rounded-[7px] bg-transparent text-text-tertiary transition-[background-color,color] duration-150 hover:bg-bg-tertiary hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45",
+      "inline-flex h-[30px] w-[30px] items-center justify-center rounded-[7px] bg-transparent text-text-tertiary transition-[background-color,color] duration-[var(--motion-duration-base)] hover:bg-bg-tertiary hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45",
     "sftp-pathbar":
       "min-h-[44px] grid grid-cols-[auto_minmax(0,1fr)_minmax(180px,300px)] items-center gap-[8px] border-b border-border-light bg-[linear-gradient(180deg,color-mix(in_oklch,var(--bg-secondary)_88%,var(--accent-light)),var(--bg-secondary))] px-[12px] py-[7px]",
     "sftp-path-shell":
-      "min-w-0 h-[32px] grid grid-cols-[minmax(0,1fr)_auto] items-center gap-[8px] overflow-hidden rounded-[7px] border-0 bg-bg-primary p-[2px] shadow-[inset_0_1px_0_oklch(1_0_0/0.03)] cursor-text transition-[box-shadow,background-color] duration-150 hover:shadow-[0_0_0_2px_var(--accent-glow),inset_0_1px_0_oklch(1_0_0/0.03)]",
+      "min-w-0 h-[32px] grid grid-cols-[minmax(0,1fr)_auto] items-center gap-[8px] overflow-hidden rounded-[7px] border-0 bg-bg-primary p-[2px] shadow-[inset_0_1px_0_oklch(1_0_0/0.03)] cursor-text transition-[box-shadow,background-color] duration-[var(--motion-duration-base)] hover:shadow-[0_0_0_2px_var(--accent-glow),inset_0_1px_0_oklch(1_0_0/0.03)]",
     "sftp-crumbs": "min-w-0 flex items-center gap-[2px] overflow-hidden",
     "sftp-crumb":
-      "min-w-0 h-[28px] truncate rounded-[6px] bg-transparent px-[8px] text-[0.8214em] text-text-secondary transition-[background-color,color] duration-150 hover:bg-accent-light hover:text-accent",
+      "min-w-0 h-[28px] truncate rounded-[6px] bg-transparent px-[8px] text-[0.8214em] text-text-secondary transition-[background-color,color] duration-[var(--motion-duration-base)] hover:bg-accent-light hover:text-accent",
     "sftp-path-edit": "min-w-0 min-h-0 h-full col-[1/-1]",
     "sftp-path-text-button":
-      "h-[28px] rounded-[6px] bg-transparent px-[8px] text-[0.7857em] text-text-tertiary transition-[background-color,color] duration-150 hover:bg-bg-tertiary hover:text-text-primary",
+      "h-[28px] rounded-[6px] bg-transparent px-[8px] text-[0.7857em] text-text-tertiary transition-[background-color,color] duration-[var(--motion-duration-base)] hover:bg-bg-tertiary hover:text-text-primary",
     "sftp-search":
       "min-w-0 h-[30px] flex items-center gap-[7px] rounded-[7px] border border-border-light bg-bg-secondary px-[9px] text-text-tertiary",
     "sftp-inline-error":
@@ -159,11 +159,7 @@ export default defineConfig({
     "sftp-table": "[inline-size:max(590px,100%)] bg-bg-secondary",
     "sftp-table-head": "bg-bg-secondary text-[0.75em] text-text-tertiary",
     "sftp-row":
-      "h-[34px] border-b border-border-light bg-transparent text-left text-text-secondary cursor-default select-none transition-[background-color,color,outline-color] duration-150 hover:bg-bg-tertiary hover:text-text-primary",
-    "sftp-row-selected": "bg-accent-light text-accent",
-    "sftp-row-drop-target":
-      "bg-accent-light outline outline-[2px] outline-accent outline-offset-[-2px]",
-    "sftp-row-editing": "cursor-default",
+      "h-[34px] border-b border-border-light bg-transparent text-left text-text-secondary cursor-default select-none hover:bg-bg-tertiary hover:text-text-primary",
     "sftp-name-cell": "min-w-0 ui-fill-inline flex items-center gap-[8px]",
     "sftp-inline-name-input":
       "min-w-[120px] [inline-size:min(360px,62cqi)] h-[24px] rounded-[4px] border border-accent bg-bg-primary px-[5px] text-[0.8214em] text-text-primary shadow-[0_0_0_2px_var(--accent-glow)] outline-none cursor-text select-text",
@@ -174,9 +170,9 @@ export default defineConfig({
     "sftp-queue-heading":
       "min-h-[40px] flex items-center gap-[10px] border-b border-border-light px-[12px]",
     "sftp-queue-toggle":
-      "inline-flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[6px] bg-bg-primary text-text-tertiary transition-[background-color,color] duration-150 hover:bg-accent-light hover:text-accent",
+      "inline-flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[6px] bg-bg-primary text-text-tertiary transition-[background-color,color] duration-[var(--motion-duration-base)] hover:bg-accent-light hover:text-accent",
     "sftp-text-button":
-      "ml-auto h-[24px] rounded-[6px] bg-transparent px-[8px] text-[0.7857em] text-text-tertiary transition-[background-color,color] duration-150 hover:bg-bg-tertiary hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45",
+      "ml-auto h-[24px] rounded-[6px] bg-transparent px-[8px] text-[0.7857em] text-text-tertiary transition-[background-color,color] duration-[var(--motion-duration-base)] hover:bg-bg-tertiary hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45",
     "sftp-queue-empty":
       "min-h-[72px] flex items-center justify-center gap-[7px] text-[0.7857em] text-text-tertiary",
     "sftp-queue-list": "overflow-y-auto px-[8px] pb-[8px] pt-[5px]",
@@ -193,10 +189,9 @@ export default defineConfig({
     "sftp-queue-progress-pct":
       "min-w-[3.2em] shrink-0 text-right [font-variant-numeric:tabular-nums]",
     "sftp-queue-close":
-      "ml-auto inline-flex h-[20px] w-[20px] items-center justify-center rounded-[5px] bg-transparent p-0 text-text-tertiary leading-none transition-[background-color,color] duration-150 hover:bg-danger-bg hover:text-danger",
+      "ml-auto inline-flex h-[20px] w-[20px] items-center justify-center rounded-[5px] bg-transparent p-0 text-text-tertiary leading-none transition-[background-color,color] duration-[var(--motion-duration-base)] hover:bg-danger-bg hover:text-danger",
     "sftp-progress-track": "h-[4px] overflow-hidden rounded-full bg-bg-tertiary",
-    "sftp-progress-bar":
-      "ui-fill-block rounded-[inherit] bg-accent transition-[width] duration-150 ease-linear",
+    "sftp-progress-bar": "ui-fill-block rounded-[inherit] bg-accent",
     "sftp-delete-list": "grid max-h-[122px] gap-[4px] overflow-auto",
     // Connection dialog system
     "conn-dialog-overlay": {
@@ -205,16 +200,14 @@ export default defineConfig({
     },
     "conn-dialog":
       "grid grid-rows-[auto_minmax(0,1fr)_auto] [inline-size:min(560px,calc(var(--viewport-min-inline)-var(--space-6)))] [max-block-size:calc(var(--viewport-min-block)-var(--space-6))] overflow-hidden rounded-[14px] border border-border bg-bg-secondary shadow-[0_24px_70px_oklch(0_0_0/0.2),0_6px_18px_oklch(0_0_0/0.12)]",
-    "conn-dialog-header":
-      "flex items-start",
+    "conn-dialog-header": "flex items-start",
     "conn-dialog-header-icon":
       "mt-[1px] flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-[8px] bg-accent-light text-accent",
     "conn-dialog-title": "m-0 text-[1em] font-600 leading-[1.4]",
     "conn-dialog-desc": "m-0 mt-[2px] text-[0.8214em] leading-[1.45] text-text-secondary",
     "conn-dialog-body":
       "min-h-0 flex flex-col gap-[12px] overflow-y-auto px-[20px] pt-[18px] pb-[16px] [scroll-padding-block-end:var(--space-4)]",
-    "conn-dialog-footer":
-      "flex items-center justify-end",
+    "conn-dialog-footer": "flex items-center justify-end",
     "conn-field-group": "min-w-0 flex flex-col gap-[6px]",
     "conn-field-label": "text-[0.8214em] font-600 text-text-secondary",
     "conn-field-heading": "flex items-center justify-between gap-[10px]",
@@ -242,11 +235,9 @@ export default defineConfig({
     },
     "conn-jump-dialog":
       "grid grid-rows-[auto_minmax(0,1fr)_auto] [inline-size:min(920px,calc(var(--viewport-min-inline)-var(--space-6)))] [block-size:min(680px,calc(var(--viewport-min-block)-var(--space-6)))] overflow-hidden rounded-[14px] border border-border bg-bg-secondary shadow-[0_24px_70px_oklch(0_0_0/0.2),0_6px_18px_oklch(0_0_0/0.12)]",
-    "conn-jump-dialog-header":
-      "flex items-start",
+    "conn-jump-dialog-header": "flex items-start",
     "conn-jump-dialog-body": "min-h-0 grid grid-cols-[280px_minmax(0,1fr)] overflow-hidden",
-    "conn-jump-dialog-footer":
-      "flex items-center justify-end",
+    "conn-jump-dialog-footer": "flex items-center justify-end",
     "conn-jump-chain-pane":
       "min-h-0 min-w-0 border-r border-border-light bg-bg-primary grid grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]",
     "conn-jump-chain-heading":
@@ -254,7 +245,7 @@ export default defineConfig({
     "conn-jump-chain-list":
       "min-h-0 min-w-0 self-stretch overflow-y-auto p-[10px] grid auto-rows-max content-start gap-[8px]",
     "conn-jump-chain-item":
-      "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-[6px] rounded-[8px] border border-border-light bg-bg-secondary p-[6px] transition-[border-color,background-color,box-shadow] duration-150",
+      "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-[6px] rounded-[8px] border border-border-light bg-bg-secondary p-[6px] transition-[border-color,background-color,box-shadow] duration-[var(--motion-duration-base)]",
     "conn-jump-chain-select":
       "min-w-0 flex items-center gap-[8px] border-0 bg-transparent p-0 text-left",
     "conn-jump-chain-step":
@@ -268,7 +259,7 @@ export default defineConfig({
     "conn-jump-picker-list":
       "grid max-h-[260px] gap-[7px] overflow-y-auto rounded-[8px] border border-border bg-bg-primary p-[6px]",
     "conn-jump-picker-card":
-      "min-w-0 grid grid-cols-[32px_minmax(0,1fr)_min-content] items-center gap-[10px] rounded-[7px] border border-transparent bg-transparent px-[8px] py-[8px] text-left transition-[background-color,border-color,box-shadow] duration-150 hover:bg-bg-tertiary focus-visible:bg-bg-tertiary focus-visible:outline-none",
+      "min-w-0 grid grid-cols-[32px_minmax(0,1fr)_min-content] items-center gap-[10px] rounded-[7px] border border-transparent bg-transparent px-[8px] py-[8px] text-left transition-[background-color,border-color,box-shadow] duration-[var(--motion-duration-base)] hover:bg-bg-tertiary focus-visible:bg-bg-tertiary focus-visible:outline-none",
     "conn-jump-picker-icon":
       "inline-flex items-center justify-center h-[32px] w-[32px] shrink-0 rounded-[7px] bg-accent-light text-accent",
     "conn-jump-picker-main": "min-w-0 grid gap-[1px]",
@@ -280,18 +271,18 @@ export default defineConfig({
       "min-h-0 min-w-0 self-stretch rounded-[8px] border border-dashed border-border bg-bg-secondary px-[12px] py-[12px] text-center text-[0.8214em] leading-[1.45] text-text-tertiary",
     "conn-jump-detail-empty": "self-center justify-self-center [inline-size:min(320px,100%)]",
     "conn-icon-btn":
-      "inline-flex h-[34px] w-[34px] items-center justify-center rounded-[7px] border border-border bg-bg-primary text-text-secondary transition-[background-color,color] duration-150 hover:bg-bg-tertiary hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-[0.55]",
+      "inline-flex h-[34px] w-[34px] items-center justify-center rounded-[7px] border border-border bg-bg-primary text-text-secondary transition-[background-color,color] duration-[var(--motion-duration-base)] hover:bg-bg-tertiary hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-[0.55]",
     "conn-host-row":
       "grid ui-fill-inline min-w-0 grid-cols-[minmax(0,1fr)_112px] items-start gap-[10px]",
     "conn-host-col": "min-w-0",
     "conn-port-col": "min-w-0",
     "conn-seg-tabs": "flex gap-[8px]",
     "conn-seg-tab":
-      "flex-1 min-h-[38px] flex items-center justify-center gap-[7px] rounded-[8px] border border-border bg-bg-primary px-[12px] py-[7px] text-[0.8571em] font-600 text-text-secondary transition-[background-color,border-color,box-shadow,color] duration-150 hover:border-[color-mix(in_oklch,var(--accent)_36%,var(--border))] hover:text-text-primary focus-visible:border-[color-mix(in_oklch,var(--accent)_36%,var(--border))] focus-visible:text-text-primary focus-visible:outline-none",
+      "flex-1 min-h-[38px] flex items-center justify-center gap-[7px] rounded-[8px] border border-border bg-bg-primary px-[12px] py-[7px] text-[0.8571em] font-600 text-text-secondary transition-[background-color,border-color,box-shadow,color] duration-[var(--motion-duration-base)] hover:border-[color-mix(in_oklch,var(--accent)_36%,var(--border))] hover:text-text-primary focus-visible:border-[color-mix(in_oklch,var(--accent)_36%,var(--border))] focus-visible:text-text-primary focus-visible:outline-none",
     "conn-protocol-grid": "grid gap-[8px]",
     "conn-protocol-card":
-      "min-h-[40px] flex items-center justify-center gap-[7px] rounded-[8px] border border-border bg-bg-primary text-[0.8571em] font-600 text-text-secondary transition-[background-color,border-color,box-shadow,color] duration-150 hover:bg-bg-tertiary hover:text-text-primary focus-visible:border-accent focus-visible:shadow-[var(--focus-ring)] focus-visible:outline-none disabled:cursor-default",
+      "min-h-[40px] flex items-center justify-center gap-[7px] rounded-[8px] border border-border bg-bg-primary text-[0.8571em] font-600 text-text-secondary transition-[background-color,border-color,box-shadow,color] duration-[var(--motion-duration-base)] hover:bg-bg-tertiary hover:text-text-primary focus-visible:border-accent focus-visible:shadow-[var(--focus-ring)] focus-visible:outline-none disabled:cursor-default",
     "conn-browse-btn":
-      "h-[34px] shrink-0 flex items-center gap-[5px] rounded-[7px] border border-border bg-bg-primary px-[12px] text-[0.8571em] text-text-secondary transition-[background-color,color] duration-150 hover:bg-bg-tertiary hover:text-text-primary",
+      "h-[34px] shrink-0 flex items-center gap-[5px] rounded-[7px] border border-border bg-bg-primary px-[12px] text-[0.8571em] text-text-secondary transition-[background-color,color] duration-[var(--motion-duration-base)] hover:bg-bg-tertiary hover:text-text-primary",
   },
 });

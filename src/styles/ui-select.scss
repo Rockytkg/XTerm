@@ -229,6 +229,6 @@
   .ui-select-option[data-state="checked"] .ui-multiselect-check {
     border-color: var(--accent);
     background: var(--accent);
-    color: white;
+    color: var(--on-solid);
   }
 }

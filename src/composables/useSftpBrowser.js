@@ -17,7 +17,6 @@ import { createSftpSessionScope } from "./sftpSessionScope";
 import { createLogger } from "../utils/logger";
 
 const logger = createLogger("frontend.sftp.browser");
-const SFTP_ROW_ANIMATION_MS = 700;
 
 function sameRemoteEntry(previous, next) {
   return (
@@ -25,16 +24,8 @@ function sameRemoteEntry(previous, next) {
     normalizeRemotePath(previous.path) === normalizeRemotePath(next.path) &&
     previous.kind === next.kind &&
     Number(previous.size || 0) === Number(next.size || 0) &&
-    Number(previous.modified || 0) === Number(next.modified || 0)
+    (previous.modified ?? null) === (next.modified ?? null)
   );
-}
-
-function sameRemoteEntries(previousEntries, nextEntries) {
-  if (previousEntries.length !== nextEntries.length) return false;
-  for (let index = 0; index < nextEntries.length; index += 1) {
-    if (!sameRemoteEntry(previousEntries[index], nextEntries[index])) return false;
-  }
-  return true;
 }
 
 function pathCrumbsFor(path) {
@@ -90,7 +81,6 @@ export function useSftpBrowser({
   });
 
   let remoteRequestId = 0;
-  let reconcileAnimationTimer = 0;
 
   const { currentSession, isDisposed, isStaleSession, setDisposed } = createSftpSessionScope(props);
 
@@ -120,6 +110,7 @@ export function useSftpBrowser({
     () => inlineEdit.value.active && ["create-dir", "create-file"].includes(inlineEdit.value.mode),
   );
   const selectedEntries = computed(() => {
+    if (!selectedNames.value.size) return [];
     const entries = [];
     const byName = remoteFileByName.value;
     for (const name of selectedNames.value) {
@@ -136,68 +127,36 @@ export function useSftpBrowser({
     selectedNames.value = new Set();
   }
 
-  function normalizeEntry(entry, animation = "") {
+  function normalizeEntry(entry) {
     return {
       ...entry,
       name: entry.name || remoteNameFromPath(entry.path),
-      animation,
     };
   }
 
-  function clearReconcileAnimations() {
-    if (reconcileAnimationTimer) {
-      window.clearTimeout(reconcileAnimationTimer);
-      reconcileAnimationTimer = 0;
+  function reconcileRemoteEntries(entries) {
+    const previous = remoteFiles.value;
+    // 保留未变化的前缀，常规轮询无需分配索引或替换列表。
+    let start = 0;
+    while (
+      start < previous.length &&
+      start < entries.length &&
+      sameRemoteEntry(previous[start], entries[start])
+    )
+      start++;
+    if (start === previous.length && start === entries.length) return;
+
+    const next = previous.slice(0, start);
+    for (let i = start; i < entries.length; i++) {
+      const entry = entries[i];
+      const old = previous[i];
+      next.push(old && sameRemoteEntry(old, entry) ? old : normalizeEntry(entry));
     }
-    if (remoteFiles.value.some((entry) => entry.animation)) {
-      remoteFiles.value = remoteFiles.value.map((entry) =>
-        entry.animation ? { ...entry, animation: "" } : entry,
-      );
-    }
-  }
-
-  function scheduleClearReconcileAnimations() {
-    if (reconcileAnimationTimer) window.clearTimeout(reconcileAnimationTimer);
-    reconcileAnimationTimer = window.setTimeout(() => {
-      reconcileAnimationTimer = 0;
-      clearReconcileAnimations();
-    }, SFTP_ROW_ANIMATION_MS);
-  }
-
-  function reconcileRemoteEntries(nextEntries) {
-    if (sameRemoteEntries(remoteFiles.value, nextEntries || [])) {
-      return false;
-    }
-
-    const previousByPath = new Map(
-      remoteFiles.value.map((entry) => [normalizeRemotePath(entry.path), entry]),
-    );
-    const next = [];
-    let changed = remoteFiles.value.length !== nextEntries.length;
-
-    for (const rawEntry of nextEntries || []) {
-      const path = normalizeRemotePath(rawEntry.path);
-      const previous = previousByPath.get(path);
-      previousByPath.delete(path);
-      if (!previous) {
-        changed = true;
-        next.push(normalizeEntry(rawEntry, "added"));
-      } else if (sameRemoteEntry(previous, rawEntry)) {
-        next.push(previous.animation ? { ...previous, animation: "" } : previous);
-      } else {
-        changed = true;
-        next.push(normalizeEntry(rawEntry, "updated"));
-      }
-    }
-
-    if (previousByPath.size) changed = true;
-    if (!changed) return false;
-
     remoteFiles.value = next;
-    const names = new Set(remoteFiles.value.map((entry) => entry.name));
-    selectedNames.value = new Set([...selectedNames.value].filter((name) => names.has(name)));
-    scheduleClearReconcileAnimations();
-    return true;
+    if (selectedNames.value.size) {
+      const retained = [...selectedNames.value].filter((name) => remoteFileByName.value.has(name));
+      if (retained.length !== selectedNames.value.size) selectedNames.value = new Set(retained);
+    }
   }
 
   async function refreshCurrentDirectoryIncremental(options = {}) {
@@ -307,14 +266,6 @@ export function useSftpBrowser({
       value: "",
       committing: false,
     };
-  }
-
-  function isEditingEntry(entry) {
-    return (
-      inlineEdit.value.active &&
-      inlineEdit.value.mode === "rename" &&
-      inlineEdit.value.originalPath === entry.path
-    );
   }
 
   async function commitInlineEdit() {
@@ -465,8 +416,7 @@ export function useSftpBrowser({
       if (options.incremental) {
         reconcileRemoteEntries(entries);
       } else {
-        clearReconcileAnimations();
-        remoteFiles.value = entries.map((entry) => normalizeEntry(entry));
+        remoteFiles.value = entries.map(normalizeEntry);
         clearSelection();
       }
       return true;
@@ -538,7 +488,6 @@ export function useSftpBrowser({
 
   function resetBrowser() {
     remoteRequestId += 1;
-    clearReconcileAnimations();
     remotePath.value = ".";
     remoteParent.value = "";
     remoteQuery.value = "";
@@ -566,10 +515,6 @@ export function useSftpBrowser({
   onBeforeUnmount(() => {
     setDisposed(true);
     remoteRequestId += 1;
-    if (reconcileAnimationTimer) {
-      window.clearTimeout(reconcileAnimationTimer);
-      reconcileAnimationTimer = 0;
-    }
   });
 
   return {
@@ -588,7 +533,6 @@ export function useSftpBrowser({
     filteredRemoteFiles,
     inlineEdit,
     inlineEditInput,
-    isEditingEntry,
     loading,
     openEntry,
     pathCrumbs,

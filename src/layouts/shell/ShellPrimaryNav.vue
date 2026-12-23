@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick } from "vue";
+import { computed } from "vue";
 import { storeToRefs } from "pinia";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
@@ -7,7 +7,6 @@ import { FileCode, KeyRound, Network, Settings2 } from "@lucide/vue";
 import AppTooltip from "../../components/AppTooltip.vue";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { useWorkspaceUiStore } from "../../stores/workspaceUiStore";
-import { runViewTransition } from "../../utils/motion";
 
 defineProps({
   navItems: { type: Array, default: () => [] },
@@ -20,8 +19,6 @@ const workspace = useWorkspaceStore();
 const workspaceUi = useWorkspaceUiStore();
 const { activeTab } = storeToRefs(workspace);
 const { navExpanded } = storeToRefs(workspaceUi);
-
-let workspaceTabTransitionActive = false;
 
 const isSettings = computed(() => route.name === "settings");
 const isSessions = computed(() => route.name === "sessions");
@@ -37,43 +34,15 @@ function navigate(name) {
   router.push({ name });
 }
 
-async function runWorkspaceTabTransition(tabId) {
-  if (workspaceTabTransitionActive) {
-    workspace.selectTab(tabId);
-    return;
-  }
-
-  workspaceTabTransitionActive = true;
-
-  try {
-    await runViewTransition(async () => {
-      workspace.selectTab(tabId);
-      await nextTick();
-    });
-  } finally {
-    workspaceTabTransitionActive = false;
-  }
-}
-
 function openWorkspaceTab(tabId) {
-  if (activeTab.value === tabId) {
-    if (!isWorkspace.value) navigate("workspace");
-    return;
-  }
-
-  if (isWorkspace.value) {
-    void runWorkspaceTabTransition(tabId).catch(() => {});
-    return;
-  }
-
-  workspace.selectTab(tabId);
-  navigate("workspace");
+  if (activeTab.value !== tabId) workspace.selectTab(tabId);
+  if (!isWorkspace.value) navigate("workspace");
 }
 </script>
 
 <template>
   <nav
-    class="flex flex-col justify-between border-r border-border bg-bg-secondary px-0 py-[8px] overflow-hidden transition-[width,min-width] duration-[var(--motion-duration-base)] ease-[var(--ease-default)] will-change-[width]"
+    class="flex flex-col justify-between border-r border-border bg-bg-secondary px-0 py-[8px] overflow-hidden"
     :class="navExpanded ? 'w-[180px] min-w-[180px]' : 'w-[48px] min-w-[48px]'"
   >
     <div

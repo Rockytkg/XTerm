@@ -19,7 +19,6 @@ import { useWorkspaceStore } from "../stores/workspaceStore";
 import { useToasts } from "../composables/useToasts";
 import { useSettingsRestart } from "../composables/useSettingsRestart";
 import { createLogger } from "../utils/logger";
-import { motionEnabled } from "../utils/motion";
 import ConfirmDialog from "../components/ConfirmDialog.vue";
 import GeneralSettingsView from "../views/settings/GeneralSettingsView.vue";
 import PathsSettingsView from "../views/settings/PathsSettingsView.vue";
@@ -71,7 +70,6 @@ const sectionComponents = {
 const activeSectionComponent = computed(
   () => sectionComponents[activeSection.value] || GeneralSettingsView,
 );
-const settingsPanelMotionEnabled = computed(() => motionEnabled());
 
 function setActiveSection(section) {
   if (!sectionComponents[section] || section === activeSection.value) return;
@@ -148,18 +146,12 @@ async function confirmResetPreferences() {
     </aside>
 
     <div class="settings-detail">
-      <Transition
-        name="settings-panel"
-        mode="out-in"
-        :css="settingsPanelMotionEnabled"
-      >
-        <KeepAlive>
-          <component
-            :is="activeSectionComponent"
-            class="settings-detail-panel"
-          />
-        </KeepAlive>
-      </Transition>
+      <KeepAlive>
+        <component
+          :is="activeSectionComponent"
+          class="settings-detail-panel"
+        />
+      </KeepAlive>
     </div>
 
     <ConfirmDialog

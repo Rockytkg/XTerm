@@ -6,10 +6,7 @@ import MarqueeText from "../MarqueeText.vue";
 import { formatBytes } from "../../utils/formatBytes";
 import { createRafThrottle } from "../../utils/schedulers";
 import { iconForSftpEntry } from "../../utils/sftpEntryPresentation";
-
-const ROW_HEIGHT = 34;
-const OVERSCAN_ROWS = 8;
-const VIRTUALIZE_AFTER = 80;
+import { useSftpVisibleRows } from "../../composables/useSftpVisibleRows.js";
 
 const props = defineProps({
   cancelInlineEdit: { type: Function, required: true },
@@ -23,7 +20,6 @@ const props = defineProps({
   filteredRemoteFiles: { type: Array, default: () => [] },
   formatModified: { type: Function, required: true },
   inlineEdit: { type: Object, required: true },
-  isEditingEntry: { type: Function, required: true },
   labels: { type: Object, required: true },
   loading: { type: Boolean, default: false },
   moveDropTargetPath: { type: String, default: "" },
@@ -53,45 +49,9 @@ let browserElement = null;
 let resizeObserver = null;
 const scheduleViewportUpdate = createRafThrottle(applyViewport);
 
-const rows = computed(() => {
-  const next = [];
-  if (props.parentDirectoryEntry) {
-    next.push({ type: "parent", key: "parent", entry: props.parentDirectoryEntry });
-  }
-  if (props.creatingEntry) {
-    next.push({ type: "creating", key: "creating" });
-  }
-  for (const entry of props.filteredRemoteFiles) {
-    next.push({ type: "entry", key: entry.path, entry });
-  }
-  return next;
-});
-
-const shouldVirtualize = computed(() => !props.loading && rows.value.length > VIRTUALIZE_AFTER);
-const visibleRange = computed(() => {
-  if (!shouldVirtualize.value) {
-    return { start: 0, end: rows.value.length, top: 0, bottom: 0 };
-  }
-
-  const visibleCount =
-    Math.ceil(Math.max(ROW_HEIGHT, viewportHeight.value - ROW_HEIGHT) / ROW_HEIGHT) +
-    OVERSCAN_ROWS * 2;
-  const maxStart = Math.max(0, rows.value.length - visibleCount);
-  const firstVisible = Math.min(
-    maxStart,
-    Math.max(0, Math.floor(scrollTop.value / ROW_HEIGHT) - OVERSCAN_ROWS),
-  );
-  const end = Math.min(rows.value.length, firstVisible + visibleCount);
-  return {
-    start: firstVisible,
-    end,
-    top: firstVisible * ROW_HEIGHT,
-    bottom: Math.max(0, rows.value.length - end) * ROW_HEIGHT,
-  };
-});
-
-const visibleRows = computed(() =>
-  rows.value.slice(visibleRange.value.start, visibleRange.value.end),
+const { visibleRange, visibleRows } = useSftpVisibleRows(props, scrollTop, viewportHeight);
+const editingPath = computed(() =>
+  props.inlineEdit.active && props.inlineEdit.mode === "rename" ? props.inlineEdit.originalPath : null,
 );
 const isEmpty = computed(
   () => !props.parentDirectoryEntry && !props.filteredRemoteFiles.length && !props.creatingEntry,
@@ -260,7 +220,6 @@ onBeforeUnmount(() => {
                 }"
                 role="row"
                 :data-path="row.entry.path"
-                :data-row-key="row.key"
                 @dblclick="$emit('openParent')"
                 @keydown.enter.prevent="$emit('openParent')"
               >
@@ -290,10 +249,10 @@ onBeforeUnmount(() => {
               </div>
               <div
                 v-else-if="row.type === 'creating'"
-                class="sftp-row sftp-row-selected sftp-row-editing"
+                class="sftp-row"
+                aria-selected="true"
                 :class="{ 'is-dir': creatingFolder }"
                 role="row"
-                :data-row-key="row.key"
               >
                 <div role="cell">
                   <span class="sftp-name-cell">
@@ -335,18 +294,15 @@ onBeforeUnmount(() => {
                 v-else
                 tabindex="0"
                 class="sftp-row"
+                :aria-selected="selectedNames.has(row.entry.name)"
                 :class="{
-                  'sftp-row-selected': selectedNames.has(row.entry.name),
                   'is-dir': row.entry.kind === 'dir',
-                  'sftp-move-draggable': !isEditingEntry(row.entry),
+                  'sftp-move-draggable': editingPath !== row.entry.path,
                   'sftp-row-drop-target':
                     dropTargetPath === row.entry.path || moveDropTargetPath === row.entry.path,
-                  'sftp-row-editing': isEditingEntry(row.entry),
                 }"
                 role="row"
                 :data-path="row.entry.path"
-                :data-change="row.entry.animation || null"
-                :data-row-key="row.key"
                 @click="$emit('selectEntry', row.entry, $event)"
                 @dblclick="$emit('openEntry', row.entry)"
                 @keydown.enter.prevent="$emit('openEntry', row.entry)"
@@ -363,7 +319,7 @@ onBeforeUnmount(() => {
                       }"
                     />
                     <input
-                      v-if="isEditingEntry(row.entry)"
+                      v-if="editingPath === row.entry.path"
                       :ref="setInlineEditInputRef"
                       :value="inlineEdit.value"
                       class="sftp-inline-name-input"

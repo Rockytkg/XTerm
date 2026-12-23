@@ -33,7 +33,6 @@ defineProps({
   runningLabel: { type: String, required: true },
   pauseLabel: { type: String, required: true },
   resumeLabel: { type: String, required: true },
-  setQueueListRef: { type: Function, default: () => {} },
   title: { type: String, required: true },
   transfers: { type: Array, default: () => [] },
 });
@@ -106,15 +105,12 @@ function isControllable(status) {
       </div>
       <div
         v-else
-        :ref="setQueueListRef"
         class="sftp-queue-list"
       >
         <div
           v-for="item in transfers"
           :key="item.id"
           class="sftp-queue-item"
-          :class="`is-${item.status}`"
-          :data-transfer-id="item.id"
         >
           <div
             class="sftp-queue-row"
@@ -231,7 +227,6 @@ function isControllable(status) {
               :class="{
                 'bg-success': item.status === 'done',
                 'bg-danger': item.status === 'failed',
-                'sftp-progress-bar-active': isActive(item.status),
               }"
               :style="{
                 '--sftp-progress-scale': Math.max(

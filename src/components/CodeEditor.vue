@@ -436,6 +436,7 @@ onBeforeUnmount(() => {
     <div
       ref="editorRoot"
       class="sftp-editor-root"
+      :data-editor-theme="resolvedTheme"
       @wheel="handleEditorWheel"
     />
     <footer class="sftp-editor-statusbar">

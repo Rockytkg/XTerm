@@ -170,8 +170,7 @@ async function mountMainWindow() {
   await nextTick();
   await waitForDocumentFonts();
   await waitForGlobalStyles();
-  // 样式门控后 body 背景已是主题值，补一次窗口背景同步（hydrate 阶段的
-  // 同步因样式未就绪被跳过）。
+  // 等主题样式就绪后再首次同步原生窗口，避免读取过渡中的启动背景。
   syncWindowBackgroundColor();
   await nextAnimationFrame();
   await showMainWindow();

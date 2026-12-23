@@ -289,78 +289,6 @@
     color: var(--text-primary);
   }
 
-  @keyframes panel-fade-in {
-    from {
-      opacity: 0;
-      transform: translate3d(0, var(--motion-distance-md), 0);
-    }
-
-    to {
-      opacity: 1;
-      transform: translate3d(0, 0, 0);
-    }
-  }
-
-  @keyframes panel-fade-out {
-    from {
-      opacity: 1;
-      transform: translate3d(0, 0, 0);
-    }
-
-    to {
-      opacity: 0;
-      transform: translate3d(0, calc(var(--motion-distance-sm) * -1), 0);
-    }
-  }
-
-  @keyframes route-view-enter {
-    from {
-      opacity: 0;
-      transform: translate3d(0, var(--motion-distance-sm), 0);
-    }
-
-    to {
-      opacity: 1;
-      transform: translate3d(0, 0, 0);
-    }
-  }
-
-  @keyframes route-view-exit {
-    from {
-      opacity: 1;
-      transform: translate3d(0, 0, 0);
-    }
-
-    to {
-      opacity: 0;
-      transform: translate3d(0, calc(var(--motion-distance-sm) * -0.5), 0);
-    }
-  }
-
-  @keyframes sidebar-slide-in {
-    from {
-      opacity: 0;
-      transform: translate3d(var(--motion-distance-md), 0, 0);
-    }
-
-    to {
-      opacity: 1;
-      transform: translate3d(0, 0, 0);
-    }
-  }
-
-  @keyframes sidebar-slide-out {
-    from {
-      opacity: 1;
-      transform: translate3d(0, 0, 0);
-    }
-
-    to {
-      opacity: 0;
-      transform: translate3d(var(--motion-distance-md), 0, 0);
-    }
-  }
-
   @keyframes theme-radial-reveal {
     from {
       clip-path: circle(0 at var(--theme-transition-x) var(--theme-transition-y));
@@ -373,21 +301,13 @@
     }
   }
 
-  @keyframes motion-overlay-in {
+  @keyframes motion-fade-in {
     from {
       opacity: 0;
     }
-
-    to {
-      opacity: 1;
-    }
   }
 
-  @keyframes motion-overlay-out {
-    from {
-      opacity: 1;
-    }
-
+  @keyframes motion-fade-out {
     to {
       opacity: 0;
     }
@@ -396,72 +316,14 @@
   @keyframes motion-surface-in {
     from {
       opacity: 0;
-      transform: translate(-50%, -50%) translateY(3px) scale(0.992);
-    }
-
-    to {
-      opacity: 1;
-      transform: translate(-50%, -50%) translateY(0) scale(1);
-    }
-  }
-
-  @keyframes motion-surface-out {
-    from {
-      opacity: 1;
-      transform: translate(-50%, -50%) translateY(0) scale(1);
-    }
-
-    to {
-      opacity: 0;
-      transform: translate(-50%, -50%) translateY(2px) scale(0.992);
-    }
-  }
-
-  @keyframes motion-tooltip-in {
-    from {
-      opacity: 0;
-      transform: translate(var(--tooltip-motion-x), var(--tooltip-motion-y)) scale(0.985);
-    }
-
-    to {
-      opacity: 1;
-      transform: translateY(0) scale(1);
-    }
-  }
-
-  @keyframes motion-tooltip-out {
-    from {
-      opacity: 1;
-      transform: translateY(0) scale(1);
-    }
-
-    to {
-      opacity: 0;
-      transform: translate(var(--tooltip-motion-x), var(--tooltip-motion-y)) scale(0.985);
+      transform: translate(-50%, -50%) translateY(3px);
     }
   }
 
   @keyframes motion-toast-in {
     from {
       opacity: 0;
-      transform: translateY(4px) scale(0.995);
-    }
-
-    to {
-      opacity: 1;
-      transform: translateY(0) scale(1);
-    }
-  }
-
-  @keyframes motion-toast-out {
-    from {
-      opacity: 1;
-      transform: translateY(0) scale(1);
-    }
-
-    to {
-      opacity: 0;
-      transform: translateY(-2px) scale(0.995);
+      transform: translateY(4px);
     }
   }
 
@@ -469,13 +331,6 @@
   @keyframes motion-spin {
     to {
       transform: rotate(360deg);
-    }
-  }
-
-  /* 共享无缝滚动：双副本结构（MarqueeText 与工作区标签页）统一引用 */
-  @keyframes marquee-scroll {
-    to {
-      transform: translateX(-50%);
     }
   }
 
@@ -523,7 +378,13 @@
     line-height: 1.55;
   }
 
-  .dialog-content :is(.conn-dialog-footer, .conn-jump-dialog-footer, .connect-dialog-footer, .confirm-dialog-footer) {
+  .dialog-content
+    :is(
+      .conn-dialog-footer,
+      .conn-jump-dialog-footer,
+      .connect-dialog-footer,
+      .confirm-dialog-footer
+    ) {
     flex-wrap: wrap;
     gap: var(--space-2);
     border-block-start: 1px solid var(--border-light);
@@ -595,19 +456,19 @@
   }
 
   .dialog-overlay[data-state="open"] {
-    animation: motion-overlay-in var(--motion-duration-base) var(--motion-ease) both;
+    animation: motion-fade-in var(--motion-duration-base) var(--motion-ease);
   }
 
   .dialog-overlay[data-state="closed"] {
-    animation: motion-overlay-out var(--motion-duration-quick) var(--motion-ease-exit) both;
+    animation: motion-fade-out var(--motion-duration-quick) var(--motion-ease-exit) both;
   }
 
   .dialog-content[data-state="open"] {
-    animation: motion-surface-in var(--motion-duration-base) var(--motion-ease) both;
+    animation: motion-surface-in var(--motion-duration-base) var(--motion-ease);
   }
 
   .dialog-content[data-state="closed"] {
-    animation: motion-surface-out var(--motion-duration-quick) var(--motion-ease-exit) both;
+    animation: motion-fade-out var(--motion-duration-quick) var(--motion-ease-exit) both;
   }
 
   /* 脚本创建/运行弹窗共用的必填标记 */
@@ -616,22 +477,7 @@
     margin-left: 2px;
   }
 
-  :root[data-motion="off"] .dialog-overlay,
-  :root[data-motion="off"] .auth-dialog-overlay,
-  :root[data-motion="off"] .dialog-content,
-  :root[data-motion="off"] .tooltip-content,
-  :root[data-motion="off"] .toast-root {
-    animation: none !important;
-  }
-
   @supports (view-transition-name: none) {
-    :root.theme-transition-running .shell-root,
-    :root.theme-transition-running .app-main-panel,
-    :root.theme-transition-running .app-right-sidebar-shell,
-    :root.theme-transition-running .toast-viewport {
-      view-transition-name: none;
-    }
-
     :root.theme-transition-running::view-transition-group(root) {
       animation: none;
     }
@@ -650,75 +496,6 @@
       z-index: 1;
       animation: theme-radial-reveal var(--theme-transition-duration) var(--ease-default) both;
     }
-
-    :root.workspace-sidebar-transition-running .app-main-panel {
-      view-transition-name: none;
-    }
-
-    :root.workspace-sidebar-transition-running::view-transition-old(app-main-panel),
-    :root.workspace-sidebar-transition-running::view-transition-new(app-main-panel) {
-      animation: none;
-    }
-
-    :root.route-transition-running::view-transition-old(root),
-    :root.route-transition-running::view-transition-new(root) {
-      animation-duration: var(--route-transition-duration);
-      animation-timing-function: var(--ease-default);
-      mix-blend-mode: normal;
-    }
-
-    :root.route-transition-running::view-transition-group(root) {
-      animation-duration: var(--route-transition-duration);
-      animation-timing-function: var(--ease-default);
-    }
-
-    :root.route-transition-running::view-transition-old(root) {
-      animation-name: route-view-exit;
-    }
-
-    :root.route-transition-running::view-transition-new(root) {
-      animation-name: route-view-enter;
-    }
-
-    ::view-transition-old(app-main-panel),
-    ::view-transition-new(app-main-panel),
-    ::view-transition-old(app-right-sidebar),
-    ::view-transition-new(app-right-sidebar) {
-      animation-duration: var(--panel-transition-duration);
-      animation-timing-function: var(--ease-default);
-    }
-
-    ::view-transition-group(app-main-panel),
-    ::view-transition-group(app-right-sidebar) {
-      animation-duration: var(--panel-transition-duration);
-      animation-timing-function: var(--ease-default);
-    }
-
-    ::view-transition-old(app-main-panel) {
-      animation-name: panel-fade-out;
-    }
-
-    ::view-transition-new(app-main-panel) {
-      animation-name: panel-fade-in;
-    }
-
-    ::view-transition-old(app-right-sidebar) {
-      animation-name: sidebar-slide-out;
-    }
-
-    ::view-transition-new(app-right-sidebar) {
-      animation-name: sidebar-slide-in;
-    }
-
-    /* 只绘制通知的新快照，避免新旧快照的半透明阴影叠加。 */
-    ::view-transition-group(toast-viewport),
-    ::view-transition-new(toast-viewport) {
-      animation: none;
-    }
-
-    ::view-transition-old(toast-viewport) {
-      display: none;
-    }
   }
 
   .cred-root {
@@ -726,18 +503,14 @@
   }
 
   .relationship-root {
-    container: relationship-view / inline-size;
+    position: relative;
     display: grid;
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
     block-size: -webkit-fill-available;
     block-size: stretch;
     min-block-size: 0;
     overflow: hidden;
     background: var(--bg-primary);
-  }
-
-  .relationship-root-embedded {
-    grid-template-rows: minmax(0, 1fr);
   }
 
   .relationship-toolbar {
@@ -780,25 +553,12 @@
   }
 
   .relationship-actions {
+    min-inline-size: 0;
+    flex-wrap: wrap;
     display: flex;
     align-items: center;
     justify-content: flex-end;
     gap: var(--space-2);
-  }
-
-  .relationship-actions .ui-row-action.is-active {
-    background: var(--accent-light);
-    color: var(--accent);
-    box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--accent) 22%, transparent);
-  }
-
-  .credential-management-toolbar {
-    grid-template-columns: minmax(220px, 1fr) auto auto;
-  }
-
-  .credential-management-actions {
-    min-inline-size: 0;
-    flex-wrap: wrap;
   }
 
   .credential-layout-switch {
@@ -866,7 +626,7 @@
   .credential-toolbar-primary:hover {
     border-color: var(--accent);
     background: var(--accent);
-    color: white;
+    color: var(--on-solid);
   }
 
   .credential-toolbar-danger:hover {
@@ -1026,34 +786,22 @@
      ============================================= */
 
   @container credentials-view (max-width: 860px) {
-    .credential-management-toolbar {
-      grid-template-columns: minmax(0, 1fr);
-      align-items: stretch;
-    }
-
-    .credential-management-toolbar .relationship-stats,
-    .credential-management-actions {
-      justify-content: flex-start;
-    }
-
-    .credential-management-actions {
-      inline-size: 100%;
-    }
-  }
-
-  @container relationship-view (max-width: 920px) {
     .relationship-toolbar {
       grid-template-columns: minmax(0, 1fr);
       align-items: stretch;
     }
 
-    .relationship-stats,
+    .relationship-toolbar .relationship-stats,
     .relationship-actions {
       justify-content: flex-start;
     }
+
+    .relationship-actions {
+      inline-size: 100%;
+    }
   }
 
-  @container relationship-view (max-width: 560px) {
+  @container credentials-view (max-width: 560px) {
     .relationship-toolbar {
       padding: 14px;
     }
@@ -1148,13 +896,7 @@
   @media (prefers-reduced-motion: reduce) {
     ::view-transition-group(root),
     ::view-transition-old(root),
-    ::view-transition-new(root),
-    ::view-transition-group(app-main-panel),
-    ::view-transition-old(app-main-panel),
-    ::view-transition-new(app-main-panel),
-    ::view-transition-group(app-right-sidebar),
-    ::view-transition-old(app-right-sidebar),
-    ::view-transition-new(app-right-sidebar) {
+    ::view-transition-new(root) {
       animation: none !important;
     }
   }

@@ -14,12 +14,8 @@ const reducedMotionQuery =
 // 才能获得重算依赖（直接读模块级布尔值不会被 Vue 追踪）。
 const motionActive = ref(true);
 
-function prefersReducedMotion() {
-  return !!reducedMotionQuery?.matches;
-}
-
 function setRootMotionState() {
-  const enabled = motionPreferenceEnabled && !prefersReducedMotion();
+  const enabled = motionPreferenceEnabled && !reducedMotionQuery?.matches;
   if (typeof document !== "undefined") {
     document.documentElement.dataset.motion = enabled ? "on" : "off";
   }
@@ -31,8 +27,8 @@ export function setMotionPreferenceEnabled(enabled) {
   setRootMotionState();
 }
 
-export function motionEnabled({ disabled = false } = {}) {
-  return !disabled && motionActive.value;
+export function motionEnabled() {
+  return motionActive.value;
 }
 
 function readMotionToken(name, fallback) {
@@ -53,29 +49,9 @@ export function readMotionDurationMs(name, fallbackMs) {
 // 单一来源，运行时读取；token 调整后无需同步 JS 常量。
 export function getSortableMotion() {
   return {
-    animation: readMotionDurationMs("--motion-duration-base", 110),
+    animation: motionEnabled() ? readMotionDurationMs("--motion-duration-base", 110) : 0,
     easing: readMotionToken("--motion-ease", "cubic-bezier(0.25, 0.1, 0.25, 1)"),
   };
-}
-
-export async function runViewTransition(update, { className, disabled = false } = {}) {
-  const root = document.documentElement;
-  const canTransition =
-    motionEnabled({ disabled }) && typeof document.startViewTransition === "function";
-
-  if (!canTransition) {
-    await update();
-    return false;
-  }
-
-  if (className) root.classList.add(className);
-  try {
-    const transition = document.startViewTransition(update);
-    await transition.finished;
-    return true;
-  } finally {
-    if (className) root.classList.remove(className);
-  }
 }
 
 setRootMotionState();

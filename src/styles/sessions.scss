@@ -109,14 +109,9 @@
     pointer-events: none;
   }
 
-  .session-card-status-ssh {
-    background: var(--accent-light);
-    color: var(--accent);
-  }
-
   .session-card-status-telnet {
-    background: oklch(95% 0.03 55deg);
-    color: oklch(64% 0.12 48deg);
+    background: var(--warning-bg);
+    color: var(--warning);
   }
 
   .session-card-status-serial {
@@ -125,13 +120,13 @@
   }
 
   .session-card-status-vnc {
-    background: oklch(93% 0.045 300deg);
-    color: oklch(56% 0.17 300deg);
+    background: color-mix(in oklch, currentcolor 12%, var(--bg-secondary));
+    color: color-mix(in srgb, #995ae6 60%, var(--contrast));
   }
 
   .session-card-status-rdp {
-    background: oklch(93% 0.045 230deg);
-    color: oklch(54% 0.15 230deg);
+    background: var(--info-bg);
+    color: var(--info);
   }
 
   .session-card-body {
@@ -169,19 +164,5 @@
     background: color-mix(in oklch, var(--bg-primary) 62%, transparent);
     flex-shrink: 0;
     inline-size: max-content;
-  }
-
-  /* Dark values for the telnet badge: explicit dark theme and auto mode
-     following a dark OS. Specificity stays above the base class selector. */
-  :root[data-theme="dark"] .session-card-status-telnet {
-    background: oklch(31% 0.038 48deg);
-    color: oklch(79% 0.1 55deg);
-  }
-
-  @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) .session-card-status-telnet {
-      background: oklch(31% 0.038 48deg);
-      color: oklch(79% 0.1 55deg);
-    }
   }
 }

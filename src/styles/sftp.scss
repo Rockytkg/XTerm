@@ -88,7 +88,8 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .sftp-browser .sftp-row[aria-selected="true"] {
+  .sftp-row[aria-selected="true"] {
+    color: var(--accent);
     background: var(--accent-light);
     box-shadow: inset 3px 0 var(--accent);
   }
@@ -202,14 +203,16 @@
     content: "";
     opacity: 0;
     pointer-events: none;
-    transition: opacity 120ms ease;
+    transition: opacity var(--motion-duration-base) var(--motion-ease);
   }
 
   .sftp-root.is-dragging .sftp-browser-shell::after {
     opacity: 1;
   }
 
-  .sftp-row-drop-target {
+  .sftp-row.sftp-row-drop-target {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
     background: color-mix(in srgb, var(--accent) 16%, transparent);
     box-shadow: inset 3px 0 var(--accent);
   }
@@ -229,6 +232,11 @@
     display: grid;
     grid-template-columns: minmax(220px, 1fr) 90px 110px 170px;
     align-items: center;
+  }
+
+  /* 整个目录只在加载完成时淡入，滚动和增量更新不触发行级动画。 */
+  .sftp-table-body[aria-busy="false"] {
+    animation: motion-fade-in var(--motion-duration-quick) var(--motion-ease);
   }
 
   .sftp-table-body {
@@ -257,8 +265,9 @@
     contain: layout paint;
   }
 
-  .sftp-row:focus {
-    outline: none;
+  .sftp-row:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
 
   .sftp-row > div {
@@ -267,7 +276,6 @@
     padding: 0 12px;
     display: flex;
     align-items: center;
-    vertical-align: middle;
     cursor: default;
     user-select: none;
   }
@@ -339,53 +347,9 @@
 
   .sftp-skeleton-icon,
   .sftp-skeleton-bar {
-    position: relative;
     display: block;
     min-width: 0;
-    overflow: hidden;
-    background:
-      linear-gradient(
-        100deg,
-        transparent 0%,
-        color-mix(in oklch, white 24%, transparent) 46%,
-        transparent 78%
-      ),
-      color-mix(in oklch, var(--bg-tertiary) 86%, var(--text-tertiary));
-    background-position:
-      -160px 0,
-      0 0;
-    background-size:
-      96px 100%,
-      100% 100%;
-
-    /* 扫光循环：background-position 原生可插值，纯 CSS 即可；总周期 2.43s =
-       2.15s 扫动 + 0.28s 停顿（88.5% 后保持终帧）。data-motion="off" 由全局规则停止。 */
-    animation: sftp-skeleton-shimmer 2.43s linear infinite;
-  }
-
-  /* 行间错峰扫光，避免整屏同步闪烁 */
-  .sftp-skeleton-row:nth-child(4n + 2) .sftp-skeleton-icon,
-  .sftp-skeleton-row:nth-child(4n + 2) .sftp-skeleton-bar {
-    animation-delay: 110ms;
-  }
-
-  .sftp-skeleton-row:nth-child(4n + 3) .sftp-skeleton-icon,
-  .sftp-skeleton-row:nth-child(4n + 3) .sftp-skeleton-bar {
-    animation-delay: 220ms;
-  }
-
-  .sftp-skeleton-row:nth-child(4n + 4) .sftp-skeleton-icon,
-  .sftp-skeleton-row:nth-child(4n + 4) .sftp-skeleton-bar {
-    animation-delay: 330ms;
-  }
-
-  @keyframes sftp-skeleton-shimmer {
-    88.5%,
-    100% {
-      background-position:
-        360px 0,
-        0 0;
-    }
+    background: color-mix(in oklch, var(--bg-tertiary) 86%, var(--text-tertiary));
   }
 
   .sftp-skeleton-icon {
@@ -497,35 +461,10 @@
   }
 
   .sftp-progress-bar {
-    position: relative;
     inline-size: 100%;
-    block-size: 100%;
-    overflow: hidden;
     transform: scaleX(var(--sftp-progress-scale, 0));
     transform-origin: left center;
-    transition: transform var(--motion-duration-slow) var(--ease-default);
-    will-change: transform;
-  }
-
-  .sftp-progress-bar-active::after {
-    position: absolute;
-    inset: 0;
-    display: block;
-    content: "";
-    background: linear-gradient(
-      100deg,
-      transparent 0%,
-      color-mix(in oklch, white 34%, transparent) 42%,
-      transparent 78%
-    );
-    animation: sftp-progress-sheen 0.9s linear infinite;
-    transform: translateX(-100%);
-  }
-
-  @keyframes sftp-progress-sheen {
-    to {
-      transform: translateX(100%);
-    }
+    transition: transform var(--motion-duration-base) linear;
   }
 
   .sftp-editor-panel {

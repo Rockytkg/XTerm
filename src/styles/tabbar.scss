@@ -48,46 +48,9 @@
     box-shadow: 0 0 0 2px var(--accent-glow);
   }
 
-  /* Zone 2: label fills all space between status dot and close button.
-     safe center → short text centered; long text left-aligned (shows beginning). */
   .session-tab-label {
     flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    display: flex;
-    justify-content: safe center;
-  }
-
-  /* Track wraps the twin copies for seamless marquee */
-  .session-tab-label-track {
-    display: inline-flex;
-  }
-
-  .session-tab-label-track.is-overflow {
-    animation: marquee-scroll var(--marquee-duration, 4s) linear infinite;
-  }
-
-  /* Suppress marquee during drag (avoids compositor conflict with SortableJS) */
-  .workspace-tabbar-scroll-dragging .session-tab-label-track.is-overflow {
-    animation: none;
-  }
-
-  .session-tab-label-text {
-    white-space: nowrap;
-  }
-
-  /* Gap between copies — only during marquee */
-  .session-tab-label-track.is-overflow .session-tab-label-text {
-    padding-right: 20px;
-  }
-
-  /* Hide trailing copy by default; reveal only when marquee is active */
-  .session-tab-label-text + .session-tab-label-text {
-    display: none;
-  }
-
-  .session-tab-label-track.is-overflow .session-tab-label-text + .session-tab-label-text {
-    display: inline-block;
+    text-align: center;
   }
 
   .workspace-tabbar-tools {

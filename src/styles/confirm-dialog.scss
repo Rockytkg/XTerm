@@ -13,25 +13,21 @@
   .confirm-dialog-tone-danger {
     --confirm-tone: var(--danger);
     --confirm-tone-bg: var(--danger-bg);
-    --confirm-tone-text: oklch(100% 0 0deg);
   }
 
   .confirm-dialog-tone-warning {
     --confirm-tone: var(--warning);
     --confirm-tone-bg: var(--warning-bg);
-    --confirm-tone-text: oklch(23.5% 0.018 260deg);
   }
 
   .confirm-dialog-tone-info {
     --confirm-tone: var(--info);
     --confirm-tone-bg: var(--info-bg);
-    --confirm-tone-text: oklch(100% 0 0deg);
   }
 
   .confirm-dialog-tone-success {
     --confirm-tone: var(--success);
     --confirm-tone-bg: var(--success-bg);
-    --confirm-tone-text: oklch(23.5% 0.018 260deg);
   }
 
   .confirm-dialog-header,
@@ -139,27 +135,12 @@
     min-inline-size: 96px;
     gap: var(--space-2);
     border: 1px solid transparent;
-    color: var(--confirm-tone-text);
+    background: var(--confirm-tone);
+    color: var(--on-solid);
   }
 
   .confirm-dialog-action-primary:not(:disabled):hover {
     opacity: 0.92;
-  }
-
-  .confirm-dialog-confirm-danger {
-    background: var(--danger);
-  }
-
-  .confirm-dialog-confirm-warning {
-    background: var(--warning);
-  }
-
-  .confirm-dialog-confirm-info {
-    background: var(--info);
-  }
-
-  .confirm-dialog-confirm-success {
-    background: var(--success);
   }
 
   .confirm-dialog-spinner {

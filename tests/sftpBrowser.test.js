@@ -263,3 +263,27 @@ test("字面 tilde 目录的面包屑持续保留相对前缀", async () => {
   ]);
   assert.equal(api.remoteParent.value, "./~");
 });
+
+test("增量刷新应用服务器顺序，保留有效选择并清除已移除的文件", async () => {
+  const a = { name: "a", path: "/initial/a", modified: null };
+  const b = { name: "b", path: "/initial/b" };
+  let entries = [a, b];
+  mockSftpState.handlers.listRemoteSftp = async () => ({ entries, path: "/initial" });
+  const api = await mountBrowser();
+  const initial = api.remoteFiles.value;
+  api.selectEntry(a);
+  api.selectEntry(b, { ctrlKey: true });
+  await api.refreshCurrentDirectoryIncremental();
+  assert.equal(api.remoteFiles.value, initial);
+  entries = [b, a];
+  await api.refreshCurrentDirectoryIncremental();
+  assert.deepEqual(api.remoteFiles.value, entries);
+  assert.deepEqual(api.selectedEntries.value, [a, b]);
+  entries = [{ ...a, modified: 0 }];
+  await api.refreshCurrentDirectoryIncremental();
+  assert.deepEqual([...api.selectedNames.value], ["a"]);
+  assert.deepEqual(api.selectedEntries.value, entries);
+  entries = [{ ...a, modified: null }];
+  await api.refreshCurrentDirectoryIncremental();
+  assert.equal(api.selectedEntry.value.modified, null);
+});

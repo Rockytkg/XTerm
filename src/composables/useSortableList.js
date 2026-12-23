@@ -1,6 +1,6 @@
 import { nextTick, ref, watch } from "vue";
 import Sortable from "sortablejs";
-import { getSortableMotion } from "../utils/motion";
+import { getSortableMotion, motionEnabled } from "../utils/motion";
 import { createSortableCleanup } from "../utils/sortableCleanup";
 import { sameOrder } from "../utils/listOrder";
 
@@ -158,12 +158,13 @@ export function useSortableList({
     clearClickSuppression();
   }
 
-  watch(
-    () => ids().join(ORDER_SEPARATOR),
-    () => {
-      nextTick(syncSortableOrder);
-    },
-  );
+  watch(() => (enabled() ? ids().join(ORDER_SEPARATOR) : null), syncSortableOrder, {
+    flush: "post",
+  });
+
+  watch(motionEnabled, () => {
+    sortable?.option("animation", getSortableMotion().animation);
+  });
 
   // enabled 动态开关：关闭即销毁；重新打开时 listRef 可能随 v-else 刚换回
   // 挂载，等 nextTick 让模板落完再创建。

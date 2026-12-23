@@ -11,7 +11,6 @@
     block-size: stretch;
     overflow: hidden;
     background: var(--bg-primary);
-    view-transition-name: app-shell;
   }
 
   .shell-content-row {
@@ -150,7 +149,6 @@
     min-width: 0;
     min-height: 0;
     overflow: hidden;
-    view-transition-name: app-main-panel;
   }
 
   .app-right-sidebar-shell {
@@ -164,7 +162,6 @@
     block-size: stretch;
     overflow: hidden;
     background: var(--bg-secondary);
-    view-transition-name: app-right-sidebar;
   }
 
   .app-right-resize-handle {
@@ -209,11 +206,6 @@
     pointer-events: none;
   }
 
-  .app-right-resize-handle-inert {
-    opacity: 0;
-    pointer-events: none;
-  }
-
   .app-right-resize-handle-grip {
     position: absolute;
     top: 50%;
@@ -236,26 +228,9 @@
     min-height: 0;
     overflow: hidden;
     background: var(--bg-secondary);
-    transform: translateX(0);
-    opacity: 1;
-    will-change: transform, opacity;
-    transition:
-      transform var(--motion-duration-slow) var(--ease-default),
-      opacity var(--motion-duration-base) var(--ease-default),
-      border-color var(--motion-duration-base) var(--ease-default);
   }
 
   .app-right-gutter-open {
     border-inline-start: 1px solid var(--border-light);
-  }
-
-  .app-right-gutter-collapsed {
-    border-inline-start: 0;
-  }
-
-  .app-right-gutter-hidden {
-    transform: translateX(18px);
-    opacity: 0;
-    pointer-events: none;
   }
 }
