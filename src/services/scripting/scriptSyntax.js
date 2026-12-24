@@ -127,16 +127,6 @@ export function compileScript(code = "", scopeNames = []) {
   };
 }
 
-/** Compile a script with the same async function shape used by the runner. */
-export function validateScriptSyntax(code = "", scopeNames = []) {
-  try {
-    compileScript(code, scopeNames);
-    return null;
-  } catch (error) {
-    return error instanceof Error ? error : new Error(String(error));
-  }
-}
-
 function loadFormatter() {
   formatterPromise ??= import("./scriptFormatter.js").catch((error) => {
     // 开发服务器依赖更新可能让懒加载请求短暂失效；清除缓存后允许用户重试。
@@ -147,11 +137,6 @@ function loadFormatter() {
 }
 
 /** Format a script on demand so the formatter does not inflate the initial editor chunk. */
-export async function formatScript(code, options = {}) {
-  const formatter = await loadFormatter();
-  return formatter.formatScript(code, options);
-}
-
 export async function formatScriptWithCursor(code, cursorOffset, options = {}) {
   const formatter = await loadFormatter();
   return formatter.formatScriptWithCursor(code, cursorOffset, options);

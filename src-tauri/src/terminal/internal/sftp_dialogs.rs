@@ -1,7 +1,7 @@
 use crate::session_recording::{dialog_file_name, dialog_label};
 use crate::terminal::internal::core::{
-    SftpChooseDownloadPathRequest, SftpChooseUploadFilesRequest, TrzszChooseDownloadDirectoryRequest,
-    TrzszChooseUploadFilesRequest,
+    SftpChooseDownloadPathRequest, SftpChooseUploadFilesRequest,
+    TrzszChooseDownloadDirectoryRequest, TrzszChooseUploadFilesRequest,
 };
 use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;

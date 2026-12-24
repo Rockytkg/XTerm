@@ -11,17 +11,11 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "reka-ui";
-import { AppWindow, ArrowRight, Cable, Globe2, ListChecks, Monitor, Plus, Server, X } from "@lucide/vue";
+import { ArrowRight, ListChecks, Plus, X } from "@lucide/vue";
 import AddConnectionDialog from "./AddConnectionDialog.vue";
 import { createLogger } from "../utils/logger";
-import {
-  connectionEndpointLabel,
-  isRdpProtocol,
-  isSerialProtocol,
-  isTelnetProtocol,
-  isVncProtocol,
-  protocolDisplayClass,
-} from "../utils/connectionProtocols";
+import SessionProtocolBadge from "./SessionProtocolBadge.vue";
+import { connectionEndpointLabel } from "../utils/connectionProtocols";
 import "../styles/dialogs-connect.scss";
 
 const props = defineProps({
@@ -55,22 +49,6 @@ const emptyMessage = computed(() => {
   }
   return t("connectDialog.empty");
 });
-
-function protocolClass(protocol) {
-  return protocolDisplayClass(protocol);
-}
-
-function protocolIcon(protocol) {
-  if (isSerialProtocol(protocol)) return Cable;
-  if (isTelnetProtocol(protocol)) return Globe2;
-  if (isVncProtocol(protocol)) return Monitor;
-  if (isRdpProtocol(protocol)) return AppWindow;
-  return Server;
-}
-
-function connectionEndpoint(conn) {
-  return connectionEndpointLabel(conn);
-}
 
 function connect(conn) {
   logger.info("connection.connect", { name: conn.name, protocol: conn.protocol });
@@ -145,16 +123,11 @@ function onConnectionCreated(payload) {
             v-if="!selectableConnections.length"
             class="connect-dialog-empty"
           >
-            <div
-              class="connect-dialog-empty-icon session-card-status session-card-status-ssh"
-              aria-hidden="true"
-            >
-              <Server
-                class="session-card-protocol-icon"
-                :size="20"
-                stroke-width="1.7"
-              />
-            </div>
+            <SessionProtocolBadge
+              class="connect-dialog-empty-icon"
+              :size="20"
+              :stroke-width="1.7"
+            />
             <p>{{ emptyMessage }}</p>
           </div>
           <button
@@ -162,24 +135,13 @@ function onConnectionCreated(payload) {
             :key="conn.id"
             type="button"
             class="connect-dialog-option"
-            :aria-label="`${t('actions.connect')} ${conn.name || connectionEndpoint(conn)}`"
+            :aria-label="`${t('actions.connect')} ${conn.name || connectionEndpointLabel(conn)}`"
             @click="connect(conn)"
           >
-            <span
-              class="connect-dialog-option-status session-card-status"
-              :class="protocolClass(conn.protocol)"
-              aria-hidden="true"
-            >
-              <component
-                :is="protocolIcon(conn.protocol)"
-                class="session-card-protocol-icon"
-                :size="18"
-                stroke-width="1.8"
-              />
-            </span>
+            <SessionProtocolBadge :protocol="conn.protocol" />
             <span class="connect-dialog-option-main">
               <span class="connect-dialog-option-name">{{ conn.name || "-" }}</span>
-              <span class="connect-dialog-option-endpoint">{{ connectionEndpoint(conn) }}</span>
+              <span class="connect-dialog-option-endpoint">{{ connectionEndpointLabel(conn) }}</span>
             </span>
             <span class="connect-dialog-option-side">
               <span class="connect-dialog-protocol">{{

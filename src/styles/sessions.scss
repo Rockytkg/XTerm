@@ -85,51 +85,6 @@
     box-shadow: 0 16px 32px oklch(0% 0 0deg / 24%);
   }
 
-  .session-card-status {
-    position: relative;
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 38px;
-    height: 38px;
-    border-radius: var(--radius-lg);
-    background: var(--accent-light);
-    color: var(--accent);
-  }
-
-  .session-card-protocol-icon {
-    position: relative;
-    z-index: 1;
-    display: block;
-    pointer-events: none;
-  }
-
-  .session-card-status-telnet {
-    background: oklch(95% 0.03 55deg);
-    color: oklch(64% 0.12 48deg);
-  }
-
-  :root[data-theme="dark"] .session-card-status-telnet {
-    background: oklch(31% 0.038 48deg);
-    color: oklch(79% 0.1 55deg);
-  }
-
-  .session-card-status-serial {
-    background: var(--success-bg);
-    color: var(--success);
-  }
-
-  .session-card-status-vnc {
-    background: oklch(93% 0.045 300deg);
-    color: oklch(56% 0.17 300deg);
-  }
-
-  .session-card-status-rdp {
-    background: oklch(93% 0.045 230deg);
-    color: oklch(54% 0.15 230deg);
-  }
-
   .session-card-body {
     flex: 1;
     min-width: 0;

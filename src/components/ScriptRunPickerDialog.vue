@@ -132,11 +132,8 @@ function goManageScripts() {
 
 <style scoped>
 .script-picker-body {
-  display: flex;
-  flex-direction: column;
   gap: 4px;
   max-height: 320px;
-  overflow-y: auto;
 }
 
 .script-picker-item {

@@ -3,7 +3,6 @@ import test from "node:test";
 import {
   CONNECTION_PROTOCOLS,
   isRdpProtocol,
-  protocolDisplayClass,
   requiresHostKeyVerification,
   requiresPasswordCredential,
   supportsSavedCredential,
@@ -22,13 +21,6 @@ test("rdp is a first-class password-only protocol", () => {
   assert.equal(requiresPasswordCredential("rdp"), true);
   assert.equal(supportsSavedCredential("rdp"), true);
   assert.equal(requiresHostKeyVerification("rdp"), false);
-  assert.deepEqual(protocolDisplayClass("rdp"), {
-    "session-card-status-serial": false,
-    "session-card-status-telnet": false,
-    "session-card-status-ssh": false,
-    "session-card-status-vnc": false,
-    "session-card-status-rdp": true,
-  });
 });
 
 test("rdp protocol draft carries display defaults", () => {

@@ -14,7 +14,7 @@ let activeLogLevel = DEFAULT_LOG_LEVEL;
 let logSequence = 0;
 
 function normalizeLogLevel(level) {
-  return level in LOG_LEVEL_PRIORITY ? level : DEFAULT_LOG_LEVEL;
+  return Object.hasOwn(LOG_LEVEL_PRIORITY, level) ? level : DEFAULT_LOG_LEVEL;
 }
 
 function shouldLog(level) {
@@ -39,15 +39,9 @@ function shouldForwardToBackend(level) {
   return LOG_LEVEL_PRIORITY[level] <= LOG_LEVEL_PRIORITY[activeLogLevel];
 }
 
-// 单条日志 emit 的统一门控：console 输出或后端转发任一通即可。
-// isLogLevelEnabled 与 ScopedLogger.emit 共用；级别关闭时调用方可跳过
-// 组装日志实参（如 summarizeValue 序列化），输出结果不变。
-function isEmitEnabled(level) {
-  return shouldLog(level) || shouldForwardToBackend(level);
-}
-
+// 与 ScopedLogger.emit 使用相同的输出条件，关闭时调用方可跳过日志参数的序列化。
 export function isLogLevelEnabled(level) {
-  return isEmitEnabled(level);
+  return shouldLog(level) || shouldForwardToBackend(level);
 }
 
 function stringifyDetails(details) {
@@ -193,7 +187,7 @@ class ScopedLogger {
 
   emit(level, ...args) {
     const consoleEnabled = shouldLog(level);
-    if (!consoleEnabled && !isEmitEnabled(level)) return;
+    if (!consoleEnabled && !shouldForwardToBackend(level)) return;
     const { entry, message } = makeEntry(this.scope, level, this.context, args);
     if (!consoleEnabled) {
       forwardToBackendLog(level, this.scope, message, entry);
@@ -226,9 +220,5 @@ export function createLogger(scope, context = {}) {
 
 export function setGlobalLogLevel(level) {
   activeLogLevel = normalizeLogLevel(level);
-  return activeLogLevel;
-}
-
-export function getGlobalLogLevel() {
   return activeLogLevel;
 }

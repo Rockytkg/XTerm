@@ -959,6 +959,8 @@ export default {
     upload: "上传文件",
     download: "下载",
     remotePath: "远程路径",
+    removeTransfer: "从队列中移除",
+    resizeQueue: "拖动调整传输队列高度，双击恢复默认高度",
     transferQueue: "传输队列",
     transferDone: "完成",
     queued: "排队中",

@@ -83,7 +83,7 @@ function updateValue(value) {
           position="popper"
           :side-offset="6"
         >
-          <SelectViewport>
+          <SelectViewport class="ui-select-viewport">
             <SelectItem
               v-for="option in normalizedOptions"
               :key="option.value"

@@ -32,6 +32,7 @@ defineProps({
   noTransfersLabel: { type: String, required: true },
   runningLabel: { type: String, required: true },
   pauseLabel: { type: String, required: true },
+  removeLabel: { type: String, required: true },
   resumeLabel: { type: String, required: true },
   title: { type: String, required: true },
   transfers: { type: Array, default: () => [] },
@@ -56,7 +57,6 @@ function isControllable(status) {
   <CollapsibleRoot
     as="aside"
     class="sftp-queue"
-    :class="{ 'sftp-queue-collapsed': isCollapsed }"
     :open="!isCollapsed"
     @update:open="$emit('update:isCollapsed', !$event)"
   >
@@ -92,7 +92,12 @@ function isControllable(status) {
       </button>
     </div>
 
-    <CollapsibleContent>
+    <CollapsibleContent
+      class="sftp-queue-list"
+      tabindex="0"
+      role="region"
+      :aria-label="title"
+    >
       <div
         v-if="!transfers.length"
         class="sftp-queue-empty"
@@ -103,13 +108,12 @@ function isControllable(status) {
         />
         <span>{{ noTransfersLabel }}</span>
       </div>
-      <div
-        v-else
-        class="sftp-queue-list"
-      >
+      <template v-else>
+        <!-- 进度更新会替换对应任务对象，其他行可复用，语言切换时仍需刷新按钮。 -->
         <div
           v-for="item in transfers"
           :key="item.id"
+          v-memo="[item, pauseLabel, resumeLabel, cancelLabel, removeLabel]"
           class="sftp-queue-item"
         >
           <div
@@ -130,7 +134,10 @@ function isControllable(status) {
               stroke-width="1.9"
             />
             <span class="sftp-queue-name-wrap">
-              <span class="sftp-queue-name">{{ item.name }}</span>
+              <span
+                class="sftp-queue-name"
+                :title="item.name"
+              >{{ item.name }}</span>
               <LoaderCircle
                 v-if="isActive(item.status)"
                 :size="13"
@@ -197,6 +204,8 @@ function isControllable(status) {
                 v-else
                 type="button"
                 class="sftp-queue-close"
+                :aria-label="removeLabel"
+                :title="removeLabel"
                 @click="$emit('remove', item.id)"
               >
                 <X
@@ -237,7 +246,7 @@ function isControllable(status) {
             />
           </ProgressRoot>
         </div>
-      </div>
+      </template>
     </CollapsibleContent>
   </CollapsibleRoot>
 </template>

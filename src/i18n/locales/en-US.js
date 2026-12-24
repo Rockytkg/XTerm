@@ -950,6 +950,8 @@ export default {
     upload: "Upload",
     download: "Download",
     remotePath: "Remote path",
+    removeTransfer: "Remove from queue",
+    resizeQueue: "Drag to resize the transfer queue. Double-click to reset.",
     transferQueue: "Transfer queue",
     transferDone: "Done",
     queued: "Queued",

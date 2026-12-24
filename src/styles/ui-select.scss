@@ -35,15 +35,18 @@
     outline: none;
   }
 
-  .ui-select-value {
+  .ui-select-value,
+  .ui-select-option-label {
     min-width: 0;
     flex: 1;
     overflow: hidden;
-    cursor: inherit;
-    font-size: var(--font-size-md);
     text-overflow: ellipsis;
     user-select: none;
     white-space: nowrap;
+  }
+
+  .ui-select-value {
+    font-size: var(--font-size-md);
   }
 
   .ui-select-placeholder {
@@ -53,7 +56,6 @@
   .ui-select-chevron {
     flex-shrink: 0;
     color: var(--text-tertiary);
-    cursor: inherit;
     transition: transform var(--motion-duration-base) var(--ease-default);
   }
 
@@ -63,8 +65,7 @@
 
   .ui-select-menu {
     z-index: 70;
-    overflow-y: auto;
-    overscroll-behavior: contain;
+    overflow: hidden;
     inline-size: var(--reka-select-trigger-width);
     min-inline-size: var(--reka-select-trigger-width);
     max-height: min(var(--reka-select-content-available-height), 260px);
@@ -112,19 +113,10 @@
 
   .ui-select-option[data-state="checked"][data-highlighted] {
     border-color: var(--accent);
-    background: var(--accent-light);
-    color: var(--accent);
   }
 
   .ui-select-option-label {
-    min-width: 0;
-    flex: 1;
-    overflow: hidden;
-    cursor: inherit;
     font-size: 0.8929em;
-    text-overflow: ellipsis;
-    user-select: none;
-    white-space: nowrap;
   }
 
   .ui-select-option *,
@@ -152,6 +144,9 @@
 
   .ui-multiselect-menu {
     z-index: 70;
+    display: flex;
+    flex-direction: column;
+    max-block-size: var(--reka-popover-content-available-height);
     inline-size: var(--reka-popover-trigger-width, 240px);
     min-inline-size: 240px;
     max-inline-size: calc(100vi - 40px);
@@ -163,7 +158,14 @@
     box-shadow: var(--shadow-lg);
   }
 
+  .ui-multiselect-body {
+    display: flex;
+    flex-direction: column;
+    min-block-size: 0;
+  }
+
   .ui-multiselect-search {
+    flex: none;
     display: flex;
     align-items: center;
     gap: 6px;
@@ -203,6 +205,11 @@
   .ui-multiselect-list {
     position: relative;
     overflow-y: auto;
+  }
+
+  .ui-select-viewport,
+  .ui-multiselect-list {
+    min-block-size: 0;
     overscroll-behavior: contain;
   }
 
@@ -230,5 +237,14 @@
     border-color: var(--accent);
     background: var(--accent);
     color: white;
+  }
+}
+
+// Reka UI 在未分层的样式中隐藏原生滚动条，覆盖规则也需放在层外。
+.ui-select-menu .ui-select-viewport {
+  scrollbar-width: auto;
+
+  &::-webkit-scrollbar {
+    display: block;
   }
 }

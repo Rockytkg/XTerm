@@ -3,7 +3,6 @@ import test from "node:test";
 import {
   CONNECTION_PROTOCOLS,
   isVncProtocol,
-  protocolDisplayClass,
   requiresHostKeyVerification,
   requiresPasswordCredential,
   supportsSavedCredential,
@@ -22,13 +21,6 @@ test("vnc is a first-class password-only protocol", () => {
   assert.equal(requiresPasswordCredential("vnc"), true);
   assert.equal(supportsSavedCredential("vnc"), true);
   assert.equal(requiresHostKeyVerification("vnc"), false);
-  assert.deepEqual(protocolDisplayClass("vnc"), {
-    "session-card-status-serial": false,
-    "session-card-status-telnet": false,
-    "session-card-status-ssh": false,
-    "session-card-status-vnc": true,
-    "session-card-status-rdp": false,
-  });
 });
 
 test("vnc protocol draft carries display defaults", () => {

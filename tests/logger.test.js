@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   createLogger,
-  getGlobalLogLevel,
+  isLogLevelEnabled,
   setGlobalLogLevel,
   summarizeValue,
 } from "../src/utils/logger.js";
@@ -13,16 +13,30 @@ import {
 
 test("setGlobalLogLevel accepts known levels", () => {
   assert.equal(setGlobalLogLevel("debug"), "debug");
-  assert.equal(getGlobalLogLevel(), "debug");
   assert.equal(setGlobalLogLevel("trace"), "trace");
-  assert.equal(getGlobalLogLevel(), "trace");
 });
 
 test("setGlobalLogLevel falls back to the default for unknown levels", () => {
   // 非 DEV 环境默认级别为 error
+  assert.equal(setGlobalLogLevel("constructor"), "error");
   assert.equal(setGlobalLogLevel("verbose"), "error");
   assert.equal(setGlobalLogLevel(""), "error");
   assert.equal(setGlobalLogLevel(undefined), "error");
+});
+
+test("production log filtering follows the configured level", (t) => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  t.after(() => {
+    setGlobalLogLevel("error");
+    if (previous) Object.defineProperty(globalThis, "window", previous);
+    else delete globalThis.window;
+  });
+  globalThis.window = {};
+  setGlobalLogLevel("error");
+  assert.equal(isLogLevelEnabled("warn"), false);
+  setGlobalLogLevel("warn");
+  assert.equal(isLogLevelEnabled("warn"), true);
+  assert.equal(isLogLevelEnabled("info"), false);
 });
 
 test("summarizeValue truncates long strings", () => {

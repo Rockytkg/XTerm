@@ -101,6 +101,7 @@ function onPopoverOpenChange(open) {
           :collision-padding="8"
         >
           <ListboxRoot
+            class="ui-multiselect-body"
             :disabled="disabled"
             :model-value="selectedValues"
             multiple

@@ -2,7 +2,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { storeToRefs } from "pinia";
-import { AppWindow, Cable, Globe2, Monitor, Network, Pencil, Plus, Server, Trash2 } from "@lucide/vue";
+import { Network, Pencil, Plus, Trash2 } from "@lucide/vue";
 import "../styles/sessions.scss";
 import { useWorkspaceStore } from "../stores/workspaceStore";
 import AddConnectionDialog from "../components/AddConnectionDialog.vue";
@@ -13,14 +13,8 @@ import { useSortableList } from "../composables/useSortableList";
 import { useToasts } from "../composables/useToasts";
 import { createLogger } from "../utils/logger";
 import { noop } from "../utils/noop";
-import {
-  connectionEndpointLabel,
-  isRdpProtocol,
-  isSerialProtocol,
-  isTelnetProtocol,
-  isVncProtocol,
-  protocolDisplayClass,
-} from "../utils/connectionProtocols";
+import SessionProtocolBadge from "../components/SessionProtocolBadge.vue";
+import { connectionEndpointLabel } from "../utils/connectionProtocols";
 
 const { t } = useI18n();
 const route = useRoute();
@@ -248,46 +242,7 @@ onBeforeUnmount(() => {
         :data-id="conn.id"
         @click="onConnect(conn)"
       >
-        <div
-          class="session-card-status"
-          :class="protocolDisplayClass(conn.protocol)"
-        >
-          <Cable
-            v-if="isSerialProtocol(conn.protocol)"
-            class="session-card-protocol-icon"
-            :size="18"
-            stroke-width="1.8"
-            aria-hidden="true"
-          />
-          <Globe2
-            v-else-if="isTelnetProtocol(conn.protocol)"
-            class="session-card-protocol-icon"
-            :size="18"
-            stroke-width="1.8"
-            aria-hidden="true"
-          />
-          <Monitor
-            v-else-if="isVncProtocol(conn.protocol)"
-            class="session-card-protocol-icon"
-            :size="18"
-            stroke-width="1.8"
-            aria-hidden="true"
-          />
-          <AppWindow
-            v-else-if="isRdpProtocol(conn.protocol)"
-            class="session-card-protocol-icon"
-            :size="18"
-            stroke-width="1.8"
-            aria-hidden="true"
-          />
-          <Server
-            v-else
-            class="session-card-protocol-icon"
-            :size="18"
-            stroke-width="1.8"
-            aria-hidden="true"
-          />
-        </div>
+        <SessionProtocolBadge :protocol="conn.protocol" />
         <div class="session-card-body">
           <div class="session-card-name">
             {{ conn.name }}

@@ -110,7 +110,7 @@ export default defineConfig({
     "cred-card-actions": "justify-items-end",
     // SFTP panel
     "sftp-root":
-      "relative ui-fill-block min-h-0 ui-fill-inline overflow-hidden bg-bg-primary p-[10px] text-text-primary grid gap-[8px] [grid-template-rows:var(--sftp-root-rows)]",
+      "relative ui-fill-block min-h-0 ui-fill-inline overflow-hidden bg-bg-primary p-[10px] text-text-primary grid gap-[8px]",
     "sftp-toolbar":
       "min-h-[52px] flex items-center gap-[14px] border-b border-border-light bg-bg-secondary px-[16px]",
     "sftp-title": "min-w-0 flex items-center gap-[10px]",
@@ -150,8 +150,6 @@ export default defineConfig({
       "min-w-[120px] [inline-size:min(360px,62cqi)] h-[24px] rounded-[4px] border border-accent bg-bg-primary px-[5px] text-[0.8214em] text-text-primary shadow-[0_0_0_2px_var(--accent-glow)] outline-none cursor-text select-text",
     "sftp-state":
       "min-h-[190px] flex flex-col items-center justify-center gap-[8px] text-[0.8571em] text-text-tertiary",
-    "sftp-queue":
-      "min-h-0 overflow-hidden border-t border-border-light bg-bg-secondary grid grid-rows-[auto_minmax(0,1fr)]",
     "sftp-queue-heading":
       "min-h-[40px] flex items-center gap-[10px] border-b border-border-light px-[12px]",
     "sftp-queue-toggle":
@@ -159,8 +157,7 @@ export default defineConfig({
     "sftp-text-button":
       "ml-auto h-[24px] rounded-[6px] bg-transparent px-[8px] text-[0.7857em] text-text-tertiary transition-[background-color,color] duration-[var(--motion-duration-base)] hover:bg-bg-tertiary hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45",
     "sftp-queue-empty":
-      "min-h-[72px] flex items-center justify-center gap-[7px] text-[0.7857em] text-text-tertiary",
-    "sftp-queue-list": "overflow-y-auto px-[8px] pb-[8px] pt-[5px]",
+      "min-h-full flex items-center justify-center gap-[7px] text-[0.7857em] text-text-tertiary",
     "sftp-queue-item":
       "grid gap-[5px] border-b border-border-light px-[4px] py-[7px] text-text-secondary",
     "sftp-queue-item-done": "text-success",
@@ -177,7 +174,6 @@ export default defineConfig({
       "ml-auto inline-flex h-[20px] w-[20px] items-center justify-center rounded-[5px] bg-transparent p-0 text-text-tertiary leading-none transition-[background-color,color] duration-[var(--motion-duration-base)] hover:bg-danger-bg hover:text-danger",
     "sftp-progress-track": "h-[4px] overflow-hidden rounded-full bg-bg-tertiary",
     "sftp-progress-bar": "ui-fill-block rounded-[inherit] bg-accent",
-    "sftp-delete-list": "grid max-h-[122px] gap-[4px] overflow-auto",
     // Connection dialog system
     "conn-dialog-overlay": {
       "z-index": "30",

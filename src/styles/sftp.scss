@@ -3,8 +3,12 @@
 @layer components {
   .sftp-root {
     container: sftp-panel / inline-size;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
+  }
 
-    --sftp-root-rows: auto auto minmax(0, 1fr) clamp(54px, 28%, 240px);
+  .sftp-root-editor-mode {
+    grid-template-rows: minmax(0, 1fr);
   }
 
   .sftp-root .sftp-toolbar {
@@ -70,16 +74,62 @@
     box-shadow: 0 0 0 2px var(--accent-glow);
   }
 
-  .sftp-root .sftp-queue {
+  .sftp-transfer-split,
+  .sftp-main-pane {
     min-height: 0;
-    background: var(--bg-primary);
+    min-width: 0;
+  }
+
+  .sftp-main-pane {
+    display: grid;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  }
+
+  .sftp-queue-divider {
+    display: grid;
+    place-items: center;
+    flex: 0 0 10px;
+    outline: none;
+  }
+
+  .sftp-queue-divider:not([data-disabled]) {
+    cursor: row-resize;
+
+    &::before {
+      content: "";
+      width: 42px;
+      height: 3px;
+      border-radius: var(--radius-pill);
+      background: var(--border);
+      transition: background-color var(--motion-duration-base) var(--ease-default);
+    }
+
+    &:is(:hover, :focus-visible, [data-resize-handle-active])::before {
+      background: var(--accent);
+    }
+  }
+
+  .sftp-queue {
+    display: grid;
+    grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+    height: 100%;
+    overflow: hidden;
+    border-top: 1px solid var(--border-light);
     border-radius: 10px;
   }
 
-  .sftp-queue .sftp-queue-list {
+  // 滚动容器必须是队列网格的直接子项，避免折叠组件的包装层随内容撑高。
+  .sftp-queue-list {
     min-height: 0;
+    overflow: hidden auto;
+    padding: 5px 8px 8px;
     overscroll-behavior: contain;
     scrollbar-gutter: stable;
+
+    &:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: -2px;
+    }
   }
 
   .sftp-queue-list .sftp-queue-item {
@@ -118,22 +168,6 @@
 
     .sftp-toolbar .sftp-toolbar-actions {
       gap: 4px;
-    }
-  }
-
-  .sftp-root.sftp-root-queue-collapsed {
-    --sftp-root-rows: auto auto minmax(0, 1fr) auto;
-  }
-
-  .sftp-root.sftp-root-editor-mode {
-    --sftp-root-rows: minmax(0, 1fr);
-  }
-
-  .sftp-root.sftp-root-preview-queue {
-    --sftp-root-rows: minmax(0, 1fr) clamp(54px, 24%, 180px);
-
-    &.sftp-root-queue-collapsed {
-      --sftp-root-rows: minmax(0, 1fr) auto;
     }
   }
 
@@ -424,10 +458,6 @@
   .sftp-virtual-spacer {
     block-size: var(--sftp-virtual-spacer-block, 0);
     pointer-events: none;
-  }
-
-  .sftp-queue.sftp-queue-collapsed {
-    grid-template-rows: auto !important;
   }
 
   .sftp-queue-toggle-icon {

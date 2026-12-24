@@ -53,17 +53,6 @@ export function isRdpProtocol(protocol) {
   return normalizeConnectionProtocol(protocol) === CONNECTION_PROTOCOL.RDP;
 }
 
-export function protocolDisplayClass(protocol) {
-  const normalized = normalizeConnectionProtocol(protocol);
-  return {
-    "session-card-status-serial": normalized === CONNECTION_PROTOCOL.SERIAL,
-    "session-card-status-telnet": normalized === CONNECTION_PROTOCOL.TELNET,
-    "session-card-status-ssh": normalized === CONNECTION_PROTOCOL.SSH,
-    "session-card-status-vnc": normalized === CONNECTION_PROTOCOL.VNC,
-    "session-card-status-rdp": normalized === CONNECTION_PROTOCOL.RDP,
-  };
-}
-
 function protocolDisplayName(protocol) {
   return normalizeConnectionProtocol(protocol).toUpperCase();
 }

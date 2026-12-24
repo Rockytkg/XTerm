@@ -9,6 +9,7 @@ import SftpOpenFileView from "./sftp/SftpOpenFileView.vue";
 import SftpPathBar from "./sftp/SftpPathBar.vue";
 import "../styles/sftp.scss";
 import SftpToolbar from "./sftp/SftpToolbar.vue";
+import SftpTransferSplit from "./sftp/SftpTransferSplit.vue";
 import SftpTransferQueue from "./sftp/SftpTransferQueue.vue";
 import { useSftpBrowser } from "../composables/useSftpBrowser";
 import { useSftpDialogStates } from "../composables/useSftpDialogStates";
@@ -503,21 +504,15 @@ const {
   requestOverwriteAction: requestOverwriteEditorAction,
 });
 
-const showPreviewQueue = computed(
-  () => openFile.value?.mode === "preview" && transfers.value.length > 0,
+const showQueue = computed(
+  () => !hasOpenFile.value || (openFile.value?.mode === "preview" && transfers.value.length > 0),
 );
 
+// 仅在新一批传输开始时展开，避免每完成一项就打断用户手动折叠。
 watch(
-  [activeTransfers, () => transfers.value.length],
-  ([count], [previousCount] = []) => {
-    if (count > 0) {
-      queueCollapsed.value = false;
-      return;
-    }
-
-    if (previousCount === undefined) {
-      queueCollapsed.value = true;
-    }
+  activeTransfers,
+  (count, previous) => {
+    if (count > 0 && !previous) queueCollapsed.value = false;
   },
   { immediate: true },
 );
@@ -594,27 +589,10 @@ function setTableBodyRef(element) {
     :class="{
       'is-dragging': dragActive || !!moveDestination,
       'sftp-root-editor-mode': hasOpenFile,
-      'sftp-root-preview-queue': showPreviewQueue,
-      'sftp-root-queue-collapsed': queueCollapsed,
     }"
     @contextmenu="provideContextMenu"
   >
-    <SftpOpenFileView
-      v-if="hasOpenFile"
-      :close-file="closeEditor"
-      :convert-to-edit="convertToEdit"
-      :download-file="startDownload"
-      :format-modified="formatModified"
-      :file="openFile"
-      :font-size-change="(size) => (preferences.editorFontSize = size)"
-      :preferences="preferences"
-      :resolved-editor-theme="resolvedEditorTheme"
-      :save-file="saveEditor"
-      :save-file-and-close="saveEditorAndClose"
-      :update-content="updateEditorContent"
-    />
-
-    <template v-else>
+    <template v-if="!hasOpenFile">
       <SftpToolbar
         :busy="loading || pathLoading"
         :can-download="canDownload"
@@ -664,8 +642,29 @@ function setTableBodyRef(element) {
           </button>
         </div>
       </div>
+    </template>
+
+    <SftpTransferSplit
+      :show-queue="showQueue"
+      :collapsed="queueCollapsed"
+    >
+      <SftpOpenFileView
+        v-if="hasOpenFile"
+        :close-file="closeEditor"
+        :convert-to-edit="convertToEdit"
+        :download-file="startDownload"
+        :format-modified="formatModified"
+        :file="openFile"
+        :font-size-change="(size) => (preferences.editorFontSize = size)"
+        :preferences="preferences"
+        :resolved-editor-theme="resolvedEditorTheme"
+        :save-file="saveEditor"
+        :save-file-and-close="saveEditorAndClose"
+        :update-content="updateEditorContent"
+      />
 
       <SftpFileTable
+        v-else
         :cancel-inline-edit="cancelInlineEdit"
         :commit-inline-edit="commitInlineEdit"
         :creating-entry="creatingEntry"
@@ -696,30 +695,31 @@ function setTableBodyRef(element) {
         @suppress-move-click="suppressMoveClick"
         @update-inline-edit-value="updateInlineEditValue"
       />
-    </template>
-
-    <SftpTransferQueue
-      v-if="!hasOpenFile || showPreviewQueue"
-      v-model:is-collapsed="queueCollapsed"
-      :active-transfers="activeTransfers"
-      :clear-completed-label="t('sftp.clearCompleted')"
-      :collapse-label="t('common.collapse')"
-      :completed-label="t('sftp.completed')"
-      :completed-transfers="completedTransfers"
-      :expand-label="t('common.expand')"
-      :no-transfers-label="t('sftp.noTransfers')"
-      :running-label="t('sftp.active')"
-      :title="t('sftp.transferQueue')"
-      :transfers="transfers"
-      :cancel-label="t('sftp.cancelTransfer')"
-      :pause-label="t('sftp.pauseTransfer')"
-      :resume-label="t('sftp.resumeTransfer')"
-      @cancel="cancelTransfer"
-      @clear-completed="clearCompletedTransfers"
-      @pause="pauseTransfer"
-      @remove="removeTransfer"
-      @resume="resumeTransfer"
-    />
+      <template #queue>
+        <SftpTransferQueue
+          v-model:is-collapsed="queueCollapsed"
+          :active-transfers="activeTransfers"
+          :clear-completed-label="t('sftp.clearCompleted')"
+          :collapse-label="t('common.collapse')"
+          :completed-label="t('sftp.completed')"
+          :completed-transfers="completedTransfers"
+          :expand-label="t('common.expand')"
+          :no-transfers-label="t('sftp.noTransfers')"
+          :running-label="t('sftp.active')"
+          :title="t('sftp.transferQueue')"
+          :transfers="transfers"
+          :cancel-label="t('sftp.cancelTransfer')"
+          :pause-label="t('sftp.pauseTransfer')"
+          :remove-label="t('sftp.removeTransfer')"
+          :resume-label="t('sftp.resumeTransfer')"
+          @cancel="cancelTransfer"
+          @clear-completed="clearCompletedTransfers"
+          @pause="pauseTransfer"
+          @remove="removeTransfer"
+          @resume="resumeTransfer"
+        />
+      </template>
+    </SftpTransferSplit>
 
     <ConfirmDialog
       :open="deleteDialog.open"
