@@ -127,6 +127,9 @@ export function useSortableList({
     sortable?.destroy();
     sortable = null;
     sortableCleanup.finish();
+    // sortableCleanup.finish 在监听已释放时会跳过重置回调，这里必须显式复位，
+    // 否则残留 dragging=true 会让 isClickSuppressed 永久吞掉列表点击。
+    dragging.value = false;
     suppressUntil = 0;
   }
 

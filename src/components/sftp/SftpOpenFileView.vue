@@ -93,7 +93,7 @@ const { t } = useI18n();
         {{ file.error }}
       </div>
       <div
-        v-if="file.loading"
+        v-if="file.loading && !file.error"
         class="sftp-editor-loading"
       >
         {{ t("sftp.editor.loading") }}

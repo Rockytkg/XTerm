@@ -188,14 +188,11 @@
     white-space: nowrap;
   }
 
+  // gap、padding、border、background 由 .dialog-content :is(..., .connect-dialog-footer) 统一提供。
   .connect-dialog-footer {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
-    padding: 14px 18px;
-    border-top: 1px solid var(--border-light);
-    background: var(--bg-secondary);
   }
 
   .connect-dialog-new {

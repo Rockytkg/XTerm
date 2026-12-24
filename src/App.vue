@@ -10,7 +10,8 @@ import { scheduleAutoUpdateCheck } from "./composables/useUpdateChecker";
 import { useWorkspaceStore } from "./stores/workspaceStore";
 
 useWorkspaceStore().init();
-onBeforeUnmount(initializeContextMenuService());
+const disposeContextMenuService = initializeContextMenuService();
+onBeforeUnmount(disposeContextMenuService);
 scheduleAutoUpdateCheck();
 </script>
 

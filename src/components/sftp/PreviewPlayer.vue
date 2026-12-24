@@ -1,6 +1,6 @@
 <script setup>
 import AppTooltip from "../AppTooltip.vue";
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { AudioLines, Maximize, Minimize, Pause, Play, Volume2, VolumeX } from "@lucide/vue";
 
@@ -32,6 +32,7 @@ function clock(value) {
 
 async function togglePlay() {
   const media = player.value;
+  if (!media) return;
   if (!media.paused) return media.pause();
   try {
     await media.play();
@@ -39,6 +40,14 @@ async function togglePlay() {
     if (error.name !== "AbortError") emit("error");
   }
 }
+
+function syncFullscreen() {
+  fullscreen.value = document.fullscreenElement === root.value;
+}
+
+// fullscreenchange 从 document 派发且不向子元素冒泡，Esc 退出全屏只能靠 document 监听。
+onMounted(() => document.addEventListener("fullscreenchange", syncFullscreen));
+onBeforeUnmount(() => document.removeEventListener("fullscreenchange", syncFullscreen));
 
 function toggleMute() {
   muted.value = !silent.value;
@@ -61,7 +70,6 @@ async function toggleFullscreen() {
     ref="root"
     class="player"
     :class="kind"
-    @fullscreenchange="fullscreen = !!$event.target.ownerDocument.fullscreenElement"
   >
     <component
       :is="kind"

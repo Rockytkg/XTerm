@@ -9,20 +9,15 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { createLogger } from "./utils/logger";
 import { noop } from "./utils/noop";
-import { isWebKitGtkUserAgent } from "./utils/platform";
 import { getLogLevel } from "./services/logging";
 import { showFatalErrorOverlay } from "./utils/fatalErrorOverlay";
-import "virtual:uno.css";
+// styles.scss 必须先于 uno.css 注入：由其顶部的 @layer 顺序声明一次性锁定各层先后，
+// 避免 uno.css 顶部的 @layer utilities 引用把 utilities 提前为首个声明的层。
 import "./styles.scss";
+import "virtual:uno.css";
 
 const logger = createLogger("frontend.startup");
 const startupSplash = document.getElementById("startup-splash");
-
-// WebKitGTK（Linux webview）存在若干渲染/合成差异（如 backdrop-filter 走
-// CPU 模糊导致掉帧），尽早打上标记让 compat-webkitgtk.scss 在首帧前生效。
-if (isWebKitGtkUserAgent(navigator.userAgent)) {
-  document.documentElement.dataset.webview = "webkitgtk";
-}
 
 const FONT_LOAD_TIMEOUT_MS = 3000;
 const STYLE_READY_TIMEOUT_MS = 2500;

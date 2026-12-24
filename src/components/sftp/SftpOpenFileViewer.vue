@@ -62,7 +62,7 @@ function bindViewport(viewport) {
   cancelZoom = bindPreviewGestures(viewport, { image, zoom, apply: changeZoom, signal });
   if (image || word || kind === "pdf") {
     // 分栏、工具栏和传输队列都会改变适配尺寸。
-    const observer = new ResizeObserver(() => setZoom(zoom.value));
+    const observer = new ResizeObserver(() => setZoom?.(zoom.value));
     observer.observe(container.value);
     signal.addEventListener("abort", () => observer.disconnect());
   }
@@ -90,7 +90,7 @@ function loadImage({ target: img }) {
 
 // 输入时只定位当前页，显式查找上/下一处时才跨页扫描远程文件。
 async function navigate(direction) {
-  if (!query.value || scanning.value || paging.value) return;
+  if (!search || !query.value || scanning.value || paging.value) return;
   const value = query.value;
   const { current, total } = matches.value;
   if (pageCount.value === 1 || (direction > 0 ? current < Number.parseInt(total) : current > 1)) {
@@ -229,7 +229,7 @@ onBeforeUnmount(() => {
 watch(query, (value, _, cleanup) => {
   generation++;
   scanning.value = false;
-  const timer = setTimeout(() => search(value, 0), 180);
+  const timer = setTimeout(() => search?.(value, 0), 180);
   cleanup(() => clearTimeout(timer));
 });
 
@@ -532,6 +532,8 @@ function onPreviewKey(event) {
   input {
     flex: 1;
     width: 0;
+    border: 0;
+    background: transparent;
     color: var(--text-primary);
     outline: none;
   }
@@ -539,8 +541,11 @@ function onPreviewKey(event) {
 
 .page-tools input {
   width: 5em;
+  border: 0;
+  background: transparent;
   text-align: right;
   color: var(--text-primary);
+  outline: none;
 }
 
 .zoom-tools {
@@ -552,15 +557,24 @@ function onPreviewKey(event) {
 }
 
 @container (width < 480px) {
-  .gesture-hint { display: none; }
+  .gesture-hint {
+    display: none;
+  }
 }
 
 .preview-stage {
   position: relative;
   flex: 1;
   min-height: 0;
-  user-select: text;
   display: grid;
+  user-select: text;
+
+  > .sftp-preview-fallback {
+    position: relative;
+    z-index: 1;
+    background: var(--bg-primary);
+    border-radius: var(--radius-md);
+  }
 }
 
 .preview-media,
@@ -581,7 +595,9 @@ function onPreviewKey(event) {
   overscroll-behavior: contain;
   background: #e8e9eb;
 
-  &.enlarged { cursor: grab; }
+  &.enlarged {
+    cursor: grab;
+  }
 
   img {
     margin: auto;
@@ -589,50 +605,44 @@ function onPreviewKey(event) {
     max-width: none;
     height: auto;
     background: repeating-conic-gradient(#ececec 0 25%, #fff 0 50%) 0 / 16px 16px;
-    box-shadow: 0 0 0 1px rgb(0 0 0 / 7%), 0 4px 18px rgb(0 0 0 / 12%);
+    box-shadow:
+      0 0 0 1px rgb(0 0 0 / 7%),
+      0 4px 18px rgb(0 0 0 / 12%);
   }
 }
 
+/* 文字预览默认继承 UI 字体、UI 字号与主题色（tokens.scss 根默认值）。 */
 .preview-content {
-  background: var(--bg-primary);
   padding: 1.5em;
-  font-size: 15px;
-  line-height: 1.6;
   overflow-wrap: anywhere;
-
-  &.sheet :deep(table) {
-    margin-bottom: 0.8em;
-    width: max-content;
-    font-size: 14px;
-    border-collapse: collapse;
-    color: #202124;
-    background: white;
-    line-height: 1.25;
-  }
-
-  &.sheet :deep(td) {
-    padding: 2px 5px;
-    border: 1px solid #d4d7dc;
-    white-space: pre;
-    vertical-align: bottom;
-  }
+  background: var(--bg-primary);
 
   &.plain {
     white-space: pre-wrap;
-    font-family: monospace;
   }
 
-  &.sheet :deep(h2) {
-    margin-bottom: 0.8em;
-    font-size: 1.5em;
-    font-weight: 600;
-  }
+  &.sheet {
+    :deep(table) {
+      width: max-content;
+      margin-bottom: 0.8em;
+      border-collapse: collapse;
+      color: #202124;
+      background: white;
+      line-height: 1.25;
+    }
 
-  &.plain,
-  &.markdown {
-    background: #fff;
-    color: #202630;
-    color-scheme: light;
+    :deep(td) {
+      padding: 2px 5px;
+      border: 1px solid #d4d7dc;
+      white-space: pre;
+      vertical-align: bottom;
+    }
+
+    :deep(h2) {
+      margin-bottom: 0.8em;
+      font-size: 1.5em;
+      font-weight: 600;
+    }
   }
 }
 </style>

@@ -78,3 +78,17 @@ test("boolean fields are never validated", () => {
   });
   assert.deepEqual(errors, {});
 });
+
+test("反复提交表单保持正则校验一致并拒绝无限数值", () => {
+  const pattern = /abc/g;
+  const fields = [
+    { key: "name", pattern },
+    { key: "n", type: "number" },
+  ];
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(validateScriptFields(fields, { name: "abc", n: "1e999" }), {
+      n: "invalidNumber",
+    });
+  }
+  assert.equal(pattern.lastIndex, 0);
+});

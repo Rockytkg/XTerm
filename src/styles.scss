@@ -227,19 +227,16 @@
 
   .auth-dialog-fields textarea {
     min-inline-size: 0;
+    min-block-size: 92px;
+    padding: 7px 9px;
     border: 1px solid var(--border-light);
     border-radius: var(--radius-lg);
+    outline: none;
     background: var(--bg-primary);
     color: var(--text-primary);
-    padding: 7px 9px;
-    font-size: var(--font-size-base);
-    outline: none;
-  }
-
-  .auth-dialog-fields textarea {
-    resize: vertical;
-    min-block-size: 92px;
     font-family: var(--font-mono);
+    font-size: var(--font-size-base);
+    resize: vertical;
   }
 
   .ssh-credential-methods {
@@ -425,7 +422,7 @@
   }
 
   .dialog-content.conn-dialog {
-    inline-size: min(var(--dialog-width, 640px), calc(100dvi - 2 * var(--dialog-gutter)));
+    inline-size: min(var(--dialog-width, 560px), calc(100dvi - 2 * var(--dialog-gutter)));
     overflow-y: auto;
   }
 
@@ -494,6 +491,42 @@
   .scripts-required-mark {
     color: var(--danger);
     margin-left: 2px;
+  }
+
+  /* 拖拽排序状态类由 useSortableList 默认名与标签栏拖拽名共用：
+     放在全局层，确保标签栏、会话卡片、凭证卡片不依赖某个懒加载视图也能拿到样式。 */
+  .session-card-sortable-chosen,
+  .ui-session-tab-sortable-chosen {
+    position: relative;
+    z-index: 4;
+    opacity: 0.96;
+    cursor: grabbing;
+    box-shadow: 0 12px 28px oklch(0% 0 0deg / 16%);
+  }
+
+  .session-card-sortable-ghost,
+  .ui-session-tab-sortable-ghost {
+    background: var(--accent-light) !important;
+    opacity: 0.3;
+    border-color: color-mix(in oklch, var(--accent) 40%, var(--border)) !important;
+  }
+
+  .session-card-sortable-drag,
+  .ui-session-tab-sortable-drag {
+    cursor: grabbing;
+    opacity: 0.98;
+    box-shadow: 0 16px 32px oklch(0% 0 0deg / 22%);
+  }
+
+  .session-card-sortable-fallback,
+  .ui-session-tab-sortable-fallback {
+    cursor: grabbing;
+    opacity: 0.96 !important;
+    pointer-events: none;
+    transform-origin: 0 0 !important;
+    transition: none !important;
+    will-change: transform;
+    box-shadow: 0 16px 32px oklch(0% 0 0deg / 24%);
   }
 
   @supports (view-transition-name: none) {
@@ -578,6 +611,66 @@
     align-items: center;
     justify-content: flex-end;
     gap: var(--space-2);
+  }
+
+  /* 删除确认弹窗的关联项列表同时用于 SshCredentialPromptDialog、KeysView 与关系图视图，
+     放在全局避免依赖 KeysView 才加载 views-relationship.scss。 */
+  .relationship-delete-usage-list {
+    display: grid;
+    position: relative;
+    z-index: 1;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 112px), max-content));
+    justify-content: space-between;
+    align-items: start;
+    gap: 6px;
+    max-block-size: 168px;
+    max-block-size: min(28dvb, 168px);
+    margin: 0 24px 16px 80px;
+    padding: 8px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    border: 1px solid color-mix(in oklch, var(--danger) 16%, var(--border-light));
+    border-radius: var(--radius-lg);
+    background: color-mix(in oklch, var(--bg-primary) 94%, var(--danger-bg));
+    color: var(--text-secondary);
+  }
+
+  .relationship-delete-usage-item {
+    display: grid;
+    grid-template-columns: minmax(0, auto) auto;
+    align-items: center;
+    gap: 6px;
+    inline-size: max-content;
+    max-inline-size: min(100%, 260px);
+    padding: 5px 7px 5px 9px;
+    overflow: hidden;
+    border: 1px solid color-mix(in oklch, var(--border-light) 76%, transparent);
+    border-radius: var(--radius-pill);
+    background: color-mix(in oklch, var(--bg-secondary) 88%, var(--danger-bg));
+    color: var(--text-secondary);
+    font-size: var(--font-size-sm);
+    line-height: 1;
+  }
+
+  .relationship-delete-usage-name {
+    min-inline-size: 0;
+    max-inline-size: min(32ch, 100%);
+    overflow: hidden;
+    color: var(--text-primary);
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .relationship-delete-usage-relation {
+    padding: 3px 5px;
+    border-radius: var(--radius-sm);
+    background: color-mix(in oklch, var(--danger-bg) 68%, var(--bg-secondary));
+    color: color-mix(in oklch, var(--danger) 78%, var(--text-primary));
+    font-size: 0.8182em;
+    font-weight: 650;
+    line-height: 1;
+    white-space: nowrap;
   }
 
   .credential-layout-switch {
@@ -719,7 +812,6 @@
   .cred-card:hover {
     border-color: var(--accent);
     box-shadow: var(--focus-ring);
-    background: var(--bg-secondary);
   }
 
   .cred-card-header {
@@ -835,32 +927,6 @@
     .cred-card-actions {
       justify-content: flex-end;
       justify-self: end;
-    }
-  }
-
-  @container sftp-panel (max-width: 760px) {
-    .sftp-toolbar {
-      align-items: stretch;
-      flex-direction: column;
-      padding: 10px 12px;
-    }
-
-    .sftp-toolbar-actions {
-      inline-size: -webkit-fill-available;
-      inline-size: stretch;
-      margin-inline-start: 0;
-    }
-
-    .sftp-button {
-      flex: 1;
-    }
-
-    .sftp-pathbar {
-      grid-template-columns: 1fr;
-    }
-
-    .sftp-compact-hidden {
-      display: none;
     }
   }
 

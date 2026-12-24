@@ -353,9 +353,6 @@ importers:
       vite:
         specifier: ^8.4.4
         version: 8.4.4(jiti@2.7.0)(sass@2.2.0)
-      vue-eslint-parser:
-        specifier: ^10.5.1
-        version: 10.5.1(eslint@10.17.0(jiti@2.7.0))
 
 packages:
 

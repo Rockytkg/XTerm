@@ -47,44 +47,6 @@
     box-shadow: var(--focus-ring);
   }
 
-  .session-card-sortable-chosen,
-  .ui-session-tab-sortable-chosen {
-    position: relative;
-    z-index: 3;
-    opacity: 0.96;
-    cursor: grabbing;
-    box-shadow: 0 12px 28px oklch(0% 0 0deg / 16%);
-  }
-
-  .ui-session-tab-sortable-chosen {
-    z-index: 4;
-  }
-
-  .session-card-sortable-ghost,
-  .ui-session-tab-sortable-ghost {
-    background: var(--accent-light) !important;
-    opacity: 0.3;
-    border-color: color-mix(in oklch, var(--accent) 40%, var(--border)) !important;
-  }
-
-  .session-card-sortable-drag,
-  .ui-session-tab-sortable-drag {
-    cursor: grabbing;
-    opacity: 0.98;
-    box-shadow: 0 16px 32px oklch(0% 0 0deg / 22%);
-  }
-
-  .session-card-sortable-fallback,
-  .ui-session-tab-sortable-fallback {
-    cursor: grabbing;
-    opacity: 0.96 !important;
-    pointer-events: none;
-    transform-origin: 0 0 !important;
-    transition: none !important;
-    will-change: transform;
-    box-shadow: 0 16px 32px oklch(0% 0 0deg / 24%);
-  }
-
   .session-card-body {
     flex: 1;
     min-width: 0;

@@ -6,7 +6,7 @@ let formatterPromise = null;
 // 注意这是同 JS realm 内的尽力隔离：决心绕过的脚本仍可能经构造器原型链
 // （如 ({}).constructor.constructor）拿到真全局；真正的兜底是 CSP
 // （connect-src 禁止外联）与"敏感能力一律授权弹窗"的设计，第三方脚本仍需审查。
-export const SANDBOX_BLOCKED_GLOBALS = Object.freeze([
+const SANDBOX_BLOCKED_GLOBALS = Object.freeze([
   // 网络与外部通信
   "fetch",
   "XMLHttpRequest",

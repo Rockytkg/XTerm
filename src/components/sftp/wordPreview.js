@@ -5,11 +5,12 @@ export async function openWord(container, file, kind, signal, focusSearch, fileN
   frame.setAttribute("aria-label", fileName);
   frame.sandbox = "allow-same-origin";
   frame.style.cssText = "width:100%;height:100%;border:none;display:block";
+  const uiFontFamily = getComputedStyle(document.documentElement).fontFamily;
   frame.srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy"
     content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:">
     <style>
       html { overflow:hidden }
-      body { margin:0; overflow:auto; height:100vh }
+      body { margin:0; overflow:auto; height:100vh; font-family:${uiFontFamily} }
       main { width:max-content; margin:auto; }
       .msdoc-root { width:816px; margin:auto; }
       .docx-wrapper { padding:16px!important; background:transparent!important }

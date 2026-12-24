@@ -416,7 +416,7 @@ onBeforeUnmount(() => {
       {{ error }}
     </div>
     <div
-      v-if="loading"
+      v-else-if="loading"
       class="sftp-editor-loading"
     >
       {{ loadingLabel }}

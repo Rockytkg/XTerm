@@ -22,14 +22,13 @@
   .conn-seg-tab[data-state="on"],
   .conn-protocol-card[data-state="on"],
   .conn-jump-picker-card[data-state="checked"] {
-    border-color: var(--accent) !important;
-    background: var(--accent-light) !important;
-    color: var(--accent) !important;
+    border-color: var(--accent);
+    background: var(--accent-light);
+    color: var(--accent);
   }
 
-  .conn-seg-tab[data-state="on"],
-  .conn-protocol-card[data-state="on"] {
-    box-shadow: 0 0 0 3px var(--accent-glow) !important;
+  :is(.conn-seg-tab, .conn-protocol-card)[data-state="on"] {
+    box-shadow: 0 0 0 3px var(--accent-glow);
   }
 
   .conn-jump-chain-actions .ui-row-action:disabled {

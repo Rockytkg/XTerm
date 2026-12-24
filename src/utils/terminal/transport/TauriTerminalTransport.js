@@ -101,7 +101,11 @@ class TauriTerminalTransport {
   detachOutputSubscription(subscription) {
     if (!subscription) return;
     subscription.channel.onmessage = null;
-    this.outputSubscriptions.delete(leaseKey(subscription.lease));
+    const key = leaseKey(subscription.lease);
+    // 迟到的 detach 不能删掉已覆盖同一键的新订阅。
+    if (this.outputSubscriptions.get(key) === subscription) {
+      this.outputSubscriptions.delete(key);
+    }
   }
 
   /**

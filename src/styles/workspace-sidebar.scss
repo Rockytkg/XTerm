@@ -126,9 +126,12 @@
   .workspace-sidebar-metric,
   .workspace-sidebar-pref-list,
   .file-service-transfers {
+    min-width: 0;
     border: 1px solid color-mix(in oklch, var(--border-light) 80%, transparent);
     border-radius: 10px;
     background: color-mix(in oklch, var(--bg-secondary) 56%, var(--bg-tertiary));
+    color: var(--text-secondary);
+    font-size: var(--font-size-xs);
   }
 
   .perf-stat-card {
@@ -660,12 +663,6 @@
     input:disabled {
       cursor: default;
     }
-  }
-
-  .file-service-transfers {
-    min-width: 0;
-    font-size: var(--font-size-xs);
-    color: var(--text-secondary);
   }
 
   .file-service-transfers-head,

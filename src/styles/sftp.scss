@@ -27,8 +27,6 @@
 
   .sftp-toolbar .sftp-title-icon {
     flex-shrink: 0;
-    color: var(--accent);
-    background: var(--accent-light);
     border-radius: 9px;
   }
 
@@ -144,9 +142,34 @@
     box-shadow: inset 3px 0 var(--accent);
   }
 
-  .sftp-browser .sftp-table-head {
-    background: var(--bg-secondary);
+  .sftp-table-head {
     font-weight: 600;
+  }
+
+  @container sftp-panel (max-width: 760px) {
+    .sftp-root .sftp-toolbar {
+      flex-direction: column;
+      align-items: stretch;
+      padding: 10px 12px;
+    }
+
+    .sftp-toolbar-actions {
+      inline-size: -webkit-fill-available;
+      inline-size: stretch;
+      margin-inline-start: 0;
+    }
+
+    .sftp-button {
+      flex: 1;
+    }
+
+    .sftp-pathbar {
+      grid-template-columns: 1fr;
+    }
+
+    .sftp-compact-hidden {
+      display: none;
+    }
   }
 
   @container sftp-panel (max-width: 460px) {
@@ -156,7 +179,6 @@
     }
 
     .sftp-navigation .sftp-pathbar {
-      display: grid;
       grid-template-columns: auto minmax(0, 1fr);
       gap: 6px;
     }

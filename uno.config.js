@@ -2,6 +2,13 @@ import { defineConfig, presetUno } from "unocss";
 
 export default defineConfig({
   presets: [presetUno()],
+  // 默认不输出 @layer 会让 shortcuts/utilities 成为无层样式，优先级高于所有
+  // @layer components 中的 SCSS（特异性再高也无效）。把 shortcuts 和 default 层
+  // 统一放进 styles.scss 已声明顺序中的 utilities 层，preflights/properties 等
+  // 内部层返回 null 保持原样，SCSS 覆盖与 @container 响应式覆盖才能正常生效。
+  outputToCssLayers: {
+    cssLayerName: (layer) => (layer === "shortcuts" || layer === "default" ? "utilities" : null),
+  },
   content: {
     pipeline: {
       include: [/\.(vue|html)($|\?)/, "src/**/*.{js,vue}", "index.html"],
@@ -95,7 +102,7 @@ export default defineConfig({
       "inline-flex h-[28px] min-w-[28px] shrink-0 items-center justify-center gap-[5px] whitespace-nowrap rounded-[7px] border border-transparent bg-transparent px-[7px] text-text-tertiary transition-[background-color,color,border-color] duration-[var(--motion-duration-base)] hover:border-border hover:bg-bg-tertiary hover:text-text-primary",
     "ui-row-action-danger": "hover:border-transparent hover:bg-danger-bg hover:text-danger",
     // Credentials view. 与 styles.scss / views-relationship.scss 的同名类按属性逐条
-    // 去重过（components 层在 utilities 之后，SCSS 恒胜）：这里只保留 SCSS 中没有
+    // 去重（utilities 层在 components 层之前，SCSS 恒胜）：这里只保留 SCSS 中没有
     // 同名属性、当前实际生效的声明；与 SCSS 同值或被覆盖的均已删除。
     "cred-root": "flex ui-fill-block flex-col overflow-hidden bg-bg-primary",
     "cred-content": "flex-1 grid-cols-[minmax(0,1fr)]",
@@ -179,8 +186,9 @@ export default defineConfig({
       "z-index": "30",
       background: "var(--overlay-bg)",
     },
+    // 宽度与 max-block-size 由 .dialog-content.conn-dialog 统一管理（--dialog-width）。
     "conn-dialog":
-      "grid grid-rows-[auto_minmax(0,1fr)_auto] [inline-size:min(560px,calc(var(--viewport-min-inline)-var(--space-6)))] [max-block-size:calc(var(--viewport-min-block)-var(--space-6))] overflow-hidden rounded-[14px] border border-border bg-bg-secondary shadow-[0_24px_70px_oklch(0_0_0/0.2),0_6px_18px_oklch(0_0_0/0.12)]",
+      "grid grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden rounded-[14px] border border-border bg-bg-secondary shadow-[0_24px_70px_oklch(0_0_0/0.2),0_6px_18px_oklch(0_0_0/0.12)]",
     "conn-dialog-header": "flex items-start",
     "conn-dialog-header-icon":
       "mt-[1px] flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-[8px] bg-accent-light text-accent",

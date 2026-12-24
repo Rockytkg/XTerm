@@ -1,5 +1,6 @@
 // 仅作用于经过清洗的 Markdown 文档，避免修改工作表、Word 或应用主题。
-.preview-content.markdown {
+// 根选择器带上 .sftp-preview-viewer 以提高特异性，稳定覆盖组件 scoped 的 .preview-content 基础样式。
+.sftp-preview-viewer .preview-content.markdown {
   padding: clamp(16px, 4cqw, 48px);
   line-height: 1.75;
 
@@ -13,15 +14,15 @@
   }
 
   :is(h1, h2, h3, h4, h5, h6) {
-    line-height: 1.35;
     margin: 1.5em 0 0.65em;
     font-weight: 650;
+    line-height: 1.35;
     text-wrap: balance;
   }
 
   :is(h1, h2) {
     padding-bottom: 0.3em;
-    border-bottom: 1px solid #dce1e7;
+    border-bottom: 1px solid var(--border);
     letter-spacing: -0.02em;
   }
 
@@ -46,8 +47,8 @@
   }
 
   h6 {
+    color: var(--text-secondary);
     font-size: 0.95em;
-    color: #59636e;
   }
 
   strong {
@@ -61,22 +62,23 @@
   hr {
     margin: 1.8em 0;
     border: 0;
-    border-top: 2px solid #dce1e7;
+    border-top: 2px solid var(--border);
   }
 
   blockquote {
-    border-left: 3px solid #91a8c5;
-    border-radius: 0 6px 6px 0;
     padding: 0.65em 1em;
-    background: #f7f9fc;
-    color: #475569;
+    border-left: 3px solid var(--accent);
+    border-radius: 0 var(--radius-md) var(--radius-md) 0;
+    background: var(--bg-tertiary);
+    color: var(--text-secondary);
 
     > :last-child {
       margin-bottom: 0;
     }
   }
 
-  :is(ol, ul) {
+  ol,
+  ul {
     padding-left: 1.7em;
   }
 
@@ -89,7 +91,7 @@
   }
 
   li::marker {
-    color: #59677a;
+    color: var(--text-tertiary);
   }
 
   li + li {
@@ -116,56 +118,56 @@
   }
 
   :is(th, td) {
-    border: 1px solid #dce1e7;
     padding: 0.4em 0.85em;
+    border: 1px solid var(--border);
     white-space: nowrap;
   }
 
   th {
+    background: var(--bg-tertiary);
     font-weight: 600;
-    background: #f0f3f6;
   }
 
   tbody tr:nth-child(even) {
-    background: #f8fafc;
+    background: color-mix(in oklch, var(--bg-tertiary) 45%, transparent);
   }
 
   code,
   pre {
-    font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+    font-family: var(--font-mono);
     font-variant-ligatures: none;
   }
 
   :not(pre) > code {
-    font-size: 0.88em;
-    color: #94315a;
-    background: #f8f2f5;
-    border: 1px solid #eedfe6;
     padding: 0.1em 0.33em;
-    border-radius: 5px;
+    border: 1px solid color-mix(in oklch, var(--accent) 24%, transparent);
+    border-radius: var(--radius-sm);
+    background: var(--accent-light);
+    color: var(--accent);
+    font-size: 0.88em;
     box-decoration-break: clone;
   }
 
   pre {
     overflow-x: auto;
-    color: #242d3b;
-    background: #f7f9fc;
-    border: 1px solid #dce3ec;
-    border-radius: 9px;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
     font-size: 0.9em;
     line-height: 1.65;
     tab-size: 4;
     white-space: pre;
     overflow-wrap: normal;
-    box-shadow: 0 1px 2px rgb(27 40 60 / 4%);
 
     &[data-language]::before {
       content: attr(data-language);
       display: block;
-      border-bottom: 1px solid #dce3ec;
       padding: 0.45em 1.35em;
-      background: #eef2f7;
-      color: #485870;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-secondary);
+      color: var(--text-secondary);
       font-size: 0.88em;
       font-weight: 600;
       letter-spacing: 0.04em;
@@ -180,34 +182,34 @@
       display: block;
       padding: 1em 1.2em;
       overflow-x: auto;
-      scrollbar-width: thin;
       font-size: inherit;
+      scrollbar-width: thin;
     }
   }
 
   .tok-comment {
-    color: #5e6e81;
+    color: var(--text-tertiary);
     font-style: italic;
   }
 
   :is(.tok-keyword, .tok-operator, .tok-deleted) {
-    color: #b42339;
+    color: var(--danger);
   }
 
   :is(.tok-string, .tok-inserted) {
-    color: #116329;
+    color: var(--success);
   }
 
   :is(.tok-string2, .tok-meta) {
-    color: #995000;
+    color: var(--warning);
   }
   /* stylelint-disable selector-class-pattern -- Lezer classHighlighter 的固定类名 */
   :is(.tok-number, .tok-bool, .tok-atom, .tok-propertyName) {
-    color: #0550ae;
+    color: var(--accent);
   }
 
   :is(.tok-definition, .tok-className, .tok-typeName) {
-    color: #6639ba;
+    color: var(--info);
   }
   /* stylelint-enable selector-class-pattern */
 
@@ -216,8 +218,8 @@
   }
 
   .katex-display {
-    overflow: auto hidden;
-    padding: 0.6em 0;
     margin: 0.75em 0;
+    padding: 0.6em 0;
+    overflow: auto hidden;
   }
 }

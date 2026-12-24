@@ -57,7 +57,8 @@ impl SessionAuth {
         port: Option<&str>,
         resolve: impl FnOnce(&str) -> Option<StartupPasswordAuth>,
     ) {
-        self.pending_probes -= 1;
+        // 异常重复完成事件下也要防 usize 计数下溢。
+        self.pending_probes = self.pending_probes.saturating_sub(1);
         if self.pending_probes == 0 && std::mem::take(&mut self.autofill_requested) {
             self.active = port.and_then(resolve).map(StartupAuthState::new);
         }
@@ -411,6 +412,20 @@ mod tests {
         session.finish_redetect(Some("COM1"), |_| Some(auth(Some("admin"), "secret")));
         session.on_input(b"manual");
         assert_eq!(session.observe("Password:"), None);
+    }
+
+    #[test]
+    fn extra_finish_redetect_never_underflows_probe_counter() {
+        let mut session = SessionAuth::new(Some(auth(Some("admin"), "secret")));
+        session.finish_redetect(Some("COM1"), |_| {
+            panic!("extra finish without pending probe must not load credentials")
+        });
+        session.begin_redetect();
+        session.finish_redetect(Some("COM1"), |port| {
+            assert_eq!(port, "COM1");
+            Some(auth(Some("admin"), "secret"))
+        });
+        assert_eq!(session.observe("Password:"), Some(b"secret\r".to_vec()));
     }
 
     #[test]

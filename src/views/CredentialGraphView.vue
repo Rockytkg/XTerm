@@ -134,6 +134,7 @@ function graphStyles() {
   const {
     bgSecondary,
     bgPrimary,
+    fontFamily,
     textSecondary,
     accent,
     accentLight,
@@ -180,7 +181,7 @@ function graphStyles() {
         "arrow-scale": 1,
         color: textSecondary,
         label: "data(label)",
-        "font-family": "Ubuntu, Cantarell, Noto Sans, Inter, ui-sans-serif, system-ui, sans-serif",
+        "font-family": fontFamily,
         "font-size": 14,
         "font-weight": "normal",
         "text-background-color": bgPrimary,
@@ -521,12 +522,15 @@ function readGraphColors() {
     ctx.fillRect(i, 0, 1, 1);
   });
   const pixels = ctx.getImageData(0, 0, tokens.length, 1).data;
-  return Object.fromEntries(
-    tokens.map((token, i) => [
-      token.replace(/-([a-z])/g, (_, c) => c.toUpperCase()),
-      `rgb(${pixels[i * 4]},${pixels[i * 4 + 1]},${pixels[i * 4 + 2]})`,
-    ]),
-  );
+  return {
+    ...Object.fromEntries(
+      tokens.map((token, i) => [
+        token.replace(/-([a-z])/g, (_, c) => c.toUpperCase()),
+        `rgb(${pixels[i * 4]},${pixels[i * 4 + 1]},${pixels[i * 4 + 2]})`,
+      ]),
+    ),
+    fontFamily: style.getPropertyValue("--font-sans").trim() || "sans-serif",
+  };
 }
 
 function nodeCardSvg(properties) {
@@ -552,15 +556,15 @@ function nodeCardSvg(properties) {
   const subtitleWidth = Math.min(estimateSvgTextWidth(subtitle, 11), subtitleMaxWidth);
   const badgeMarkup = hasBadge
     ? `<rect x="${NODE_SIZE.width - badgeWidth - 16}" y="47" width="${badgeWidth}" height="18" rx="4" fill="${palette.iconBg}"/>
-  <text x="${NODE_SIZE.width - badgeWidth / 2 - 16}" y="60" fill="${palette.iconText}" text-anchor="middle" font-family="Ubuntu, Cantarell, Noto Sans, Inter, Segoe UI, Microsoft YaHei, sans-serif" font-size="10" font-weight="700">${escapeXml(badge)}</text>`
+  <text x="${NODE_SIZE.width - badgeWidth / 2 - 16}" y="60" fill="${palette.iconText}" text-anchor="middle" font-family="${escapeXml(colors.fontFamily)}" font-size="10" font-weight="700">${escapeXml(badge)}</text>`
     : "";
   const svg = `
 <svg xmlns="http://www.w3.org/2000/svg" width="${NODE_SIZE.width}" height="${NODE_SIZE.height}" viewBox="0 0 ${NODE_SIZE.width} ${NODE_SIZE.height}">
   <rect x="0.75" y="0.75" width="${NODE_SIZE.width - 1.5}" height="${NODE_SIZE.height - 1.5}" rx="8" fill="${palette.card}" stroke="${palette.border}" stroke-width="1.5"/>
   <rect x="${iconX}" y="${iconY}" width="${iconBox}" height="${iconBox}" rx="8" fill="${palette.iconBg}"/>
   ${icon}
-  <text x="${textX}" y="35" fill="${palette.title}" font-family="Ubuntu, Cantarell, Noto Sans, Inter, Segoe UI, Microsoft YaHei, sans-serif" font-size="13" font-weight="600">${escapeXml(title)}</text>
-  <text x="${textX}" y="58" fill="${palette.subtle}" font-family="Ubuntu, Cantarell, Noto Sans, Inter, Segoe UI, Microsoft YaHei, sans-serif" font-size="11" font-weight="500" textLength="${subtitleWidth}" lengthAdjust="spacingAndGlyphs">${escapeXml(subtitle)}</text>
+  <text x="${textX}" y="35" fill="${palette.title}" font-family="${escapeXml(colors.fontFamily)}" font-size="13" font-weight="600">${escapeXml(title)}</text>
+  <text x="${textX}" y="58" fill="${palette.subtle}" font-family="${escapeXml(colors.fontFamily)}" font-size="11" font-weight="500" textLength="${subtitleWidth}" lengthAdjust="spacingAndGlyphs">${escapeXml(subtitle)}</text>
   ${badgeMarkup}
 </svg>`;
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;

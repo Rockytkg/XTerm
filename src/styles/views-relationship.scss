@@ -108,67 +108,6 @@
   }
 
   /* =============================================
-     Relationship Delete-Usage Dialog
-     ============================================= */
-  .relationship-delete-usage-list {
-    display: grid;
-    position: relative;
-    z-index: 1;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 112px), max-content));
-    justify-content: space-between;
-    align-items: start;
-    gap: 6px;
-    max-block-size: 168px;
-    max-block-size: min(28dvb, 168px);
-    margin: 0 24px 16px 80px;
-    overflow: auto;
-    overscroll-behavior: contain;
-    border: 1px solid color-mix(in oklch, var(--danger) 16%, var(--border-light));
-    border-radius: 8px;
-    background: color-mix(in oklch, var(--bg-primary) 94%, var(--danger-bg));
-    color: var(--text-secondary);
-    padding: 8px;
-  }
-
-  .relationship-delete-usage-item {
-    display: grid;
-    grid-template-columns: minmax(0, auto) auto;
-    inline-size: max-content;
-    max-inline-size: min(100%, 260px);
-    align-items: center;
-    gap: 6px;
-    overflow: hidden;
-    border: 1px solid color-mix(in oklch, var(--border-light) 76%, transparent);
-    border-radius: var(--radius-pill);
-    background: color-mix(in oklch, var(--bg-secondary) 88%, var(--danger-bg));
-    color: var(--text-secondary);
-    font-size: var(--font-size-sm);
-    line-height: 1;
-    padding: 5px 7px 5px 9px;
-  }
-
-  .relationship-delete-usage-name {
-    min-inline-size: 0;
-    max-inline-size: min(32ch, 100%);
-    overflow: hidden;
-    color: var(--text-primary);
-    font-weight: 600;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .relationship-delete-usage-relation {
-    border-radius: 5px;
-    background: color-mix(in oklch, var(--danger-bg) 68%, var(--bg-secondary));
-    color: color-mix(in oklch, var(--danger) 78%, var(--text-primary));
-    font-size: 0.8182em;
-    font-weight: 650;
-    line-height: 1;
-    padding: 3px 5px;
-    white-space: nowrap;
-  }
-
-  /* =============================================
      Relationship Graph View
      ============================================= */
   .relationship-error {
