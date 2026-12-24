@@ -18,7 +18,7 @@ use super::{
         drain_live_output, drain_terminal_replay, emit_terminal_data, flush_terminal_output,
         should_flush_live_output, SessionDeliveryState,
     },
-    startup_auth::{StartupAuthState, StartupPasswordAuth},
+    startup_auth::{SessionAuth, StartupPasswordAuth},
 };
 
 pub(crate) struct BoundSessionOptions {
@@ -106,7 +106,7 @@ struct SessionWorkerLoop<'a> {
     transport_tx: tokio::sync::mpsc::UnboundedSender<TransportCommand>,
     codec: &'a mut CodecState,
     delivery: SessionDeliveryState,
-    startup_auth: Option<StartupAuthState>,
+    startup_auth: SessionAuth,
     last_transport_resize: Option<TerminalResize>,
     supports_pixel_resize: bool,
 }
@@ -138,14 +138,13 @@ async fn run_session_worker(runtime: SessionWorkerRuntime<'_>) {
         .connection_id_for_session(&session_id)
         .unwrap_or_default();
     let delivery = SessionDeliveryState::new(connection_id, raw_bytes_supported);
-    let startup_auth = startup_auth.map(StartupAuthState::new);
     let mut session_loop = SessionWorkerLoop {
         app,
         session_id,
         transport_tx,
         codec,
         delivery,
-        startup_auth,
+        startup_auth: SessionAuth::new(startup_auth),
         last_transport_resize,
         supports_pixel_resize,
     };
@@ -155,24 +154,11 @@ async fn run_session_worker(runtime: SessionWorkerRuntime<'_>) {
         session_loop.session_id
     );
     if let Some(data) = initial_data {
-        let startup_auth_payload =
-            prepare_startup_auth_write(&mut session_loop.startup_auth, &data);
-        emit_terminal_data(
-            &session_loop.app,
-            &session_loop.session_id,
-            &mut session_loop.delivery,
-            data,
-            "utf-8".to_string(),
-            None,
-        );
-        send_startup_auth_payload(&session_loop.transport_tx, startup_auth_payload);
+        deliver_output(&mut session_loop, data, "utf-8".to_string(), None);
     }
 
     loop {
-        let auth_deadline = session_loop
-            .startup_auth
-            .as_ref()
-            .map(StartupAuthState::deadline);
+        let auth_deadline = session_loop.startup_auth.deadline();
         let event = next_session_event(&mut rx, &mut event_rx, auth_deadline).await;
 
         match event {
@@ -186,7 +172,7 @@ async fn run_session_worker(runtime: SessionWorkerRuntime<'_>) {
                     return;
                 }
             }
-            SessionLoopEvent::StartupAuthExpired => session_loop.startup_auth = None,
+            SessionLoopEvent::StartupAuthExpired => session_loop.startup_auth.expire(),
             SessionLoopEvent::CommandChannelClosed => {
                 finish_session_worker(
                     &mut session_loop,
@@ -410,6 +396,7 @@ fn handle_session_capability_command(
             // 旧波特率的缓冲字节必须先用旧编码交付（上面 flush），之后检测
             // 状态清零：重检一旦改变波特率，旧锁定/历史对新的字节流全部无效。
             session_loop.codec.reset_detection_for_baud_redetect();
+            session_loop.startup_auth.begin_redetect();
             forward_transport_command(
                 &session_loop.transport_tx,
                 TransportCommand::InvokeCapability(
@@ -432,23 +419,30 @@ fn handle_worker_event(
             emit_session_ready(&session_loop.app, &session_loop.session_id);
             true
         }
+        SessionWorkerEvent::SerialBaudFinished { confirmed_port } => {
+            session_loop
+                .startup_auth
+                .finish_redetect(confirmed_port.as_deref(), |port| {
+                    super::serial::redetect_auth(
+                        &session_loop.app.state::<AppState>(),
+                        &session_loop.delivery.connection_id,
+                        port,
+                    )
+                });
+            true
+        }
         SessionWorkerEvent::Data(bytes) => {
             let payload = decode_backend_bytes_with_raw(
                 &bytes,
                 session_loop.codec,
                 session_loop.delivery.raw_bytes_mode(),
             );
-            let startup_auth_payload =
-                prepare_startup_auth_write(&mut session_loop.startup_auth, &payload.data);
-            emit_terminal_data(
-                &session_loop.app,
-                &session_loop.session_id,
-                &mut session_loop.delivery,
+            deliver_output(
+                session_loop,
                 payload.data,
                 payload.encoding,
                 Some(payload.raw_bytes),
             );
-            send_startup_auth_payload(&session_loop.transport_tx, startup_auth_payload);
             true
         }
         SessionWorkerEvent::Closed(reason) => {
@@ -504,16 +498,24 @@ fn finish_session_worker(
     );
 }
 
-fn prepare_startup_auth_write(
-    startup_auth: &mut Option<StartupAuthState>,
-    text: &str,
-) -> Option<Vec<u8>> {
-    let state = startup_auth.as_mut()?;
-    let payload = state.observe(text);
-    if state.is_finished() {
-        *startup_auth = None;
+fn deliver_output(
+    session: &mut SessionWorkerLoop<'_>,
+    data: String,
+    encoding: String,
+    raw: Option<Vec<u8>>,
+) {
+    let payload = session.startup_auth.observe(&data);
+    emit_terminal_data(
+        &session.app,
+        &session.session_id,
+        &mut session.delivery,
+        data,
+        encoding,
+        raw,
+    );
+    if let Some(bytes) = payload {
+        forward_transport_command(&session.transport_tx, TransportCommand::Write(bytes.into()));
     }
-    payload
 }
 
 // 额度跟随数据穿过会话、协议和串口待写队列，最后一次写完或取消时释放。
@@ -533,27 +535,12 @@ fn forward_session_input(
     bytes: Vec<u8>,
     budget: tokio::sync::OwnedSemaphorePermit,
 ) {
-    if session_loop
-        .startup_auth
-        .as_ref()
-        .is_some_and(|state| !state.keep_after_input(&bytes))
-    {
-        session_loop.startup_auth = None;
-    }
+    session_loop.startup_auth.on_input(&bytes);
     let input = bytes::Bytes::from_owner(PendingInput {
         bytes,
         _budget: budget,
     });
     forward_transport_command(&session_loop.transport_tx, TransportCommand::Write(input));
-}
-
-fn send_startup_auth_payload(
-    transport_tx: &tokio::sync::mpsc::UnboundedSender<TransportCommand>,
-    payload: Option<Vec<u8>>,
-) {
-    if let Some(payload) = payload {
-        let _ = transport_tx.send(TransportCommand::Write(payload.into()));
-    }
 }
 
 fn forward_transport_command(

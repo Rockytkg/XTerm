@@ -779,6 +779,7 @@ pub(crate) enum SessionCapabilityCommand {
 pub(super) enum SessionWorkerEvent {
     Ready,
     Data(Bytes),
+    SerialBaudFinished { confirmed_port: Option<String> },
     Closed(Option<String>),
     Failed(String),
 }

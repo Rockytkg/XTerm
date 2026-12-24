@@ -30,7 +30,71 @@ pub(super) struct StartupPasswordAuth {
     pub(super) line_ending: &'static [u8],
 }
 
-pub(super) struct StartupAuthState {
+pub(super) struct SessionAuth {
+    active: Option<StartupAuthState>,
+    pending_probes: usize,
+    autofill_requested: bool,
+}
+
+impl SessionAuth {
+    pub(super) fn new(auth: Option<StartupPasswordAuth>) -> Self {
+        Self {
+            active: auth.map(StartupAuthState::new),
+            pending_probes: 0,
+            autofill_requested: false,
+        }
+    }
+
+    pub(super) fn begin_redetect(&mut self) {
+        self.active = None;
+        self.pending_probes += 1;
+        self.autofill_requested = true;
+    }
+
+    // 串口 actor 串行探测。连续点击时仅最后一轮确认后才读取凭据并开始计时。
+    pub(super) fn finish_redetect(
+        &mut self,
+        port: Option<&str>,
+        resolve: impl FnOnce(&str) -> Option<StartupPasswordAuth>,
+    ) {
+        self.pending_probes -= 1;
+        if self.pending_probes == 0 && std::mem::take(&mut self.autofill_requested) {
+            self.active = port.and_then(resolve).map(StartupAuthState::new);
+        }
+    }
+
+    pub(super) fn on_input(&mut self, bytes: &[u8]) {
+        if self.autofill_requested && !is_wakeup(bytes) {
+            self.autofill_requested = false;
+        }
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|state| !state.keep_after_input(bytes))
+        {
+            self.active = None;
+        }
+    }
+
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        self.active.as_ref().map(StartupAuthState::deadline)
+    }
+
+    pub(super) fn expire(&mut self) {
+        self.active = None;
+    }
+
+    pub(super) fn observe(&mut self, text: &str) -> Option<Vec<u8>> {
+        let state = self.active.as_mut()?;
+        let payload = state.observe(text);
+        if state.is_finished() {
+            self.active = None;
+        }
+        payload
+    }
+}
+
+struct StartupAuthState {
     auth: StartupPasswordAuth,
     phase: StartupAuthPhase,
     scan: String,
@@ -46,7 +110,7 @@ enum StartupAuthPhase {
 }
 
 impl StartupAuthState {
-    pub(super) fn new(mut auth: StartupPasswordAuth) -> Self {
+    fn new(mut auth: StartupPasswordAuth) -> Self {
         // Telnet 和串口留空时由用户接管密码提示，避免自动发送回车。
         auth.password = auth.password.filter(|password| !password.is_empty());
         Self {
@@ -60,7 +124,7 @@ impl StartupAuthState {
     /// Observes decoded session output and returns the credential line to write
     /// once a login/password prompt is recognized. Keeps waiting until a prompt
     /// matches or the deadline passes; once finished it stays finished.
-    pub(super) fn observe(&mut self, text: &str) -> Option<Vec<u8>> {
+    fn observe(&mut self, text: &str) -> Option<Vec<u8>> {
         if self.phase == StartupAuthPhase::Done {
             return None;
         }
@@ -102,19 +166,18 @@ impl StartupAuthState {
         None
     }
 
-    pub(super) fn is_finished(&self) -> bool {
+    fn is_finished(&self) -> bool {
         self.phase == StartupAuthPhase::Done
     }
 
-    pub(super) fn deadline(&self) -> Instant {
+    fn deadline(&self) -> Instant {
         self.deadline
     }
 
     // 回车可唤醒静默 Console。其余输入视作手动接管，避免自动凭据拼到半行输入后。
     // 仅配置密码时允许用户手输用户名，提交后继续等待密码提示。
-    pub(super) fn keep_after_input(&self, bytes: &[u8]) -> bool {
-        self.phase == StartupAuthPhase::ManualUsername
-            || bytes.iter().all(|b| matches!(*b, b'\r' | b'\n' | 0))
+    fn keep_after_input(&self, bytes: &[u8]) -> bool {
+        self.phase == StartupAuthPhase::ManualUsername || is_wakeup(bytes)
     }
 
     fn push_scan(&mut self, text: &str) {
@@ -146,6 +209,10 @@ impl StartupAuthState {
     fn prompt_tail(&self) -> &str {
         self.scan.trim_end_matches(['\0', ' ']).trim()
     }
+}
+
+fn is_wakeup(bytes: &[u8]) -> bool {
+    bytes.iter().all(|b| matches!(*b, b'\r' | b'\n' | 0))
 }
 
 fn followup_deadline() -> Instant {
@@ -294,7 +361,9 @@ fn looks_like_username_prompt(prompt: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{StartupAuthState, StartupPasswordAuth, LINE_ENDING_CR, LINE_ENDING_CR_NUL};
+    use super::{
+        SessionAuth, StartupAuthState, StartupPasswordAuth, LINE_ENDING_CR, LINE_ENDING_CR_NUL,
+    };
 
     fn auth(username: Option<&str>, password: &str) -> StartupPasswordAuth {
         StartupPasswordAuth {
@@ -302,6 +371,46 @@ mod tests {
             password: Some(password.to_string()),
             line_ending: LINE_ENDING_CR,
         }
+    }
+
+    #[test]
+    fn redetect_restarts_completed_and_expired_login() {
+        let mut session = SessionAuth::new(Some(auth(Some("admin"), "secret")));
+        assert_eq!(session.observe("Password:"), Some(b"secret\r".to_vec()));
+        for _ in 0..2 {
+            assert!(session.deadline().is_none());
+            session.begin_redetect();
+            assert_eq!(session.observe("Password:"), None);
+            session.on_input(b"\r");
+            session.finish_redetect(Some("COM1"), |_| Some(auth(Some("admin"), "secret")));
+            assert!(session.deadline().is_some());
+            assert_eq!(session.observe("router log"), None);
+            assert_eq!(session.observe("in:"), Some(b"admin\r".to_vec()));
+            assert_eq!(session.observe("Password:"), Some(b"secret\r".to_vec()));
+            assert_eq!(session.observe("Password:"), None);
+            session.begin_redetect();
+            session.finish_redetect(Some("COM1"), |_| Some(auth(Some("admin"), "secret")));
+            session.expire();
+        }
+    }
+
+    #[test]
+    fn stale_unconfirmed_and_user_cancelled_probes_never_load_credentials() {
+        let mut session = SessionAuth::new(Some(auth(Some("admin"), "secret")));
+        session.observe("Pass");
+        session.begin_redetect();
+        session.begin_redetect();
+        session.finish_redetect(Some("COM1"), |_| panic!());
+        session.finish_redetect(None, |_| panic!());
+        assert_eq!(session.observe("word:"), None);
+        session.begin_redetect();
+        session.on_input(b"manual");
+        session.finish_redetect(Some("COM1"), |_| panic!());
+        assert_eq!(session.observe("login:"), None);
+        session.begin_redetect();
+        session.finish_redetect(Some("COM1"), |_| Some(auth(Some("admin"), "secret")));
+        session.on_input(b"manual");
+        assert_eq!(session.observe("Password:"), None);
     }
 
     #[test]

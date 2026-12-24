@@ -185,6 +185,18 @@ async fn handle_serial_transport_capability(
                     result = &mut probe => break result,
                 }
             };
+            // 每轮重检与数据共用 FIFO，确保旧输出先交付，新窗口先于首包登录提示。
+            let confirmed_port = result
+                .as_ref()
+                .is_ok_and(|r| r.confirmed)
+                .then(|| port_name.to_owned());
+            if event_tx
+                .send(SessionWorkerEvent::SerialBaudFinished { confirmed_port })
+                .await
+                .is_err()
+            {
+                return Ok(TransportCommandOutcome::Close);
+            }
             if let Ok(result) = result.as_mut() {
                 let sample = std::mem::take(&mut result.initial_sample);
                 if !send_transport_data(event_tx, Bytes::from(sample)).await {
@@ -283,6 +295,51 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use tokio::io::AsyncWriteExt;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn redetect_opens_auth_window_before_delivering_login_sample() {
+        use tokio::io::AsyncReadExt;
+
+        let (mut peer, mut port) = tokio_serial::SerialStream::pair().unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (events, mut output) = tokio::sync::mpsc::channel(64);
+        let actor = run_serial_transport_actor("test".into(), &mut port, "pty", &mut rx, &events);
+        let client = async {
+            assert!(matches!(
+                output.recv().await,
+                Some(SessionWorkerEvent::Ready)
+            ));
+            let (reply, result) = tokio::sync::oneshot::channel();
+            tx.send(TransportCommand::InvokeCapability(
+                TransportCapabilityCommand::RedetectSerialBaud {
+                    encoding: None,
+                    reply,
+                },
+            ))
+            .unwrap();
+            let device = async {
+                loop {
+                    assert_eq!(peer.read_u8().await.unwrap(), b'\r');
+                    peer.write_all(b"\r\nrouter login: ").await.unwrap();
+                }
+            };
+            tokio::select! {
+                _ = device => unreachable!(),
+                result = result => assert!(result.unwrap().unwrap().confirmed),
+            }
+            assert!(matches!(output.recv().await,
+                Some(SessionWorkerEvent::SerialBaudFinished { confirmed_port: Some(port) }) if port == "pty"));
+            assert!(matches!(output.recv().await,
+                Some(SessionWorkerEvent::Data(bytes)) if bytes.ends_with(b"router login: ")));
+            tx.send(TransportCommand::Close).unwrap();
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(actor, client)
+        })
+        .await
+        .unwrap();
+    }
 
     #[cfg(unix)]
     #[tokio::test]

@@ -24,7 +24,7 @@ use crate::{
             SERIAL_WAKE_INTER_BYTE_TIMEOUT_MS, SERIAL_WAKE_SEQUENCE,
         },
         serial_transport::spawn_serial_transport_actor,
-        startup_auth::resolve_startup_password_auth,
+        startup_auth::{resolve_startup_password_auth, StartupPasswordAuth},
         terminal::{spawn_bound_session, BoundSessionOptions},
         util::{cancelable_open, ensure_open_current, ensure_open_not_cancelled},
     },
@@ -247,6 +247,36 @@ impl SerialConnectionFactory {
             baud_rate,
         ))
     }
+}
+
+// 认证结束即丢弃明文。只在重检确认后重新读取，配置已删除或改指其他设备时跳过。
+pub(super) fn redetect_auth(
+    state: &AppState,
+    connection_id: &str,
+    port: &str,
+) -> Option<StartupPasswordAuth> {
+    let request = super::core::resolve_connection_request(
+        state,
+        super::core::ConnectionOpenRequest {
+            connection_id: connection_id.to_owned(),
+            ..Default::default()
+        },
+    )
+    .ok()?;
+    let target = request.serial_port.as_deref().or(request.host.as_deref())?;
+    if request.protocol != crate::terminal::domain::ProtocolKind::Serial
+        || !(target.eq_ignore_ascii_case("auto")
+            || target == port
+            || (cfg!(windows) && target.eq_ignore_ascii_case(port)))
+    {
+        return None;
+    }
+    resolve_startup_password_auth(state, &request, "serial_startup_auth_failed").unwrap_or_else(
+        |_| {
+            log::warn!(target: "terminal.serial", "serial.redetect.auth_unavailable");
+            None
+        },
+    )
 }
 
 pub(crate) async fn redetect_serial_baud_on_open_port(
