@@ -36,14 +36,42 @@
     display: none;
   }
 
-  /* ── 3-zone session tab  │ status │ label (flex:1) │ close ── */
-  .workspace-tabbar .ui-session-tab {
+  .ui-session-tab {
     display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    gap: 7px;
     inline-size: 120px;
-    padding-left: 12px; /* pl−pr=5 → dot & close symmetric around tab center */
+    height: 30px;
+    padding: 0 7px 0 12px;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--text-tertiary);
+    font-size: var(--font-size-base);
+    white-space: nowrap;
+    cursor: grab;
+    outline: none;
+    transition:
+      background-color var(--motion-duration-base) var(--ease-default),
+      color var(--motion-duration-base) var(--ease-default),
+      border-color var(--motion-duration-base) var(--ease-default),
+      box-shadow var(--motion-duration-base) var(--ease-default);
   }
 
-  .workspace-session-tab-item:focus-within {
+  .ui-session-tab:hover:not(.ui-session-tab-active) {
+    background: var(--bg-tertiary);
+    color: var(--text-secondary);
+  }
+
+  .ui-session-tab-active {
+    border-color: color-mix(in oklch, var(--accent) 24%, var(--border));
+    background: var(--accent-light);
+    color: var(--accent);
+    font-weight: 500;
+  }
+
+  .ui-session-tab:focus-within {
     border-color: var(--accent);
     box-shadow: 0 0 0 2px var(--accent-glow);
   }
@@ -80,12 +108,15 @@
       border-color var(--motion-duration-base) var(--ease-default);
   }
 
-  .workspace-tabbar-tool-button:hover:not(:disabled),
-  .workspace-tabbar-tool-button:focus-visible {
+  .workspace-tabbar-tool-button:hover:not(:disabled, .workspace-tabbar-tool-button-active) {
     background: var(--bg-tertiary);
     color: var(--text-primary);
     border-color: var(--border);
-    outline: none;
+  }
+
+  .workspace-tabbar-tool-button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
   }
 
   .workspace-tabbar-tool-button:disabled {

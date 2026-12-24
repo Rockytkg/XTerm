@@ -98,12 +98,6 @@ const activeLatencyClass = computed(() => {
   return "shell-status-latency-poor";
 });
 
-function statusClass(status) {
-  if (status === "online") return "ui-status-dot-online";
-  if (status === "warning") return "ui-status-dot-warning";
-  return "ui-status-dot-offline";
-}
-
 function buttonMenu(event, button = null) {
   const items = button
     ? [
@@ -183,7 +177,8 @@ function runButton(button) {
       <template v-if="activeConnectionInfo">
         <span
           class="ui-status-dot"
-          :class="statusClass(activeConnectionInfo.status)"
+          :data-status="activeConnectionInfo.status"
+          aria-hidden="true"
         />
         <span class="text-[0.7857em] text-text-tertiary">{{ activeEndpoint }}</span>
         <span class="h-[10px] w-[1px] bg-border-light" />

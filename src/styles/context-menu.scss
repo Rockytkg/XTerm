@@ -1,7 +1,5 @@
 @layer components {
   .context-menu-surface {
-    --menu-muted: color-mix(in srgb, var(--text-secondary) 80%, var(--contrast));
-
     max-inline-size: calc(100vw - 16px);
     box-sizing: border-box;
     inline-size: var(--context-menu-panel-width);
@@ -52,7 +50,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    color: var(--menu-muted);
+    color: var(--text-secondary);
   }
 
   .ui-context-menu-label,
@@ -71,7 +69,7 @@
     padding: 0;
     border: 0;
     background: transparent;
-    color: var(--menu-muted);
+    color: var(--text-secondary);
     font-size: 0.75em;
     font-family: inherit;
     line-height: 1;
@@ -84,14 +82,13 @@
   }
 
   .ui-context-menu-item[data-highlighted] {
-    --menu-highlight: var(--accent);
-
-    background: color-mix(in srgb, var(--menu-highlight) 14%, var(--bg-secondary));
-    color: color-mix(in srgb, var(--menu-highlight) 65%, var(--contrast));
+    background: var(--accent-light);
+    color: var(--accent);
   }
 
   .ui-context-menu-item.is-danger[data-highlighted] {
-    --menu-highlight: var(--danger);
+    background: var(--danger-bg);
+    color: var(--danger);
   }
 
   .context-menu-surface:focus-visible .ui-context-menu-item[data-highlighted] {

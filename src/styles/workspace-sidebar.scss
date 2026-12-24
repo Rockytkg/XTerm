@@ -357,7 +357,6 @@
     white-space: nowrap;
   }
 
-  // 状态胶囊通过 ::before 自带状态点，颜色继承各 tone 的文本色
   .workspace-sidebar-status-pill {
     display: inline-flex;
     align-items: center;
@@ -373,32 +372,16 @@
     white-space: nowrap;
   }
 
-  .workspace-sidebar-status-pill::before {
-    content: "";
-    width: 5px;
-    height: 5px;
-    border-radius: var(--radius-pill);
-    background: currentcolor;
-  }
-
-  .workspace-sidebar-status-online {
+  .workspace-sidebar-status-pill[data-status="online"] {
     border-color: color-mix(in oklch, var(--success) 18%, transparent);
-    background: color-mix(in oklch, var(--success-bg) 78%, var(--bg-secondary));
+    background: var(--success-bg);
     color: var(--success);
   }
 
-  .workspace-sidebar-status-online::before {
-    box-shadow: 0 0 5px var(--success-glow);
-  }
-
-  .workspace-sidebar-status-warning {
+  .workspace-sidebar-status-pill[data-status="warning"] {
     border-color: color-mix(in oklch, var(--warning) 22%, transparent);
-    background: color-mix(in oklch, var(--warning-bg) 78%, var(--bg-secondary));
+    background: var(--warning-bg);
     color: var(--warning);
-  }
-
-  .workspace-sidebar-status-warning::before {
-    box-shadow: 0 0 5px var(--warning-glow);
   }
 
   // 连接端点统一渲染为等宽字体 chip，单行省略

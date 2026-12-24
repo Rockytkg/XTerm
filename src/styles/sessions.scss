@@ -102,10 +102,6 @@
     position: relative;
     z-index: 1;
     display: block;
-    color: currentcolor;
-    stroke: currentcolor;
-    opacity: 1;
-    visibility: visible;
     pointer-events: none;
   }
 
@@ -121,7 +117,7 @@
 
   .session-card-status-vnc {
     background: color-mix(in oklch, currentcolor 12%, var(--bg-secondary));
-    color: color-mix(in srgb, #995ae6 60%, var(--contrast));
+    color: var(--protocol-vnc);
   }
 
   .session-card-status-rdp {

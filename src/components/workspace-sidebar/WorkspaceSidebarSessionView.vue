@@ -43,11 +43,6 @@ const protocolIcon = computed(() => {
   if (isRdpProtocol(protocol.value)) return AppWindow;
   return Server;
 });
-const statusPillClass = computed(() => {
-  if (props.activeConnection?.status === "online") return "workspace-sidebar-status-online";
-  if (props.activeConnection?.status === "warning") return "workspace-sidebar-status-warning";
-  return "";
-});
 const isSerial = computed(() => connectionCan(props.activeConnection, "serialBaudDetection"));
 const isSsh = computed(() => isSshProtocol(protocol.value));
 const isVnc = computed(() => isVncProtocol(protocol.value));
@@ -200,8 +195,13 @@ async function handleRuntimeMetricsChange(enabled) {
         </div>
         <span
           class="workspace-sidebar-status-pill"
-          :class="statusPillClass"
+          :data-status="activeConnection.status"
         >
+          <span
+            class="ui-status-dot"
+            :data-status="activeConnection.status"
+            aria-hidden="true"
+          />
           {{ t(`status.${activeConnection.status || "offline"}`) }}
         </span>
       </div>

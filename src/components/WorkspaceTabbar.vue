@@ -49,19 +49,13 @@ watch(
     nextTick(() => {
       const container = tabListRef.value?.$el || tabListRef.value;
       if (!container) return;
-      const active = container.querySelector(".workspace-session-tab-item-active");
+      const active = container.querySelector(".ui-session-tab-active");
       if (!active) return;
       const targetScroll = active.offsetLeft - (container.clientWidth - active.offsetWidth) / 2;
       container.scrollTo({ left: targetScroll, behavior: "smooth" });
     });
   },
 );
-
-function statusClass(status) {
-  if (status === "online") return "ui-status-dot-online";
-  if (status === "warning") return "ui-status-dot-warning";
-  return "ui-status-dot-offline";
-}
 
 function currentTabIds() {
   return props.tabs.map((tab) => tab.id);
@@ -106,12 +100,13 @@ function openConnectDialog() {
         as="div"
         :value="tab.id"
         class="ui-session-tab workspace-session-tab-item"
-        :class="{ 'ui-session-tab-active workspace-session-tab-item-active': tab.id === activeId }"
+        :class="{ 'ui-session-tab-active': tab.id === activeId }"
         :data-id="tab.id"
       >
         <!-- Zone 1: Status indicator -->
         <span
-          :class="['ui-status-dot', statusClass(tab.status)]"
+          class="ui-status-dot"
+          :data-status="tab.status"
           aria-hidden="true"
         />
 

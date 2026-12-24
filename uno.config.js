@@ -60,29 +60,14 @@ export default defineConfig({
     },
   },
   shortcuts: {
-    // Status dots
-    "ui-status-dot": "inline-block w-[6px] h-[6px] rounded-full flex-shrink-0",
-    "ui-status-dot-online":
-      "ui-status-dot bg-[var(--success)] shadow-[0_0_5px_var(--success-glow)]",
-    "ui-status-dot-warning":
-      "ui-status-dot bg-[var(--warning)] shadow-[0_0_5px_var(--warning-glow)]",
-    "ui-status-dot-offline": "ui-status-dot bg-[var(--text-tertiary)]",
     // Nav rail
     "ui-nav-item":
       "relative flex items-center gap-[8px] h-[36px] px-[7px] border-none rounded-[8px] bg-transparent text-[var(--text-tertiary)] transition-[background-color,color] duration-[var(--motion-duration-base)] ease-[var(--ease-default)] whitespace-nowrap overflow-hidden cursor-pointer hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]",
     "ui-nav-item-active": "bg-[var(--accent-light)]! text-[var(--accent)]!",
-    // Workspace session tabs. Window dragging is handled by
-    // `data-tauri-drag-region` in the template; `-webkit-app-region` is
-    // Electron-only and has no effect under Tauri.
-    "ui-session-tab":
-      "inline-flex items-center gap-[7px] h-[30px] pl-[9px] pr-[7px] border border-transparent rounded-[7px] bg-transparent text-[var(--text-tertiary)] text-[0.8571em] whitespace-nowrap flex-shrink-0 cursor-grab outline-none transition-[background-color,color,border-color,box-shadow] duration-[var(--motion-duration-base)] ease-[var(--ease-default)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-secondary)]",
-    "ui-session-tab-active":
-      "border-[var(--border)]! bg-[var(--bg-primary)]! text-[var(--text-primary)]! font-500! shadow-[0_1px_3px_oklch(0%_0_0deg_/_8%)]!",
     // Settings sidebar nav
     "ui-settings-nav-link":
       "flex items-center gap-[8px] h-[34px] px-[10px] border-none rounded-[8px] bg-transparent text-[var(--text-secondary)] text-[0.8929em] text-left cursor-pointer transition-[background-color,color] duration-[var(--motion-duration-base)] ease-[var(--ease-default)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]",
-    "ui-settings-nav-link-active":
-      "bg-[var(--accent-light)]! text-[var(--accent)]! font-500! hover:bg-[var(--accent-light)]! hover:text-[var(--accent)]!",
+    "ui-settings-nav-link-active": "ui-nav-item-active font-500!",
     "ui-button":
       "inline-flex items-center justify-center gap-[6px] h-[38px] rounded-[8px] px-[20px] text-[0.9286em] font-500 transition-[background-color,color,border-color,box-shadow,transform,opacity] duration-[var(--motion-duration-base)] ease-[var(--ease-default)] focus-visible:outline-none focus-visible:shadow-[var(--focus-ring)] disabled:pointer-events-none disabled:opacity-40",
     "ui-button-primary":

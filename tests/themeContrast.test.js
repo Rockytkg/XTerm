@@ -55,6 +55,12 @@ for (const mode of ["light", "dark"]) {
       ]) {
         check("on-solid", tone);
       }
+      if (mode === "light" && preset === "default") {
+        check("accent", "accent-light");
+        for (const tone of ["success", "warning", "danger", "info"]) {
+          check(tone, `${tone}-bg`);
+        }
+      }
       check("text-terminal", "bg-terminal");
       check("text-terminal-dim", "bg-terminal");
     });

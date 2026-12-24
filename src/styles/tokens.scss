@@ -91,42 +91,42 @@
     color-scheme: light;
 
     --on-solid: white;
-    --contrast: black;
+    --protocol-vnc: #7836ce;
 
     /* --- Semantic Colors: Surface --- */
-    --bg-primary: oklch(98.2% 0.005 255deg);
+    --bg-primary: #f4f8ff;
     --bg-secondary: oklch(100% 0 0deg);
-    --bg-tertiary: oklch(95.3% 0.006 255deg);
+    --bg-tertiary: #eaf1fc;
     --overlay-bg: oklch(20% 0.01 260deg / 34%);
 
     /* --- Semantic Colors: Text --- */
     --text-primary: oklch(23.5% 0.018 260deg);
-    --text-secondary: #535e70;
-    --text-tertiary: #626c7c;
+    --text-secondary: #455674;
+    --text-tertiary: #5e6b82;
 
     /* --- Semantic Colors: Accent --- */
-    --accent: #155bb9;
-    --accent-hover: #134fa2;
-    --accent-active: #123f83;
-    --accent-light: oklch(94% 0.035 258deg);
+    --accent: #1659e8;
+    --accent-hover: #104bd1;
+    --accent-active: #103db1;
+    --accent-light: #e1edff;
     --accent-glow: oklch(62% 0.18 258deg / 16%);
     --accent-shadow: oklch(62% 0.18 258deg / 30%);
 
     /* --- Semantic Colors: Semantic --- */
-    --success: #08734e;
-    --success-bg: oklch(92% 0.045 160deg);
+    --success: #00754f;
+    --success-bg: #d5faeb;
     --success-glow: oklch(72% 0.16 160deg / 46%);
-    --warning: #885800;
-    --warning-bg: oklch(95% 0.052 82deg);
+    --warning: #925000;
+    --warning-bg: #fff1ca;
     --warning-glow: oklch(78% 0.15 82deg / 40%);
-    --danger: #b52732;
-    --danger-bg: oklch(94% 0.035 25deg);
-    --info: #086396;
-    --info-bg: oklch(94% 0.034 245deg);
+    --danger: #cf1643;
+    --danger-bg: #ffe6ec;
+    --info: #006ba6;
+    --info-bg: #dcf4ff;
 
     /* --- Semantic Colors: Border --- */
-    --border: oklch(90% 0.007 260deg);
-    --border-light: oklch(95% 0.004 260deg);
+    --border: #d6e2f5;
+    --border-light: #e9f0fb;
 
     /* --- Semantic Colors: Terminal --- */
     --bg-terminal: oklch(97% 0.004 260deg);
@@ -136,12 +136,18 @@
     --text-terminal-dim: oklch(54% 0.025 260deg);
   }
 
+  /* 状态点无需承载白字，单独保留亮色。其他预设沿用各自的语义色。 */
+  :root[data-theme="light"]:not([data-ui-theme]) {
+    --status-online: #00a875;
+    --status-warning: #ed9500;
+  }
+
   :root[data-theme="dark"],
   :root[data-theme="light"] [data-editor-theme="dark"] {
     color-scheme: dark;
 
     --on-solid: #07121e;
-    --contrast: white;
+    --protocol-vnc: #c29cf0;
     --bg-primary: oklch(16% 0.012 260deg);
     --bg-secondary: oklch(20.5% 0.014 260deg);
     --bg-tertiary: oklch(25.5% 0.017 260deg);

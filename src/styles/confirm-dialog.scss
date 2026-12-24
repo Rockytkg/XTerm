@@ -178,12 +178,14 @@
     line-height: 1.35;
   }
 
-  .sftp-delete-summary-file {
-    color: color-mix(in oklch, var(--info) 76%, var(--text-primary));
+  .sftp-delete-summary-file,
+  .sftp-delete-item.is-file .sftp-delete-kind {
+    color: var(--info);
   }
 
-  .sftp-delete-summary-folder {
-    color: color-mix(in oklch, var(--warning) 70%, var(--text-primary));
+  .sftp-delete-summary-folder,
+  .sftp-delete-item.is-folder .sftp-delete-kind {
+    color: var(--warning);
   }
 
   .sftp-delete-list {
@@ -219,14 +221,6 @@
     font-size: var(--font-size-md);
     font-weight: 600;
     line-height: 1.3;
-  }
-
-  .sftp-delete-item.is-file .sftp-delete-kind {
-    color: color-mix(in oklch, var(--info) 76%, var(--text-primary));
-  }
-
-  .sftp-delete-item.is-folder .sftp-delete-kind {
-    color: color-mix(in oklch, var(--warning) 70%, var(--text-primary));
   }
 
   .sftp-delete-name,

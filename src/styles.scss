@@ -35,6 +35,25 @@
 }
 
 @layer components {
+  .ui-status-dot {
+    display: inline-block;
+    flex-shrink: 0;
+    width: 6px;
+    height: 6px;
+    border-radius: var(--radius-pill);
+    background: var(--text-tertiary);
+  }
+
+  .ui-status-dot[data-status="online"] {
+    background: var(--status-online, var(--success));
+    box-shadow: 0 0 5px var(--success-glow);
+  }
+
+  .ui-status-dot[data-status="warning"] {
+    background: var(--status-warning, var(--warning));
+    box-shadow: 0 0 5px var(--warning-glow);
+  }
+
   .auth-dialog-overlay,
   .dialog-overlay {
     position: fixed;
