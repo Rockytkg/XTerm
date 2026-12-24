@@ -45,12 +45,12 @@
   }
 
   .ui-status-dot[data-status="online"] {
-    background: var(--status-online, var(--success));
+    background: var(--success);
     box-shadow: 0 0 5px var(--success-glow);
   }
 
   .ui-status-dot[data-status="warning"] {
-    background: var(--status-warning, var(--warning));
+    background: var(--warning);
     box-shadow: 0 0 5px var(--warning-glow);
   }
 
@@ -645,7 +645,7 @@
   .credential-toolbar-primary:hover {
     border-color: var(--accent);
     background: var(--accent);
-    color: var(--on-solid);
+    color: white;
   }
 
   .credential-toolbar-danger:hover {

@@ -210,7 +210,7 @@ video {
 
   button:first-child {
     border-radius: 50%;
-    color: var(--on-solid);
+    color: white;
     background: var(--accent);
   }
 

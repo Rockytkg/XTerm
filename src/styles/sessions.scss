@@ -106,8 +106,13 @@
   }
 
   .session-card-status-telnet {
-    background: var(--warning-bg);
-    color: var(--warning);
+    background: oklch(95% 0.03 55deg);
+    color: oklch(64% 0.12 48deg);
+  }
+
+  :root[data-theme="dark"] .session-card-status-telnet {
+    background: oklch(31% 0.038 48deg);
+    color: oklch(79% 0.1 55deg);
   }
 
   .session-card-status-serial {
@@ -116,13 +121,13 @@
   }
 
   .session-card-status-vnc {
-    background: color-mix(in oklch, currentcolor 12%, var(--bg-secondary));
-    color: var(--protocol-vnc);
+    background: oklch(93% 0.045 300deg);
+    color: oklch(56% 0.17 300deg);
   }
 
   .session-card-status-rdp {
-    background: var(--info-bg);
-    color: var(--info);
+    background: oklch(93% 0.045 230deg);
+    color: oklch(54% 0.15 230deg);
   }
 
   .session-card-body {

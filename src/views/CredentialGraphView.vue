@@ -509,8 +509,6 @@ function readGraphColors() {
     "info-bg",
     "success",
     "success-bg",
-    "warning",
-    "warning-bg",
   ];
   const canvas = document.createElement("canvas");
   canvas.width = tokens.length;
@@ -578,13 +576,21 @@ function nodePalette({ kind, protocol }) {
   if (kind === "password-credential" || isSerialProtocol(protocol)) {
     return { ...base, iconText: colors.success, iconBg: colors.successBg };
   }
-  if (isTelnetProtocol(protocol))
-    return { ...base, iconText: colors.warning, iconBg: colors.warningBg };
-  if (isRdpProtocol(protocol)) return { ...base, iconText: colors.info, iconBg: colors.infoBg };
+  const dark = resolvedTheme.value === "dark";
+  if (isTelnetProtocol(protocol)) {
+    return dark
+      ? { ...base, iconText: "#eda97c", iconBg: "#402a1f" }
+      : { ...base, iconText: "#c67447", iconBg: "#ffeadc" };
+  }
+  if (isRdpProtocol(protocol)) {
+    return dark
+      ? { ...base, iconText: "#5dbee9", iconBg: "#123240" }
+      : { ...base, iconText: "#007bb4", iconBg: "#caeeff" };
+  }
   if (isVncProtocol(protocol)) {
-    return resolvedTheme.value === "dark"
-      ? { ...base, iconText: "#ceb0ff", iconBg: "#38294b" }
-      : { ...base, iconText: "#7033aa", iconBg: "#f0e6ff" };
+    return dark
+      ? { ...base, iconText: "#bd9ff2", iconBg: "#31293f" }
+      : { ...base, iconText: "#8557c8", iconBg: "#ece2ff" };
   }
   return { ...base, iconText: colors.accent, iconBg: colors.accentLight };
 }

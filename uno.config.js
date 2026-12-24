@@ -71,7 +71,7 @@ export default defineConfig({
     "ui-button":
       "inline-flex items-center justify-center gap-[6px] h-[38px] rounded-[8px] px-[20px] text-[0.9286em] font-500 transition-[background-color,color,border-color,box-shadow,transform,opacity] duration-[var(--motion-duration-base)] ease-[var(--ease-default)] focus-visible:outline-none focus-visible:shadow-[var(--focus-ring)] disabled:pointer-events-none disabled:opacity-40",
     "ui-button-primary":
-      "ui-button border-0 bg-[var(--accent)] text-[var(--on-solid)] shadow-[0_2px_8px_var(--accent-shadow)] hover:bg-[var(--accent-hover)] hover:-translate-y-[1px] active:bg-[var(--accent-active)] active:translate-y-0",
+      "ui-button border-0 bg-[var(--accent)] text-white shadow-[0_2px_8px_var(--accent-shadow)] hover:bg-[var(--accent-hover)] hover:-translate-y-[1px] active:bg-[var(--accent-active)] active:translate-y-0",
     "ui-button-secondary":
       "ui-button border border-[var(--border)] bg-[var(--bg-tertiary)] text-[var(--text-primary)] hover:bg-[var(--bg-secondary)] active:bg-[var(--bg-tertiary)]",
     "ui-fill-inline": "[inline-size:-webkit-fill-available] [inline-size:stretch]",
@@ -120,7 +120,7 @@ export default defineConfig({
     "sftp-button":
       "min-w-[112px] h-[30px] inline-flex items-center justify-center gap-[7px] rounded-[7px] border border-border bg-bg-primary px-[11px] text-[0.8214em] text-text-secondary transition-[background-color,color,border-color] duration-[var(--motion-duration-base)] hover:border-accent hover:bg-accent-light hover:text-accent disabled:cursor-not-allowed disabled:opacity-45",
     "sftp-button-primary":
-      "border-[color-mix(in_oklch,var(--accent)_62%,var(--border))] bg-accent-light text-accent hover:bg-accent hover:text-[var(--on-solid)]",
+      "border-[color-mix(in_oklch,var(--accent)_62%,var(--border))] bg-accent-light text-accent hover:bg-accent hover:text-white",
     "sftp-icon-button":
       "inline-flex h-[30px] w-[30px] items-center justify-center rounded-[7px] bg-transparent text-text-tertiary transition-[background-color,color] duration-[var(--motion-duration-base)] hover:bg-bg-tertiary hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45",
     "sftp-pathbar":

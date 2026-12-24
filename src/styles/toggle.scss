@@ -41,7 +41,6 @@
   }
 
   .ui-toggle-thumb[data-state="checked"] {
-    background: var(--on-solid);
     transform: translateX(16px);
   }
 }

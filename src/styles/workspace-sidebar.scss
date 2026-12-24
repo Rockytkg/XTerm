@@ -374,13 +374,13 @@
 
   .workspace-sidebar-status-pill[data-status="online"] {
     border-color: color-mix(in oklch, var(--success) 18%, transparent);
-    background: var(--success-bg);
+    background: color-mix(in oklch, var(--success-bg) 78%, var(--bg-secondary));
     color: var(--success);
   }
 
   .workspace-sidebar-status-pill[data-status="warning"] {
     border-color: color-mix(in oklch, var(--warning) 22%, transparent);
-    background: var(--warning-bg);
+    background: color-mix(in oklch, var(--warning-bg) 78%, var(--bg-secondary));
     color: var(--warning);
   }
 

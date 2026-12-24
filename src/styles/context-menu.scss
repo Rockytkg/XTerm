@@ -15,10 +15,6 @@
     color: var(--text-primary);
   }
 
-  :root[data-theme="dark"] .context-menu-surface {
-    --menu-label-weight: 600;
-  }
-
   .context-menu-panel {
     position: fixed;
     inset-block-start: var(--context-menu-y, 0);
@@ -61,15 +57,11 @@
     white-space: nowrap;
   }
 
-  .ui-context-menu-label {
-    font-weight: var(--menu-label-weight, 500);
-  }
-
   .ui-context-menu-shortcut {
     padding: 0;
     border: 0;
     background: transparent;
-    color: var(--text-secondary);
+    color: var(--text-tertiary);
     font-size: 0.75em;
     font-family: inherit;
     line-height: 1;
@@ -83,17 +75,13 @@
 
   .ui-context-menu-item[data-highlighted] {
     background: var(--accent-light);
-    color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
   }
 
   .ui-context-menu-item.is-danger[data-highlighted] {
     background: var(--danger-bg);
     color: var(--danger);
-  }
-
-  .context-menu-surface:focus-visible .ui-context-menu-item[data-highlighted] {
-    outline: 1px solid currentcolor;
-    outline-offset: -1px;
+    box-shadow: inset 0 0 0 1px currentcolor;
   }
 
   .ui-context-menu-item:disabled {
