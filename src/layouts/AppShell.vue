@@ -3,7 +3,6 @@ import { answerJump, listenForJumpPrompts } from "../services/jumpPrompts";
 import { computed, ref, onBeforeUnmount, onMounted } from "vue";
 import { useRouter } from "vue-router";
 import { storeToRefs } from "pinia";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import HostKeyDialog from "../components/HostKeyDialog.vue";
 import PasswordSavePromptDialog from "../components/PasswordSavePromptDialog.vue";
 import ScriptPromptDialog from "../components/ScriptPromptDialog.vue";
@@ -11,10 +10,8 @@ import ScriptRunPickerDialog from "../components/ScriptRunPickerDialog.vue";
 import SshCredentialPromptDialog from "../components/SshCredentialPromptDialog.vue";
 import { useI18n } from "vue-i18n";
 import { useWorkspaceShellController } from "../composables/useWorkspaceShellController";
-import { dismissContextMenu } from "../services/contextMenu";
 import { openDevTools } from "../services/system";
 import { useWorkspaceStore } from "../stores/workspaceStore";
-import { createAsyncListenerRegistry } from "../utils/asyncListeners";
 import { blurActiveElement } from "../utils/focusGuards";
 import { connectionCan } from "../utils/connectionCapabilities";
 import { createShortcutRegistry } from "../utils/shortcutRegistry";
@@ -101,13 +98,12 @@ globalShortcuts.register({
   run: () => toggleActiveSessionRecording(),
 });
 
-const asyncListeners = createAsyncListenerRegistry();
-
+// 菜单服务已同步处理窗口失焦。异步原生通知可能晚于下一次聚焦，
+// 此处只在 WebView 实际失焦时释放普通控件，保留正在编辑的输入框。
 function dismissTransientFocus() {
-  // 失焦时菜单不能继续覆盖其他窗口；先关闭菜单，再清理普通焦点。
-  dismissContextMenu();
   blurActiveElement({
-    exclude: (element) => element.closest?.(".dialog-content, .terminal-workspace"),
+    exclude: (element) => element.isContentEditable ||
+      element.closest(".dialog-content, .terminal-workspace, input, textarea, select"),
   });
 }
 
@@ -156,16 +152,12 @@ const responses = computed(() => {
 
 onMounted(() => {
   globalShortcuts.attach(document);
-  asyncListeners.register(
-    getCurrentWindow().onFocusChanged(({ payload: focused }) => {
-      if (!focused) dismissTransientFocus();
-    }),
-  );
+  window.addEventListener("blur", dismissTransientFocus);
 });
 
 onBeforeUnmount(() => {
   globalShortcuts.dispose();
-  asyncListeners.dispose();
+  window.removeEventListener("blur", dismissTransientFocus);
 });
 </script>
 

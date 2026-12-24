@@ -47,7 +47,7 @@ import { createRawOutputFrame, createResizeFrame } from "../utils/terminal/proto
 import { createSerialBaudPresentation } from "../utils/terminal/serialBaudPresentation";
 import { createBackgroundSessionSuspender } from "../utils/terminal/backgroundSessionSuspender";
 import { createTauriTerminalTransport } from "../utils/terminal/transport/TauriTerminalTransport";
-import { createTerminalShortcutHandler } from "../utils/terminal/createTerminalShortcutHandler";
+import { createTerminalKeyHandler } from "../utils/terminal/createTerminalKeyHandler";
 import { createTerminalWheelZoomHandler } from "../utils/terminal/createTerminalWheelZoomHandler";
 import { TerminalConnectionPresenter } from "../utils/terminal/TerminalConnectionPresenter";
 import { connectionCan } from "../utils/connectionCapabilities";
@@ -66,9 +66,9 @@ import {
 import {
   binaryStringToBase64,
   resolveTerminalEnterInput,
-  shouldSendBackspaceAsBs,
 } from "../utils/terminal/inputRouting";
 import { compileTerminalHighlightRules } from "../utils/terminal/highlightRules";
+import { BACKSPACE_SENDS } from "../utils/terminalSessionOptions";
 import { createXtermOptions } from "../utils/terminal/xtermOptions";
 import { createTerminalContextMenuItems } from "../utils/terminal/contextMenu";
 import { publishTerminalOutput, registerScriptBridge } from "../services/scripting/bridges";
@@ -380,16 +380,6 @@ function forwardTerminalInput(data) {
   queueBackendInput(resolveTerminalEnterInput(data, props.activeConnection));
 }
 
-function handleBackspace(event) {
-  if (!shouldSendBackspaceAsBs(event, props.activeConnection, props.sessionId)) {
-    return true;
-  }
-  event.preventDefault();
-  event.stopPropagation();
-  queueBackendInput("\x08");
-  return false;
-}
-
 const terminalOutputAddon = new TerminalOutputAddon({
   isSerial: () => connectionCan(props.activeConnection, "serialBaudDetection"),
   onRecordChunk: (chunk) => emit("terminalRecordChunk", chunk),
@@ -488,7 +478,9 @@ const backgroundSuspender = createBackgroundSessionSuspender({
   resume: () => void sessionRuntimeController.resumeFromBackground(),
 });
 
-const handleTerminalShortcut = createTerminalShortcutHandler({
+const handleTerminalKey = createTerminalKeyHandler({
+  useBsBackspace: () =>
+    !!props.sessionId && props.activeConnection?.backspaceSends !== BACKSPACE_SENDS.DEL,
   copySelection: () => {
     void copyTerminalSelection();
   },
@@ -496,9 +488,7 @@ const handleTerminalShortcut = createTerminalShortcutHandler({
   pasteClipboard: () => {
     void pasteClipboardIntoTerminal();
   },
-  sendInterrupt: () => {
-    forwardTerminalInput("\x03");
-  },
+  sendInput: (data) => terminal.input(data),
   canOpenSearch: () => !!searchAddon && isForegroundRuntime(),
   openSearch: openSearchPanel,
   searchShortcut: () => props.terminalSearchShortcut,
@@ -639,10 +629,7 @@ function setupTerminal() {
   syncSerialBaudPresentation();
   void sessionRuntimeController.syncRuntimeResources();
 
-  terminal.attachCustomKeyEventHandler((event) => {
-    if (!handleBackspace(event)) return false;
-    return handleTerminalShortcut(event);
-  });
+  terminal.attachCustomKeyEventHandler(handleTerminalKey);
 
   terminal.onData((data) => {
     if (isDisconnectedState.value && data === "\r") {
@@ -948,7 +935,6 @@ onMounted(() => {
     scriptBridgeAddon,
   );
   setupTerminal();
-  focusTerminal();
   if (shouldListenForDrop()) void terminalDragDrop.attachDragDropListener();
 });
 

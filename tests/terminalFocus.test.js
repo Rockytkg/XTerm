@@ -32,15 +32,20 @@ async function flushActivation() {
   await nextTick();
 }
 
-function createFocusHarness(t) {
+function createFocusHarness(t, active = false) {
   const scope = effectScope();
   t.after(() => scope.stop());
-  const foreground = ref(false);
+  const foreground = ref(active);
   const connected = ref(false);
   const searchOpen = ref(false);
   const body = {};
-  const doc = { body, activeElement: body };
-  const textarea = { isConnected: false, ownerDocument: doc, getClientRects: () => [1] };
+  const doc = { body, activeElement: body, defaultView: new EventTarget(), hasFocus: () => true };
+  const textarea = {
+    isConnected: false,
+    ownerDocument: doc,
+    getClientRects: () => [1],
+    closest: () => null,
+  };
   const events = [];
   const terminal = {
     textarea,
@@ -57,7 +62,7 @@ function createFocusHarness(t) {
       searchOpen,
     }),
   );
-  return { foreground, connected, searchOpen, doc, textarea, focus, events };
+  return { scope, foreground, connected, searchOpen, doc, textarea, focus, events };
 }
 
 test("缓存工作区内新建终端，挂回页面后才聚焦，后台连接成功不抢焦点", async (t) => {
@@ -178,4 +183,44 @@ test("等待显示期间卸载的终端不再聚焦", async (t) => {
   textarea.isConnected = false;
   await nextTick();
   assert.deepEqual(events, []);
+});
+
+test("首次挂载与切换会话共用显示后的聚焦路径", async (t) => {
+  const { textarea, events } = createFocusHarness(t, true);
+  textarea.isConnected = true;
+  assert.deepEqual(events, []);
+  await flushActivation();
+  assert.deepEqual(events, ["focus"]);
+});
+
+test("窗口未激活时合并挂起的请求，返回时不覆盖已恢复的侧栏焦点", async (t) => {
+  const { doc, textarea, focus, events } = createFocusHarness(t, true);
+  textarea.isConnected = true;
+  doc.hasFocus = () => false;
+  await flushActivation();
+  focus();
+  assert.deepEqual(events, []);
+  doc.hasFocus = () => true;
+  doc.defaultView.dispatchEvent(new Event("focus"));
+  doc.activeElement = { closest: () => null, getClientRects: () => [1] };
+  await nextTick();
+  assert.deepEqual(events, []);
+  doc.activeElement = doc.body;
+  doc.defaultView.dispatchEvent(new Event("focus"));
+  await nextTick();
+  assert.deepEqual(events, []);
+});
+
+test("窗口恢复只执行一次有效请求，卸载后取消未完成的聚焦", async (t) => {
+  for (const stop of [false, true]) {
+    const { scope, doc, textarea, events } = createFocusHarness(t, true);
+    textarea.isConnected = true;
+    doc.hasFocus = () => false;
+    await flushActivation();
+    doc.hasFocus = () => true;
+    doc.defaultView.dispatchEvent(new Event("focus"));
+    if (stop) scope.stop();
+    await nextTick();
+    assert.deepEqual(events, stop ? [] : ["focus"]);
+  }
 });

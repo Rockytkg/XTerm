@@ -1,16 +1,15 @@
+import { isCompositionKey } from "../keyboardComposition.js";
 import { isMacPlatform } from "../platform.js";
 import { createShortcutRegistry } from "../shortcutRegistry.js";
 
-/**
- * 终端聚焦时的快捷键（复制/粘贴/中断/搜索），基于统一注册表实现。
- * 通过 xterm 的 attachCustomKeyEventHandler 分发：handleEvent 返回 false
- * 表示事件已消费，xterm 不再做默认处理。
- */
-export function createTerminalShortcutHandler({
+// xterm 6 在处理组合输入之前调用此回调。返回 false 只跳过 xterm，
+// 只有应用实际接管的按键才应调用 preventDefault。
+export function createTerminalKeyHandler({
+  useBsBackspace,
   copySelection,
   hasSelection,
   pasteClipboard,
-  sendInterrupt,
+  sendInput,
   canOpenSearch,
   openSearch,
   searchShortcut,
@@ -33,7 +32,7 @@ export function createTerminalShortcutHandler({
         copySelection();
         return;
       }
-      sendInterrupt();
+      sendInput("\x03");
     },
   });
   registry.register({
@@ -74,5 +73,23 @@ export function createTerminalShortcutHandler({
     stopPropagation: true,
     run: openSearch,
   });
-  return registry.handleEvent;
+  return (event) => {
+    // CompositionHelper 需要 229 的 keydown 追踪 textarea 变更。
+    // 其余组合按键交给浏览器，避免普通键码提前提交拼音。
+    if (isCompositionKey(event)) return event.type === "keydown" && event.keyCode === 229;
+    if (event.type !== "keydown") return true;
+    if (
+      event.key === "Backspace" &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      useBsBackspace()
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      sendInput("\x08");
+      return false;
+    }
+    return registry.handleEvent(event);
+  };
 }

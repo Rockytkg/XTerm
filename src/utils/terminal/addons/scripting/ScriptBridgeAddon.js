@@ -1,6 +1,5 @@
 // 脚本桥接 addon：把脚本引擎需要的能力收敛为标准 xterm 插件 API。
-// - send 等同用户键入：走 xterm input() 触发 onData，输入在前端回显并沿正常链路
-//   发往后端（xterm 6 的 paste() 只写显示端、不会触发 onData，不能用它）。
+// - send 走 input() 触发 onData，避免 paste() 改写换行或添加括号粘贴序列。
 //   不绕过 trzsz 过滤、more-prompt 清理等既有输入处理。
 // - 屏幕/光标行直接读 xterm buffer。
 // - 输出由 TerminalPanel 在数据写入终端时经 notifyOutput 喂入（与渲染同源），

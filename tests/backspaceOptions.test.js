@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import xterm from "@xterm/xterm";
 import {
   buildConnectionProfile,
   createProtocolDraft,
 } from "../src/components/connection-dialog/connectionDialogModel.js";
-import { shouldSendBackspaceAsBs } from "../src/utils/terminal/inputRouting.js";
+import { createTerminalKeyHandler } from "../src/utils/terminal/createTerminalKeyHandler.js";
 import { BACKSPACE_SENDS } from "../src/utils/terminalSessionOptions.js";
 
 test("all protocols default to BS backspace", () => {
@@ -43,48 +44,50 @@ test("profiles omit the BS default and persist explicit DEL", () => {
   assert.equal(delProfile.options.backspaceSends, BACKSPACE_SENDS.DEL);
 });
 
-test("backspace sends BS by default; only explicit DEL passes through", () => {
-  const event = { type: "keydown", key: "Backspace" };
-  assert.equal(shouldSendBackspaceAsBs(event, {}, "session-1"), true);
+test("xterm 按键入口实时读取退格设置，组合输入和修饰键不发送 BS", (t) => {
+  const terminal = new xterm.Terminal();
+  t.after(() => terminal.dispose());
+  const data = [];
+  terminal.onData((value) => data.push(value));
+  let useBs = true;
+  const handler = createTerminalKeyHandler({
+    useBsBackspace: () => useBs,
+    sendInput: (value) => terminal.input(value),
+    hasSelection: () => false,
+    copySelection: assert.fail,
+    pasteClipboard: assert.fail,
+    openSearch: assert.fail,
+    searchShortcut: () => "Ctrl+F",
+  });
+  const event = {
+    type: "keydown",
+    key: "Backspace",
+    preventDefault: assert.fail,
+    stopPropagation: assert.fail,
+  };
+  assert.equal(handler({ ...event, isComposing: true }), false);
+  assert.equal(handler({ ...event, keyCode: 229 }), true);
+  for (const modifier of ["altKey", "ctrlKey", "metaKey"]) {
+    assert.equal(handler({ ...event, [modifier]: true }), true);
+  }
+  assert.equal(handler({ ...event, type: "keyup" }), true);
+  assert.deepEqual(data, []);
+  const calls = [];
   assert.equal(
-    shouldSendBackspaceAsBs(event, { backspaceSends: BACKSPACE_SENDS.BS }, "session-1"),
-    true,
-  );
-  // 历史 profile 里的 AUTO 等未知值落到默认 BS。
-  assert.equal(shouldSendBackspaceAsBs(event, { backspaceSends: "AUTO" }, "session-1"), true);
-  assert.equal(
-    shouldSendBackspaceAsBs(event, { backspaceSends: BACKSPACE_SENDS.DEL }, "session-1"),
+    handler({
+      ...event,
+      preventDefault: () => calls.push("prevent"),
+      stopPropagation: () => calls.push("stop"),
+    }),
     false,
   );
-  // 修饰键组合（如 Ctrl+Backspace 删除整词）不被拦截。
+  assert.deepEqual(calls, ["prevent", "stop"]);
+  useBs = false;
+  assert.equal(handler(event), true);
+  assert.deepEqual(data, ["\x08"]);
   assert.equal(
-    shouldSendBackspaceAsBs(
-      { ...event, ctrlKey: true },
-      { backspaceSends: BACKSPACE_SENDS.BS },
-      "session-1",
-    ),
+    handler({ ...event, key: "c", ctrlKey: true, preventDefault() {}, stopPropagation() {} }),
     false,
   );
-});
-
-test("backspace is not remapped while an IME composition is active", () => {
-  // xterm 6 先调 customKeyEventHandler 再处理 composition：没有守卫时，
-  // 中文输入法用退格编辑拼音串会同时破坏组合串并向后端发一次删除。
-  const connection = { backspaceSends: BACKSPACE_SENDS.BS };
-  assert.equal(
-    shouldSendBackspaceAsBs(
-      { type: "keydown", key: "Backspace", isComposing: true },
-      connection,
-      "session-1",
-    ),
-    false,
-  );
-  assert.equal(
-    shouldSendBackspaceAsBs(
-      { type: "keydown", key: "Backspace", keyCode: 229 },
-      connection,
-      "session-1",
-    ),
-    false,
-  );
+  assert.deepEqual(data, ["\x08", "\x03"]);
 });

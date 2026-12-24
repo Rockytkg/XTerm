@@ -7,7 +7,7 @@ import {
   isPrimaryModifier,
   isWebKitGtkUserAgent,
 } from "../src/utils/platform.js";
-import { createTerminalShortcutHandler } from "../src/utils/terminal/createTerminalShortcutHandler.js";
+import { createTerminalKeyHandler } from "../src/utils/terminal/createTerminalKeyHandler.js";
 
 const MAC_SAFARI_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15";
@@ -89,11 +89,12 @@ function keydownEvent(key, mods = {}) {
 
 function createMacHandler(state) {
   const calls = [];
-  const handler = createTerminalShortcutHandler({
+  const handler = createTerminalKeyHandler({
+    useBsBackspace: () => assert.fail("unexpected backspace"),
     copySelection: () => calls.push("copy"),
     hasSelection: () => state.hasSelection,
     pasteClipboard: () => calls.push("paste"),
-    sendInterrupt: () => calls.push("interrupt"),
+    sendInput: (data) => calls.push(data),
     canOpenSearch: () => false,
     openSearch: () => calls.push("search"),
     searchShortcut: () => "Ctrl+F",
@@ -129,20 +130,21 @@ test("mac terminal shortcuts: Ctrl+C interrupt behavior is unchanged", () => {
   const { calls, handler } = createMacHandler(state);
 
   assert.equal(handler(keydownEvent("c", { ctrl: true })), false);
-  assert.deepEqual(calls, ["interrupt"]);
+  assert.deepEqual(calls, ["\x03"]);
 
   state.hasSelection = true;
   assert.equal(handler(keydownEvent("c", { ctrl: true })), false);
-  assert.deepEqual(calls, ["interrupt", "copy"]);
+  assert.deepEqual(calls, ["\x03", "copy"]);
 });
 
 test("non-mac handler ignores Cmd shortcuts", () => {
   const calls = [];
-  const handler = createTerminalShortcutHandler({
+  const handler = createTerminalKeyHandler({
+    useBsBackspace: () => assert.fail("unexpected backspace"),
     copySelection: () => calls.push("copy"),
     hasSelection: () => true,
     pasteClipboard: () => calls.push("paste"),
-    sendInterrupt: () => calls.push("interrupt"),
+    sendInput: (data) => calls.push(data),
     canOpenSearch: () => false,
     openSearch: () => calls.push("search"),
     searchShortcut: () => "Ctrl+F",
@@ -152,4 +154,40 @@ test("non-mac handler ignores Cmd shortcuts", () => {
   assert.equal(handler(keydownEvent("c", { meta: true })), true);
   assert.equal(handler(keydownEvent("v", { meta: true })), true);
   assert.deepEqual(calls, []);
+});
+
+test("组合中的普通键码不交给 xterm，也不取消输入法默认行为", () => {
+  const calls = [];
+  const handler = createTerminalKeyHandler({
+    useBsBackspace: () => assert.fail("unexpected backspace"),
+    copySelection: () => calls.push("copy"),
+    pasteClipboard: () => calls.push("paste"),
+    openSearch: () => calls.push("search"),
+    searchShortcut: () => "Ctrl+F",
+    canOpenSearch: () => true,
+    isMac: false,
+  });
+  for (const [key, keyCode] of [
+    ["i", 73],
+    ["Enter", 13],
+    ["Backspace", 8],
+    ["f", 70],
+  ]) {
+    const event = {
+      ...keydownEvent(key, { ctrl: key === "f" }),
+      keyCode,
+      isComposing: true,
+      preventDefault: () => assert.fail("取消了原生输入"),
+      stopPropagation: () => assert.fail("阻止了事件传播"),
+    };
+    assert.equal(handler(event), false);
+    assert.equal(handler({ ...event, type: "keypress" }), false);
+    assert.equal(handler({ ...event, type: "keyup" }), false);
+    assert.equal(handler({ ...event, keyCode: 229 }), true);
+  }
+  assert.deepEqual(calls, []);
+  assert.equal(handler({ ...keydownEvent("i"), keyCode: 73 }), true);
+  assert.equal(handler(keydownEvent("Shift", { shift: true })), true);
+  assert.equal(handler(keydownEvent("f", { ctrl: true })), false);
+  assert.deepEqual(calls, ["search"]);
 });
