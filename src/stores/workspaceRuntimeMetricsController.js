@@ -15,9 +15,21 @@ export function createWorkspaceRuntimeMetricsController({
   getActiveSession,
 }) {
   let activeMetricsSession = null;
+  let pendingStartEntry = null;
   let pendingStartTimer = undefined;
+  // start/stop IPC 必须按发出顺序串行执行：否则 start 未返回就发 stop、再切回发新 start
+  // 时，慢 IPC 后到会留下无人跟踪的后端采集任务。队列任务吞掉自身异常，不阻塞后续任务。
+  let lifecycleChain = Promise.resolve();
   const pendingStops = new Map();
   const METRICS_START_SETTLE_MS = 250;
+
+  function enqueueLifecycle(task) {
+    const next = lifecycleChain.then(task, task);
+    lifecycleChain = next.catch((error) => {
+      logger.error("runtime_metrics.lifecycle.failed", error);
+    });
+    return next;
+  }
 
   function metricsStopKey(connectionId, sessionId) {
     return `${connectionId}:${sessionId}`;
@@ -38,18 +50,14 @@ export function createWorkspaceRuntimeMetricsController({
     if (!connectionId || !sessionId) {
       return Promise.resolve(false);
     }
-    // Guard against unbounded Map growth during rapid session switches
-    if (
-      !pendingStops.has(metricsStopKey(connectionId, sessionId)) &&
-      pendingStops.size >= MAX_PENDING_STOPS
-    ) {
-      const oldest = pendingStops.keys().next().value;
-      pendingStops.delete(oldest);
-    }
-
     const key = metricsStopKey(connectionId, sessionId);
     const pending = pendingStops.get(key);
     if (pending) return pending;
+    // Guard against unbounded Map growth during rapid session switches
+    if (pendingStops.size >= MAX_PENDING_STOPS) {
+      const oldest = pendingStops.keys().next().value;
+      pendingStops.delete(oldest);
+    }
 
     const stopPromise = stopSshRuntimeMetrics(connectionId, sessionId)
       .then(() => true)
@@ -66,7 +74,7 @@ export function createWorkspaceRuntimeMetricsController({
         return false;
       })
       .finally(() => {
-        pendingStops.delete(key);
+        if (pendingStops.get(key) === stopPromise) pendingStops.delete(key);
       });
 
     pendingStops.set(key, stopPromise);
@@ -74,28 +82,42 @@ export function createWorkspaceRuntimeMetricsController({
   }
 
   function forgetRuntimeMetricsSession(connectionId, sessionId) {
-    clearPendingStart();
+    // 会话正在关闭，后端随会话销毁回收采集：本地只作废在途/待触发的启动，不再补发 stop。
+    if (
+      pendingStartEntry?.connectionId === connectionId &&
+      pendingStartEntry?.sessionId === sessionId
+    ) {
+      clearPendingStart();
+    }
     if (
       activeMetricsSession?.connectionId === connectionId &&
       activeMetricsSession?.sessionId === sessionId
     ) {
+      activeMetricsSession.cancelled = true;
       activeMetricsSession = null;
     }
-    pendingStops.delete(metricsStopKey(connectionId, sessionId));
   }
 
   function clearPendingStart() {
     clearTimeout(pendingStartTimer);
     pendingStartTimer = undefined;
+    if (pendingStartEntry) pendingStartEntry.cancelled = true;
+    pendingStartEntry = null;
   }
 
   function stopActiveMetricsSession({ backendOwnsCleanup = false } = {}) {
     clearPendingStart();
-    if (!activeMetricsSession) return;
-    const { connectionId, sessionId } = activeMetricsSession;
+    const entry = activeMetricsSession;
+    if (!entry) return;
     activeMetricsSession = null;
+    entry.cancelled = true;
     if (backendOwnsCleanup) return;
-    void stopRuntimeMetricsSession(connectionId, sessionId, "runtime_metrics.stop.failed");
+    enqueueLifecycle(async () => {
+      // 排队期间 start 尚未执行或已失败时 entry.started 为 false，无需空发一次 stop。
+      if (entry.started) {
+        await stopRuntimeMetricsSession(entry.connectionId, entry.sessionId);
+      }
+    });
   }
 
   function syncActiveMetricsSession() {
@@ -118,24 +140,33 @@ export function createWorkspaceRuntimeMetricsController({
       return;
     }
 
-    clearPendingStart();
+    const entry = {
+      connectionId: connection.connectionId,
+      sessionId,
+      cancelled: false,
+      started: false,
+    };
+    pendingStartEntry = entry;
     pendingStartTimer = setTimeout(() => {
       pendingStartTimer = undefined;
+      pendingStartEntry = null;
       if (
+        entry.cancelled ||
         activeConnectionInfo.value?.sessionId !== connection.sessionId ||
         getActiveSession() !== sessionId ||
         !getActiveBackendChannel?.()
       ) {
         return;
       }
-      activeMetricsSession = { connectionId: connection.connectionId, sessionId };
-      startSshRuntimeMetrics(connection.connectionId, sessionId).catch((error) => {
-        logger.error("runtime_metrics.start.failed", error);
-        if (
-          activeMetricsSession?.connectionId === connection.connectionId &&
-          activeMetricsSession?.sessionId === sessionId
-        ) {
-          activeMetricsSession = null;
+      activeMetricsSession = entry;
+      enqueueLifecycle(async () => {
+        if (entry.cancelled || activeMetricsSession !== entry) return;
+        try {
+          await startSshRuntimeMetrics(entry.connectionId, entry.sessionId);
+          entry.started = true;
+        } catch (error) {
+          logger.error("runtime_metrics.start.failed", error);
+          if (activeMetricsSession === entry) activeMetricsSession = null;
         }
       });
     }, METRICS_START_SETTLE_MS);

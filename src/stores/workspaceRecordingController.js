@@ -14,9 +14,13 @@ const RECORDING_APPEND_MAX_CHARS = 32 * 1024;
 function createBlankRecording() {
   return {
     active: false,
+    closed: false,
     path: "",
     error: "",
     startedAt: "",
+    operationId: 0,
+    startingPromise: null,
+    stoppingPromise: null,
     recordingWriteQueue: Promise.resolve(),
     pendingRecordingText: "",
     pendingRecordingTimer: null,
@@ -35,6 +39,18 @@ function queueAppend(session, path, data) {
   return session.recordingWriteQueue;
 }
 
+function appendToFile(session, path, data) {
+  if (!path || !data) return Promise.resolve(true);
+  return queueAppend(session, path, data).then(
+    () => true,
+    (error) => {
+      logger.error("recording.append.failed", error);
+      session.error = String(error);
+      return false;
+    },
+  );
+}
+
 function clearTimer(session) {
   if (!session.pendingRecordingTimer) return;
   clearTimeout(session.pendingRecordingTimer);
@@ -47,10 +63,8 @@ function flushPending(session) {
   const data = session.pendingRecordingText;
   session.pendingRecordingText = "";
   if (!session.active || !path || !data) return Promise.resolve();
-  return queueAppend(session, path, data).catch((error) => {
-    logger.error("recording.append.failed", error);
-    session.active = false;
-    session.error = String(error);
+  return appendToFile(session, path, data).then((ok) => {
+    if (!ok) session.active = false;
   });
 }
 
@@ -90,7 +104,7 @@ export function createWorkspaceRecordingController() {
   function ensureSessionRecording(connectionId) {
     if (!connectionId) return null;
     let session = recordings.get(connectionId);
-    if (!session) {
+    if (!session || session.closed) {
       session = createBlankRecording();
       recordings.set(connectionId, session);
     }
@@ -109,63 +123,98 @@ export function createWorkspaceRecordingController() {
     }
 
     const session = ensureSessionRecording(connectionId);
+    if (session.startingPromise) return session.startingPromise;
 
-    const startedAt = new Date();
-    const selectedPath = await invokeLoggedIpc("session_recording_choose_file", {
-      request: {
-        defaultFileName: `${timestampForFileName(startedAt)}.txt`,
-        title: i18n.global.t("recordingDialog.title"),
-        textFilesLabel: i18n.global.t("recordingDialog.textFiles"),
-        allFilesLabel: i18n.global.t("recordingDialog.allFiles"),
-      },
-    });
-    if (!selectedPath) {
-      recordings.delete(connectionId);
+    const promise = (async () => {
+      if (session.active || session.stoppingPromise) await stopSessionRecording(connectionId);
+      if (session.closed || recordings.get(connectionId) !== session) return "";
+
+      const operation = ++session.operationId;
+      const startedAt = new Date();
+      const selectedPath = await invokeLoggedIpc("session_recording_choose_file", {
+        request: {
+          defaultFileName: `${timestampForFileName(startedAt)}.txt`,
+          title: i18n.global.t("recordingDialog.title"),
+          textFilesLabel: i18n.global.t("recordingDialog.textFiles"),
+          allFilesLabel: i18n.global.t("recordingDialog.allFiles"),
+        },
+      });
+
+      // 选择文件期间会话被停止/关闭/移除：不得再把旧句柄写成活跃记录。
+      if (
+        session.closed ||
+        recordings.get(connectionId) !== session ||
+        session.operationId !== operation
+      ) {
+        return "";
+      }
+      if (!selectedPath) {
+        recordings.delete(connectionId);
+        updateSnapshot();
+        return "";
+      }
+
+      logger.info("recording.start", connectionId, selectedPath);
+      clearTimer(session);
+      session.pendingRecordingText = "";
+      session.recordingNormalizer.reset();
+      session.active = true;
+      session.path = selectedPath;
+      session.error = "";
+      session.startedAt = startedAt.toISOString();
       updateSnapshot();
-      return "";
-    }
+      return selectedPath;
+    })();
 
-    logger.info("recording.start", connectionId, selectedPath);
-    session.recordingWriteQueue = Promise.resolve();
-    clearTimer(session);
-    session.pendingRecordingText = "";
-    session.recordingNormalizer.reset();
-    session.active = true;
-    session.path = selectedPath;
-    session.error = "";
-    session.startedAt = startedAt.toISOString();
-    updateSnapshot();
-    return selectedPath;
+    session.startingPromise = promise;
+    try {
+      return await promise;
+    } finally {
+      if (session.startingPromise === promise) session.startingPromise = null;
+    }
   }
 
   // 返回值：刚结束记录的写入路径；本就没有记录时为空串。
-  async function stopSessionRecording(connectionId) {
+  function stopSessionRecording(connectionId) {
     const session = getSessionRecording(connectionId);
-    if (!session) return "";
+    if (!session) return Promise.resolve("");
+    if (session.stoppingPromise) return session.stoppingPromise;
 
-    logger.info("recording.stop", connectionId, session.path);
+    // 立即使进行中的文件选择失效并置 inactive，阻止 flush 期间继续攒入新分块。
+    session.operationId += 1;
     const path = session.path;
-    if (path) {
-      await flushPending(session);
-      const pendingText = session.recordingNormalizer.normalize("", { flush: true });
-      if (pendingText) {
-        await queueAppend(session, path, pendingText).catch((error) => {
-          logger.error("recording.flush.failed", error);
-        });
-      }
-    }
     session.active = false;
-    session.path = "";
-    session.error = "";
-    session.startedAt = "";
     clearTimer(session);
+    const pending = session.pendingRecordingText;
     session.pendingRecordingText = "";
-    session.recordingNormalizer.reset();
-    updateSnapshot();
-    return path;
+
+    const task = (async () => {
+      if (path) {
+        await appendToFile(session, path, pending);
+        const tail = session.recordingNormalizer.normalize("", { flush: true });
+        await appendToFile(session, path, tail);
+      } else {
+        session.recordingNormalizer.normalize("", { flush: true });
+      }
+      session.path = "";
+      session.startedAt = "";
+      if (!session.closed) session.error = "";
+      session.recordingNormalizer.reset();
+      if (!session.closed) updateSnapshot();
+      return path;
+    })();
+    session.stoppingPromise = task;
+    return task.finally(() => {
+      if (session.stoppingPromise === task) session.stoppingPromise = null;
+    });
   }
 
   async function toggleSessionRecording(connectionId) {
+    const session = getSessionRecording(connectionId);
+    if (session?.stoppingPromise) {
+      await session.stoppingPromise;
+      return false;
+    }
     if (isRecording(connectionId)) {
       await stopSessionRecording(connectionId);
       return true;
@@ -192,9 +241,9 @@ export function createWorkspaceRecordingController() {
     const session = getSessionRecording(connectionId);
     if (!session) return;
 
-    if (session.active) {
-      await stopSessionRecording(connectionId);
-    }
+    session.operationId += 1;
+    await stopSessionRecording(connectionId);
+    session.closed = true;
     recordings.delete(connectionId);
     updateSnapshot();
   }
@@ -208,7 +257,19 @@ export function createWorkspaceRecordingController() {
     stop: stopSessionRecording,
     isActive: isRecording,
   });
-  onScopeDispose(disposeRecordingBridge);
+  onScopeDispose(() => {
+    disposeRecordingBridge();
+    // 作用域销毁不会等待异步停止：立即停掉定时器并作废在途启动，避免闭包被计时器常驻持有。
+    for (const session of recordings.values()) {
+      session.closed = true;
+      session.active = false;
+      session.operationId += 1;
+      clearTimer(session);
+      session.pendingRecordingText = "";
+      session.recordingNormalizer.reset();
+    }
+    recordings.clear();
+  });
 
   return {
     recordTerminalChunk,

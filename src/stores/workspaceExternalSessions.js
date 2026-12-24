@@ -6,21 +6,43 @@ const logger = createLogger("frontend.workspace.external_sessions");
 
 export function createWorkspaceExternalSessionController({ connectTo, upsertExternalConnection }) {
   let stopDeepLinkHandler = null;
+  let startPromise = null;
+  let generation = 0;
 
-  async function startDeepLinks() {
-    if (stopDeepLinkHandler) return;
-    stopDeepLinkHandler = await startDeepLinkHandler(openDeepLink);
+  function startDeepLinks() {
+    if (stopDeepLinkHandler) return Promise.resolve();
+    if (startPromise) return startPromise;
+    const attempt = ++generation;
+    const isCurrent = () => generation === attempt;
+    const promise = startDeepLinkHandler((uri) => {
+      if (isCurrent()) void openDeepLink(uri, isCurrent);
+    })
+      .then((stop) => {
+        // 初始化尚未完成 store 已销毁或已开始新一轮启动：立即释放本次监听。
+        if (!isCurrent()) {
+          stop();
+          return;
+        }
+        stopDeepLinkHandler = stop;
+      })
+      .finally(() => {
+        if (startPromise === promise) startPromise = null;
+      });
+    startPromise = promise;
+    return promise;
   }
 
   function stopDeepLinks() {
     // HMR/store 重建时必须先解绑，否则 onOpenUrl 会重复注册。
+    generation += 1;
     stopDeepLinkHandler?.();
     stopDeepLinkHandler = null;
   }
 
-  async function openDeepLink(uri) {
+  async function openDeepLink(uri, isCurrent = () => true) {
     try {
-      integrateExternalOpen(await resolveConnectionFromUri(uri));
+      const result = await resolveConnectionFromUri(uri);
+      if (isCurrent()) integrateExternalOpen(result);
     } catch (error) {
       logger.error("deeplink.open.failed", { uri, error });
     }

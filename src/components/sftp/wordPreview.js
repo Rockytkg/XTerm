@@ -15,8 +15,23 @@ export async function openWord(container, file, kind, signal, focusSearch, fileN
       .msdoc-root { width:816px; margin:auto; }
       .docx-wrapper { padding:16px!important; background:transparent!important }
     </style><body><div id="styles"></div><main></main></body>`;
-  await new Promise((resolve) => {
-    frame.onload = resolve;
+  await new Promise((resolve, reject) => {
+    const abortError = () => signal.reason ?? new Error("Preview aborted");
+    const onAbort = () => {
+      frame.onload = null;
+      frame.remove();
+      reject(abortError());
+    };
+    frame.onload = () => {
+      signal.removeEventListener("abort", onAbort);
+      frame.onload = null;
+      resolve();
+    };
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
     container.append(frame);
   });
   signal.throwIfAborted();

@@ -5,6 +5,25 @@ import "pdfjs-dist/web/pdf_viewer.css";
 GlobalWorkerOptions.workerSrc = workerSrc;
 const assetRoot = import.meta.env.DEV ? "/node_modules/pdfjs-dist" : "/pdfjs";
 
+// setDocument(null) 不会结算尚未完成的 firstPagePromise；用 abort 竞态保证关闭预览时链路必定结算释放。
+function raceAbort(promise, signal) {
+  if (signal.aborted) return Promise.reject(signal.reason ?? new Error("Preview aborted"));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error("Preview aborted"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 export async function openPdf(container, url, signal, updateMatches) {
   // viewer 在模块初始化时读取 pdfjsLib，必须等核心模块加载完成。
   const { EventBus, PDFFindController, PDFLinkService, PDFViewer } =
@@ -34,15 +53,19 @@ export async function openPdf(container, url, signal, updateMatches) {
     iccUrl: `${assetRoot}/iccs/`,
     wasmUrl: `${assetRoot}/wasm/`,
   });
-  signal.addEventListener("abort", () => {
-    viewer.setDocument(null);
-    void task.destroy();
-  });
-  const pdf = await task.promise;
+  signal.addEventListener(
+    "abort",
+    () => {
+      viewer.setDocument(null);
+      void task.destroy();
+    },
+    { once: true },
+  );
+  const pdf = await raceAbort(task.promise, signal);
   signal.throwIfAborted();
   linkService.setDocument(pdf);
   viewer.setDocument(pdf);
-  const firstPage = await viewer.firstPagePromise;
+  const firstPage = await raceAbort(viewer.firstPagePromise, signal);
   const pageWidth = firstPage.getViewport({ scale: 96 / 72 }).width;
   signal.throwIfAborted();
   eventBus.on("updatefindmatchescount", ({ matchesCount }) => updateMatches(matchesCount));

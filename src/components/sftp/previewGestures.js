@@ -83,7 +83,7 @@ export function bindPreviewGestures(viewport, { image, zoom, apply, signal }) {
   }
 
   function end(event) {
-    if (!drag || (event.pointerId != null && event.pointerId !== drag.id)) return;
+    if (!drag || (event?.pointerId != null && event.pointerId !== drag.id)) return;
     if (viewport.hasPointerCapture(drag.id)) viewport.releasePointerCapture(drag.id);
     viewport.style.cursor = "";
     drag = undefined;
@@ -96,7 +96,11 @@ export function bindPreviewGestures(viewport, { image, zoom, apply, signal }) {
     viewport.addEventListener(type, end, { signal });
   }
   win.addEventListener("blur", end, { signal });
-  signal.addEventListener("abort", end);
-  signal.addEventListener("abort", cancelZoom);
+  const onAbort = () => {
+    end();
+    cancelZoom();
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+  if (signal.aborted) onAbort();
   return cancelZoom;
 }

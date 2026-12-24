@@ -61,10 +61,23 @@ function bindViewport(viewport) {
   const { signal } = controller;
   cancelZoom = bindPreviewGestures(viewport, { image, zoom, apply: changeZoom, signal });
   if (image || word || kind === "pdf") {
-    // 分栏、工具栏和传输队列都会改变适配尺寸。
-    const observer = new ResizeObserver(() => setZoom?.(zoom.value));
+    // 分栏、工具栏和传输队列都会改变适配尺寸；仅尺寸真变时才重算缩放，
+    // 跳过初次观察回调及高度未变的重复通知，避免多余的强制同步布局。
+    let lastWidth = Math.round(container.value.clientWidth);
+    let lastHeight = Math.round(container.value.clientHeight);
+    const observer = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (rect) {
+        const width = Math.round(rect.width);
+        const height = Math.round(rect.height);
+        if (width === lastWidth && height === lastHeight) return;
+        lastWidth = width;
+        lastHeight = height;
+      }
+      setZoom?.(zoom.value);
+    });
     observer.observe(container.value);
-    signal.addEventListener("abort", () => observer.disconnect());
+    signal.addEventListener("abort", () => observer.disconnect(), { once: true });
   }
   setZoom?.(zoom.value);
 }

@@ -10,36 +10,60 @@ const logger = createLogger("frontend.deeplink");
  * Plugin lifecycle stays here; connection opening and navigation stay outside.
  */
 export async function startDeepLinkHandler(handleUrl) {
-  const unlisten = await onOpenUrl((urls) => {
-    processUrls(urls, handleUrl);
-  });
+  let active = true;
+  let draining = false;
+  let drainAgain = false;
+  const cleanups = [];
 
-  // 第二实例（Windows WM_COPYDATA 子类 / 非 Windows 单实例回调）转发的
-  // URL 经 Rust pending 队列下发：listener 注册前到达的 emit 会丢失，
-  // 队列不会。启动时先 drain 一次，之后靠 "deep-link://pending" 通知。
-  const unlistenPending = await listen("deep-link://pending", () => {
-    void drainPendingUrls(handleUrl);
-  });
-  await drainPendingUrls(handleUrl);
+  function dispatchUrls(urls, defer = false) {
+    if (active) processUrls(urls, handleUrl, defer);
+  }
 
-  processUrls(await readStartupUrls(), handleUrl, true);
+  // pending 通知在启动 drain 未完成时可能再次到达：合并成串行多轮拉取，
+  // 既避免重复 IPC 并发乱序返回导致 URL 顺序颠倒，也不漏掉 drain 期间新入队的链接。
+  async function drainPending() {
+    if (draining) {
+      drainAgain = true;
+      return;
+    }
+    draining = true;
+    try {
+      do {
+        drainAgain = false;
+        const urls = await invokeDetailedIpc("deep_link_pending_drain", undefined, {
+          level: "debug",
+        }).catch((error) => {
+          logger.error("deeplink.pending_drain.failed", error);
+          return [];
+        });
+        dispatchUrls(urls);
+      } while (drainAgain && active);
+    } finally {
+      draining = false;
+    }
+  }
+
+  try {
+    cleanups.push(await onOpenUrl((urls) => dispatchUrls(urls)));
+    cleanups.push(
+      await listen("deep-link://pending", () => {
+        void drainPending();
+      }),
+    );
+    await drainPending();
+    dispatchUrls(await readStartupUrls(), true);
+  } catch (error) {
+    active = false;
+    for (const dispose of cleanups.splice(0).reverse()) dispose?.();
+    throw error;
+  }
 
   logger.debug("deeplink.listener.ready");
   return () => {
-    unlisten?.();
-    unlistenPending?.();
+    if (!active) return;
+    active = false;
+    for (const dispose of cleanups.splice(0).reverse()) dispose?.();
   };
-}
-
-async function drainPendingUrls(handleUrl) {
-  try {
-    const urls = await invokeDetailedIpc("deep_link_pending_drain", undefined, {
-      level: "debug",
-    });
-    processUrls(urls, handleUrl);
-  } catch (error) {
-    logger.error("deeplink.pending_drain.failed", error);
-  }
 }
 
 async function readStartupUrls() {

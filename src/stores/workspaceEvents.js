@@ -11,22 +11,21 @@ export function startWorkspaceEventListeners({
   onBackendSessionEnded,
   sessionRegistry,
 }) {
-  let started = false;
-  let stopped = false;
-  const unlistenFns = [];
+  let running = false;
+  let generation = 0;
+  let unlistenFns = [];
 
-  // start() 串行 await 期间 store 可能已 dispose（stop 先弹空数组）：
-  // 之后到达的 unlisten 必须立即调用，否则订阅残留。
-  function trackUnlisten(unlisten) {
-    if (!stopped) {
-      unlistenFns.push(unlisten);
-      return;
-    }
+  function safeUnlisten(unlisten) {
     try {
       unlisten?.();
     } catch (error) {
       logger.error("workspaceEvents: failed to unsubscribe:", error);
     }
+  }
+
+  function disposeAll(list) {
+    for (let index = list.length - 1; index >= 0; index -= 1) safeUnlisten(list[index]);
+    list.length = 0;
   }
 
   function sessionAcceptsRuntimeUpdates(sessionId) {
@@ -37,27 +36,29 @@ export function startWorkspaceEventListeners({
     logger.info("listeners.stop", {
       listenerCount: unlistenFns.length,
     });
-    while (unlistenFns.length > 0) {
-      const unlisten = unlistenFns.pop();
-      try {
-        unlisten?.();
-      } catch (error) {
-        logger.error("workspaceEvents: failed to unsubscribe:", error);
-      }
-    }
-    started = false;
-    stopped = true;
+    generation += 1;
+    running = false;
+    const list = unlistenFns;
+    unlistenFns = [];
+    disposeAll(list);
   }
 
   async function start() {
-    if (started) return;
-    started = true;
-    stopped = false;
+    if (running) return;
+    running = true;
+    const gen = ++generation;
+    const localUnlisteners = [];
+    // 每轮启动持有独立的退订列表：旧轮次失败或 stop→start 重叠时只清理自己，
+    // 不会误删新一轮已注册的监听；过期轮次拿到的 unlisten 立即释放。
+    const trackUnlisten = (unlisten) => {
+      if (gen !== generation || !running) safeUnlisten(unlisten);
+      else localUnlisteners.push(unlisten);
+    };
     logger.info("listeners.start");
 
     try {
-      trackUnlisten(
-        await observeTerminalEvent(TERMINAL_EVENTS.CONNECTION_HOST_KEY_CHALLENGE, (payload) => {
+      const results = await Promise.allSettled([
+        observeTerminalEvent(TERMINAL_EVENTS.CONNECTION_HOST_KEY_CHALLENGE, (payload) => {
           if (!payload?.connectionId) return;
           const frontendSessionId = sessionRegistry.getFrontendSessionIdForOpenRequest(
             payload.sessionId,
@@ -81,10 +82,7 @@ export function startWorkspaceEventListeners({
             type: CONNECTION_EVENT.HOST_KEY_CHALLENGE,
           });
         }),
-      );
-
-      trackUnlisten(
-        await observeTerminalEvent(TERMINAL_EVENTS.SESSION_STATUS_CHANGED, (payload) => {
+        observeTerminalEvent(TERMINAL_EVENTS.SESSION_STATUS_CHANGED, (payload) => {
           if (!payload?.sessionId) return;
           const sessionId = payload.sessionId;
           const connectionId = payload.connectionId || sessionRegistry.getConnectionId(sessionId);
@@ -115,19 +113,13 @@ export function startWorkspaceEventListeners({
             routing: result.routing,
           });
         }),
-      );
-
-      trackUnlisten(
-        await observeTerminalEvent(TERMINAL_EVENTS.SESSION_WORKING_DIRECTORY, (payload) => {
+        observeTerminalEvent(TERMINAL_EVENTS.SESSION_WORKING_DIRECTORY, (payload) => {
           if (!payload?.sessionId || !payload.path) return;
           const frontendSessionId = sessionRegistry.getFrontendSessionId(payload.sessionId);
           if (!frontendSessionId || !sessionAcceptsRuntimeUpdates(frontendSessionId)) return;
           sessionRegistry.setSessionWorkingDirectory(frontendSessionId, payload.path);
         }),
-      );
-
-      trackUnlisten(
-        await observeTerminalEvent(TERMINAL_EVENTS.METRICS_REPORT, (payload) => {
+        observeTerminalEvent(TERMINAL_EVENTS.METRICS_REPORT, (payload) => {
           const sessionId = payload?.sessionId;
           if (!payload?.connectionId || !sessionId) return;
           const frontendSessionId = sessionRegistry.getFrontendSessionId(sessionId);
@@ -182,10 +174,23 @@ export function startWorkspaceEventListeners({
               };
           sessionRegistry.setRuntimeMetrics(frontendSessionId, metrics);
         }),
-      );
+      ]);
+      for (const result of results) {
+        if (result.status === "fulfilled") trackUnlisten(result.value);
+      }
+      const failed = results.find((result) => result.status === "rejected");
+      if (failed) throw failed.reason;
+      if (gen !== generation || !running) {
+        disposeAll(localUnlisteners);
+        return;
+      }
+      unlistenFns = localUnlisteners;
     } catch (error) {
-      logger.error("listeners.start.failed", error);
-      stop();
+      disposeAll(localUnlisteners);
+      if (gen === generation) {
+        running = false;
+        logger.error("listeners.start.failed", error);
+      }
       throw error;
     }
   }

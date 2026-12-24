@@ -50,6 +50,7 @@ export function useTerminalOptionalAddons({
   let ligaturesAddon = null;
   let ligaturesLoadHandle = null;
   let ligaturesLoadPromise = null;
+  let ligaturesLoadToken = 0;
 
   function cancelWebglRecovery() {
     clearTimeout(webglRecoveryTimer);
@@ -89,6 +90,7 @@ export function useTerminalOptionalAddons({
   }
 
   function cancelLigaturesLoad() {
+    ligaturesLoadToken += 1;
     if (!ligaturesLoadHandle) return;
     if (window.cancelIdleCallback) {
       window.cancelIdleCallback(ligaturesLoadHandle);
@@ -98,26 +100,36 @@ export function useTerminalOptionalAddons({
     ligaturesLoadHandle = null;
   }
 
-  async function installLigaturesAddon(generation) {
+  function installLigaturesAddon(generation) {
     const { terminal } = getContext();
-    if (!terminal || ligaturesAddon || ligaturesLoadPromise) return ligaturesLoadPromise;
+    if (!terminal || ligaturesAddon) return Promise.resolve();
+    if (ligaturesLoadPromise) return ligaturesLoadPromise;
 
-    ligaturesLoadPromise = (async () => {
-      const { TauriLigaturesAddon } =
-        await import("../utils/terminal/addons/ligatures/TauriLigaturesAddon");
-      const current = getContext();
-      if (current.disposed || current.generation !== generation || !current.terminal) return;
-      ligaturesAddon = loadAddon("ligatures", () => new TauriLigaturesAddon());
-    })();
-
-    try {
-      await ligaturesLoadPromise;
-    } catch (error) {
-      logger.warn("Terminal addon 'ligatures' failed to load:", error);
-      ligaturesAddon = null;
-    } finally {
-      ligaturesLoadPromise = null;
-    }
+    const token = ++ligaturesLoadToken;
+    const promise = (async () => {
+      try {
+        const { TauriLigaturesAddon } =
+          await import("../utils/terminal/addons/ligatures/TauriLigaturesAddon");
+        const current = getContext();
+        if (
+          token !== ligaturesLoadToken ||
+          current.disposed ||
+          current.generation !== generation ||
+          !current.terminal
+        ) {
+          return;
+        }
+        ligaturesAddon = loadAddon("ligatures", () => new TauriLigaturesAddon());
+      } catch (error) {
+        logger.warn("Terminal addon 'ligatures' failed to load:", error);
+        if (token === ligaturesLoadToken) ligaturesAddon = null;
+      }
+    })().finally(() => {
+      // dispose/重排可能已重置 ligaturesLoadPromise 并开启新加载，旧 Promise 不得清空新句柄。
+      if (ligaturesLoadPromise === promise) ligaturesLoadPromise = null;
+    });
+    ligaturesLoadPromise = promise;
+    return promise;
   }
 
   function schedulePostOpenTerminalAddons(generation) {

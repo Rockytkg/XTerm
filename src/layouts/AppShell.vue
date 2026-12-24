@@ -128,7 +128,12 @@ const listeners = listenForJumpPrompts(
     jumpQueue.value = jumpQueue.value.filter((item) => item.token !== token);
   },
 );
-onBeforeUnmount(() => listeners.then((stop) => stop()));
+onBeforeUnmount(() =>
+  listeners.then(
+    (stop) => stop(),
+    () => {},
+  ),
+);
 
 // Capture the displayed request so a late submit cannot answer the next hop.
 const responses = computed(() => {
