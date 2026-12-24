@@ -391,7 +391,6 @@ export default {
       description: "Run a script on the active terminal.",
       empty: "The library is empty. Write or import scripts first.",
       manage: "Manage scripts",
-      runHint: "Click to run script",
       pause: "Pause script",
       resume: "Resume script",
       stop: "Stop script",

@@ -1,4 +1,5 @@
 <script setup>
+import AppTooltip from "../AppTooltip.vue";
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Minus, Plus, Search } from "@lucide/vue";
@@ -169,7 +170,7 @@ onMounted(async () => {
       setZoom = pdf.zoom;
       search = pdf.find;
     } else if (word) {
-      ({ pages, viewport } = await openWord(viewport, props.file, kind, signal, onPreviewKey));
+      ({ pages, viewport } = await openWord(viewport, props.file, kind, signal, onPreviewKey, props.fileName));
     } else {
       let content;
       if (props.file) {
@@ -294,38 +295,53 @@ function onPreviewKey(event) {
             >
             <span v-if="scanning">…</span>
             <span v-else-if="query">{{ matches.current || 0 }}/{{ matches.total || 0 }}</span></label>
-          <button
-            type="button"
-            class="sftp-icon-button"
-            :title="t('sftp.editor.search.previous')"
-            :disabled="!query || scanning || paging"
-            @click="navigate(-1)"
+          <AppTooltip
+            :content="t('sftp.editor.search.previous')"
+            side="top"
           >
-            <ChevronUp />
-          </button>
-          <button
-            type="button"
-            class="sftp-icon-button"
-            :title="t('sftp.editor.search.next')"
-            :disabled="!query || scanning || paging"
-            @click="navigate(1)"
+            <button
+              :aria-label="t('sftp.editor.search.previous')"
+              type="button"
+              class="sftp-icon-button"
+              :disabled="!query || scanning || paging"
+              @click="navigate(-1)"
+            >
+              <ChevronUp />
+            </button>
+          </AppTooltip>
+          <AppTooltip
+            :content="t('sftp.editor.search.next')"
+            side="top"
           >
-            <ChevronDown />
-          </button>
+            <button
+              :aria-label="t('sftp.editor.search.next')"
+              type="button"
+              class="sftp-icon-button"
+              :disabled="!query || scanning || paging"
+              @click="navigate(1)"
+            >
+              <ChevronDown />
+            </button>
+          </AppTooltip>
         </div>
         <div
           v-if="pageCount > 1"
           class="page-tools"
         >
-          <button
-            type="button"
-            class="sftp-icon-button"
-            :title="t('sftp.preview.previousPage')"
-            :disabled="paging || page === 1"
-            @click="showPage(page - 1)"
+          <AppTooltip
+            :content="t('sftp.preview.previousPage')"
+            side="top"
           >
-            <ChevronLeft />
-          </button>
+            <button
+              :aria-label="t('sftp.preview.previousPage')"
+              type="button"
+              class="sftp-icon-button"
+              :disabled="paging || page === 1"
+              @click="showPage(page - 1)"
+            >
+              <ChevronLeft />
+            </button>
+          </AppTooltip>
           <input
             type="number"
             :value="page"
@@ -337,43 +353,63 @@ function onPreviewKey(event) {
             @keydown.enter="$event.target.blur()"
           >
           / {{ pageCount }}
-          <button
-            type="button"
-            class="sftp-icon-button"
-            :title="t('sftp.preview.nextPage')"
-            :disabled="paging || page === pageCount"
-            @click="showPage(page + 1)"
+          <AppTooltip
+            :content="t('sftp.preview.nextPage')"
+            side="top"
           >
-            <ChevronRight />
-          </button>
+            <button
+              :aria-label="t('sftp.preview.nextPage')"
+              type="button"
+              class="sftp-icon-button"
+              :disabled="paging || page === pageCount"
+              @click="showPage(page + 1)"
+            >
+              <ChevronRight />
+            </button>
+          </AppTooltip>
         </div>
         <div class="zoom-tools">
-          <button
-            type="button"
-            class="sftp-icon-button"
-            :title="t('sftp.preview.zoomOut')"
-            :disabled="zoom <= 25"
-            @click="changeZoom(zoom - 25)"
+          <AppTooltip
+            :content="t('sftp.preview.zoomOut')"
+            side="top"
           >
-            <Minus />
-          </button>
-          <button
-            type="button"
-            class="sftp-icon-button reset"
-            :title="t('sftp.preview.reset') + '\n' + t(image ? 'sftp.preview.imageHint' : 'sftp.preview.documentHint')"
-            @click="changeZoom(100)"
+            <button
+              :aria-label="t('sftp.preview.zoomOut')"
+              type="button"
+              class="sftp-icon-button"
+              :disabled="zoom <= 25"
+              @click="changeZoom(zoom - 25)"
+            >
+              <Minus />
+            </button>
+          </AppTooltip>
+          <AppTooltip
+            :content="t('sftp.preview.reset') + '\n' + t(image ? 'sftp.preview.imageHint' : 'sftp.preview.documentHint')"
+            side="top"
           >
-            {{ zoom }}%
-          </button>
-          <button
-            type="button"
-            class="sftp-icon-button"
-            :title="t('sftp.preview.zoomIn')"
-            :disabled="zoom >= 400"
-            @click="changeZoom(zoom + 25)"
+            <button
+              :aria-label="t('sftp.preview.reset')"
+              type="button"
+              class="sftp-icon-button reset"
+              @click="changeZoom(100)"
+            >
+              {{ zoom }}%
+            </button>
+          </AppTooltip>
+          <AppTooltip
+            :content="t('sftp.preview.zoomIn')"
+            side="top"
           >
-            <Plus />
-          </button>
+            <button
+              :aria-label="t('sftp.preview.zoomIn')"
+              type="button"
+              class="sftp-icon-button"
+              :disabled="zoom >= 400"
+              @click="changeZoom(zoom + 25)"
+            >
+              <Plus />
+            </button>
+          </AppTooltip>
         </div>
       </div>
       <div class="preview-stage">
@@ -405,7 +441,6 @@ function onPreviewKey(event) {
         <div
           v-else-if="word"
           ref="container"
-          :title="fileName"
           class="preview-word"
         />
         <div

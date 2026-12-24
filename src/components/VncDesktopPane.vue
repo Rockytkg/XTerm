@@ -326,12 +326,17 @@ onBeforeUnmount(() => {
       v-show="rfbConnected"
       class="vnc-toolbar"
     >
-      <span
-        class="vnc-toolbar-title"
-        :title="desktopName || endpointLabel"
-      >{{
-        desktopName || endpointLabel
-      }}</span>
+      <AppTooltip
+        overflow-only
+        :content="desktopName || endpointLabel || ''"
+        side="top"
+      >
+        <span
+          class="vnc-toolbar-title"
+        >{{
+          desktopName || endpointLabel
+        }}</span>
+      </AppTooltip>
       <div class="vnc-toolbar-actions">
         <AppTooltip
           :content="t('vncDesktop.ctrlAltDel')"

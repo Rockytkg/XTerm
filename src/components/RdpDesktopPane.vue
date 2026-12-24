@@ -427,10 +427,15 @@ onBeforeUnmount(() => {
       v-show="bridgeConnected"
       class="rdp-toolbar"
     >
-      <span
-        class="rdp-toolbar-title"
-        :title="endpointLabel"
-      >{{ endpointLabel }}</span>
+      <AppTooltip
+        overflow-only
+        :content="endpointLabel || ''"
+        side="top"
+      >
+        <span
+          class="rdp-toolbar-title"
+        >{{ endpointLabel }}</span>
+      </AppTooltip>
       <div class="rdp-toolbar-actions">
         <AppTooltip
           v-if="clipboardSyncEnabled && clipboardStalled"

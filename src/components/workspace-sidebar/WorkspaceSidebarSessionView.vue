@@ -1,4 +1,5 @@
 <script setup>
+import AppTooltip from "../AppTooltip.vue";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { AppWindow, Cable, Globe2, Monitor, Server } from "@lucide/vue";
@@ -186,12 +187,17 @@ async function handleRuntimeMetricsChange(enabled) {
           <div class="workspace-sidebar-section-kicker">
             {{ t("overview.section") }}
           </div>
-          <div
-            class="workspace-sidebar-section-title"
-            :title="activeConnection.name"
+          <AppTooltip
+            overflow-only
+            :content="activeConnection.name"
+            side="top"
           >
-            {{ activeConnection.name }}
-          </div>
+            <div
+              class="workspace-sidebar-section-title"
+            >
+              {{ activeConnection.name }}
+            </div>
+          </AppTooltip>
         </div>
         <span
           class="workspace-sidebar-status-pill"
@@ -215,11 +221,23 @@ async function handleRuntimeMetricsChange(enabled) {
         <template v-if="isRemoteShell">
           <div class="workspace-sidebar-metric">
             <span>{{ t("overview.session.user") }}</span>
-            <strong :title="activeConnection.user">{{ activeConnection.user || "—" }}</strong>
+            <AppTooltip
+              overflow-only
+              :content="activeConnection.user || ''"
+              side="top"
+            >
+              <strong>{{ activeConnection.user || "—" }}</strong>
+            </AppTooltip>
           </div>
           <div class="workspace-sidebar-metric">
             <span>{{ t("overview.session.path") }}</span>
-            <strong :title="workingDirectory">{{ workingDirectory || "—" }}</strong>
+            <AppTooltip
+              overflow-only
+              :content="workingDirectory || ''"
+              side="top"
+            >
+              <strong>{{ workingDirectory || "—" }}</strong>
+            </AppTooltip>
           </div>
         </template>
 
@@ -239,9 +257,15 @@ async function handleRuntimeMetricsChange(enabled) {
         <template v-else-if="isVnc">
           <div class="workspace-sidebar-metric">
             <span>{{ t("overview.session.desktopName") }}</span>
-            <strong :title="vncBridgeInfo?.desktopName">{{
-              vncBridgeInfo?.desktopName || "—"
-            }}</strong>
+            <AppTooltip
+              overflow-only
+              :content="vncBridgeInfo?.desktopName || ''"
+              side="top"
+            >
+              <strong>{{
+                vncBridgeInfo?.desktopName || "—"
+              }}</strong>
+            </AppTooltip>
           </div>
           <div class="workspace-sidebar-metric">
             <span>{{ t("overview.session.resolution") }}</span>
@@ -253,7 +277,13 @@ async function handleRuntimeMetricsChange(enabled) {
         <template v-else-if="isRdp">
           <div class="workspace-sidebar-metric">
             <span>{{ t("overview.session.user") }}</span>
-            <strong :title="activeConnection.user">{{ activeConnection.user || "—" }}</strong>
+            <AppTooltip
+              overflow-only
+              :content="activeConnection.user || ''"
+              side="top"
+            >
+              <strong>{{ activeConnection.user || "—" }}</strong>
+            </AppTooltip>
           </div>
           <div class="workspace-sidebar-metric">
             <span>{{ t("overview.session.resolution") }}</span>
@@ -272,7 +302,13 @@ async function handleRuntimeMetricsChange(enabled) {
             class="workspace-sidebar-metric"
           >
             <span>{{ t("overview.session.user") }}</span>
-            <strong :title="activeConnection.user">{{ activeConnection.user }}</strong>
+            <AppTooltip
+              overflow-only
+              :content="activeConnection.user || ''"
+              side="top"
+            >
+              <strong>{{ activeConnection.user }}</strong>
+            </AppTooltip>
           </div>
         </template>
       </div>

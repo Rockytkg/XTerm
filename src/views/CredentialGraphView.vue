@@ -1371,9 +1371,14 @@ watch([resolvedTheme, activeUiTheme], refreshGraphTheme, { flush: "post" });
           v-for="credential in pendingBulkCredentialDelete.credentials"
           :key="credential.id"
           class="relationship-delete-usage-item"
-          :title="credential.name"
         >
-          <span class="relationship-delete-usage-name">{{ credential.name }}</span>
+          <AppTooltip
+            overflow-only
+            :content="credential.name"
+            side="top"
+          >
+            <span class="relationship-delete-usage-name">{{ credential.name }}</span>
+          </AppTooltip>
           <span
             v-if="credential.usages.length"
             class="relationship-delete-usage-relation"

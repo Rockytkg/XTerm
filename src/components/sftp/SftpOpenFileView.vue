@@ -72,7 +72,6 @@ const { t } = useI18n();
           type="button"
           class="sftp-button"
           :disabled="file.loading"
-          :title="t('actions.edit')"
           :aria-label="t('actions.edit')"
           @click="convertToEdit()"
         >
@@ -81,7 +80,6 @@ const { t } = useI18n();
         <button
           type="button"
           class="sftp-button sftp-button-primary"
-          :title="t('sftp.download')"
           :aria-label="t('sftp.download')"
           @click="downloadFile({ name: file.name, path: file.path, kind: 'file' })"
         >

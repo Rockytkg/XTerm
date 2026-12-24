@@ -1,4 +1,5 @@
 <script setup>
+import AppTooltip from "./AppTooltip.vue";
 import { shallowRef } from "vue";
 import { motionEnabled } from "../utils/motion";
 import "../styles/marquee-text.scss";
@@ -29,13 +30,21 @@ function onMouseEnter(event) {
 <template>
   <span
     class="marquee-text"
-    :title="!motionEnabled() ? text : undefined"
     @mouseenter="onMouseEnter"
     @mouseleave="scroll = null"
   >
+    <AppTooltip
+      v-if="!motionEnabled()"
+      :content="text"
+      overflow-only
+      side="top"
+    >
+      <span class="marquee-text-track">{{ text }}</span>
+    </AppTooltip>
     <span
+      v-else
       class="marquee-text-track"
-      :class="{ 'is-overflow': scroll?.text === text && !disabled && motionEnabled() }"
+      :class="{ 'is-overflow': scroll?.text === text && !disabled }"
       :style="scroll?.style"
     >{{ text }}</span>
   </span>

@@ -1,4 +1,5 @@
 <script setup>
+import AppTooltip from "./AppTooltip.vue";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { AlertCircle, File, Folder } from "@lucide/vue";
@@ -632,7 +633,13 @@ function setTableBodyRef(element) {
             :size="14"
             stroke-width="1.9"
           />
-          <span :title="errorMessage">{{ errorMessage }}</span>
+          <AppTooltip
+            overflow-only
+            :content="errorMessage"
+            side="top"
+          >
+            <span>{{ errorMessage }}</span>
+          </AppTooltip>
           <button
             type="button"
             :aria-label="t('sftp.dismissError')"

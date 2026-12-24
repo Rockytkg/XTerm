@@ -1,4 +1,5 @@
 <script setup>
+import AppTooltip from "../AppTooltip.vue";
 import {
   CollapsibleContent,
   CollapsibleRoot,
@@ -67,7 +68,6 @@ function isControllable(status) {
           class="sftp-queue-toggle"
           :aria-expanded="!isCollapsed"
           :aria-label="isCollapsed ? expandLabel : collapseLabel"
-          :title="isCollapsed ? expandLabel : collapseLabel"
         >
           <ChevronUp
             :size="14"
@@ -134,10 +134,15 @@ function isControllable(status) {
               stroke-width="1.9"
             />
             <span class="sftp-queue-name-wrap">
-              <span
-                class="sftp-queue-name"
-                :title="item.name"
-              >{{ item.name }}</span>
+              <AppTooltip
+                overflow-only
+                :content="item.name"
+                side="top"
+              >
+                <span
+                  class="sftp-queue-name"
+                >{{ item.name }}</span>
+              </AppTooltip>
               <LoaderCircle
                 v-if="isActive(item.status)"
                 :size="13"
@@ -161,58 +166,74 @@ function isControllable(status) {
               />
             </span>
             <div class="sftp-queue-actions">
-              <button
+              <AppTooltip
                 v-if="item.status === 'queued' || item.status === 'running'"
-                type="button"
-                class="sftp-queue-action"
-                :aria-label="pauseLabel"
-                :title="pauseLabel"
-                @click="$emit('pause', item.id)"
+                :content="pauseLabel"
+                side="top"
               >
-                <Pause
-                  :size="11"
-                  stroke-width="2"
-                />
-              </button>
-              <button
+                <button
+                  type="button"
+                  class="sftp-queue-action"
+                  :aria-label="pauseLabel"
+                  @click="$emit('pause', item.id)"
+                >
+                  <Pause
+                    :size="11"
+                    stroke-width="2"
+                  />
+                </button>
+              </AppTooltip>
+              <AppTooltip
                 v-else-if="item.status === 'paused'"
-                type="button"
-                class="sftp-queue-action"
-                :aria-label="resumeLabel"
-                :title="resumeLabel"
-                @click="$emit('resume', item.id)"
+                :content="resumeLabel"
+                side="top"
               >
-                <Play
-                  :size="11"
-                  stroke-width="2"
-                />
-              </button>
-              <button
+                <button
+                  type="button"
+                  class="sftp-queue-action"
+                  :aria-label="resumeLabel"
+                  @click="$emit('resume', item.id)"
+                >
+                  <Play
+                    :size="11"
+                    stroke-width="2"
+                  />
+                </button>
+              </AppTooltip>
+              <AppTooltip
                 v-if="isControllable(item.status)"
-                type="button"
-                class="sftp-queue-action sftp-queue-action-danger"
-                :aria-label="cancelLabel"
-                :title="cancelLabel"
-                @click="$emit('cancel', item.id)"
+                :content="cancelLabel"
+                side="top"
               >
-                <X
-                  :size="11"
-                  stroke-width="2"
-                />
-              </button>
-              <button
+                <button
+                  type="button"
+                  class="sftp-queue-action sftp-queue-action-danger"
+                  :aria-label="cancelLabel"
+                  @click="$emit('cancel', item.id)"
+                >
+                  <X
+                    :size="11"
+                    stroke-width="2"
+                  />
+                </button>
+              </AppTooltip>
+              <AppTooltip
                 v-else
-                type="button"
-                class="sftp-queue-close"
-                :aria-label="removeLabel"
-                :title="removeLabel"
-                @click="$emit('remove', item.id)"
+                :content="removeLabel"
+                side="top"
               >
-                <X
-                  :size="11"
-                  stroke-width="2"
-                />
-              </button>
+                <button
+                  type="button"
+                  class="sftp-queue-close"
+                  :aria-label="removeLabel"
+                  @click="$emit('remove', item.id)"
+                >
+                  <X
+                    :size="11"
+                    stroke-width="2"
+                  />
+                </button>
+              </AppTooltip>
             </div>
           </div>
           <div class="sftp-queue-meta">

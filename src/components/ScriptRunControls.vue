@@ -1,4 +1,5 @@
 <script setup>
+import AppTooltip from "./AppTooltip.vue";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { Clock, Pause, Play, Square, SquareTerminal, CircleMinus } from "@lucide/vue";
@@ -27,14 +28,25 @@ const stopLabel = computed(() => t(queued.value ? "scripts.picker.cancelQueue" :
       />
     </span>
     <div class="run-info">
-      <strong :title="run.scriptName">{{ run.scriptName || t("scripts.untitled") }}</strong>
+      <AppTooltip
+        overflow-only
+        :content="run.scriptName || ''"
+        side="top"
+      >
+        <strong>{{ run.scriptName || t("scripts.untitled") }}</strong>
+      </AppTooltip>
       <div class="run-detail">
         <span role="status">{{ t(queued ? "scripts.picker.queued" : paused ? "scripts.picker.paused" : "scripts.picker.running") }}</span>
-        <span
+        <AppTooltip
           v-if="run.targetLabel"
-          class="run-target"
-          :title="run.targetLabel"
-        >{{ run.targetLabel }}</span>
+          overflow-only
+          :content="run.targetLabel"
+          side="top"
+        >
+          <span
+            class="run-target"
+          >{{ run.targetLabel }}</span>
+        </AppTooltip>
       </div>
     </div>
     <div
@@ -43,38 +55,46 @@ const stopLabel = computed(() => t(queued.value ? "scripts.picker.cancelQueue" :
       :aria-label="run.scriptName"
       @mousedown.left.prevent
     >
-      <button
+      <AppTooltip
         v-if="!queued"
-        type="button"
-        :aria-label="toggleLabel"
-        :title="toggleLabel"
-        :disabled="run.aborted"
-        @click="setScriptPaused(run.runId, !paused)"
+        :content="toggleLabel"
+        side="top"
       >
-        <component
-          :is="paused ? Play : Pause"
-          :size="14"
-          fill="currentColor"
-        />
-      </button>
-      <button
-        type="button"
-        class="run-stop"
-        :aria-label="stopLabel"
-        :title="stopLabel"
-        :disabled="run.aborted"
-        @click="stopScript(run.runId)"
+        <button
+          type="button"
+          :aria-label="toggleLabel"
+          :disabled="run.aborted"
+          @click="setScriptPaused(run.runId, !paused)"
+        >
+          <component
+            :is="paused ? Play : Pause"
+            :size="14"
+            fill="currentColor"
+          />
+        </button>
+      </AppTooltip>
+      <AppTooltip
+        :content="stopLabel"
+        side="top"
       >
-        <CircleMinus
-          v-if="queued"
-          :size="16"
-        />
-        <Square
-          v-else
-          :size="12"
-          fill="currentColor"
-        />
-      </button>
+        <button
+          type="button"
+          class="run-stop"
+          :aria-label="stopLabel"
+          :disabled="run.aborted"
+          @click="stopScript(run.runId)"
+        >
+          <CircleMinus
+            v-if="queued"
+            :size="16"
+          />
+          <Square
+            v-else
+            :size="12"
+            fill="currentColor"
+          />
+        </button>
+      </AppTooltip>
     </div>
   </div>
 </template>

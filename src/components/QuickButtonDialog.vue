@@ -1,4 +1,5 @@
 <script setup>
+import AppTooltip from "./AppTooltip.vue";
 import { DialogContent } from "./ModalContent.js";
 import ModalPortal from "./ModalPortal.vue";
 import { computed, reactive, watch } from "vue";
@@ -131,18 +132,22 @@ function submit() {
                 :aria-label="color"
                 @click="form.color = color"
               />
-              <label
-                class="quick-color-custom"
-                :style="{ backgroundColor: form.color }"
-                :title="t('statusBar.quickButtons.customColor')"
+              <AppTooltip
+                :content="t('statusBar.quickButtons.customColor')"
+                side="top"
               >
-                <input
-                  v-model="form.color"
-                  type="color"
-                  class="quick-color-custom-input"
-                  :aria-label="t('statusBar.quickButtons.customColor')"
+                <label
+                  class="quick-color-custom"
+                  :style="{ backgroundColor: form.color }"
                 >
-              </label>
+                  <input
+                    v-model="form.color"
+                    type="color"
+                    class="quick-color-custom-input"
+                    :aria-label="t('statusBar.quickButtons.customColor')"
+                  >
+                </label>
+              </AppTooltip>
             </div>
           </div>
 

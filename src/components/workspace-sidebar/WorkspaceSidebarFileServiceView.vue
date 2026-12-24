@@ -1,4 +1,5 @@
 <script setup>
+import AppTooltip from "../AppTooltip.vue";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { storeToRefs } from "pinia";
@@ -141,23 +142,32 @@ function browseDirectory() {
           <span class="workspace-sidebar-pref-label">{{
             t("sidebar.fileService.sharedDirectory")
           }}</span>
-          <span
-            class="workspace-sidebar-pref-hint file-service-directory-path"
-            :title="fileServiceConfig.sharedDir || ''"
+          <AppTooltip
+            overflow-only
+            :content="fileServiceConfig.sharedDir || ''"
+            side="top"
           >
-            {{ fileServiceConfig.sharedDir || t("sidebar.fileService.noDirectory") }}
-          </span>
+            <span
+              class="workspace-sidebar-pref-hint file-service-directory-path"
+            >
+              {{ fileServiceConfig.sharedDir || t("sidebar.fileService.noDirectory") }}
+            </span>
+          </AppTooltip>
         </div>
-        <button
-          type="button"
-          class="ui-icon-button shrink-0"
-          :aria-label="t('sidebar.fileService.chooseDirectory')"
-          :title="t('sidebar.fileService.chooseDirectory')"
-          :disabled="busy"
-          @click="browseDirectory"
+        <AppTooltip
+          :content="t('sidebar.fileService.chooseDirectory')"
+          side="top"
         >
-          <FolderOpen :size="16" />
-        </button>
+          <button
+            type="button"
+            class="ui-icon-button shrink-0"
+            :aria-label="t('sidebar.fileService.chooseDirectory')"
+            :disabled="busy"
+            @click="browseDirectory"
+          >
+            <FolderOpen :size="16" />
+          </button>
+        </AppTooltip>
       </div>
     </div>
 
@@ -172,16 +182,20 @@ function browseDirectory() {
         >
           {{ fileServiceTransfers.length }}
         </span>
-        <button
+        <AppTooltip
           v-if="hasHistory"
-          type="button"
-          class="ui-icon-button"
-          :aria-label="t('sidebar.fileService.clearHistory')"
-          :title="t('sidebar.fileService.clearHistory')"
-          @click="workspace.clearFileTransfers"
+          :content="t('sidebar.fileService.clearHistory')"
+          side="top"
         >
-          <Trash2 :size="14" />
-        </button>
+          <button
+            type="button"
+            class="ui-icon-button"
+            :aria-label="t('sidebar.fileService.clearHistory')"
+            @click="workspace.clearFileTransfers"
+          >
+            <Trash2 :size="14" />
+          </button>
+        </AppTooltip>
       </div>
 
       <div
@@ -209,7 +223,13 @@ function browseDirectory() {
           }"
         >
           <div class="file-service-transfer-topline">
-            <strong :title="transfer.name">{{ transfer.name }}</strong>
+            <AppTooltip
+              overflow-only
+              :content="transfer.name"
+              side="top"
+            >
+              <strong>{{ transfer.name }}</strong>
+            </AppTooltip>
             <span
               v-if="transfer.error"
               class="transfer-state"
@@ -245,12 +265,17 @@ function browseDirectory() {
             <span class="file-service-transfer-direction">{{
               transferDirectionLabel(transfer)
             }}</span>
-            <span
-              class="file-service-transfer-peer"
-              :title="transfer.peer"
-            >{{
-              transfer.peer || "-"
-            }}</span>
+            <AppTooltip
+              overflow-only
+              :content="transfer.peer || ''"
+              side="top"
+            >
+              <span
+                class="file-service-transfer-peer"
+              >{{
+                transfer.peer || "-"
+              }}</span>
+            </AppTooltip>
             <span class="file-service-transfer-size">{{ formatBytes(transfer.transferred) }}</span>
           </div>
         </div>

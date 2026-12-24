@@ -534,10 +534,15 @@ onBeforeUnmount(() => {
                   />
                 </div>
                 <div class="cred-card-heading">
-                  <span
-                    class="cred-card-name"
-                    :title="cred.name"
-                  >{{ cred.name }}</span>
+                  <AppTooltip
+                    overflow-only
+                    :content="cred.name"
+                    side="top"
+                  >
+                    <span
+                      class="cred-card-name"
+                    >{{ cred.name }}</span>
+                  </AppTooltip>
                   <div class="cred-card-badges">
                     <span
                       class="cred-card-badge"
@@ -566,11 +571,16 @@ onBeforeUnmount(() => {
                         v-for="usage in cred.usages"
                         :key="`${usage.connectionId}:${usage.relation}`"
                         class="cred-card-usage-item"
-                        :title="usage.connectionName || usage.connectionId"
                       >
-                        <span class="cred-card-usage-name">
-                          {{ usage.connectionName || usage.connectionId }}
-                        </span>
+                        <AppTooltip
+                          overflow-only
+                          :content="usage.connectionName || usage.connectionId"
+                          side="top"
+                        >
+                          <span class="cred-card-usage-name">
+                            {{ usage.connectionName || usage.connectionId }}
+                          </span>
+                        </AppTooltip>
                       </span>
                     </div>
                     <span
@@ -583,28 +593,38 @@ onBeforeUnmount(() => {
                 </div>
               </div>
               <div class="cred-card-actions">
-                <button
-                  type="button"
-                  class="ui-row-action"
-                  :title="t('actions.edit')"
-                  @click="startEdit(cred)"
+                <AppTooltip
+                  :content="t('actions.edit')"
+                  side="top"
                 >
-                  <Pencil
-                    :size="13"
-                    stroke-width="1.8"
-                  />
-                </button>
-                <button
-                  type="button"
-                  class="ui-row-action ui-row-action-danger"
-                  :title="t('actions.delete')"
-                  @click="requestRemove(cred)"
+                  <button
+                    :aria-label="t('actions.edit')"
+                    type="button"
+                    class="ui-row-action"
+                    @click="startEdit(cred)"
+                  >
+                    <Pencil
+                      :size="13"
+                      stroke-width="1.8"
+                    />
+                  </button>
+                </AppTooltip>
+                <AppTooltip
+                  :content="t('actions.delete')"
+                  side="top"
                 >
-                  <Trash2
-                    :size="13"
-                    stroke-width="1.8"
-                  />
-                </button>
+                  <button
+                    :aria-label="t('actions.delete')"
+                    type="button"
+                    class="ui-row-action ui-row-action-danger"
+                    @click="requestRemove(cred)"
+                  >
+                    <Trash2
+                      :size="13"
+                      stroke-width="1.8"
+                    />
+                  </button>
+                </AppTooltip>
               </div>
             </div>
           </div>
@@ -812,9 +832,14 @@ onBeforeUnmount(() => {
           v-for="usage in pendingCredentialDelete.usages"
           :key="`${usage.connectionId}:${usage.relation}`"
           class="relationship-delete-usage-item"
-          :title="`${usage.connectionName} · ${t(`credentials.relations.${usage.relation}`)}`"
         >
-          <span class="relationship-delete-usage-name">{{ usage.connectionName }}</span>
+          <AppTooltip
+            overflow-only
+            :content="usage.connectionName"
+            side="top"
+          >
+            <span class="relationship-delete-usage-name">{{ usage.connectionName }}</span>
+          </AppTooltip>
           <span class="relationship-delete-usage-relation">
             {{ t(`credentials.relations.${usage.relation}`) }}
           </span>
@@ -862,11 +887,16 @@ onBeforeUnmount(() => {
           v-for="usage in typeChangeConfirm.impact.affectedUsages"
           :key="`${usage.connectionId}:${usage.relation}`"
           class="relationship-delete-usage-item"
-          :title="usage.connectionName || usage.connectionId"
         >
-          <span class="relationship-delete-usage-name">
-            {{ usage.connectionName || usage.connectionId }}
-          </span>
+          <AppTooltip
+            overflow-only
+            :content="usage.connectionName || usage.connectionId"
+            side="top"
+          >
+            <span class="relationship-delete-usage-name">
+              {{ usage.connectionName || usage.connectionId }}
+            </span>
+          </AppTooltip>
           <span class="relationship-delete-usage-relation">
             {{ usage.protocol }}
           </span>

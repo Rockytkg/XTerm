@@ -1,4 +1,5 @@
 <script setup>
+import AppTooltip from "../../components/AppTooltip.vue";
 import { computed, ref } from "vue";
 import { storeToRefs } from "pinia";
 import { useI18n } from "vue-i18n";
@@ -207,7 +208,6 @@ function runButton(button) {
         type="button"
         class="shell-status-quick-button"
         :disabled="button.type === 'script' && isScriptRunning(activeScriptSessionId)"
-        :title="button.name"
         @mousedown.prevent
         @click="runButton(button)"
         @contextmenu.prevent.stop="buttonMenu($event, button)"
@@ -216,7 +216,13 @@ function runButton(button) {
           class="shell-status-quick-button-dot"
           :style="{ backgroundColor: button.color }"
         />
-        <span class="shell-status-quick-button-label">{{ button.name }}</span>
+        <AppTooltip
+          overflow-only
+          :content="button.name"
+          side="top"
+        >
+          <span class="shell-status-quick-button-label">{{ button.name }}</span>
+        </AppTooltip>
       </button>
     </div>
     <div class="flex items-center gap-[6px]">
@@ -226,30 +232,42 @@ function runButton(button) {
           stroke-width="2"
           class="animate-spin text-text-secondary"
         />
-        <span
-          class="max-w-[180px] overflow-hidden text-ellipsis whitespace-nowrap text-[0.7857em] text-text-secondary"
-          :title="runningScriptNames"
+        <AppTooltip
+          :content="runningScriptNames"
+          side="top"
         >
-          {{ runningScriptsText }}
-        </span>
+          <span
+            class="max-w-[180px] overflow-hidden text-ellipsis whitespace-nowrap text-[0.7857em] text-text-secondary"
+          >
+            {{ runningScriptsText }}
+          </span>
+        </AppTooltip>
         <span class="h-[10px] w-[1px] bg-border-light" />
       </template>
       <template v-if="pausedScripts.length">
-        <span
-          class="text-[0.7857em] text-warning"
-          :title="pausedScripts.map((run) => run.scriptName).join(', ')"
+        <AppTooltip
+          :content="pausedScripts.map((run) => run.scriptName).join(', ')"
+          side="top"
         >
-          {{ t("statusBar.scriptsPaused", { count: pausedScripts.length }) }}
-        </span>
+          <span
+            class="text-[0.7857em] text-warning"
+          >
+            {{ t("statusBar.scriptsPaused", { count: pausedScripts.length }) }}
+          </span>
+        </AppTooltip>
         <span class="h-[10px] w-[1px] bg-border-light" />
       </template>
       <template v-if="queuedScripts.length">
-        <span
-          class="text-[0.7857em] text-text-secondary"
-          :title="queuedScripts.map((run) => run.scriptName || t('scripts.untitled')).join(', ')"
+        <AppTooltip
+          :content="queuedScripts.map((run) => run.scriptName || t('scripts.untitled')).join(', ')"
+          side="top"
         >
-          {{ queuedScriptsText }}
-        </span>
+          <span
+            class="text-[0.7857em] text-text-secondary"
+          >
+            {{ queuedScriptsText }}
+          </span>
+        </AppTooltip>
         <span class="h-[10px] w-[1px] bg-border-light" />
       </template>
       <template v-if="activeConnectionInfo && activeTerminalSize.cols > 0">

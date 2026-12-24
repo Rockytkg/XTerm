@@ -1,4 +1,5 @@
 <script setup>
+import AppTooltip from "../AppTooltip.vue";
 import { useI18n } from "vue-i18n";
 import { ChevronRight, ChevronUp, LoaderCircle, Search } from "@lucide/vue";
 
@@ -30,19 +31,23 @@ defineEmits([
 
 <template>
   <section class="sftp-pathbar">
-    <button
-      type="button"
-      class="sftp-icon-button"
-      :disabled="!remoteParent"
-      :title="t('sftp.parentDirectoryLabel')"
-      :aria-label="t('sftp.parentDirectoryLabel')"
-      @click="$emit('navigateParent')"
+    <AppTooltip
+      :content="t('sftp.parentDirectoryLabel')"
+      side="top"
     >
-      <ChevronUp
-        :size="15"
-        stroke-width="2"
-      />
-    </button>
+      <button
+        type="button"
+        class="sftp-icon-button"
+        :disabled="!remoteParent"
+        :aria-label="t('sftp.parentDirectoryLabel')"
+        @click="$emit('navigateParent')"
+      >
+        <ChevronUp
+          :size="15"
+          stroke-width="2"
+        />
+      </button>
+    </AppTooltip>
     <div
       class="sftp-path-shell"
       :class="{ 'is-editing': editingPath }"
@@ -74,15 +79,20 @@ defineEmits([
           v-for="(crumb, index) in pathCrumbs"
           :key="`${crumb.path}-${index}`"
         >
-          <button
-            type="button"
-            class="sftp-crumb"
-            :title="crumb.path"
-            :aria-current="index === pathCrumbs.length - 1 ? 'location' : undefined"
-            @click.stop="$emit('navigate', crumb.path)"
+          <AppTooltip
+            :disabled="crumb.path === crumb.label"
+            :content="crumb.path"
+            side="top"
           >
-            {{ crumb.label }}
-          </button>
+            <button
+              type="button"
+              class="sftp-crumb"
+              :aria-current="index === pathCrumbs.length - 1 ? 'location' : undefined"
+              @click.stop="$emit('navigate', crumb.path)"
+            >
+              {{ crumb.label }}
+            </button>
+          </AppTooltip>
           <ChevronRight
             v-if="index < pathCrumbs.length - 1"
             :size="13"

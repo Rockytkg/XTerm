@@ -11,6 +11,7 @@ function loadInterfaces() {
 </script>
 
 <script setup>
+import AppTooltip from "../AppTooltip.vue";
 import { computed, onMounted, shallowRef, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { RefreshCw } from "@lucide/vue";
@@ -64,20 +65,24 @@ onMounted(refresh);
         <span class="workspace-sidebar-pref-label">{{ t("sidebar.network.bindIp") }}</span>
         <span class="workspace-sidebar-pref-hint">{{ t("sidebar.network.bindIpHint") }}</span>
       </div>
-      <button
-        type="button"
-        class="ui-icon-button shrink-0"
-        :aria-label="refreshLabel"
-        :disabled="refreshing"
-        :title="refreshLabel"
-        @click="refresh"
+      <AppTooltip
+        :content="refreshLabel"
+        side="top"
       >
-        <RefreshCw
-          :size="14"
-          stroke-width="1.9"
-          :class="{ 'animate-spin': refreshing }"
-        />
-      </button>
+        <button
+          type="button"
+          class="ui-icon-button shrink-0"
+          :aria-label="refreshLabel"
+          :disabled="refreshing"
+          @click="refresh"
+        >
+          <RefreshCw
+            :size="14"
+            stroke-width="1.9"
+            :class="{ 'animate-spin': refreshing }"
+          />
+        </button>
+      </AppTooltip>
     </div>
     <UiSelect
       :model-value="bindIp"

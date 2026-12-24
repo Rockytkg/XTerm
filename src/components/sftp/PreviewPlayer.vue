@@ -1,4 +1,5 @@
 <script setup>
+import AppTooltip from "../AppTooltip.vue";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { AudioLines, Maximize, Minimize, Pause, Play, Volume2, VolumeX } from "@lucide/vue";
@@ -90,18 +91,23 @@ async function toggleFullscreen() {
       <strong>{{ name }}</strong>
     </div>
     <div class="controls">
-      <button
-        type="button"
-        class="sftp-icon-button"
-        :title="t(playing ? 'sftp.preview.pause' : 'sftp.preview.play')"
-        @click="togglePlay"
+      <AppTooltip
+        :content="t(playing ? 'sftp.preview.pause' : 'sftp.preview.play')"
+        side="top"
       >
-        <component
-          :is="playing ? Pause : Play"
-          :size="17"
-          fill="currentColor"
-        />
-      </button>
+        <button
+          :aria-label="t(playing ? 'sftp.preview.pause' : 'sftp.preview.play')"
+          type="button"
+          class="sftp-icon-button"
+          @click="togglePlay"
+        >
+          <component
+            :is="playing ? Pause : Play"
+            :size="17"
+            fill="currentColor"
+          />
+        </button>
+      </AppTooltip>
       <span>{{ clock(position) }} / {{ clock(duration) }}</span>
       <input
         class="seek"
@@ -114,17 +120,22 @@ async function toggleFullscreen() {
         :aria-label="t('sftp.preview.seek')"
         @input="player.currentTime = $event.target.valueAsNumber"
       >
-      <button
-        type="button"
-        class="sftp-icon-button"
-        :title="t(silent ? 'sftp.preview.unmute' : 'sftp.preview.mute')"
-        @click="toggleMute"
+      <AppTooltip
+        :content="t(silent ? 'sftp.preview.unmute' : 'sftp.preview.mute')"
+        side="top"
       >
-        <component
-          :is="silent ? VolumeX : Volume2"
-          :size="17"
-        />
-      </button>
+        <button
+          :aria-label="t(silent ? 'sftp.preview.unmute' : 'sftp.preview.mute')"
+          type="button"
+          class="sftp-icon-button"
+          @click="toggleMute"
+        >
+          <component
+            :is="silent ? VolumeX : Volume2"
+            :size="17"
+          />
+        </button>
+      </AppTooltip>
       <input
         class="volume"
         type="range"
@@ -138,18 +149,23 @@ async function toggleFullscreen() {
           muted = false;
         "
       >
-      <button
+      <AppTooltip
         v-if="kind === 'video' && canExpand"
-        type="button"
-        class="sftp-icon-button"
-        :title="t(fullscreen ? 'sftp.preview.exitFullscreen' : 'sftp.preview.fullscreen')"
-        @click="toggleFullscreen"
+        :content="t(fullscreen ? 'sftp.preview.exitFullscreen' : 'sftp.preview.fullscreen')"
+        side="top"
       >
-        <component
-          :is="fullscreen ? Minimize : Maximize"
-          :size="16"
-        />
-      </button>
+        <button
+          :aria-label="t(fullscreen ? 'sftp.preview.exitFullscreen' : 'sftp.preview.fullscreen')"
+          type="button"
+          class="sftp-icon-button"
+          @click="toggleFullscreen"
+        >
+          <component
+            :is="fullscreen ? Minimize : Maximize"
+            :size="16"
+          />
+        </button>
+      </AppTooltip>
     </div>
   </div>
 </template>

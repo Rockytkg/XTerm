@@ -1,4 +1,5 @@
 <script setup>
+import AppTooltip from "./AppTooltip.vue";
 import { DialogContent } from "./ModalContent.js";
 import ModalPortal from "./ModalPortal.vue";
 import { computed, reactive, ref, watch } from "vue";
@@ -439,11 +440,16 @@ function typeChangeUsageNames(usages) {
         v-for="usage in typeChangeConfirm.affectedUsages"
         :key="`${usage.connectionId}:${usage.relation}`"
         class="relationship-delete-usage-item"
-        :title="usage.connectionName || usage.connectionId"
       >
-        <span class="relationship-delete-usage-name">
-          {{ usage.connectionName || usage.connectionId }}
-        </span>
+        <AppTooltip
+          overflow-only
+          :content="usage.connectionName || usage.connectionId"
+          side="top"
+        >
+          <span class="relationship-delete-usage-name">
+            {{ usage.connectionName || usage.connectionId }}
+          </span>
+        </AppTooltip>
         <span class="relationship-delete-usage-relation">
           {{ usage.protocol }}
         </span>

@@ -100,7 +100,6 @@ function goManageScripts() {
             :key="script.id"
             type="button"
             class="script-picker-item"
-            :title="t('scripts.picker.runHint')"
             @click="runScript(script)"
           >
             <FileCode :size="16" />

@@ -1,4 +1,5 @@
 <script setup>
+import AppTooltip from "./AppTooltip.vue";
 import { ArrowLeft } from "@lucide/vue";
 
 defineProps({
@@ -14,7 +15,6 @@ defineEmits(["back"]);
     <button
       type="button"
       class="sftp-editor-back"
-      :title="backLabel"
       :aria-label="backLabel"
       @click="$emit('back')"
     >
@@ -26,10 +26,15 @@ defineEmits(["back"]);
     </button>
     <div
       class="sftp-editor-title"
-      :title="path"
     >
       <span class="sftp-editor-title-text">{{ title }}</span>
-      <span class="sftp-editor-path">{{ path }}</span>
+      <AppTooltip
+        overflow-only
+        :content="path"
+        side="top"
+      >
+        <span class="sftp-editor-path">{{ path }}</span>
+      </AppTooltip>
     </div>
     <div class="sftp-editor-actions">
       <slot />

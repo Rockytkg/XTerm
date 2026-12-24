@@ -1,8 +1,8 @@
 // Word 的页面样式、字体和页边距需要独立的文档环境，避免被应用的 CSS reset 覆盖。
 // 保留同源读取以支持搜索，禁用脚本、表单、外部资源和导航入口。
-export async function openWord(container, file, kind, signal, focusSearch) {
+export async function openWord(container, file, kind, signal, focusSearch, fileName) {
   const frame = document.createElement("iframe");
-  frame.title = container.title;
+  frame.setAttribute("aria-label", fileName);
   frame.sandbox = "allow-same-origin";
   frame.style.cssText = "width:100%;height:100%;border:none;display:block";
   frame.srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy"

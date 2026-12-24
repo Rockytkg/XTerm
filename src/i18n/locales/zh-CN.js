@@ -379,7 +379,6 @@ export default {
       description: "在当前活动终端上执行脚本。",
       empty: "脚本库为空，可在脚本库中编写或导入。",
       manage: "管理脚本",
-      runHint: "点击运行脚本",
       pause: "暂停执行",
       resume: "继续执行",
       stop: "结束执行",

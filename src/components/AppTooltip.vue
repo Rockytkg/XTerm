@@ -1,8 +1,10 @@
 <script setup>
+import { ref } from "vue";
 import { TooltipContent, TooltipPortal, TooltipRoot, TooltipTrigger } from "reka-ui";
 import "../styles/tooltip.scss";
 
-defineProps({
+const props = defineProps({
+  overflowOnly: Boolean,
   content: {
     type: String,
     required: true,
@@ -20,11 +22,27 @@ defineProps({
     default: 10,
   },
 });
+
+const trigger = ref(null);
+const open = ref(false);
+
+function updateOpen(value) {
+  // 仅在请求打开时测量，列表中的每一行都无需监听尺寸变化。
+  const el = trigger.value?.$el;
+  open.value = value && (!props.overflowOnly || el?.scrollWidth > el?.clientWidth);
+}
 </script>
 
 <template>
-  <TooltipRoot :disabled="disabled">
-    <TooltipTrigger as-child>
+  <TooltipRoot
+    :disabled="disabled || !content"
+    :open="open && !!content && !disabled"
+    @update:open="updateOpen"
+  >
+    <TooltipTrigger
+      ref="trigger"
+      as-child
+    >
       <slot />
     </TooltipTrigger>
     <TooltipPortal>

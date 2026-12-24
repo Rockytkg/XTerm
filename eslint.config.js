@@ -30,6 +30,14 @@ export default [
       },
     },
     rules: {
+      "vue/no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            "VElement[rawName=/^[a-z]/] > VStartTag > VAttribute:is([key.name='title'], [key.argument.name='title'])",
+          message: "移除重复的原生提示，必要时使用 AppTooltip。图标按钮请提供 aria-label。",
+        },
+      ],
       "no-unused-vars": [
         "error",
         {

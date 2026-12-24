@@ -1,4 +1,10 @@
 @layer components {
+  .tooltip-content {
+    max-width: min(28rem, calc(100vw - 24px));
+    overflow-wrap: anywhere;
+    white-space: pre-line;
+  }
+
   .tooltip-content[data-state="delayed-open"] {
     animation: motion-fade-in var(--motion-duration-quick) var(--motion-ease);
   }

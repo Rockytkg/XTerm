@@ -1,4 +1,5 @@
 <script setup>
+import AppTooltip from "../AppTooltip.vue";
 import { usePrivateKeyPicker } from "../../composables/usePrivateKeyPicker";
 import { DialogContent } from "../ModalContent.js";
 import ModalPortal from "../ModalPortal.vue";
@@ -329,44 +330,56 @@ function moveHop(offset) {
                     </span>
                   </div>
                   <div class="conn-jump-chain-actions">
-                    <button
-                      type="button"
-                      :title="t('connectionDialog.jumpHostsEditor.up')"
-                      :aria-label="t('connectionDialog.jumpHostsEditor.up')"
-                      class="ui-row-action"
-                      :disabled="selectedIndex === 0"
-                      @click.stop="moveHop(-1)"
+                    <AppTooltip
+                      :content="t('connectionDialog.jumpHostsEditor.up')"
+                      side="top"
                     >
-                      <ChevronUp
-                        :size="13"
-                        stroke-width="1.8"
-                      />
-                    </button>
-                    <button
-                      type="button"
-                      :title="t('connectionDialog.jumpHostsEditor.down')"
-                      :aria-label="t('connectionDialog.jumpHostsEditor.down')"
-                      class="ui-row-action"
-                      :disabled="selectedIndex === hops.length - 1"
-                      @click.stop="moveHop(1)"
+                      <button
+                        type="button"
+                        :aria-label="t('connectionDialog.jumpHostsEditor.up')"
+                        class="ui-row-action"
+                        :disabled="selectedIndex === 0"
+                        @click.stop="moveHop(-1)"
+                      >
+                        <ChevronUp
+                          :size="13"
+                          stroke-width="1.8"
+                        />
+                      </button>
+                    </AppTooltip>
+                    <AppTooltip
+                      :content="t('connectionDialog.jumpHostsEditor.down')"
+                      side="top"
                     >
-                      <ChevronDown
-                        :size="13"
-                        stroke-width="1.8"
-                      />
-                    </button>
-                    <button
-                      type="button"
-                      :title="t('connectionDialog.jumpHostsEditor.remove')"
-                      :aria-label="t('connectionDialog.jumpHostsEditor.remove')"
-                      class="ui-row-action ui-row-action-danger"
-                      @click.stop="removeHop()"
+                      <button
+                        type="button"
+                        :aria-label="t('connectionDialog.jumpHostsEditor.down')"
+                        class="ui-row-action"
+                        :disabled="selectedIndex === hops.length - 1"
+                        @click.stop="moveHop(1)"
+                      >
+                        <ChevronDown
+                          :size="13"
+                          stroke-width="1.8"
+                        />
+                      </button>
+                    </AppTooltip>
+                    <AppTooltip
+                      :content="t('connectionDialog.jumpHostsEditor.remove')"
+                      side="top"
                     >
-                      <Trash2
-                        :size="13"
-                        stroke-width="1.8"
-                      />
-                    </button>
+                      <button
+                        type="button"
+                        :aria-label="t('connectionDialog.jumpHostsEditor.remove')"
+                        class="ui-row-action ui-row-action-danger"
+                        @click.stop="removeHop()"
+                      >
+                        <Trash2
+                          :size="13"
+                          stroke-width="1.8"
+                        />
+                      </button>
+                    </AppTooltip>
                   </div>
                 </div>
                 <ToggleGroupRoot

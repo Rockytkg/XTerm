@@ -1,4 +1,5 @@
 <script setup>
+import AppTooltip from "../AppTooltip.vue";
 import { ref, watch } from "vue";
 import { SplitterGroup, SplitterPanel, SplitterResizeHandle } from "reka-ui";
 import { useI18n } from "vue-i18n";
@@ -41,14 +42,19 @@ function rememberHeight(height) {
       <slot />
     </SplitterPanel>
     <template v-if="showQueue">
-      <SplitterResizeHandle
-        class="sftp-queue-divider"
+      <AppTooltip
         :disabled="collapsed"
-        :tabindex="collapsed ? -1 : 0"
-        :aria-label="t('sftp.resizeQueue')"
-        :title="collapsed ? undefined : t('sftp.resizeQueue')"
-        @dblclick="!collapsed && queuePanel?.resize(defaultHeight)"
-      />
+        :content="t('sftp.resizeQueue')"
+        side="top"
+      >
+        <SplitterResizeHandle
+          class="sftp-queue-divider"
+          :disabled="collapsed"
+          :tabindex="collapsed ? -1 : 0"
+          :aria-label="t('sftp.resizeQueue')"
+          @dblclick="!collapsed && queuePanel?.resize(defaultHeight)"
+        />
+      </AppTooltip>
       <SplitterPanel
         ref="queuePanel"
         :order="2"

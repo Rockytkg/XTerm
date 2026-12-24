@@ -129,7 +129,6 @@ defineExpose({ focus, containsFocusedElement });
         :class="{ 'is-danger': isContextMenuDangerItem(item) }"
         :disabled="!item.enabled"
         :data-highlighted="index === activeIndex && item.enabled ? '' : undefined"
-        :title="itemLabel(item)"
         tabindex="-1"
         role="menuitem"
         @mousedown.prevent
