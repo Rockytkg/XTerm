@@ -300,22 +300,11 @@ watch(
   },
 );
 
-onMounted(() => {
-  disposed = false;
-  // 捕获阶段 + 非 passive：必须先于 noVNC 的 canvas 监听拿到事件才能拦截，
-  // 且需要 preventDefault 阻止页面滚动。
-  desktopMount.value?.addEventListener("wheel", handleDesktopWheel, {
-    capture: true,
-    passive: false,
-  });
-  void mountRfb();
-});
+onMounted(mountRfb);
 
 onBeforeUnmount(() => {
   disposed = true;
   pendingRfbCredentials = null;
-  desktopMount.value?.removeEventListener("wheel", handleDesktopWheel, { capture: true });
-  wheelAccumulator.reset();
   destroyRfb();
 });
 </script>
@@ -411,6 +400,7 @@ onBeforeUnmount(() => {
       <div
         ref="desktopMount"
         class="vnc-desktop-mount ui-fill-block ui-fill-inline"
+        @wheel.capture="handleDesktopWheel"
       />
 
       <div

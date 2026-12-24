@@ -77,6 +77,7 @@ function createWindowStub() {
   return {
     timers,
     frames,
+    listeners,
     setTimeout(callback) {
       const id = nextTimerId++;
       timers.set(id, callback);
@@ -357,4 +358,17 @@ test("快速移动立即起拖，Escape 取消后松手不会移动文件", asyn
   windowStub.dispatch("mouseup", mouseEvent());
   await settle();
   assert.equal(mockSftpState.calls.length, 0);
+});
+
+test("长按起拖复用按下时的监听，松手后全部释放", () => {
+  const { api, row } = createHarness();
+  api.onMoveMouseDown(mouseEvent({ target: row }));
+  const handlers = () => [...windowStub.listeners.values()].flatMap((set) => [...set]);
+  const pending = handlers();
+  assert.equal(pending.length, 4);
+  windowStub.runTimer(windowStub.timers.keys().next().value);
+  assert.equal(api.moveDragActive.value, true);
+  assert.deepEqual(handlers(), pending);
+  windowStub.dispatch("mouseup", mouseEvent());
+  assert.deepEqual(handlers(), []);
 });

@@ -110,18 +110,18 @@ export function useSftpMoveDrag({
     ghostEl.style.transform = `translate3d(${x + GHOST_OFFSET}px, ${y + GHOST_OFFSET}px, 0)`;
   }
 
-  function clearPendingPress() {
+  function stopTracking() {
     clearLongPressTimer();
     pendingPress = null;
     window.removeEventListener("keydown", onDragKey, true);
-    window.removeEventListener("mousemove", onPendingMouseMove, true);
-    window.removeEventListener("mouseup", onPendingMouseUp, true);
+    window.removeEventListener("mousemove", onDragMouseMove, true);
+    window.removeEventListener("mouseup", onDragMouseUp, true);
     window.removeEventListener("blur", cancelDrag);
   }
 
   function resetDragState() {
     if (activeDrag) activeDrag.active = false;
-    clearPendingPress();
+    stopTracking();
     navigator.reset();
     updateActiveDragFromPointer.cancel();
     removeGhost();
@@ -129,9 +129,6 @@ export function useSftpMoveDrag({
     moveDestination.value = "";
     moveDragActive.value = false;
     document.body.classList.remove("sftp-move-dragging");
-    window.removeEventListener("mousemove", onActiveMouseMove, true);
-    window.removeEventListener("mouseup", onActiveMouseUp, true);
-    window.removeEventListener("blur", cancelDrag);
   }
 
   function sessionSnapshot() {
@@ -218,17 +215,6 @@ export function useSftpMoveDrag({
     }
   }
 
-  async function finishDrag() {
-    if (!activeDrag) {
-      resetDragState();
-      return;
-    }
-    const drag = activeDrag;
-    resetDragState();
-    if (!drag.dropAllowed) return;
-    await commitMove(drag);
-  }
-
   function beginDrag() {
     if (!pendingPress) return;
     const { entry, row, session, sourceDirectory, x, y } = pendingPress;
@@ -238,11 +224,11 @@ export function useSftpMoveDrag({
       isStaleSession(session) ||
       normalizeRemotePath(sourceDirectory) !== normalizeRemotePath(remotePath.value)
     ) {
-      clearPendingPress();
+      stopTracking();
       return;
     }
-    clearPendingPress();
-
+    clearLongPressTimer();
+    pendingPress = null;
     activeDrag = {
       active: true,
       entry,
@@ -257,21 +243,17 @@ export function useSftpMoveDrag({
     document.body.classList.add("sftp-move-dragging");
     createGhost(entry, row, x, y);
     suppressClick = true;
-
-    window.addEventListener("mousemove", onActiveMouseMove, true);
-    window.addEventListener("mouseup", onActiveMouseUp, true);
-    // 切目录移除焦点行时也会触发 blur，只监听窗口自身失焦。
-    window.addEventListener("blur", cancelDrag);
-    window.addEventListener("keydown", onDragKey, true);
   }
 
-  function onPendingMouseMove(event) {
-    if (!pendingPress) {
-      clearPendingPress();
+  function onDragMouseMove(event) {
+    if (event.buttons === 0) return cancelDrag();
+    event.preventDefault();
+    if (activeDrag) {
+      if (isStaleSession(activeDrag.session)) return cancelDrag();
+      event.stopPropagation();
+      updateActiveDragFromPointer(event.clientX, event.clientY);
       return;
     }
-    event.preventDefault();
-    if (event.buttons === 0) return cancelDrag();
     const dx = event.clientX - pendingPress.startX;
     const dy = event.clientY - pendingPress.startY;
     pendingPress.x = event.clientX;
@@ -282,29 +264,16 @@ export function useSftpMoveDrag({
     }
   }
 
-  function onPendingMouseUp(event) {
+  function onDragMouseUp(event) {
     if (event.button !== LEFT_MOUSE_BUTTON) return;
-    clearPendingPress();
-  }
-
-  function onActiveMouseMove(event) {
-    if (!activeDrag) {
-      finishDrag();
-      return;
-    }
-    if (event.buttons === 0 || isStaleSession(activeDrag.session)) return cancelDrag();
-    event.preventDefault();
-    event.stopPropagation();
-    updateActiveDragFromPointer(event.clientX, event.clientY);
-  }
-
-  function onActiveMouseUp(event) {
-    if (event.button !== LEFT_MOUSE_BUTTON) return;
+    if (!activeDrag) return stopTracking();
     event.preventDefault();
     event.stopPropagation();
     updateActiveDragFromPointer(event.clientX, event.clientY, true);
     updateActiveDragFromPointer.flush();
-    finishDrag();
+    const drag = activeDrag;
+    resetDragState();
+    if (drag?.dropAllowed) void commitMove(drag);
   }
 
   function onMoveMouseDown(event) {
@@ -320,7 +289,7 @@ export function useSftpMoveDrag({
 
     event.preventDefault();
     row.focus({ preventScroll: true });
-    clearPendingPress();
+    if (pendingPress) stopTracking();
     pendingPress = {
       entry: { ...entry },
       row,
@@ -332,8 +301,8 @@ export function useSftpMoveDrag({
       y: event.clientY,
     };
     longPressTimer = window.setTimeout(beginDrag, LONG_PRESS_MS);
-    window.addEventListener("mousemove", onPendingMouseMove, true);
-    window.addEventListener("mouseup", onPendingMouseUp, true);
+    window.addEventListener("mousemove", onDragMouseMove, true);
+    window.addEventListener("mouseup", onDragMouseUp, true);
     // 切目录移除焦点行时也会触发 blur，只监听窗口自身失焦。
     window.addEventListener("blur", cancelDrag);
     window.addEventListener("keydown", onDragKey, true);

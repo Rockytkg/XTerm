@@ -1,4 +1,5 @@
 <script setup>
+import { onBeforeUnmount } from "vue";
 import { ToastProvider, TooltipProvider } from "reka-ui";
 import AppShell from "./layouts/AppShell.vue";
 import AppToasts from "./components/AppToasts.vue";
@@ -9,7 +10,7 @@ import { scheduleAutoUpdateCheck } from "./composables/useUpdateChecker";
 import { useWorkspaceStore } from "./stores/workspaceStore";
 
 useWorkspaceStore().init();
-initializeContextMenuService();
+onBeforeUnmount(initializeContextMenuService());
 scheduleAutoUpdateCheck();
 </script>
 

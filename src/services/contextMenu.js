@@ -3,14 +3,11 @@ import {
   readText as readClipboardText,
   writeText as writeClipboardText,
 } from "@tauri-apps/plugin-clipboard-manager";
-import { createAsyncListenerRegistry } from "../utils/asyncListeners";
-import { addDomListener } from "../utils/domListeners";
 import {
   CONTEXT_MENU_LAYOUT,
   contextMenuHeight,
   contextMenuPosition,
   normalizeContextMenuItems,
-  shouldDismissContextMenuForKeyboardInput,
 } from "../utils/contextMenu";
 import { isMacPlatform, isPrimaryModifier } from "../utils/platform";
 import { createLogger } from "../utils/logger";
@@ -19,11 +16,10 @@ const logger = createLogger("frontend.context_menu.service");
 
 const { maxHeight: MENU_MAX_HEIGHT, width: MENU_WIDTH } = CONTEXT_MENU_LAYOUT;
 
-let initialized = false;
+let menuListeners = null;
 let activeMenuActions = new Map();
 // 递增令牌：菜单被关闭或出现新的打开请求时，使进行中的异步打开（剪贴板读取）失效。
 let openToken = 0;
-const asyncListeners = createAsyncListenerRegistry();
 
 /**
  * 菜单的渲染状态。菜单始终在主窗口内以 DOM 渲染（components/ContextMenu.vue），
@@ -387,9 +383,11 @@ function preserveModalForMenuInteraction(event) {
 }
 
 function dismissMenu() {
-  openToken += 1;
-  activeMenuActions = new Map();
   if (!contextMenuState.visible) return;
+  menuListeners.abort();
+  menuListeners = null;
+  openToken += 1;
+  activeMenuActions.clear();
   contextMenuState.visible = false;
   contextMenuState.items = [];
   contextMenuState.preserveFocus = false;
@@ -419,6 +417,8 @@ function openMenu(items, context, nativeEvent, preserveFocus) {
   contextMenuState.x = x;
   contextMenuState.y = y;
   contextMenuState.preserveFocus = preserveFocus;
+  menuListeners = new AbortController();
+  bindMenuDismissal(menuListeners.signal);
   contextMenuState.visible = true;
 }
 
@@ -432,98 +432,59 @@ export async function activateContextMenuItem(id) {
 }
 
 export function initializeContextMenuService() {
-  if (initialized) return;
-  initialized = true;
+  const controller = new AbortController();
+  const { signal } = controller;
+  document.addEventListener(
+    "contextmenu",
+    (event) => {
+      if (!event.defaultPrevented) void openContextMenu(event);
+    },
+    { signal },
+  );
+  document.addEventListener("keydown", handleEditHistoryShortcut, { signal });
+  // 必须先于 Reka UI 注册，即使菜单动作已收起菜单，也要隔离同一次冒泡事件。
+  document.addEventListener("pointerdown", preserveModalForMenuInteraction, { signal });
+  document.addEventListener("click", preserveModalForMenuInteraction, { signal });
+  return () => {
+    controller.abort();
+    dismissMenu();
+  };
+}
 
-  asyncListeners.add(
-    addDomListener(document, "contextmenu", (event) => {
-      if (event.defaultPrevented) return;
-      openContextMenu(event);
-    }),
+function bindMenuDismissal(signal) {
+  const capture = { capture: true, signal };
+  // 终端保留焦点时，按键不会到达菜单面板。
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+      if (event.key === "Escape" || event.key === "Tab" || contextMenuState.preserveFocus) {
+        dismissMenu();
+      }
+    },
+    capture,
   );
 
-  // Terminal input keeps focus, so its keydown never reaches the menu panel.
-  // Dismiss in capture phase before the focused control handles the same key.
-  asyncListeners.add(
-    addDomListener(
-      document,
-      "keydown",
-      (event) => {
-        if (!contextMenuState.visible) return;
-        if (event.key === "Escape") {
-          event.preventDefault();
-          event.stopImmediatePropagation();
-          dismissMenu();
-          return;
-        }
-        if (event.key === "Tab") {
-          dismissMenu();
-          return;
-        }
-        if (
-          shouldDismissContextMenuForKeyboardInput({
-            menuVisible: contextMenuState.visible,
-            preserveFocus: contextMenuState.preserveFocus,
-          })
-        ) {
-          dismissMenu();
-        }
-      },
-      true,
-    ),
+  // DialogOverlay 会取消 pointerdown，后续兼容鼠标事件可能不会派发。
+  document.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (event.button !== 2 && !isContextMenuTarget(event.target)) dismissMenu();
+    },
+    capture,
   );
-
-  // 输入框撤销/重做快捷键兜底（见 handleEditHistoryShortcut 注释）。
-  asyncListeners.add(addDomListener(document, "keydown", handleEditHistoryShortcut));
-
-  // Click-to-dismiss：在捕获阶段收起菜单外的交互，菜单根节点内的事件继续
-  // 传播到按钮，以便由 Vue 的 click 处理器执行动作。
-  // 必须用 pointerdown 而不是 mousedown：Reka UI 的 DialogOverlay 会对落在自身的
-  // 左键 pointerdown 调 preventDefault（DialogOverlayImpl 的 withModifiers prevent），
-  // pointerdown 被取消后浏览器不再派发 mousedown/mouseup/click 兼容鼠标事件，
-  // 遮罩点击若靠 mousedown 监听就永远收不到，模态框关了菜单却残留。
-  asyncListeners.add(
-    addDomListener(
-      document,
-      "pointerdown",
-      (event) => {
-        if (event.button === 2) return;
-        if (isContextMenuTarget(event.target)) return;
-        if (contextMenuState.visible) {
-          dismissMenu();
-        }
-      },
-      true,
-    ),
+  document.addEventListener(
+    "scroll",
+    (event) => {
+      if (!isContextMenuTarget(event.target)) dismissMenu();
+    },
+    capture,
   );
-
-  // 菜单通过 Teleport 位于 DialogContent 外部，但仍属于当前交互链路。
-  // 在 document 冒泡阶段隔离菜单事件，避免模态框误判为点击外部而关闭。
-  asyncListeners.add(addDomListener(document, "pointerdown", preserveModalForMenuInteraction));
-  asyncListeners.add(addDomListener(document, "click", preserveModalForMenuInteraction));
-
-  asyncListeners.add(
-    addDomListener(window, "blur", () => {
-      if (contextMenuState.visible) dismissMenu();
-    }),
-  );
-
-  // 与原生菜单一致：视口缩放或菜单外滚动时收起（菜单自身滚动除外）。
-  asyncListeners.add(
-    addDomListener(window, "resize", () => {
-      if (contextMenuState.visible) dismissMenu();
-    }),
-  );
-  asyncListeners.add(
-    addDomListener(
-      document,
-      "scroll",
-      (event) => {
-        if (contextMenuState.visible && !isContextMenuTarget(event.target)) dismissMenu();
-      },
-      true,
-    ),
-  );
+  window.addEventListener("blur", dismissMenu, { signal });
+  window.addEventListener("resize", dismissMenu, { signal });
 }
 
 export function dismissContextMenu() {
@@ -534,8 +495,6 @@ export async function openContextMenu(
   nativeEvent,
   { items = [], suppressDefaultEditItems = false, preserveFocus = false } = {},
 ) {
-  initializeContextMenuService();
-
   const context = buildEditContext(nativeEvent);
   const providedItems = normalizeContextMenuItems(items);
   const editItems =

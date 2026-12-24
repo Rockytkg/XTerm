@@ -8,33 +8,8 @@ import {
   isContextMenuDangerItem,
   nextActivatableMenuIndex,
   normalizeContextMenuItems,
-  shouldDismissContextMenuForKeyboardInput,
   typeaheadMenuIndex,
 } from "../src/utils/contextMenu.js";
-
-test("keyboard input dismisses only a visible context menu that preserves focus", () => {
-  assert.equal(
-    shouldDismissContextMenuForKeyboardInput({
-      menuVisible: true,
-      preserveFocus: false,
-    }),
-    false,
-  );
-  assert.equal(
-    shouldDismissContextMenuForKeyboardInput({
-      menuVisible: true,
-      preserveFocus: true,
-    }),
-    true,
-  );
-  assert.equal(
-    shouldDismissContextMenuForKeyboardInput({
-      menuVisible: false,
-      preserveFocus: true,
-    }),
-    false,
-  );
-});
 
 test("danger menu items are detected by tone or delete-ish id", () => {
   assert.equal(isContextMenuDangerItem({ id: "sftp-delete" }), true);
@@ -183,4 +158,54 @@ test("menu position clamps into the safe margin on tiny viewports", () => {
   });
   assert.equal(x, CONTEXT_MENU_LAYOUT.screenMargin);
   assert.equal(y, CONTEXT_MENU_LAYOUT.screenMargin);
+});
+
+test("菜单只在打开时监听外部交互，卸载服务后释放全部监听", async (t) => {
+  const { register } = await import("node:module");
+  const { getEventListeners } = await import("node:events");
+  register("./helpers/mockSftpServiceLoader.mjs", import.meta.url);
+  const menu = await import("../src/services/contextMenu.js");
+  const globals = {
+    document: new EventTarget(),
+    window: new EventTarget(),
+    Element: class {},
+    HTMLInputElement: class {},
+    HTMLTextAreaElement: class {},
+  };
+  Object.assign(globalThis, globals);
+  t.after(() => {
+    for (const key of Object.keys(globals)) delete globalThis[key];
+  });
+  const dispose = menu.initializeContextMenuService();
+  const counts = () => [
+    ...["keydown", "pointerdown", "scroll", "contextmenu", "click"].map(
+      (type) => getEventListeners(document, type).length,
+    ),
+    getEventListeners(window, "blur").length,
+    getEventListeners(window, "resize").length,
+  ];
+  const idle = [1, 1, 0, 1, 1, 0, 0];
+  assert.deepEqual(counts(), idle);
+  const open = (preserveFocus = false) =>
+    menu.openContextMenu(null, { items: [{ id: "test" }], preserveFocus });
+  const typeKey = () => document.dispatchEvent(Object.assign(new Event("keydown"), { key: "a" }));
+  await open();
+  await open();
+  assert.deepEqual(counts(), [2, 2, 1, 1, 1, 1, 1]);
+  typeKey();
+  assert.equal(menu.contextMenuState.visible, true);
+  await open(true);
+  typeKey();
+  assert.equal(menu.contextMenuState.visible, false);
+  assert.deepEqual(counts(), idle);
+  await open();
+  window.dispatchEvent(new Event("blur"));
+  assert.equal(menu.contextMenuState.visible, false);
+  assert.deepEqual(counts(), idle);
+  await open();
+  dispose();
+  assert.deepEqual(
+    counts(),
+    idle.map(() => 0),
+  );
 });

@@ -38,9 +38,7 @@ test("scale modes have distinct icons", () => {
 
 test("VNC retries RFB mounting after the template ref is available", () => {
   const component = source("src/components/VncDesktopPane.vue");
-  const mounted = component.match(/onMounted\(\(\) => \{([\s\S]*?)\n\}\);/)?.[1];
-  assert.ok(mounted);
-  assert.match(mounted, /void mountRfb\(\)/);
+  assert.match(component, /onMounted\(mountRfb\)/);
 });
 
 test("VNC fullscreen overrides noVNC inline cursor hiding", () => {

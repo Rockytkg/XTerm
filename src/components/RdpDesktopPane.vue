@@ -402,8 +402,6 @@ onMounted(() => {
   if (desktopSize.value.width && desktopSize.value.height) {
     applyDesktopSize(desktopSize.value.width, desktopSize.value.height);
   }
-  // 非 passive：需要 preventDefault 阻止页面滚动。
-  desktopViewport.value?.addEventListener("wheel", handleDesktopWheel, { passive: false });
   resizeObserver = new ResizeObserver(() => {
     const viewport = desktopViewport.value;
     if (!viewport) return;
@@ -414,7 +412,6 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
-  desktopViewport.value?.removeEventListener("wheel", handleDesktopWheel);
   resizeObserver?.disconnect();
   resizeObserver = null;
   destroyBridge();
@@ -524,6 +521,7 @@ onBeforeUnmount(() => {
         ref="desktopViewport"
         class="rdp-viewport"
         :class="`rdp-viewport--${effectiveScaleMode}`"
+        @wheel="handleDesktopWheel"
       >
         <!-- tabindex 使画布可聚焦以接收键盘输入；IME 组合输入暂不支持
              （只转发物理扫描码），中文输入需要在远端切输入法。

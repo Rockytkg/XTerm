@@ -617,10 +617,6 @@ function setupTerminal() {
   loadTerminalAddon("scrollbar-auto-hide", () => new TerminalScrollbarAutoHideAddon());
   syncSearchOpenRequest();
   terminalOptionalAddons.schedulePostOpenTerminalAddons(generation);
-  terminalMount.value.addEventListener("wheel", handleTerminalWheel, {
-    passive: false,
-    capture: true,
-  });
   if (isForegroundRuntime()) {
     terminalResizeAddon.fitIfNeeded();
   }
@@ -951,7 +947,6 @@ onBeforeUnmount(() => {
   terminalDragDrop.disposeDragDropListener();
   void sessionRuntimeController.deactivate();
   terminalSessionRuntime?.dispose();
-  terminalMount.value?.removeEventListener("wheel", handleTerminalWheel, { capture: true });
   disposeTerminalAddons();
   terminal?.dispose();
 });
@@ -978,6 +973,7 @@ onBeforeUnmount(() => {
       <div
         ref="terminalMount"
         class="terminal-mount ui-fill-block ui-fill-inline"
+        @wheel.capture="handleTerminalWheel"
       />
     </section>
   </article>
