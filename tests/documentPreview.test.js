@@ -41,3 +41,48 @@ test("稀疏工作表在展开超大区域前停止", async () => {
   const result = await convert("sheet", write(book, { type: "array", bookType: "xlsx" }));
   assert.equal(result.error, "tooLarge");
 });
+
+test("Markdown 代码高亮保留原文并转义 HTML", async () => {
+  const code = 'const title = "<b>&amp;</b>";';
+  const { html } = await convert("markdown", "```js\n" + code + "\n```");
+  assert.match(html, /class="tok-keyword">const/);
+  assert.match(html, /class="tok-string"/);
+  assert.ok(html.includes("&lt;b&gt;&amp;amp;&lt;/b&gt;"));
+  assert.ok(!html.includes("<b>"));
+});
+
+test("Markdown 未知语言及超长代码块保留普通代码格式", async () => {
+  for (const [name, text] of [
+    ["unknown-lang", "<div>"],
+    ["js", "const x = 1;".repeat(10000)],
+  ]) {
+    const { html } = await convert("markdown", "```" + name + "\n" + text + "\n```");
+    assert.ok(html.includes("<pre><code"));
+    assert.ok(!html.includes("<span"));
+    assert.ok(!html.includes("<div>"));
+  }
+});
+
+test("Markdown 行内、独立公式按顺序渲染，跳过行内代码和围栏", async () => {
+  const { html, formulas } = await convert(
+    "markdown",
+    "已知$x^2$，求值。\n\n$$\n\\frac{1}{2}\n$$\n\n$$a+b$$\n\n`$x$`\n\n```txt\n$y$\n```",
+  );
+  assert.equal(formulas.length, 3);
+  assert.match(formulas[0], /<msup>/);
+  assert.match(formulas[1], /<mfrac>/);
+  assert.match(formulas[2], /katex-display/);
+  assert.ok(html.includes("<code>$x$</code>"));
+  assert.ok(html.includes("$y$"));
+});
+
+test("错误公式、转义和金额保留原文，公式不能加载外部资源", async () => {
+  const { html, formulas } = await convert(
+    "markdown",
+    "支付 $10 和 $20，\\$x\\$。\n\n$\\badcommand{x}$\n\n$\\includegraphics{https://example.org/a}$",
+  );
+  assert.match(html, /\$10 和 \$20/);
+  assert.ok(html.includes("$x$"));
+  assert.ok(html.includes("$\\badcommand{x}$"));
+  assert.ok(!formulas.join("").includes("<img"));
+});

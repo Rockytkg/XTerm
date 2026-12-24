@@ -455,7 +455,7 @@ function onPreviewKey(event) {
           v-else
           ref="container"
           class="preview-content"
-          :class="{ plain: kind === 'text', sheet }"
+          :class="{ plain: kind === 'text', markdown: kind === 'markdown', sheet }"
           tabindex="0"
         />
         <p
@@ -579,8 +579,7 @@ function onPreviewKey(event) {
   user-select: none;
   overflow-anchor: none;
   overscroll-behavior: contain;
-  background: repeating-conic-gradient(var(--bg-secondary) 0 25%, var(--bg-primary) 0 50%) 0 / 20px
-    20px;
+  background: #e8e9eb;
 
   &.enlarged { cursor: grab; }
 
@@ -589,7 +588,8 @@ function onPreviewKey(event) {
     flex: none;
     max-width: none;
     height: auto;
-    box-shadow: 0 2px 12px rgb(0 0 0 / 12%);
+    background: repeating-conic-gradient(#ececec 0 25%, #fff 0 50%) 0 / 16px 16px;
+    box-shadow: 0 0 0 1px rgb(0 0 0 / 7%), 0 4px 18px rgb(0 0 0 / 12%);
   }
 }
 
@@ -601,6 +601,7 @@ function onPreviewKey(event) {
   overflow-wrap: anywhere;
 
   &.sheet :deep(table) {
+    margin-bottom: 0.8em;
     width: max-content;
     font-size: 14px;
     border-collapse: collapse;
@@ -611,54 +612,29 @@ function onPreviewKey(event) {
 
   &.sheet :deep(td) {
     padding: 2px 5px;
-    border-color: #d4d7dc;
+    border: 1px solid #d4d7dc;
+    white-space: pre;
     vertical-align: bottom;
   }
 
-  &.plain,
-  :deep(pre) {
+  &.plain {
     white-space: pre-wrap;
     font-family: monospace;
   }
 
-  :deep(h1) {
-    font-size: 2em;
-  }
-
-  :deep(h2) {
+  &.sheet :deep(h2) {
+    margin-bottom: 0.8em;
     font-size: 1.5em;
-  }
-
-  :deep(:is(h1, h2, h3, h4, h5, h6, th, strong)) {
     font-weight: 600;
   }
 
-  :deep(:is(p, pre, table, ul, ol, blockquote, h1, h2, h3)) {
-    margin-bottom: 0.8em;
-  }
-
-  :deep(ul) {
-    list-style: disc;
-    padding-left: 2em;
-  }
-
-  :deep(ol) {
-    list-style: decimal;
-    padding-left: 2em;
-  }
-
-  :deep(:is(th, td)) {
-    border: 1px solid var(--border);
-    padding: 0.3em 0.7em;
-    white-space: pre;
-  }
-
-  :deep(:is(pre, code, th, blockquote)) {
-    background: var(--bg-secondary);
-  }
-
-  :deep(:is(pre, blockquote)) {
-    padding: 0.7em;
+  &.plain,
+  &.markdown {
+    background: #fff;
+    color: #202630;
+    color-scheme: light;
   }
 }
 </style>
+
+<style lang="scss" src="./markdownPreview.scss"></style>

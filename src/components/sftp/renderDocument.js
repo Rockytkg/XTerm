@@ -2,24 +2,48 @@ export async function renderDocument(file, kind, signal) {
   signal.throwIfAborted();
   const worker = new Worker(new URL("./document.worker.js", import.meta.url), { type: "module" });
   try {
-    const { html, sheets } = await new Promise((resolve, reject) => {
+    const { html, sheets, formulas } = await new Promise((resolve, reject) => {
       signal.addEventListener("abort", () => reject(signal.reason), { once: true });
       worker.onerror = reject;
       worker.onmessage = ({ data }) => (data.error ? reject(new Error(data.error)) : resolve(data));
       worker.postMessage({ file, kind });
     });
     if (sheets) return renderSheets(sheets);
-    const { default: purifier } = await import("dompurify");
+    const [{ default: purifier }] = await Promise.all([
+      import("dompurify"),
+      formulas.length && import("katex/dist/katex.min.css"),
+    ]);
+    signal.throwIfAborted();
     // 只允许文档结构，禁止链接、外部资源、表单和自定义样式。
-    return purifier.sanitize(html, {
+    const fragment = purifier.sanitize(html, {
       RETURN_DOM_FRAGMENT: true,
       ALLOWED_TAGS:
-        "p br hr h1 h2 h3 h4 h5 h6 blockquote pre code strong b em i del s sub sup u ul ol li table thead tbody tr th td".split(
+        "p br hr h1 h2 h3 h4 h5 h6 blockquote pre code span strong b em i del s sub sup u ul ol li table thead tbody tr th td".split(
           " ",
         ),
-      ALLOWED_ATTR: ["colspan", "rowspan", "start"],
+      ALLOWED_ATTR: ["colspan", "rowspan", "start", "class"],
       ALLOW_DATA_ATTR: false,
     });
+    // 文档中的原始 HTML 不能借 class 套用应用样式。
+    for (const node of fragment.querySelectorAll("[class]")) {
+      const classes = node.className;
+      if (
+        node.matches("pre > code > span") &&
+        /^tok-[a-zA-Z0-9]+( tok-[a-zA-Z0-9]+)*$/.test(classes)
+      )
+        continue;
+      node.removeAttribute("class");
+      const formula = /^formula-(\d+)$/.exec(classes);
+      if (node.localName === "span" && formula && formulas[formula[1]]) {
+        // 仅插入 worker 中 KaTeX 在 trust:false 下生成的内容，每个结果仅使用一次。
+        node.innerHTML = formulas[formula[1]];
+        formulas[formula[1]] = null;
+      }
+      if (node.matches("pre > code") && /^language-[\w.+#-]{1,32}$/.test(classes)) {
+        node.parentElement.dataset.language = classes.slice(9);
+      }
+    }
+    return fragment;
   } finally {
     worker.terminate();
   }

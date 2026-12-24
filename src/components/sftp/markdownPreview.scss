@@ -1,0 +1,223 @@
+// 仅作用于经过清洗的 Markdown 文档，避免修改工作表、Word 或应用主题。
+.preview-content.markdown {
+  padding: clamp(16px, 4cqw, 48px);
+  line-height: 1.75;
+
+  > div {
+    max-width: 880px;
+    margin: auto;
+  }
+
+  :is(p, pre, table, ul, ol, blockquote) {
+    margin: 0 0 1em;
+  }
+
+  :is(h1, h2, h3, h4, h5, h6) {
+    line-height: 1.35;
+    margin: 1.5em 0 0.65em;
+    font-weight: 650;
+    text-wrap: balance;
+  }
+
+  :is(h1, h2) {
+    padding-bottom: 0.3em;
+    border-bottom: 1px solid #dce1e7;
+    letter-spacing: -0.02em;
+  }
+
+  h1 {
+    font-size: 2em;
+  }
+
+  h2 {
+    font-size: 1.5em;
+  }
+
+  h3 {
+    font-size: 1.25em;
+  }
+
+  h4 {
+    font-size: 1.1em;
+  }
+
+  h5 {
+    font-size: 1em;
+  }
+
+  h6 {
+    font-size: 0.95em;
+    color: #59636e;
+  }
+
+  strong {
+    font-weight: 650;
+  }
+
+  > div > :first-child {
+    margin-top: 0;
+  }
+
+  hr {
+    margin: 1.8em 0;
+    border: 0;
+    border-top: 2px solid #dce1e7;
+  }
+
+  blockquote {
+    border-left: 3px solid #91a8c5;
+    border-radius: 0 6px 6px 0;
+    padding: 0.65em 1em;
+    background: #f7f9fc;
+    color: #475569;
+
+    > :last-child {
+      margin-bottom: 0;
+    }
+  }
+
+  :is(ol, ul) {
+    padding-left: 1.7em;
+  }
+
+  ol {
+    list-style: decimal;
+  }
+
+  ul {
+    list-style: disc;
+  }
+
+  li::marker {
+    color: #59677a;
+  }
+
+  li + li {
+    margin-top: 0.2em;
+  }
+
+  li :is(ul, ol) {
+    margin: 0.2em 0;
+  }
+
+  li ul {
+    list-style: circle;
+  }
+
+  li li ul {
+    list-style: square;
+  }
+
+  table {
+    display: block;
+    overflow-x: auto;
+    border-collapse: collapse;
+    font-size: 0.94em;
+  }
+
+  :is(th, td) {
+    border: 1px solid #dce1e7;
+    padding: 0.4em 0.85em;
+    white-space: nowrap;
+  }
+
+  th {
+    font-weight: 600;
+    background: #f0f3f6;
+  }
+
+  tbody tr:nth-child(even) {
+    background: #f8fafc;
+  }
+
+  code,
+  pre {
+    font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+    font-variant-ligatures: none;
+  }
+
+  :not(pre) > code {
+    font-size: 0.88em;
+    color: #94315a;
+    background: #f8f2f5;
+    border: 1px solid #eedfe6;
+    padding: 0.1em 0.33em;
+    border-radius: 5px;
+    box-decoration-break: clone;
+  }
+
+  pre {
+    overflow-x: auto;
+    color: #242d3b;
+    background: #f7f9fc;
+    border: 1px solid #dce3ec;
+    border-radius: 9px;
+    font-size: 0.9em;
+    line-height: 1.65;
+    tab-size: 4;
+    white-space: pre;
+    overflow-wrap: normal;
+    box-shadow: 0 1px 2px rgb(27 40 60 / 4%);
+
+    &[data-language]::before {
+      content: attr(data-language);
+      display: block;
+      border-bottom: 1px solid #dce3ec;
+      padding: 0.45em 1.35em;
+      background: #eef2f7;
+      color: #485870;
+      font-size: 0.88em;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      user-select: none;
+    }
+
+    &:has(> code) {
+      overflow: hidden;
+    }
+
+    > code {
+      display: block;
+      padding: 1em 1.2em;
+      overflow-x: auto;
+      scrollbar-width: thin;
+      font-size: inherit;
+    }
+  }
+
+  .tok-comment {
+    color: #5e6e81;
+    font-style: italic;
+  }
+
+  :is(.tok-keyword, .tok-operator, .tok-deleted) {
+    color: #b42339;
+  }
+
+  :is(.tok-string, .tok-inserted) {
+    color: #116329;
+  }
+
+  :is(.tok-string2, .tok-meta) {
+    color: #995000;
+  }
+  /* stylelint-disable selector-class-pattern -- Lezer classHighlighter 的固定类名 */
+  :is(.tok-number, .tok-bool, .tok-atom, .tok-propertyName) {
+    color: #0550ae;
+  }
+
+  :is(.tok-definition, .tok-className, .tok-typeName) {
+    color: #6639ba;
+  }
+  /* stylelint-enable selector-class-pattern */
+
+  .katex {
+    font-size: 1.08em;
+  }
+
+  .katex-display {
+    overflow: auto hidden;
+    padding: 0.6em 0;
+    margin: 0.75em 0;
+  }
+}

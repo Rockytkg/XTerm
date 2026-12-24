@@ -1,8 +1,8 @@
 // 每次预览独占一个 worker，关闭文件即可中断解析并释放工作簿。
 async function convert(file, kind) {
   if (kind === "markdown") {
-    const { marked } = await import("marked");
-    return { html: marked.parse(await file.text()) };
+    const { renderMarkdown } = await import("./markdownPreview.js");
+    return renderMarkdown(await file.text());
   }
   const { read, utils } = await import("@stackline/xlsx");
   const book = read(await file.arrayBuffer(), { cellHTML: false, cellStyles: true });
