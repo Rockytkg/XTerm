@@ -61,6 +61,11 @@ function currentTabIds() {
   return props.tabs.map((tab) => tab.id);
 }
 
+// Reka 在 mousedown 选中会话，提前 preventDefault 会取消选择。
+function preventTabFocus(event) {
+  if (event.target.closest('[role="tab"]')) event.preventDefault();
+}
+
 function selectTab(id) {
   if (!id || isSelectionSuppressed()) return;
   emit("select", id);
@@ -86,13 +91,12 @@ function openConnectDialog() {
     activation-mode="manual"
     @update:model-value="selectTab"
   >
-    <!-- Trigger 在 mousedown 选中会话，冒泡到列表后再阻止浏览器把焦点移回标签。 -->
     <TabsList
       ref="tabListRef"
       as="div"
       class="workspace-tabbar-scroll"
       :class="{ 'workspace-tabbar-scroll-dragging': dragging }"
-      @mousedown.left.prevent
+      @mousedown.left="preventTabFocus"
     >
       <TabsTrigger
         v-for="tab in tabs"

@@ -1,19 +1,9 @@
-import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { ref } from "vue";
 import { useSortableList } from "./useSortableList";
 
-// 工作区会话标签的横向拖拽排序：排序骨架复用 useSortableList，这里只保留
-// 标签特有的 Sortable 参数（横向布局、状态类名、单标签仍可拖、关闭按钮过滤）
-// 与生命周期绑定；拖拽后的选中抑制沿用 composable 的 180ms 点击抑制。
 export function useWorkspaceTabDragSort({ getTabIds, onReorder }) {
   const listRef = ref(null);
-  const {
-    dragging,
-    isClickSuppressed,
-    sortableCleanup,
-    createSortable,
-    destroySortable,
-    syncSortableOrder,
-  } = useSortableList({
+  const { dragging, isClickSuppressed } = useSortableList({
     listRef,
     ids: getTabIds,
     draggable: ".workspace-session-tab-item",
@@ -34,20 +24,5 @@ export function useWorkspaceTabDragSort({ getTabIds, onReorder }) {
     onReorder,
   });
 
-  onMounted(() => {
-    nextTick(createSortable);
-    sortableCleanup.bindReleaseCleanup();
-  });
-
-  onBeforeUnmount(() => {
-    destroySortable();
-    sortableCleanup.unbindReleaseCleanup();
-  });
-
-  return {
-    dragging,
-    isSelectionSuppressed: isClickSuppressed,
-    listRef,
-    syncSortableOrder,
-  };
+  return { dragging, isSelectionSuppressed: isClickSuppressed, listRef };
 }

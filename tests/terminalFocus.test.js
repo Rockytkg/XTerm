@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { effectScope, nextTick, ref, watch } from "vue";
+import { releaseTerminalFocus } from "../src/utils/focusGuards.js";
 import { modalStack } from "../src/composables/modalStack.js";
 import { useTerminalFocus } from "../src/composables/useTerminalFocus.js";
 import { focusTerminal, registerScriptBridge } from "../src/services/scripting/bridges.js";
@@ -223,4 +224,28 @@ test("窗口恢复只执行一次有效请求，卸载后取消未完成的聚�
     await nextTick();
     assert.deepEqual(events, stop ? [] : ["focus"]);
   }
+});
+
+test("点击标签栏空白、标题栏或分隔条释放终端，终端内选区和右键不受影响", (t) => {
+  const screen = {};
+  const mount = { contains: (target) => target === screen };
+  const input = {
+    closest: (selector) => (selector === ".terminal-mount" ? mount : null),
+    blur: t.mock.fn(),
+  };
+  const ownerDocument = { activeElement: input };
+  const currentTarget = { ownerDocument };
+  const press = (target, button = 0) => releaseTerminalFocus({ currentTarget, target, button });
+
+  press(screen);
+  press({}, 1);
+  press({}, 2);
+  assert.equal(input.blur.mock.callCount(), 0);
+  for (const area of ["horizontal", "shell-titlebar", "splitter"]) press({ area });
+  assert.equal(input.blur.mock.callCount(), 3);
+
+  const field = { closest: () => null, blur: t.mock.fn() };
+  ownerDocument.activeElement = field;
+  press({});
+  assert.equal(field.blur.mock.callCount(), 0);
 });

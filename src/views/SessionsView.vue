@@ -1,5 +1,5 @@
 <script setup>
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { storeToRefs } from "pinia";
 import { Network, Pencil, Plus, Trash2 } from "@lucide/vue";
@@ -35,23 +35,22 @@ function connectionIds() {
   return connectionProfiles.value.map((connection) => connection.id);
 }
 
-const { dragging, sortableCleanup, consumeSuppressedClick, createSortable, destroySortable } =
-  useSortableList({
-    listRef,
-    ids: connectionIds,
-    draggable: ".session-card",
-    filter: ".session-card-actions, .session-card-actions *",
-    delay: 0,
-    delayOnTouchOnly: true,
-    onReorder: reorderConnections,
-    onReorderError(error) {
-      showToast({
-        type: "error",
-        title: t("notifications.connectionOrderSaveFailed"),
-        message: String(error),
-      });
-    },
-  });
+const { dragging, consumeSuppressedClick } = useSortableList({
+  listRef,
+  ids: connectionIds,
+  draggable: ".session-card",
+  filter: ".session-card-actions, .session-card-actions *",
+  delay: 0,
+  delayOnTouchOnly: true,
+  onReorder: reorderConnections,
+  onReorderError(error) {
+    showToast({
+      type: "error",
+      title: t("notifications.connectionOrderSaveFailed"),
+      message: String(error),
+    });
+  },
+});
 
 async function onSave({ id }) {
   logger.info("connection.save", id, editingConn.value ? "(edit)" : "(new)");
@@ -161,16 +160,6 @@ watch(
   openConnectionEditorFromRoute,
   { immediate: true },
 );
-
-onMounted(() => {
-  nextTick(createSortable);
-  sortableCleanup.bindReleaseCleanup();
-});
-
-onBeforeUnmount(() => {
-  destroySortable();
-  sortableCleanup.unbindReleaseCleanup();
-});
 </script>
 
 <template>

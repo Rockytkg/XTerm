@@ -38,16 +38,12 @@ export function useSortableList({
   swapThreshold = 0.62,
   minItems = 2,
   classNames = DEFAULT_CLASS_NAMES,
-  enabled = () => true,
-  onStart,
-  onDragEnd,
   onReorder,
   onReorderError,
 }) {
   const dragging = ref(false);
   let sortable = null;
-  let suppressClickTimer = 0;
-  let suppressNextClick = false;
+  let suppressUntil = 0;
   const sortableCleanup = createSortableCleanup({
     classNames: [classNames.chosen, classNames.ghost, classNames.drag, classNames.fallback],
     onReset: () => {
@@ -55,32 +51,13 @@ export function useSortableList({
     },
   });
 
-  // 拖拽释放后 click 紧跟 pointerup 触发，180ms 窗口内视为拖拽误触吞掉；
-  // onStart/onEnd 双重武装，长按超过窗口期的拖拽由 onEnd 重新计时。
-  function suppressUpcomingClick() {
-    suppressNextClick = true;
-    if (suppressClickTimer) window.clearTimeout(suppressClickTimer);
-    suppressClickTimer = window.setTimeout(() => {
-      suppressNextClick = false;
-      suppressClickTimer = 0;
-    }, CLICK_SUPPRESS_MS);
-  }
-
-  function clearClickSuppression() {
-    suppressNextClick = false;
-    if (suppressClickTimer) {
-      window.clearTimeout(suppressClickTimer);
-      suppressClickTimer = 0;
-    }
-  }
-
   function isClickSuppressed() {
-    return dragging.value || suppressNextClick;
+    return dragging.value || performance.now() < suppressUntil;
   }
 
   function consumeSuppressedClick() {
     if (!isClickSuppressed()) return false;
-    clearClickSuppression();
+    suppressUntil = 0;
     return true;
   }
 
@@ -96,7 +73,7 @@ export function useSortableList({
 
   function createSortable() {
     const list = elementFromRef(listRef);
-    if (!list || sortable || !enabled()) return;
+    if (!list) return;
 
     sortable = Sortable.create(list, {
       ...getSortableMotion(),
@@ -122,16 +99,14 @@ export function useSortableList({
       dragClass: classNames.drag,
       filter,
       preventOnFilter: false,
+      onChoose: sortableCleanup.begin,
+      onUnchoose: sortableCleanup.finish,
       onStart() {
         dragging.value = true;
-        suppressUpcomingClick();
-        onStart?.();
       },
       async onEnd() {
         const nextOrder = sortable.toArray().filter(Boolean);
-        sortableCleanup.resetSortableState();
-        suppressUpcomingClick();
-        onDragEnd?.();
+        suppressUntil = performance.now() + CLICK_SUPPRESS_MS;
 
         if (!sameOrder(nextOrder, ids())) {
           try {
@@ -143,9 +118,6 @@ export function useSortableList({
 
         nextTick(syncSortableOrder);
       },
-      onUnchoose() {
-        sortableCleanup.resetSortableState();
-      },
     });
 
     syncSortableOrder();
@@ -154,11 +126,21 @@ export function useSortableList({
   function destroySortable() {
     sortable?.destroy();
     sortable = null;
-    dragging.value = false;
-    clearClickSuppression();
+    sortableCleanup.finish();
+    suppressUntil = 0;
   }
 
-  watch(() => (enabled() ? ids().join(ORDER_SEPARATOR) : null), syncSortableOrder, {
+  // 模板引用随列表挂载、切换布局和空状态变化，清理函数也会在组件卸载时执行。
+  watch(
+    listRef,
+    (_, __, onCleanup) => {
+      createSortable();
+      onCleanup(destroySortable);
+    },
+    { flush: "post" },
+  );
+
+  watch(() => ids().join(ORDER_SEPARATOR), syncSortableOrder, {
     flush: "post",
   });
 
@@ -166,24 +148,5 @@ export function useSortableList({
     sortable?.option("animation", getSortableMotion().animation);
   });
 
-  // enabled 动态开关：关闭即销毁；重新打开时 listRef 可能随 v-else 刚换回
-  // 挂载，等 nextTick 让模板落完再创建。
-  watch(enabled, async (isEnabled) => {
-    if (!isEnabled) {
-      destroySortable();
-      return;
-    }
-    await nextTick();
-    createSortable();
-  });
-
-  return {
-    dragging,
-    sortableCleanup,
-    isClickSuppressed,
-    consumeSuppressedClick,
-    createSortable,
-    destroySortable,
-    syncSortableOrder,
-  };
+  return { dragging, isClickSuppressed, consumeSuppressedClick };
 }

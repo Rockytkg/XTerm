@@ -1,7 +1,7 @@
 <script setup>
 import { DialogContent } from "../components/ModalContent.js";
 import ModalPortal from "../components/ModalPortal.vue";
-import { ref, computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, watch } from "vue";
+import { ref, computed, defineAsyncComponent, onBeforeUnmount, onMounted, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 import {
@@ -104,10 +104,6 @@ onMounted(async () => {
   await loadCredentialState();
   if (unmounted) return;
   openCredentialEditorFromRoute();
-  await nextTick();
-  if (unmounted) return;
-  createSortable();
-  sortableCleanup.bindReleaseCleanup();
 });
 
 const credentialLayoutMode = computed({
@@ -304,14 +300,13 @@ function credentialIds() {
   return credentials.value.map((credential) => credential.id);
 }
 
-const { dragging, sortableCleanup, createSortable, destroySortable } = useSortableList({
+const { dragging } = useSortableList({
   listRef,
   ids: credentialIds,
   draggable: ".cred-card",
   filter: ".cred-card-actions, .cred-card-actions *",
   delay: 170,
   delayOnTouchOnly: false,
-  enabled: () => !isGraphLayout.value,
   async onReorder(nextOrder) {
     const previousCredentials = [...credentials.value];
     const credentialById = new Map(
@@ -369,8 +364,6 @@ watch(
 
 onBeforeUnmount(() => {
   unmounted = true;
-  destroySortable();
-  sortableCleanup.unbindReleaseCleanup();
 });
 </script>
 

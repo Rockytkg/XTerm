@@ -12,7 +12,7 @@ import { useI18n } from "vue-i18n";
 import { useWorkspaceShellController } from "../composables/useWorkspaceShellController";
 import { openDevTools } from "../services/system";
 import { useWorkspaceStore } from "../stores/workspaceStore";
-import { blurActiveElement } from "../utils/focusGuards";
+import { blurActiveElement, releaseTerminalFocus } from "../utils/focusGuards";
 import { connectionCan } from "../utils/connectionCapabilities";
 import { createShortcutRegistry } from "../utils/shortcutRegistry";
 import { createLogger } from "../utils/logger";
@@ -162,7 +162,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="shell-root">
+  <div
+    class="shell-root"
+    @pointerdown.capture="releaseTerminalFocus"
+  >
     <ShellTitlebar />
 
     <div class="shell-content-row">

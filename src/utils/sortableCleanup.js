@@ -1,72 +1,50 @@
-const DEFAULT_RELEASE_EVENTS = [
-  "pointerup",
-  "pointercancel",
-  "mouseup",
-  "touchend",
-  "touchcancel",
-  "dragend",
-  "drop",
-];
+// forceFallback 拖拽可能在窗口外释放。仅在选中到取消选中之间监听兜底事件。
+export function createSortableCleanup({ classNames, onReset }) {
+  let listeners;
+  let timer;
 
-export function createSortableCleanup({ classNames, onReset, releaseDelayMs = 120 }) {
-  const selector = classNames.map((className) => `.${className}`).join(",");
-  let cleanupFrame = 0;
-  let releaseCleanupTimer = 0;
+  function finish() {
+    if (!listeners) return;
+    listeners.abort();
+    listeners = null;
+    clearTimeout(timer);
+    onReset();
+  }
 
-  function clearSortableStateClasses() {
-    cleanupFrame = 0;
+  function recover() {
+    finish();
+    // 正常结束时由 Sortable 自己清理，仅在丢失结束事件时扫描残留的拖拽副本。
+    const selector = classNames.map((name) => `.${name}`).join(",");
     document
       .querySelectorAll(selector)
       .forEach((element) => element.classList.remove(...classNames));
   }
 
-  function scheduleSortableStateCleanup() {
-    if (cleanupFrame) window.cancelAnimationFrame(cleanupFrame);
-    cleanupFrame = window.requestAnimationFrame(clearSortableStateClasses);
+  function scheduleRecovery() {
+    // 捕获阶段先于 Sortable 的释放处理，留出正常结束的时间。
+    clearTimeout(timer);
+    timer = setTimeout(recover, 120);
   }
 
-  function resetSortableState() {
-    onReset();
-    scheduleSortableStateCleanup();
+  function begin() {
+    finish();
+    listeners = new AbortController();
+    const { signal } = listeners;
+    const events = window.PointerEvent
+      ? ["pointerup", "pointercancel"]
+      : ["mouseup", "touchend", "touchcancel"];
+    for (const type of events) {
+      window.addEventListener(type, scheduleRecovery, { capture: true, signal });
+    }
+    window.addEventListener("blur", recover, { signal });
+    document.addEventListener(
+      "visibilitychange",
+      () => {
+        if (document.hidden) recover();
+      },
+      { signal },
+    );
   }
 
-  function scheduleReleaseCleanup() {
-    if (releaseCleanupTimer) window.clearTimeout(releaseCleanupTimer);
-    releaseCleanupTimer = window.setTimeout(() => {
-      releaseCleanupTimer = 0;
-      resetSortableState();
-    }, releaseDelayMs);
-  }
-
-  function onVisibilityChange() {
-    if (document.visibilityState === "hidden") resetSortableState();
-  }
-
-  function bindReleaseCleanup() {
-    DEFAULT_RELEASE_EVENTS.forEach((eventName) => {
-      window.addEventListener(eventName, scheduleReleaseCleanup, true);
-    });
-    window.addEventListener("blur", resetSortableState);
-    document.addEventListener("visibilitychange", onVisibilityChange);
-  }
-
-  function unbindReleaseCleanup() {
-    if (releaseCleanupTimer) window.clearTimeout(releaseCleanupTimer);
-    if (cleanupFrame) window.cancelAnimationFrame(cleanupFrame);
-    clearSortableStateClasses();
-    DEFAULT_RELEASE_EVENTS.forEach((eventName) => {
-      window.removeEventListener(eventName, scheduleReleaseCleanup, true);
-    });
-    window.removeEventListener("blur", resetSortableState);
-    document.removeEventListener("visibilitychange", onVisibilityChange);
-  }
-
-  return {
-    bindReleaseCleanup,
-    clearSortableStateClasses,
-    resetSortableState,
-    scheduleReleaseCleanup,
-    scheduleSortableStateCleanup,
-    unbindReleaseCleanup,
-  };
+  return { begin, finish };
 }

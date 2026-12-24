@@ -19,22 +19,14 @@ const titlebarThemeIcon = computed(() => {
   return Sun;
 });
 
-function releaseTitlebarButtonFocus(event) {
-  event?.currentTarget?.blur?.();
-}
-
-function toggleTitlebarTheme(event) {
-  workspace.toggleTheme(event);
-  releaseTitlebarButtonFocus(event);
-}
-
-function titlebarAction(fn) {
+function titlebarAction(action) {
   return (event) => {
-    releaseTitlebarButtonFocus(event);
-    fn();
+    event.currentTarget.blur();
+    return action(event);
   };
 }
 
+const toggleTitlebarTheme = titlebarAction(workspace.toggleTheme);
 const minimizeTitlebarWindow = titlebarAction(minimizeWindow);
 const toggleTitlebarWindowMaximize = titlebarAction(toggleWindowMaximize);
 const closeTitlebarWindow = titlebarAction(closeWindow);
