@@ -1085,6 +1085,8 @@ export default {
       loadFailed: "Load failed",
       modifiedLabel: "Modified",
       unsupported: "Preview unavailable for this format. Download the file to view it.",
+      imageHint: "Wheel to zoom · Drag to pan · Double-click to toggle zoom",
+      documentHint: "Ctrl / ⌘ + wheel to zoom. Ctrl / ⌘ + drag or middle-drag to pan.",
       zoomIn: "Zoom in",
       zoomOut: "Zoom out",
       reset: "Reset zoom",

@@ -179,7 +179,7 @@ async function find(term, direction) {
     if (request === ticket) emit("error");
   }
 }
-defineExpose({ find });
+defineExpose({ find, pane });
 </script>
 
 <template>

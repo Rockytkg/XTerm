@@ -48,9 +48,18 @@ export async function openPdf(container, url, signal, updateMatches) {
   eventBus.on("updatefindmatchescount", ({ matchesCount }) => updateMatches(matchesCount));
   eventBus.on("updatefindcontrolstate", ({ matchesCount }) => updateMatches(matchesCount));
   return {
-    zoom(percent) {
+    zoom(percent, event) {
       const fit = Math.min(1, Math.max(1, container.clientWidth - 32) / pageWidth);
-      viewer.currentScale = (percent / 100) * fit;
+      const scale = (percent / 100) * fit;
+      if (event && scale >= 0.1) {
+        viewer.updateScale({
+          scaleFactor: scale / viewer.currentScale,
+          origin: [event.clientX, event.clientY],
+          drawingDelay: 120,
+        });
+      } else {
+        viewer.currentScale = scale;
+      }
     },
     find(query, direction) {
       eventBus.dispatch("find", {

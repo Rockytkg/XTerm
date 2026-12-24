@@ -1088,6 +1088,8 @@ export default {
       loadFailed: "加载失败",
       modifiedLabel: "修改时间",
       unsupported: "暂不支持此格式，请下载后查看。",
+      imageHint: "滚轮缩放 · 拖动平移 · 双击切换倍率",
+      documentHint: "Ctrl / ⌘ + 滚轮缩放，按住 Ctrl / ⌘ 或中键拖动平移",
       zoomIn: "放大",
       zoomOut: "缩小",
       reset: "重置缩放",

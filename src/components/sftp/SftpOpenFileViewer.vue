@@ -1,7 +1,8 @@
 <script setup>
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Minus, Plus, Search } from "@lucide/vue";
+import { bindPreviewGestures, zoomAtPoint, clampZoom } from "./previewGestures";
 import PreviewGrid from "./PreviewGrid.vue";
 import PreviewPlayer from "./PreviewPlayer.vue";
 import { openWord } from "./wordPreview";
@@ -20,7 +21,8 @@ const { t } = useI18n();
 // 外层按文件 id 重建，解析任务与 URL 的生命周期跟随该实例。
 const { kind } = props;
 const playable = kind === "audio" || kind === "video";
-const media = playable || kind === "image";
+const image = kind === "image";
+const media = playable || image;
 const word = kind === "docx" || kind === "doc";
 const sheet = kind === "sheet" || kind === "csv";
 const sheets = ref(null);
@@ -39,10 +41,51 @@ const error = ref("");
 const loading = ref(!media);
 const controller = new AbortController();
 let setZoom;
+let cancelZoom;
+
 let search;
 let pageHost;
 const scanning = ref(false);
 let generation = 0;
+
+function changeZoom(percent, event) {
+  if (event?.type !== "wheel") cancelZoom?.();
+  const next = clampZoom(percent);
+  if (next === zoom.value) return;
+  setZoom?.(next, event);
+  zoom.value = next;
+}
+
+function bindViewport(viewport) {
+  const { signal } = controller;
+  cancelZoom = bindPreviewGestures(viewport, { image, zoom, apply: changeZoom, signal });
+  if (image || word || kind === "pdf") {
+    // 分栏、工具栏和传输队列都会改变适配尺寸。
+    const observer = new ResizeObserver(() => setZoom(zoom.value));
+    observer.observe(container.value);
+    signal.addEventListener("abort", () => observer.disconnect());
+  }
+  setZoom?.(zoom.value);
+}
+
+function loadImage({ target: img }) {
+  const viewport = container.value;
+  const { naturalWidth: width, naturalHeight: height } = img;
+  dimensions.value = width + " × " + height;
+  setZoom = (percent, event) => {
+    // 用外框尺寸计算适配宽度，避免滚动条出现后反过来改变基准倍率。
+    const fit = Math.min(
+      1,
+      (viewport.offsetWidth - 32) / width,
+      (viewport.offsetHeight - 32) / height,
+    );
+    if (fit <= 0) return;
+    zoomAtPoint(viewport, img, percent / zoom.value, event, () => {
+      img.style.width = width * fit * percent / 100 + "px";
+    });
+  };
+  bindViewport(viewport);
+}
 
 // 输入时只定位当前页，显式查找上/下一处时才跨页扫描远程文件。
 async function navigate(direction) {
@@ -108,6 +151,7 @@ function updateMatches(value) {
 }
 
 function fail() {
+  controller.abort();
   error.value = "loadFailed";
   loading.value = false;
 }
@@ -125,7 +169,7 @@ onMounted(async () => {
       setZoom = pdf.zoom;
       search = pdf.find;
     } else if (word) {
-      ({ pages, viewport } = await openWord(viewport, props.file, kind, signal, focusSearch));
+      ({ pages, viewport } = await openWord(viewport, props.file, kind, signal, onPreviewKey));
     } else {
       let content;
       if (props.file) {
@@ -142,6 +186,8 @@ onMounted(async () => {
         sheets.value = await previewSheets(props.source.id);
         search = (value, direction) => grid.value?.find(value, direction);
         loading.value = false;
+        await nextTick();
+        if (!signal.aborted) bindViewport(grid.value.pane);
         return;
       }
       pages = document.createElement("div");
@@ -155,23 +201,19 @@ onMounted(async () => {
       }
     }
     if (pages) {
-      setZoom = (percent) => {
+      setZoom = (percent, event) => {
         const fit = word ? Math.min(1, viewport.clientWidth / (pages.offsetWidth || 1)) : 1;
-        pages.style.zoom = (percent / 100) * fit;
+        zoomAtPoint(viewport, pages, percent / zoom.value, event, () => {
+          pages.style.zoom = (percent / 100) * fit;
+        });
       };
       search ??= documentSearch(viewport, updateMatches);
     }
-    // 分栏和传输队列会改变可用空间，100% 以适合当前面板的页宽为基准。
-    if (word || kind === "pdf") {
-      const observer = new ResizeObserver(() => setZoom(zoom.value));
-      observer.observe(container.value);
-      signal.addEventListener("abort", () => observer.disconnect());
-    }
-    setZoom(zoom.value);
+    if (signal.aborted) return;
+    bindViewport(viewport);
     loading.value = false;
   } catch (cause) {
     if (!signal.aborted) {
-      controller.abort();
       fail();
       if (cause === "tooLarge" || cause.message === "tooLarge") error.value = "tooLarge";
     }
@@ -183,7 +225,6 @@ onBeforeUnmount(() => {
   if (url.startsWith("blob:")) URL.revokeObjectURL(url);
 });
 
-watch(zoom, (value) => setZoom?.(value));
 watch(query, (value, _, cleanup) => {
   generation++;
   scanning.value = false;
@@ -191,8 +232,16 @@ watch(query, (value, _, cleanup) => {
   cleanup(() => clearTimeout(timer));
 });
 
-function focusSearch(event) {
-  if ((event.ctrlKey || event.metaKey) && event.key === "f" && input.value) {
+function onPreviewKey(event) {
+  if (!(event.ctrlKey || event.metaKey) || loading.value || playable || error.value) return;
+  const step = { "+": 25, "=": 25, "-": -25, "0": 0 }[event.key];
+  if (step !== undefined) {
+    event.preventDefault();
+    event.stopPropagation();
+    changeZoom(step ? zoom.value + step : 100);
+    return;
+  }
+  if (event.key === "f" && input.value) {
     event.preventDefault();
     input.value.focus();
     input.value.select();
@@ -203,7 +252,7 @@ function focusSearch(event) {
 <template>
   <div
     class="sftp-preview-viewer"
-    @keydown="focusSearch"
+    @keydown="onPreviewKey"
   >
     <p
       v-if="error"
@@ -223,7 +272,11 @@ function focusSearch(event) {
         v-if="!loading"
         class="preview-tools"
       >
-        <span v-if="kind === 'image'">{{ dimensions }}</span>
+        <span v-if="image">{{ dimensions }}</span>
+        <span
+          v-if="image"
+          class="gesture-hint"
+        >{{ t("sftp.preview.imageHint") }}</span>
         <div
           v-else
           class="search-tools"
@@ -300,15 +353,15 @@ function focusSearch(event) {
             class="sftp-icon-button"
             :title="t('sftp.preview.zoomOut')"
             :disabled="zoom <= 25"
-            @click="zoom -= 25"
+            @click="changeZoom(zoom - 25)"
           >
             <Minus />
           </button>
           <button
             type="button"
             class="sftp-icon-button reset"
-            :title="t('sftp.preview.reset')"
-            @click="zoom = 100"
+            :title="t('sftp.preview.reset') + '\n' + t(image ? 'sftp.preview.imageHint' : 'sftp.preview.documentHint')"
+            @click="changeZoom(100)"
           >
             {{ zoom }}%
           </button>
@@ -317,7 +370,7 @@ function focusSearch(event) {
             class="sftp-icon-button"
             :title="t('sftp.preview.zoomIn')"
             :disabled="zoom >= 400"
-            @click="zoom += 25"
+            @click="changeZoom(zoom + 25)"
           >
             <Plus />
           </button>
@@ -334,15 +387,18 @@ function focusSearch(event) {
           @error="fail"
         />
         <div
-          v-else-if="kind === 'image'"
+          v-else-if="image"
+          ref="container"
           class="preview-media"
+          :class="{ enlarged: zoom > 100 }"
+          tabindex="0"
+          @dblclick.left="changeZoom(zoom === 100 ? 200 : 100, $event)"
         >
           <img
             :src="url"
             :alt="fileName"
-            :style="{ zoom: zoom / 100, maxWidth: zoom + '%', maxHeight: zoom + '%' }"
-            @load="dimensions = $event.target.naturalWidth + ' × ' + $event.target.naturalHeight"
-            @dblclick="zoom = zoom === 100 ? 200 : 100"
+            draggable="false"
+            @load="loadImage"
             @error="fail"
           >
         </div>
@@ -456,6 +512,14 @@ function focusSearch(event) {
   margin-left: auto;
 }
 
+.gesture-hint {
+  margin-left: 12px;
+}
+
+@container (width < 480px) {
+  .gesture-hint { display: none; }
+}
+
 .preview-stage {
   position: relative;
   flex: 1;
@@ -476,13 +540,20 @@ function focusSearch(event) {
 .preview-media {
   display: flex;
   padding: 16px;
+  cursor: zoom-in;
+  user-select: none;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
   background: repeating-conic-gradient(var(--bg-secondary) 0 25%, var(--bg-primary) 0 50%) 0 / 20px
     20px;
+
+  &.enlarged { cursor: grab; }
 
   img {
     margin: auto;
     flex: none;
-    cursor: zoom-in;
+    max-width: none;
+    height: auto;
     box-shadow: 0 2px 12px rgb(0 0 0 / 12%);
   }
 }
