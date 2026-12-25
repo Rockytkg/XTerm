@@ -537,7 +537,10 @@
       position: sticky;
       left: 0;
       z-index: 1;
-      padding: 10px 8px;
+      box-sizing: content-box;
+      min-width: 2ch;
+      padding: 10px 12px;
+      font-variant-numeric: tabular-nums;
       background: var(--code-gutter-bg);
       box-shadow: inset -1px 0 0 var(--border-light);
       color: var(--text-tertiary);
@@ -549,7 +552,7 @@
     .code-scroll pre {
       flex: 1 0 auto;
       margin: 0;
-      padding: 10px 16px 10px 10px;
+      padding: 10px 16px 10px 12px;
       border: 0;
       background: transparent;
       font: inherit;
