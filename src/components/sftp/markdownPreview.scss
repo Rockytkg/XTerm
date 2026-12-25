@@ -515,7 +515,7 @@
       align-items: stretch;
       max-height: 32em;
       overflow: auto;
-      overscroll-behavior: contain;
+      overscroll-behavior-x: contain;
       color: var(--text-primary);
       font-family: var(--font-mono);
       font-size: 0.88em;
@@ -531,20 +531,19 @@
       position: sticky;
       left: 0;
       z-index: 1;
-      padding: 10px 16px 10px 14px;
+      padding: 10px 8px;
       background: var(--code-gutter-bg);
       box-shadow: inset -1px 0 0 var(--border-light);
       color: var(--text-tertiary);
       text-align: right;
       user-select: none;
       white-space: pre;
-      min-width: calc(var(--line-number-digits, 2) * 1ch + 44px);
     }
 
     .code-scroll pre {
       flex: 1 0 auto;
       margin: 0;
-      padding: 10px 16px 10px 14px;
+      padding: 10px 16px 10px 10px;
       border: 0;
       background: transparent;
       font: inherit;

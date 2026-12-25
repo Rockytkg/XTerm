@@ -186,24 +186,21 @@ export function enhanceMarkdownContent(
   }
 
   for (const pre of root.querySelectorAll("pre")) {
-    const code = pre.querySelector("code");
-    const { numbers, digits } = buildLineNumbers(code ? code.textContent : pre.textContent);
+    const code = pre.querySelector("code") ?? pre;
 
     const wrapper = document.createElement("div");
     wrapper.className = "markdown-code-block";
-    wrapper.style.setProperty("--line-number-digits", String(digits));
 
-    const header = createCodeHeader(
-      pre.dataset.language || "text",
-      () => (code ? code.textContent : pre.textContent),
-      { t, signal },
-    );
+    const header = createCodeHeader(pre.dataset.language || "text", () => code.textContent, {
+      t,
+      signal,
+    });
     const scroller = document.createElement("div");
     scroller.className = "code-scroll";
     const gutter = document.createElement("span");
     gutter.className = "code-gutter";
     gutter.setAttribute("aria-hidden", "true");
-    gutter.textContent = numbers;
+    gutter.textContent = buildLineNumbers(code.textContent);
 
     pre.replaceWith(wrapper);
     wrapper.append(header, scroller);

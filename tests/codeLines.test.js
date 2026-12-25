@@ -22,13 +22,12 @@ function extractCodeText(html) {
   return decodeEntities(inner.replaceAll(/<\/?span[^>]*>/g, ""));
 }
 
-test("行号生成忽略末尾换行并按总行数补齐位数", () => {
-  assert.deepEqual(buildLineNumbers("a\nb\n"), { numbers: "1\n2", count: 2, digits: 1 });
-  assert.equal(buildLineNumbers("x\n".repeat(12) + "y\n").digits, 2);
-  assert.equal(buildLineNumbers("x\n".repeat(105) + "y\n").count, 106);
-  assert.equal(buildLineNumbers("a\r\nb").numbers, "1\n2");
-  assert.deepEqual(buildLineNumbers(""), { numbers: "1", count: 1, digits: 1 });
-  assert.deepEqual(buildLineNumbers("\n"), { numbers: "1", count: 1, digits: 1 });
+test("行号忽略末尾换行，保留空白行并跨位数连续编号", () => {
+  assert.equal(buildLineNumbers("a\r\nb\r\n\n"), "1\n2");
+  assert.equal(buildLineNumbers("a\rb\n\n "), "1\n2\n3\n4");
+  assert.equal(buildLineNumbers("x\n".repeat(101)).slice(-10), "99\n100\n101");
+  assert.equal(buildLineNumbers(""), "1");
+  assert.equal(buildLineNumbers("\n"), "1");
 });
 
 test("代码高亮往返保留原文，HTML 片段与标签字符串不被当作标签过滤", async () => {
