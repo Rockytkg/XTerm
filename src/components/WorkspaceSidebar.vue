@@ -2,13 +2,14 @@
 import { computed, defineAsyncComponent } from "vue";
 import { useI18n } from "vue-i18n";
 import { FolderTree } from "@lucide/vue";
-const WorkspaceSidebarPerformanceView = defineAsyncComponent(
-  () => import("./workspace-sidebar/WorkspaceSidebarPerformanceView.vue"),
-);
 import WorkspaceSidebarProxyView from "./workspace-sidebar/WorkspaceSidebarProxyView.vue";
 import WorkspaceSidebarSessionView from "./workspace-sidebar/WorkspaceSidebarSessionView.vue";
 import WorkspaceSidebarFileServiceView from "./workspace-sidebar/WorkspaceSidebarFileServiceView.vue";
 import "../styles/workspace-sidebar.scss";
+
+const WorkspaceSidebarPerformanceView = defineAsyncComponent(
+  () => import("./workspace-sidebar/WorkspaceSidebarPerformanceView.vue"),
+);
 
 const props = defineProps({
   activeConnection: { type: Object, default: null },
@@ -59,14 +60,14 @@ const showServiceView = computed(
       />
 
       <WorkspaceSidebarPerformanceView
-        v-if="activeView === 'performance'"
+        v-else-if="activeView === 'performance'"
         :active-connection="activeConnection"
         :runtime-metrics="runtimeMetrics"
       />
 
-      <WorkspaceSidebarProxyView v-if="activeView === 'proxy'" />
+      <WorkspaceSidebarProxyView v-else-if="activeView === 'proxy'" />
 
-      <WorkspaceSidebarFileServiceView v-if="activeView === 'file-service'" />
+      <WorkspaceSidebarFileServiceView v-else-if="activeView === 'file-service'" />
     </template>
   </div>
 </template>

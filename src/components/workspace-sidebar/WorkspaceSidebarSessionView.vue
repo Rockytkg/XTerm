@@ -11,7 +11,13 @@ import {
 } from "../../services/terminalSessions";
 import { connectionCan } from "../../utils/connectionCapabilities";
 import { createLogger } from "../../utils/logger";
-import { isRdpProtocol, isSerialProtocol, isSshProtocol, isTelnetProtocol, isVncProtocol } from "../../utils/connectionProtocols";
+import {
+  isRdpProtocol,
+  isSerialProtocol,
+  isSshProtocol,
+  isTelnetProtocol,
+  isVncProtocol,
+} from "../../utils/connectionProtocols";
 import UiSwitch from "../UiSwitch.vue";
 import UiSelect from "../UiSelect.vue";
 import {
@@ -73,38 +79,28 @@ const backspaceSends = computed(() =>
 );
 
 const encodingOptions = computed(() => createEncodingOptions(t));
-const backspaceSendsOptions = BACKSPACE_SENDS_OPTIONS;
 const profileConnectionId = computed(
   () => props.activeConnection?.connectionId || props.activeConnection?.id || "",
 );
 const frontendSessionId = computed(() => props.activeConnection?.id || "");
 const backendSessionId = computed(() => props.activeConnection?.sessionId || "");
 
-const vncBridgeInfo = computed(() => sessionRegistry.getVncBridge(frontendSessionId.value));
-const vncResolution = computed(() => {
-  const bridge = vncBridgeInfo.value;
-  return bridge && bridge.width && bridge.height ? `${bridge.width} × ${bridge.height}` : "—";
+const desktopBridgeInfo = computed(() => {
+  if (isVnc.value) return sessionRegistry.getVncBridge(frontendSessionId.value);
+  if (isRdp.value) return sessionRegistry.getRdpBridge(frontendSessionId.value);
+  return null;
 });
-const vncScaleMode = computed(() => props.activeConnection?.vncScaleMode || "fit");
-const vncScaleModeOptions = computed(() =>
-  ["fit", "none", "clip"].map((mode) => ({
-    label: t(`connectionDialog.vnc.scaleModes.${mode}`),
-    value: mode,
-  })),
-);
-
-const rdpBridgeInfo = computed(() => sessionRegistry.getRdpBridge(frontendSessionId.value));
-const rdpResolution = computed(() => {
-  const bridge = rdpBridgeInfo.value;
-  return bridge && bridge.width && bridge.height ? `${bridge.width} × ${bridge.height}` : "—";
+const desktopResolution = computed(() => {
+  const bridge = desktopBridgeInfo.value;
+  return bridge?.width && bridge?.height ? `${bridge.width} × ${bridge.height}` : "—";
 });
-const rdpScaleMode = computed(() => props.activeConnection?.rdpScaleMode || "fit");
-const rdpScaleModeOptions = computed(() =>
-  ["fit", "none", "clip"].map((mode) => ({
-    label: t(`connectionDialog.rdp.scaleModes.${mode}`),
+const scaleModeOptions = computed(() => {
+  const section = isVnc.value ? "vnc" : "rdp";
+  return ["fit", "none", "clip"].map((mode) => ({
+    label: t(`connectionDialog.${section}.scaleModes.${mode}`),
     value: mode,
-  })),
-);
+  }));
+});
 
 async function persistProfileField(field, value) {
   if (!profileConnectionId.value) return;
@@ -192,9 +188,7 @@ async function handleRuntimeMetricsChange(enabled) {
             :content="activeConnection.name"
             side="top"
           >
-            <div
-              class="workspace-sidebar-section-title"
-            >
+            <div class="workspace-sidebar-section-title">
               {{ activeConnection.name }}
             </div>
           </AppTooltip>
@@ -259,17 +253,15 @@ async function handleRuntimeMetricsChange(enabled) {
             <span>{{ t("overview.session.desktopName") }}</span>
             <AppTooltip
               overflow-only
-              :content="vncBridgeInfo?.desktopName || ''"
+              :content="desktopBridgeInfo?.desktopName || ''"
               side="top"
             >
-              <strong>{{
-                vncBridgeInfo?.desktopName || "—"
-              }}</strong>
+              <strong>{{ desktopBridgeInfo?.desktopName || "—" }}</strong>
             </AppTooltip>
           </div>
           <div class="workspace-sidebar-metric">
             <span>{{ t("overview.session.resolution") }}</span>
-            <strong>{{ vncResolution }}</strong>
+            <strong>{{ desktopResolution }}</strong>
           </div>
         </template>
 
@@ -287,7 +279,7 @@ async function handleRuntimeMetricsChange(enabled) {
           </div>
           <div class="workspace-sidebar-metric">
             <span>{{ t("overview.session.resolution") }}</span>
-            <strong>{{ rdpResolution }}</strong>
+            <strong>{{ desktopResolution }}</strong>
           </div>
         </template>
 
@@ -361,8 +353,8 @@ async function handleRuntimeMetricsChange(enabled) {
               }}</span>
             </div>
             <UiSelect
-              :model-value="vncScaleMode"
-              :options="vncScaleModeOptions"
+              :model-value="activeConnection?.vncScaleMode || 'fit'"
+              :options="scaleModeOptions"
               @update:model-value="persistProfileField('vncScaleMode', $event)"
             />
           </div>
@@ -412,123 +404,110 @@ async function handleRuntimeMetricsChange(enabled) {
               }}</span>
             </div>
             <UiSelect
-              :model-value="rdpScaleMode"
-              :options="rdpScaleModeOptions"
+              :model-value="activeConnection?.rdpScaleMode || 'fit'"
+              :options="scaleModeOptions"
               @update:model-value="persistProfileField('rdpScaleMode', $event)"
             />
           </div>
         </template>
 
-        <div
-          v-if="!isDesktop"
-          class="workspace-sidebar-pref-row"
-        >
-          <div class="workspace-sidebar-pref-text">
-            <span class="workspace-sidebar-pref-label">{{
-              t("overview.session.toggleHighlight")
-            }}</span>
-            <span class="workspace-sidebar-pref-hint">{{
-              t("connectionDialog.fields.highlightEnabledHint")
-            }}</span>
+        <template v-if="!isDesktop">
+          <div class="workspace-sidebar-pref-row">
+            <div class="workspace-sidebar-pref-text">
+              <span class="workspace-sidebar-pref-label">{{
+                t("overview.session.toggleHighlight")
+              }}</span>
+              <span class="workspace-sidebar-pref-hint">{{
+                t("connectionDialog.fields.highlightEnabledHint")
+              }}</span>
+            </div>
+            <UiSwitch
+              :model-value="activeConnection?.terminalHighlightEnabled !== false"
+              @update:model-value="persistProfileField('terminalHighlightEnabled', $event)"
+            />
           </div>
-          <UiSwitch
-            :model-value="activeConnection?.terminalHighlightEnabled !== false"
-            @update:model-value="persistProfileField('terminalHighlightEnabled', $event)"
-          />
-        </div>
 
-        <div
-          v-if="!isDesktop"
-          class="workspace-sidebar-pref-row"
-        >
-          <div class="workspace-sidebar-pref-text">
-            <span class="workspace-sidebar-pref-label">{{
-              t("connectionDialog.fields.morePromptCleanup")
-            }}</span>
-            <span class="workspace-sidebar-pref-hint">{{
-              t("connectionDialog.fields.morePromptCleanupHint")
-            }}</span>
+          <div class="workspace-sidebar-pref-row">
+            <div class="workspace-sidebar-pref-text">
+              <span class="workspace-sidebar-pref-label">{{
+                t("connectionDialog.fields.morePromptCleanup")
+              }}</span>
+              <span class="workspace-sidebar-pref-hint">{{
+                t("connectionDialog.fields.morePromptCleanupHint")
+              }}</span>
+            </div>
+            <UiSwitch
+              :model-value="activeConnection?.terminalMorePromptCleanup === true"
+              @update:model-value="persistProfileField('terminalMorePromptCleanup', $event)"
+            />
           </div>
-          <UiSwitch
-            :model-value="activeConnection?.terminalMorePromptCleanup === true"
-            @update:model-value="persistProfileField('terminalMorePromptCleanup', $event)"
-          />
-        </div>
 
-        <div
-          v-if="isSsh"
-          class="workspace-sidebar-pref-row"
-        >
-          <div class="workspace-sidebar-pref-text">
-            <span class="workspace-sidebar-pref-label">{{
-              t("connectionDialog.fields.runtimeMetrics")
-            }}</span>
-            <span class="workspace-sidebar-pref-hint">{{
-              t("connectionDialog.fields.runtimeMetricsHint")
-            }}</span>
+          <div
+            v-if="isSsh"
+            class="workspace-sidebar-pref-row"
+          >
+            <div class="workspace-sidebar-pref-text">
+              <span class="workspace-sidebar-pref-label">{{
+                t("connectionDialog.fields.runtimeMetrics")
+              }}</span>
+              <span class="workspace-sidebar-pref-hint">{{
+                t("connectionDialog.fields.runtimeMetricsHint")
+              }}</span>
+            </div>
+            <UiSwitch
+              :model-value="activeConnection?.runtimeMetrics !== false"
+              @update:model-value="handleRuntimeMetricsChange($event)"
+            />
           </div>
-          <UiSwitch
-            :model-value="activeConnection?.runtimeMetrics !== false"
-            @update:model-value="handleRuntimeMetricsChange($event)"
-          />
-        </div>
 
-        <div
-          v-if="!isDesktop"
-          class="workspace-sidebar-pref-row workspace-sidebar-pref-row-stack"
-        >
-          <div class="workspace-sidebar-pref-text">
-            <span class="workspace-sidebar-pref-label">{{
-              t("connectionDialog.fields.terminalType")
-            }}</span>
-            <span class="workspace-sidebar-pref-hint">{{
-              t("connectionDialog.fields.terminalTypeHint")
-            }}</span>
+          <div class="workspace-sidebar-pref-row workspace-sidebar-pref-row-stack">
+            <div class="workspace-sidebar-pref-text">
+              <span class="workspace-sidebar-pref-label">{{
+                t("connectionDialog.fields.terminalType")
+              }}</span>
+              <span class="workspace-sidebar-pref-hint">{{
+                t("connectionDialog.fields.terminalTypeHint")
+              }}</span>
+            </div>
+            <UiSelect
+              :model-value="terminalType"
+              :options="TERMINAL_TYPE_OPTIONS"
+              @update:model-value="persistProfileField('terminalType', $event)"
+            />
           </div>
-          <UiSelect
-            :model-value="terminalType"
-            :options="TERMINAL_TYPE_OPTIONS"
-            @update:model-value="persistProfileField('terminalType', $event)"
-          />
-        </div>
 
-        <div
-          v-if="!isDesktop"
-          class="workspace-sidebar-pref-row workspace-sidebar-pref-row-stack"
-        >
-          <div class="workspace-sidebar-pref-text">
-            <span class="workspace-sidebar-pref-label">{{
-              t("connectionDialog.fields.encoding")
-            }}</span>
-            <span class="workspace-sidebar-pref-hint">{{
-              t("connectionDialog.fields.encodingHint")
-            }}</span>
+          <div class="workspace-sidebar-pref-row workspace-sidebar-pref-row-stack">
+            <div class="workspace-sidebar-pref-text">
+              <span class="workspace-sidebar-pref-label">{{
+                t("connectionDialog.fields.encoding")
+              }}</span>
+              <span class="workspace-sidebar-pref-hint">{{
+                t("connectionDialog.fields.encodingHint")
+              }}</span>
+            </div>
+            <UiSelect
+              :model-value="encoding"
+              :options="encodingOptions"
+              @update:model-value="handleEncodingChange($event)"
+            />
           </div>
-          <UiSelect
-            :model-value="encoding"
-            :options="encodingOptions"
-            @update:model-value="handleEncodingChange($event)"
-          />
-        </div>
 
-        <div
-          v-if="!isDesktop"
-          class="workspace-sidebar-pref-row workspace-sidebar-pref-row-stack"
-        >
-          <div class="workspace-sidebar-pref-text">
-            <span class="workspace-sidebar-pref-label">{{
-              t("connectionDialog.fields.backspaceSends")
-            }}</span>
-            <span class="workspace-sidebar-pref-hint">{{
-              t("connectionDialog.fields.backspaceSendsHint")
-            }}</span>
+          <div class="workspace-sidebar-pref-row workspace-sidebar-pref-row-stack">
+            <div class="workspace-sidebar-pref-text">
+              <span class="workspace-sidebar-pref-label">{{
+                t("connectionDialog.fields.backspaceSends")
+              }}</span>
+              <span class="workspace-sidebar-pref-hint">{{
+                t("connectionDialog.fields.backspaceSendsHint")
+              }}</span>
+            </div>
+            <UiSelect
+              :model-value="backspaceSends"
+              :options="BACKSPACE_SENDS_OPTIONS"
+              @update:model-value="handleBackspaceChange($event)"
+            />
           </div>
-          <UiSelect
-            :model-value="backspaceSends"
-            :options="backspaceSendsOptions"
-            @update:model-value="handleBackspaceChange($event)"
-          />
-        </div>
+        </template>
       </div>
     </section>
   </div>

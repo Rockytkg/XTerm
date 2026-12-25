@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { storeToRefs } from "pinia";
 import {
@@ -14,17 +14,47 @@ import {
   SquareTerminal,
 } from "@lucide/vue";
 import { useToasts } from "./useToasts";
+import { useWorkspaceSidebar } from "./useWorkspaceSidebar";
 import { useWorkspaceUiStore } from "../stores/workspaceUiStore";
-import { createRafThrottle } from "../utils/schedulers";
 import { createLogger } from "../utils/logger";
 import { connectionCan } from "../utils/connectionCapabilities";
 import { openScriptRunPicker } from "../services/scripting/scriptRunPicker";
 import { focusTerminal } from "../services/scripting/bridges";
 
-const RIGHT_SIDEBAR_MIN_WIDTH = 280;
-const RIGHT_SIDEBAR_MAX_WIDTH = 640;
-const RIGHT_SIDEBAR_DEFAULT_WIDTH = 336;
-const SERVICE_SIDEBAR_VIEWS = new Set(["proxy", "file-service"]);
+const SIDEBAR_PANELS = [
+  {
+    id: "panel-session",
+    view: "session",
+    icon: Info,
+    labelKey: "sidebar.views.session",
+    requiresSession: true,
+  },
+  {
+    id: "panel-performance",
+    view: "performance",
+    icon: Activity,
+    labelKey: "sidebar.views.performance",
+    capability: "metrics",
+    requiresSession: true,
+  },
+  {
+    id: "panel-proxy",
+    view: "proxy",
+    icon: Shield,
+    labelKey: "sidebar.views.proxy",
+    preference: "proxyToolbarEnabled",
+  },
+  {
+    id: "panel-file-service",
+    view: "file-service",
+    icon: RadioTower,
+    labelKey: "sidebar.views.fileService",
+    preference: "fileServiceToolbarEnabled",
+  },
+];
+const PANEL_VIEW_BY_ACTION = Object.fromEntries(
+  SIDEBAR_PANELS.map((panel) => [panel.id, panel.view]),
+);
 const logger = createLogger("frontend.workspace.shell");
 
 export function useWorkspaceShellController({
@@ -45,18 +75,17 @@ export function useWorkspaceShellController({
   const { t } = useI18n();
   const { showToast, updateToast } = useToasts();
   const workspaceUi = useWorkspaceUiStore();
-  const { rightSidebarView, terminalSearchOpenToken } = storeToRefs(workspaceUi);
+  const { terminalSearchOpenToken } = storeToRefs(workspaceUi);
+  const isShellTab = computed(() => activeTab.value === "shell");
+  const {
+    handleWorkspaceSplitLayout,
+    rightSidebarOpen,
+    rightSidebarView,
+    rightSidebarWidth,
+    toggleRightSidebarView,
+  } = useWorkspaceSidebar({ isShellTab, sessionTabs });
 
   const pendingSerialRedetect = ref(null);
-  const isShellTab = computed(() => activeTab.value === "shell");
-  const rightSidebarOpen = computed(() => {
-    const view = rightSidebarView.value;
-    if (!isShellTab.value || !view) return false;
-    return SERVICE_SIDEBAR_VIEWS.has(view) || sessionTabs.value.length > 0;
-  });
-
-  const rightSidebarWidth = ref(RIGHT_SIDEBAR_DEFAULT_WIDTH);
-
   const navItems = computed(() => [
     { id: "shell", icon: SquareTerminal, labelKey: "nav.terminal" },
     ...(connectionCan(activeConnectionInfo.value, "sftp")
@@ -68,65 +97,36 @@ export function useWorkspaceShellController({
     if (!isShellTab.value) return [];
 
     const hasSession = sessionTabs.value.length > 0;
-    const hasMetrics = connectionCan(activeConnectionInfo.value, "metrics");
-    const canSearch = !!activeConnectionInfo.value;
+    const connection = activeConnectionInfo.value;
+    const hasActiveConnection = !!connection;
     const canRedetectBaud =
-      connectionCan(activeConnectionInfo.value, "serialBaudDetection") &&
-      activeConnectionInfo.value?.baudRate === "auto";
+      connectionCan(connection, "serialBaudDetection") && connection?.baudRate === "auto";
+    const panelButtons = SIDEBAR_PANELS.filter(
+      (panel) =>
+        (!panel.capability || connectionCan(connection, panel.capability)) &&
+        (!panel.preference || preferences.value[panel.preference] !== false),
+    ).map((panel) => ({
+      id: panel.id,
+      icon: panel.icon,
+      label: t(panel.labelKey),
+      active: rightSidebarOpen.value && rightSidebarView.value === panel.view,
+      disabled: Boolean(panel.requiresSession && !hasSession),
+    }));
     return [
-      {
-        id: "panel-session",
-        icon: Info,
-        label: t("sidebar.views.session"),
-        active: rightSidebarOpen.value && rightSidebarView.value === "session",
-        disabled: !hasSession,
-      },
-      ...(hasMetrics
-        ? [
-            {
-              id: "panel-performance",
-              icon: Activity,
-              label: t("sidebar.views.performance"),
-              active: rightSidebarOpen.value && rightSidebarView.value === "performance",
-              disabled: !hasSession,
-            },
-          ]
-        : []),
-      ...(preferences.value.proxyToolbarEnabled !== false
-        ? [
-            {
-              id: "panel-proxy",
-              icon: Shield,
-              label: t("sidebar.views.proxy"),
-              active: rightSidebarOpen.value && rightSidebarView.value === "proxy",
-              disabled: false,
-            },
-          ]
-        : []),
-      ...(preferences.value.fileServiceToolbarEnabled !== false
-        ? [
-            {
-              id: "panel-file-service",
-              icon: RadioTower,
-              label: t("sidebar.views.fileService"),
-              active: rightSidebarOpen.value && rightSidebarView.value === "file-service",
-              disabled: false,
-            },
-          ]
-        : []),
+      ...panelButtons,
       {
         id: "quick-search",
         icon: Search,
         label: t("sidebar.actions.search"),
         active: false,
-        disabled: !canSearch,
+        disabled: !hasActiveConnection,
       },
       {
         id: "quick-run-script",
         icon: FileCode,
         label: t("scripts.runScript"),
         active: false,
-        disabled: !activeConnectionInfo.value,
+        disabled: !hasActiveConnection,
       },
       {
         id: "quick-recording",
@@ -135,7 +135,7 @@ export function useWorkspaceShellController({
           ? t("overview.session.stopRecording")
           : t("overview.session.startRecording"),
         active: !!sessionRecordings.value.get(activeConnection.value)?.active,
-        disabled: !activeConnectionInfo.value,
+        disabled: !hasActiveConnection,
       },
       ...(canRedetectBaud
         ? [
@@ -150,16 +150,6 @@ export function useWorkspaceShellController({
         : []),
     ];
   });
-
-  watch(
-    () => sessionTabs.value.length,
-    (sessionCount) => {
-      if (sessionCount === 0 && !SERVICE_SIDEBAR_VIEWS.has(rightSidebarView.value)) {
-        rightSidebarView.value = null;
-      }
-    },
-    { immediate: true },
-  );
 
   watch(
     () => activeConnectionInfo.value?.capabilities,
@@ -231,30 +221,6 @@ export function useWorkspaceShellController({
     }
   }
 
-  function applyWorkspaceSplitLayout(layout) {
-    if (!rightSidebarOpen.value) return;
-    const sidebarWidth = Number(layout?.[1]);
-    if (!Number.isFinite(sidebarWidth)) return;
-    const nextWidth = Math.min(
-      RIGHT_SIDEBAR_MAX_WIDTH,
-      Math.max(RIGHT_SIDEBAR_MIN_WIDTH, Math.round(sidebarWidth)),
-    );
-    if (rightSidebarWidth.value !== nextWidth) {
-      rightSidebarWidth.value = nextWidth;
-    }
-  }
-
-  const handleWorkspaceSplitLayout = createRafThrottle(applyWorkspaceSplitLayout);
-
-  function toggleRightSidebarView(view) {
-    if (!isShellTab.value) return;
-    const nextView = rightSidebarOpen.value && rightSidebarView.value === view ? null : view;
-    rightSidebarView.value =
-      nextView && !SERVICE_SIDEBAR_VIEWS.has(nextView) && sessionTabs.value.length === 0
-        ? null
-        : nextView;
-  }
-
   function openTerminalSearch() {
     if (!activeConnectionInfo.value || activeTab.value !== "shell") return;
     workspaceUi.requestTerminalSearch();
@@ -295,15 +261,14 @@ export function useWorkspaceShellController({
   async function toggleActiveSessionRecording() {
     if (!isShellTab.value) return;
     const sessionId = activeConnection.value;
-    const connectionId = sessionId;
-    if (!connectionId) return;
+    if (!sessionId) return;
 
-    const wasRecording = !!sessionRecordings.value.get(connectionId)?.active;
-    logger.info("recording.toggle", { connectionId, active: wasRecording });
+    const wasRecording = !!sessionRecordings.value.get(sessionId)?.active;
+    logger.info("recording.toggle", { connectionId: sessionId, active: wasRecording });
     try {
-      const changed = await toggleSessionRecording(connectionId);
+      const changed = await toggleSessionRecording(sessionId);
       if (!changed) return;
-      const state = sessionRecordings.value.get(connectionId);
+      const state = sessionRecordings.value.get(sessionId);
       showToast({
         type: "success",
         title: wasRecording
@@ -325,45 +290,21 @@ export function useWorkspaceShellController({
     }
   }
 
+  const quickActions = {
+    "quick-search": openTerminalSearch,
+    "quick-run-script": openScriptRunPicker,
+    "quick-recording": toggleActiveSessionRecording,
+    "quick-redetect-baud": redetectActiveSerialBaud,
+  };
+
   function handleWorkspaceTabbarAction(actionId) {
     if (!isShellTab.value) return;
-
-    if (actionId === "panel-session") {
-      toggleRightSidebarView("session");
+    if (PANEL_VIEW_BY_ACTION[actionId]) {
+      toggleRightSidebarView(PANEL_VIEW_BY_ACTION[actionId]);
       return;
     }
-    if (actionId === "panel-performance") {
-      toggleRightSidebarView("performance");
-      return;
-    }
-    if (actionId === "panel-proxy") {
-      toggleRightSidebarView("proxy");
-      return;
-    }
-    if (actionId === "panel-file-service") {
-      toggleRightSidebarView("file-service");
-      return;
-    }
-    if (actionId === "quick-search") {
-      openTerminalSearch();
-      return;
-    }
-    if (actionId === "quick-run-script") {
-      openScriptRunPicker();
-      return;
-    }
-    if (actionId === "quick-recording") {
-      toggleActiveSessionRecording();
-      return;
-    }
-    if (actionId === "quick-redetect-baud") {
-      redetectActiveSerialBaud();
-    }
+    quickActions[actionId]?.();
   }
-
-  onBeforeUnmount(() => {
-    handleWorkspaceSplitLayout.cancel();
-  });
 
   return {
     handleWorkspaceSplitLayout,
@@ -371,8 +312,6 @@ export function useWorkspaceShellController({
     navItems,
     onConnectionCreated,
     onConnectTo,
-    rightSidebarMaxWidth: RIGHT_SIDEBAR_MAX_WIDTH,
-    rightSidebarMinWidth: RIGHT_SIDEBAR_MIN_WIDTH,
     rightSidebarOpen,
     rightSidebarView,
     rightSidebarWidth,

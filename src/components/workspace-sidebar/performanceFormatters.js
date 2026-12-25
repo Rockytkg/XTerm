@@ -8,11 +8,13 @@ export function boundedPercent(value) {
 }
 
 export function formatLatency(value) {
-  return Number.isFinite(numeric(value)) ? `${numeric(value).toFixed(1)} ms` : "-";
+  const number = numeric(value);
+  return Number.isFinite(number) ? `${number.toFixed(1)} ms` : "-";
 }
 
 export function formatPercent(value) {
-  return Number.isFinite(numeric(value)) ? `${numeric(value).toFixed(1)}%` : "-";
+  const number = numeric(value);
+  return Number.isFinite(number) ? `${number.toFixed(1)}%` : "-";
 }
 
 export function formatDuration(value, t) {

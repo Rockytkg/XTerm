@@ -38,7 +38,10 @@ const options = computed(() => {
   ];
   const value = props.bindIp;
   if (value && !result.some((item) => item.value === value)) {
-    const label = refreshing.value || failed.value ? value : value + " · " + t("sidebar.network.staleInterface");
+    const label =
+      refreshing.value || failed.value
+        ? value
+        : value + " · " + t("sidebar.network.staleInterface");
     result.unshift({ value, label, disabled: true });
   }
   return result;
@@ -73,7 +76,7 @@ onMounted(refresh);
           type="button"
           class="ui-icon-button shrink-0"
           :aria-label="refreshLabel"
-          :disabled="refreshing"
+          :disabled="disabled || refreshing"
           @click="refresh"
         >
           <RefreshCw
@@ -94,6 +97,8 @@ onMounted(refresh);
       v-if="failed"
       role="status"
       class="workspace-sidebar-pref-hint"
-    >{{ t("sidebar.network.failed") }}</span>
+    >{{
+      t("sidebar.network.failed")
+    }}</span>
   </div>
 </template>

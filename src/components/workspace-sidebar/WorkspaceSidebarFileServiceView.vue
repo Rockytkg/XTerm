@@ -147,9 +147,7 @@ function browseDirectory() {
             :content="fileServiceConfig.sharedDir || ''"
             side="top"
           >
-            <span
-              class="workspace-sidebar-pref-hint file-service-directory-path"
-            >
+            <span class="workspace-sidebar-pref-hint file-service-directory-path">
               {{ fileServiceConfig.sharedDir || t("sidebar.fileService.noDirectory") }}
             </span>
           </AppTooltip>
@@ -208,10 +206,7 @@ function browseDirectory() {
         />
         <span>{{ t("sidebar.fileService.noTransfersHint") }}</span>
       </div>
-      <div
-        v-else
-        class="file-service-transfer-list"
-      >
+      <template v-else>
         <div
           v-for="transfer in fileServiceTransfers"
           :key="transfer.id"
@@ -270,16 +265,12 @@ function browseDirectory() {
               :content="transfer.peer || ''"
               side="top"
             >
-              <span
-                class="file-service-transfer-peer"
-              >{{
-                transfer.peer || "-"
-              }}</span>
+              <span class="file-service-transfer-peer">{{ transfer.peer || "-" }}</span>
             </AppTooltip>
-            <span class="file-service-transfer-size">{{ formatBytes(transfer.transferred) }}</span>
+            <span>{{ formatBytes(transfer.transferred) }}</span>
           </div>
         </div>
-      </div>
+      </template>
     </section>
   </div>
 </template>

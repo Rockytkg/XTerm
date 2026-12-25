@@ -1,4 +1,5 @@
 <script setup>
+import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { Activity, Gauge, Network } from "@lucide/vue";
 import { formatLatency } from "./performanceFormatters";
@@ -11,6 +12,7 @@ const props = defineProps({
 });
 
 const { t, locale } = useI18n();
+const hasMetrics = computed(() => connectionCan(props.activeConnection, "metrics"));
 const { detailRows, latencyMs, networkRates, runtimeUnavailable, statCards } =
   usePerformanceMetrics(props, t, locale);
 </script>
@@ -35,7 +37,7 @@ const { detailRows, latencyMs, networkRates, runtimeUnavailable, statCards } =
         </div>
       </div>
       <div
-        v-if="connectionCan(activeConnection, 'metrics') && !runtimeUnavailable && latencyMs != null"
+        v-if="hasMetrics && !runtimeUnavailable && latencyMs != null"
         class="perf-live-pill"
       >
         <span class="perf-live-dot" />
@@ -43,7 +45,7 @@ const { detailRows, latencyMs, networkRates, runtimeUnavailable, statCards } =
       </div>
     </section>
 
-    <template v-if="connectionCan(activeConnection, 'metrics')">
+    <template v-if="hasMetrics">
       <div
         v-if="!runtimeUnavailable"
         class="perf-dashboard"

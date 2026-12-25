@@ -49,8 +49,6 @@ const {
   navItems,
   onConnectionCreated,
   onConnectTo,
-  rightSidebarMaxWidth,
-  rightSidebarMinWidth,
   rightSidebarOpen,
   rightSidebarView,
   rightSidebarWidth,
@@ -180,8 +178,6 @@ onBeforeUnmount(() => {
         :handle-workspace-tabbar-action="handleWorkspaceTabbarAction"
         :on-connection-created="onConnectionCreated"
         :on-connect-to="onConnectTo"
-        :right-sidebar-max-width="rightSidebarMaxWidth"
-        :right-sidebar-min-width="rightSidebarMinWidth"
         :right-sidebar-open="rightSidebarOpen"
         :right-sidebar-search-token="rightSidebarSearchToken"
         :right-sidebar-view="rightSidebarView"

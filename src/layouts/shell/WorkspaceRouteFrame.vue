@@ -9,14 +9,16 @@ import WorkspaceTabbar from "../../components/WorkspaceTabbar.vue";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { focusTerminal } from "../../services/scripting/bridges";
 import { blurActiveElement } from "../../utils/focusGuards";
+import {
+  WORKSPACE_SIDEBAR_MAX_WIDTH,
+  WORKSPACE_SIDEBAR_MIN_WIDTH,
+} from "../../utils/workspaceSidebar";
 
 const props = defineProps({
-  handleWorkspaceSplitLayout: { type: Function, default: () => { } },
-  handleWorkspaceTabbarAction: { type: Function, default: () => { } },
-  onConnectionCreated: { type: Function, default: () => { } },
-  onConnectTo: { type: Function, default: () => { } },
-  rightSidebarMaxWidth: { type: Number, required: true },
-  rightSidebarMinWidth: { type: Number, required: true },
+  handleWorkspaceSplitLayout: { type: Function, default: () => {} },
+  handleWorkspaceTabbarAction: { type: Function, default: () => {} },
+  onConnectionCreated: { type: Function, default: () => {} },
+  onConnectTo: { type: Function, default: () => {} },
   rightSidebarOpen: { type: Boolean, default: false },
   rightSidebarSearchToken: { type: Number, default: 0 },
   rightSidebarView: { type: String, default: null },
@@ -55,15 +57,17 @@ function selectSession(id) {
   workspace.selectConnection(id);
 }
 
-// 等 SplitterPanel 收到新的 collapsible 后再折叠，避免动画期间反复调整终端尺寸。
-function syncSidebarPanel() {
-  const panel = rightSidebarPanel.value;
-  if (!panel) return;
-  if (showRightSidebar.value) panel.resize(props.rightSidebarWidth);
-  else panel.collapse();
-}
-
-watch(showRightSidebar, syncSidebarPanel, { flush: "post" });
+// collapsible 固定开启，避免展开时 reka 先按 min-size 重算再被 resize 覆盖；
+// default-size 固定初始折叠值，开关只产生一次目标布局。
+watch(
+  [showRightSidebar, rightSidebarPanel],
+  ([open, panel]) => {
+    if (!panel) return;
+    if (open) panel.resize(props.rightSidebarWidth);
+    else panel.collapse();
+  },
+  { flush: "post" },
+);
 </script>
 
 <template>
@@ -121,12 +125,12 @@ watch(showRightSidebar, syncSidebarPanel, { flush: "post" });
 
     <SplitterPanel
       ref="rightSidebarPanel"
-      :collapsible="!showRightSidebar"
+      collapsible
       :collapsed-size="0"
       :order="2"
-      :default-size="showRightSidebar ? rightSidebarWidth : 0"
-      :min-size="rightSidebarMinWidth"
-      :max-size="rightSidebarMaxWidth"
+      :default-size="0"
+      :min-size="WORKSPACE_SIDEBAR_MIN_WIDTH"
+      :max-size="WORKSPACE_SIDEBAR_MAX_WIDTH"
       size-unit="px"
       class="app-right-gutter"
       :class="{ 'app-right-gutter-open': showRightSidebar }"

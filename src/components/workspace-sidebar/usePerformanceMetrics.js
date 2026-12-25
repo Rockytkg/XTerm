@@ -1,6 +1,6 @@
 import { computed, shallowRef, watch } from "vue";
 import { ArrowDown, ArrowUp, Cpu, HardDrive, MemoryStick } from "@lucide/vue";
-import { formatBytes, formatRate as byteRate } from "../../utils/formatBytes";
+import { formatBytes, formatRate } from "../../utils/formatBytes";
 import {
   boundedPercent,
   formatDuration,
@@ -8,8 +8,8 @@ import {
   formatPercent,
 } from "./performanceFormatters";
 
-function formatRate(value) {
-  return value == null ? "-" : byteRate(value);
+function formatIoRate(value) {
+  return value == null ? "-" : formatRate(value);
 }
 
 function usageText(used, total) {
@@ -17,53 +17,48 @@ function usageText(used, total) {
 }
 
 export function usePerformanceMetrics(props, t, locale) {
+  const metrics = computed(() => props.runtimeMetrics || {});
   const integerFormatter = computed(() => new Intl.NumberFormat(locale.value));
   function formatInteger(value) {
     const number = value == null ? NaN : Number(value);
     return Number.isFinite(number) ? integerFormatter.value.format(number) : "-";
   }
 
-  const runtimeUnavailable = computed(() => !!props.runtimeMetrics?.unavailable);
-
-  const latencyMs = computed(() => props.runtimeMetrics?.latencyMs);
-
-  const cpuPercent = computed(() =>
-    props.runtimeMetrics?.cpuReady === false
-      ? null
-      : boundedPercent(props.runtimeMetrics?.cpuPercent),
-  );
-  const memoryPercent = computed(() => boundedPercent(props.runtimeMetrics?.memoryPercent));
-  const diskPercent = computed(() => boundedPercent(props.runtimeMetrics?.diskPercent));
+  const runtimeUnavailable = computed(() => !!metrics.value.unavailable);
+  const latencyMs = computed(() => metrics.value.latencyMs);
 
   const statCards = computed(() => {
-    const metrics = props.runtimeMetrics || {};
+    const m = metrics.value;
+    const cpu = m.cpuReady === false ? null : boundedPercent(m.cpuPercent);
+    const memory = boundedPercent(m.memoryPercent);
+    const disk = boundedPercent(m.diskPercent);
     return [
       {
         id: "cpu",
         icon: Cpu,
         tone: "accent",
         label: t("overview.runtime.cpu"),
-        value: formatPercent(cpuPercent.value),
-        meter: cpuPercent.value,
-        hint: `usr ${formatPercent(metrics.cpuUserPercent)} / sys ${formatPercent(metrics.cpuSystemPercent)}`,
+        value: formatPercent(cpu),
+        meter: cpu,
+        hint: `usr ${formatPercent(m.cpuUserPercent)} / sys ${formatPercent(m.cpuSystemPercent)}`,
       },
       {
         id: "memory",
         icon: MemoryStick,
         tone: "success",
         label: t("overview.runtime.memory"),
-        value: formatPercent(memoryPercent.value),
-        meter: memoryPercent.value,
-        hint: usageText(metrics.memoryUsed, metrics.memoryTotal),
+        value: formatPercent(memory),
+        meter: memory,
+        hint: usageText(m.memoryUsed, m.memoryTotal),
       },
       {
         id: "disk",
         icon: HardDrive,
         tone: "warning",
         label: t("overview.runtime.disk"),
-        value: formatPercent(diskPercent.value),
-        meter: diskPercent.value,
-        hint: usageText(metrics.diskUsed, metrics.diskTotal),
+        value: formatPercent(disk),
+        meter: disk,
+        hint: usageText(m.diskUsed, m.diskTotal),
       },
     ];
   });
@@ -117,43 +112,38 @@ export function usePerformanceMetrics(props, t, locale) {
       icon: ArrowDown,
       path: trend(0),
       tone: "success",
-      value: formatNetworkRate(props.runtimeMetrics?.networkRxRate),
+      value: formatNetworkRate(metrics.value.networkRxRate),
     },
     {
       label: t("overview.runtime.send"),
       icon: ArrowUp,
       path: trend(1),
       tone: "info",
-      value: formatNetworkRate(props.runtimeMetrics?.networkTxRate),
+      value: formatNetworkRate(metrics.value.networkTxRate),
     },
   ]);
 
   const detailRows = computed(() => {
-    const metrics = props.runtimeMetrics || {};
-    const load = String(metrics.loadAverage || "").trim();
-    const hasIoRate = metrics.diskReadRate != null || metrics.diskWriteRate != null;
+    const m = metrics.value;
+    const load = String(m.loadAverage || "").trim();
+    const hasIoRate = m.diskReadRate != null || m.diskWriteRate != null;
     return [
       [t("overview.runtime.load"), load || "-"],
-      [t("overview.runtime.uptime"), formatDuration(metrics.uptimeSeconds, t)],
-      [t("overview.runtime.processes"), formatInteger(metrics.processCount)],
-      [t("overview.runtime.threads"), formatInteger(metrics.threadCount)],
+      [t("overview.runtime.uptime"), formatDuration(m.uptimeSeconds, t)],
+      [t("overview.runtime.processes"), formatInteger(m.processCount)],
+      [t("overview.runtime.threads"), formatInteger(m.threadCount)],
       [
         t("overview.runtime.available"),
-        metrics.memoryAvailable == null ? "-" : formatBytes(metrics.memoryAvailable),
+        m.memoryAvailable == null ? "-" : formatBytes(m.memoryAvailable),
       ],
-      [
-        t("overview.runtime.swap"),
-        metrics.swapTotal ? usageText(metrics.swapUsed, metrics.swapTotal) : "-",
-      ],
+      [t("overview.runtime.swap"), m.swapTotal ? usageText(m.swapUsed, m.swapTotal) : "-"],
       [
         t("overview.runtime.diskIo"),
-        hasIoRate
-          ? `↓ ${formatRate(metrics.diskReadRate)} · ↑ ${formatRate(metrics.diskWriteRate)}`
-          : "-",
+        hasIoRate ? `↓ ${formatIoRate(m.diskReadRate)} · ↑ ${formatIoRate(m.diskWriteRate)}` : "-",
       ],
-      [t("overview.runtime.iowait"), formatPercent(metrics.cpuIowaitPercent)],
-      [t("overview.runtime.steal"), formatPercent(metrics.cpuStealPercent)],
-      [t("overview.runtime.inodes"), formatPercent(metrics.diskInodePercent)],
+      [t("overview.runtime.iowait"), formatPercent(m.cpuIowaitPercent)],
+      [t("overview.runtime.steal"), formatPercent(m.cpuStealPercent)],
+      [t("overview.runtime.inodes"), formatPercent(m.diskInodePercent)],
     ];
   });
 
