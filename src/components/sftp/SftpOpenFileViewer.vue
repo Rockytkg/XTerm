@@ -50,6 +50,7 @@ let setZoom;
 let cancelZoom;
 
 let search;
+let searchTimer;
 let pageHost;
 const scanning = ref(false);
 let generation = 0;
@@ -110,6 +111,11 @@ function loadImage({ target: img }) {
 async function navigate(direction) {
   if (!search || !query.value || scanning.value || paging.value) return;
   const value = query.value;
+  if (searchTimer != null) {
+    cancelSearchTimer();
+    search(value, direction);
+    if (pageCount.value === 1 || matches.value.current) return;
+  }
   const { current, total } = matches.value;
   if (pageCount.value === 1 || (direction > 0 ? current < Number.parseInt(total) : current > 1)) {
     search(value, direction);
@@ -142,7 +148,9 @@ async function navigate(direction) {
 }
 
 async function showPage(number) {
-  if (paging.value || !Number.isInteger(number) || number < 1 || number > pageCount.value) return;
+  if (paging.value || (search && number === page.value)) return;
+  if (!Number.isInteger(number) || number < 1 || number > pageCount.value) return;
+  cancelSearchTimer();
   generation++;
   scanning.value = false;
   paging.value = true;
@@ -202,7 +210,10 @@ onMounted(async () => {
         if (signal.aborted) return;
       }
       if (content == null && sheet) {
-        sheets.value = await previewSheets(props.source.id);
+        const items = await previewSheets(props.source.id);
+        if (signal.aborted) return;
+        if (!items.length) return fail();
+        sheets.value = items;
         search = (value, direction) => grid.value?.find(value, direction);
         loading.value = false;
         await nextTick();
@@ -263,11 +274,22 @@ onBeforeUnmount(() => {
   if (url.startsWith("blob:")) URL.revokeObjectURL(url);
 });
 
+function cancelSearchTimer() {
+  clearTimeout(searchTimer);
+  searchTimer = undefined;
+}
+
 watch(query, (value, _, cleanup) => {
   generation++;
   scanning.value = false;
-  const timer = setTimeout(() => search?.(value, 0), 180);
-  cleanup(() => clearTimeout(timer));
+  matches.value = {};
+  if (paging.value) return;
+  if (!value) return search?.("", 0);
+  searchTimer = setTimeout(() => {
+    searchTimer = undefined;
+    search?.(value, 0);
+  }, 180);
+  cleanup(cancelSearchTimer);
 });
 
 function onPreviewKey(event) {
@@ -281,6 +303,7 @@ function onPreviewKey(event) {
   }
   if (event.key === "f" && input.value) {
     event.preventDefault();
+    event.stopPropagation();
     input.value.focus();
     input.value.select();
   }
@@ -294,6 +317,7 @@ function onPreviewKey(event) {
   >
     <p
       v-if="error"
+      role="alert"
       class="sftp-preview-fallback"
     >
       {{ t("sftp.preview." + error) }}
@@ -328,9 +352,10 @@ function onPreviewKey(event) {
               :maxlength="sheet || pageCount > 1 ? 1024 : undefined"
               :placeholder="t(pageCount > 1 ? 'sftp.preview.findPage' : 'sftp.editor.search.find')"
               :aria-label="t(pageCount > 1 ? 'sftp.preview.findPage' : 'sftp.editor.search.find')"
-              @keydown.enter.prevent="navigate($event.shiftKey ? -1 : 1)"
+              @keydown.enter="!$event.isComposing && navigate($event.shiftKey ? -1 : 1)"
+              @keydown.esc.stop="query = ''"
             >
-            <span v-if="scanning">…</span>
+            <span v-if="scanning || paging">…</span>
             <span v-else-if="query">{{ matches.current || 0 }}/{{ matches.total || 0 }}</span></label>
           <AppTooltip
             :content="t('sftp.editor.search.previous')"
@@ -469,6 +494,7 @@ function onPreviewKey(event) {
         >
           <img
             :src="url"
+            decoding="async"
             :alt="fileName"
             draggable="false"
             @load="loadImage"
@@ -497,6 +523,7 @@ function onPreviewKey(event) {
         />
         <p
           v-if="loading"
+          role="status"
           class="sftp-preview-fallback"
         >
           {{ t("sftp.editor.loading") }}
@@ -534,7 +561,8 @@ function onPreviewKey(event) {
 .preview-tools {
   flex-wrap: wrap;
   justify-content: space-between;
-  padding: 5px 10px;
+  gap: 4px 12px;
+  padding: 6px 10px;
   border-bottom: 1px solid var(--border-light);
   background: var(--bg-primary);
   font-size: var(--font-size-xs);
@@ -547,6 +575,11 @@ function onPreviewKey(event) {
     flex: none;
   }
 
+  button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
   .reset {
     width: 48px;
     color: var(--text-primary);
@@ -555,7 +588,7 @@ function onPreviewKey(event) {
 
 .search-tools {
   flex: 1;
-  min-width: 170px;
+  min-width: min(190px, 100%);
   max-width: 340px;
 }
 
@@ -578,11 +611,18 @@ function onPreviewKey(event) {
 
 .page-tools input {
   width: 5em;
-  border: 0;
-  background: transparent;
+  height: 28px;
+  padding-inline: 5px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
   text-align: right;
   color: var(--text-primary);
   outline: none;
+
+  &:focus {
+    border-color: var(--accent);
+  }
 }
 
 .zoom-tools {
@@ -594,6 +634,11 @@ function onPreviewKey(event) {
 }
 
 @container (width < 480px) {
+  .search-tools {
+    flex-basis: 100%;
+    max-width: none;
+  }
+
   .gesture-hint {
     display: none;
   }
@@ -608,6 +653,8 @@ function onPreviewKey(event) {
 
   > .sftp-preview-fallback {
     position: relative;
+    padding: 10px 16px;
+    border: 1px solid var(--border-light);
     z-index: 1;
     background: var(--bg-primary);
     border-radius: var(--radius-md);
@@ -630,7 +677,7 @@ function onPreviewKey(event) {
   user-select: none;
   overflow-anchor: none;
   overscroll-behavior: contain;
-  background: #e8e9eb;
+  background: var(--bg-tertiary);
 
   &.enlarged {
     cursor: grab;
@@ -650,11 +697,14 @@ function onPreviewKey(event) {
 
 /* 文字预览默认继承 UI 字体、UI 字号与主题色（tokens.scss 根默认值）。 */
 .preview-content {
-  padding: 1.5em;
+  padding: clamp(12px, 3cqi, 24px);
   overflow-wrap: anywhere;
   background: var(--bg-primary);
 
   &.plain {
+    font-family: var(--font-mono);
+    line-height: 1.6;
+    tab-size: 4;
     white-space: pre-wrap;
   }
 
@@ -663,21 +713,24 @@ function onPreviewKey(event) {
       width: max-content;
       margin-bottom: 0.8em;
       border-collapse: collapse;
-      color: #202124;
-      background: white;
-      line-height: 1.25;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.45;
     }
 
     :deep(td) {
-      padding: 2px 5px;
-      border: 1px solid #d4d7dc;
+      padding: 3px 8px;
+      border: 1px solid var(--border);
       white-space: pre;
       vertical-align: bottom;
     }
 
+    :deep(tr:hover) {
+      background: var(--accent-light);
+    }
+
     :deep(h2) {
       margin-bottom: 0.8em;
-      font-size: 1.5em;
+      font-size: 1.1em;
       font-weight: 600;
     }
   }

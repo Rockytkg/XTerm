@@ -85,31 +85,43 @@ function createImagePlaceholder(img, src, t) {
 }
 
 function enhanceImages(root, { loadImage, signal, t }) {
-  for (const img of root.querySelectorAll("img")) {
-    const src = img.getAttribute("data-src") || img.getAttribute("src") || "";
-    img.removeAttribute("data-src");
-    img.removeAttribute("src");
-    const relativePath = relativeImagePath(src);
-    if (!relativePath || typeof loadImage !== "function") {
-      img.replaceWith(createImagePlaceholder(img, src, t));
-      continue;
+  const images = root.querySelectorAll("img");
+  if (!images.length) return;
+  const observer = new IntersectionObserver(
+    (entries) => {
+      for (const { target, isIntersecting } of entries) {
+        if (!isIntersecting || signal?.aborted) continue;
+        observer.unobserve(target);
+        load(target);
+      }
+    },
+    { root: root.parentElement, rootMargin: "400px 0px" },
+  );
+  signal?.addEventListener("abort", () => observer.disconnect(), { once: true });
+  for (const img of images) {
+    if (loadImage && relativeImagePath(img.dataset.src)) {
+      observer.observe(img);
+    } else {
+      img.replaceWith(createImagePlaceholder(img, img.dataset.src, t));
     }
+  }
 
-    let finished = false;
+  async function load(img) {
+    const src = img.dataset.src;
+    delete img.dataset.src;
     const fallback = () => {
-      if (finished || signal?.aborted) return;
-      finished = true;
-      if (img.parentNode) img.replaceWith(createImagePlaceholder(img, src, t));
+      if (!signal?.aborted) img.replaceWith(createImagePlaceholder(img, src, t));
     };
-    img.addEventListener("error", fallback, { once: true });
-    Promise.resolve()
-      .then(() => loadImage(relativePath))
-      .then((url) => {
-        if (finished || signal?.aborted) return;
-        if (typeof url === "string" && url.startsWith("blob:")) img.src = url;
-        else fallback();
-      })
-      .catch(fallback);
+    try {
+      const url = await loadImage(relativeImagePath(src));
+      if (signal?.aborted) return;
+      if (!url?.startsWith("blob:")) return fallback();
+      img.decoding = "async";
+      img.addEventListener("error", fallback, { once: true });
+      img.src = url;
+    } catch {
+      fallback();
+    }
   }
 }
 

@@ -12,7 +12,7 @@ export async function openWord(container, file, kind, signal, focusSearch, fileN
       html { overflow:hidden }
       body { margin:0; overflow:auto; height:100vh; font-family:${uiFontFamily} }
       main { width:max-content; margin:auto; }
-      .msdoc-root { width:816px; margin:auto; }
+      .msdoc-root { width:816px; margin:16px; background:white; color:black; }
       .docx-wrapper { padding:16px!important; background:transparent!important }
     </style><body><div id="styles"></div><main></main></body>`;
   await new Promise((resolve, reject) => {
@@ -48,6 +48,7 @@ export async function openWord(container, file, kind, signal, focusSearch, fileN
     });
   } else {
     const { parseMsDocToHtml, mountMsDoc } = await import("@file-viewer/doc");
+    signal.throwIfAborted();
     const rendered = await parseMsDocToHtml(file);
     signal.throwIfAborted();
     mountMsDoc(pages, rendered);

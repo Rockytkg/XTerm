@@ -132,26 +132,34 @@ export function sanitizeMarkdownHtml(purifier, html, formulas = []) {
   return fragment;
 }
 
-export async function renderDocument(file, kind, signal) {
+async function parseDocument(file, kind, signal) {
   signal.throwIfAborted();
   const worker = new Worker(new URL("./document.worker.js", import.meta.url), { type: "module" });
+  let onAbort;
   try {
-    const { html, sheets, formulas } = await new Promise((resolve, reject) => {
-      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    return await new Promise((resolve, reject) => {
+      onAbort = () => reject(signal.reason);
+      signal.addEventListener("abort", onAbort, { once: true });
       worker.onerror = reject;
       worker.onmessage = ({ data }) => (data.error ? reject(new Error(data.error)) : resolve(data));
       worker.postMessage({ file, kind });
     });
-    if (sheets) return renderSheets(sheets);
-    const [{ default: purifier }] = await Promise.all([
-      import("dompurify"),
-      formulas.length && import("katex/dist/katex.min.css"),
-    ]);
-    signal.throwIfAborted();
-    return sanitizeMarkdownHtml(purifier, html, formulas);
   } finally {
+    signal.removeEventListener("abort", onAbort);
     worker.terminate();
   }
+}
+
+export async function renderDocument(file, kind, signal) {
+  const { html, sheets, formulas } = await parseDocument(file, kind, signal);
+  signal.throwIfAborted();
+  if (sheets) return renderSheets(sheets);
+  const [{ default: purifier }] = await Promise.all([
+    import("dompurify"),
+    formulas.length && import("katex/dist/katex.min.css"),
+  ]);
+  signal.throwIfAborted();
+  return sanitizeMarkdownHtml(purifier, html, formulas);
 }
 
 // 工作表所有内容均按文本插入，不接受单元格自带的 HTML、超链接或样式字符串。
@@ -180,7 +188,12 @@ function renderSheets(sheets) {
           cell.rowSpan = span.rows;
         }
         if (numeric) cell.style.textAlign = "right";
-        if (/^[a-f0-9]{6}$/i.test(fill)) cell.style.backgroundColor = "#" + fill;
+        if (/^[a-f0-9]{6}$/i.test(fill)) {
+          cell.style.backgroundColor = "#" + fill;
+          const rgb = Number.parseInt(fill, 16);
+          const brightness = (rgb >> 16) * 299 + ((rgb >> 8) & 255) * 587 + (rgb & 255) * 114;
+          cell.style.color = brightness < 128000 ? "#fff" : "#111";
+        }
       }
     }
     fragment.append(heading, table);

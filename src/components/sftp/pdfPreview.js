@@ -68,12 +68,14 @@ export async function openPdf(container, url, signal, updateMatches) {
   const firstPage = await raceAbort(viewer.firstPagePromise, signal);
   const pageWidth = firstPage.getViewport({ scale: 96 / 72 }).width;
   signal.throwIfAborted();
-  eventBus.on("updatefindmatchescount", ({ matchesCount }) => updateMatches(matchesCount));
-  eventBus.on("updatefindcontrolstate", ({ matchesCount }) => updateMatches(matchesCount));
+  const report = ({ matchesCount }) => updateMatches(matchesCount);
+  eventBus.on("updatefindmatchescount", report, { signal });
+  eventBus.on("updatefindcontrolstate", report, { signal });
   return {
     zoom(percent, event) {
       const fit = Math.min(1, Math.max(1, container.clientWidth - 32) / pageWidth);
       const scale = (percent / 100) * fit;
+      if (scale === viewer.currentScale && viewer.currentScaleValue != null) return;
       if (event && scale >= 0.1) {
         viewer.updateScale({
           scaleFactor: scale / viewer.currentScale,

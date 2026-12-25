@@ -263,6 +263,12 @@
     }
   }
 
+  img[data-src] {
+    min-width: 1em;
+    min-height: 1em;
+    background: var(--bg-tertiary);
+  }
+
   img {
     max-width: 100%;
     height: auto;

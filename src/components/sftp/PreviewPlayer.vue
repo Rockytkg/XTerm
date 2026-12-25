@@ -41,6 +41,23 @@ async function togglePlay() {
   }
 }
 
+function onPlayerKey(event) {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const media = player.value;
+  if (event.key === " " && event.target === root.value) {
+    if (!event.repeat) togglePlay();
+  } else if (event.key === "m") {
+    if (!event.repeat) toggleMute();
+  } else if (event.key === "f" && canExpand && media.localName === "video") {
+    if (!event.repeat) toggleFullscreen();
+  } else if (duration.value && event.target === root.value && ["ArrowLeft", "ArrowRight"].includes(event.key)) {
+    const step = event.key === "ArrowLeft" ? -5 : 5;
+    media.currentTime = Math.max(0, Math.min(duration.value, media.currentTime + step));
+  } else return;
+  event.preventDefault();
+  event.stopPropagation();
+}
+
 function syncFullscreen() {
   fullscreen.value = document.fullscreenElement === root.value;
 }
@@ -70,6 +87,9 @@ async function toggleFullscreen() {
     ref="root"
     class="player"
     :class="kind"
+    tabindex="0"
+    :aria-label="name"
+    @keydown="onPlayerKey"
   >
     <component
       :is="kind"
@@ -79,7 +99,7 @@ async function toggleFullscreen() {
       :volume.prop="volume"
       :muted.prop="muted"
       playsinline
-      @click="togglePlay"
+      @click="root.focus(); togglePlay()"
       @play="playing = true"
       @pause="playing = false"
       @durationchange="
@@ -106,8 +126,8 @@ async function toggleFullscreen() {
         <button
           :aria-label="t(playing ? 'sftp.preview.pause' : 'sftp.preview.play')"
           type="button"
-          class="sftp-icon-button"
-          @click="togglePlay"
+          class="sftp-icon-button play-button"
+          @click="root.focus(); togglePlay()"
         >
           <component
             :is="playing ? Pause : Play"
@@ -199,13 +219,14 @@ video {
 }
 
 .audio {
-  justify-content: center;
+  justify-content: safe center;
   overflow: auto;
   background: radial-gradient(ellipse at center, var(--accent-light), var(--bg-primary) 72%);
 }
 
 .track {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   gap: var(--space-3);
   padding: var(--space-4);
@@ -232,7 +253,7 @@ video {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 
-  button:first-child {
+  .play-button {
     border-radius: 50%;
     color: white;
     background: var(--accent);
@@ -242,6 +263,10 @@ video {
     min-width: 0;
     accent-color: var(--accent);
     cursor: pointer;
+
+    &:disabled {
+      cursor: default;
+    }
   }
 }
 

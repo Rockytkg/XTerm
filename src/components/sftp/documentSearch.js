@@ -24,7 +24,8 @@ export function documentSearch(container, updateMatches) {
           )
             continue;
           // 同一代码块的高亮片段合并搜索，保留原始节点供 Range 定位。
-          const code = node.parentElement.closest("pre > code");
+          const code = node.parentElement.closest("pre > code, .code-gutter, .code-block-header");
+          if (code && code.localName !== "code") continue;
           if (code && previousCode === code) continue;
           previousCode = code;
           const text = code ? code.textContent : node.data;
@@ -37,6 +38,7 @@ export function documentSearch(container, updateMatches) {
             matches.push({ node, code, offset: match.index });
           }
         }
+        if (direction < 0 && matches.length) index = matches.length - 1;
       }
     } else if (matches.length) {
       index = (index + direction + matches.length) % matches.length;
@@ -70,15 +72,24 @@ export function documentSearch(container, updateMatches) {
     // 已可见时不滚动；左侧留足行号栏宽度，避免横向定位后命中被吸左行号遮住。
     const target = code || node.parentElement;
     for (let el = target; el; el = el.parentElement) {
+      const horizontal = el.scrollWidth > el.clientWidth;
+      const vertical = el.scrollHeight > el.clientHeight;
+      if (!horizontal && !vertical) {
+        if (el === container) break;
+        continue;
+      }
       const rect = range.getBoundingClientRect();
       const bounds = el.getBoundingClientRect();
       let dx = 0;
       let dy = 0;
-      if (el.scrollWidth > el.clientWidth) {
-        if (rect.left < bounds.left + 80) dx = rect.left - bounds.left - 80;
+      if (horizontal) {
+        const inset = el.classList.contains("code-scroll")
+          ? el.firstElementChild.offsetWidth + 8
+          : 16;
+        if (rect.left < bounds.left + inset) dx = rect.left - bounds.left - inset;
         else if (rect.right > bounds.right - 32) dx = rect.right - bounds.right + 32;
       }
-      if (el.scrollHeight > el.clientHeight) {
+      if (vertical) {
         if (rect.top < bounds.top + 16) dy = rect.top - bounds.top - 24;
         else if (rect.bottom > bounds.bottom - 16) dy = rect.bottom - bounds.bottom + 24;
       }

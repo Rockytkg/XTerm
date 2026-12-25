@@ -67,8 +67,11 @@ async function refresh() {
       cells.value = result;
     }
   } catch {
-    if (!stopped) emit("error");
-    return;
+    if (stopped) return;
+    if (covers(range, sheet.value, x.value, y.value)) {
+      emit("error");
+      return;
+    }
   } finally {
     pending = false;
   }
@@ -124,13 +127,21 @@ watch(
   },
 );
 
-function switchSheet(number) {
+function switchSheet(number, fromSearch = false) {
+  if (!fromSearch) ticket++;
   sheet.value = number;
   cells.value = [];
   cached.value = null;
   selected.value = null;
   pane.value.scrollTo(0, 0);
   schedule();
+}
+
+function selectCell(event) {
+  const { cell } = event.target.dataset;
+  if (cell == null) return;
+  ticket++;
+  select(...cells.value[cell]);
 }
 
 async function select(row, col, text = "") {
@@ -148,7 +159,7 @@ async function select(row, col, text = "") {
     });
     if (!stopped && selected.value === target) value.value = result[0]?.[2] ?? "";
   } catch {
-    if (!stopped) emit("error");
+    if (!stopped && selected.value === target) emit("error");
   }
 }
 
@@ -165,7 +176,7 @@ async function find(term, direction) {
     if (request !== ticket || !hit) return;
     index = hit.current - 1;
     emit("matches", hit);
-    if (hit.sheet !== sheet.value) switchSheet(hit.sheet);
+    if (hit.sheet !== sheet.value) switchSheet(hit.sheet, true);
     await nextTick();
     if (request !== ticket) return;
     const center = (i, a, extent) => ((i + 0.5) * a.size - extent / 2) / a.scale;
@@ -186,7 +197,7 @@ defineExpose({ find, pane });
   <div class="preview-grid">
     <div class="grid-bar">
       <select
-        v-if="current.name"
+        v-if="sheets.length > 1 || current.name"
         :value="sheet"
         :aria-label="t('sftp.preview.worksheet')"
         @change="switchSheet(+$event.target.value)"
@@ -200,7 +211,9 @@ defineExpose({ find, pane });
         </option>
       </select>
       <span v-if="selected">{{ columnName(selected.col) }}{{ selected.row + 1 }}</span>
-      <div>{{ selected ? value : "" }}</div>
+      <div :key="selected ? selected.row + '-' + selected.col : null">
+        {{ selected ? value : "" }}
+      </div>
     </div>
     <div class="grid-head columns">
       <span
@@ -235,22 +248,32 @@ defineExpose({ find, pane });
             v-if="cached"
             :style="{ transform: translation }"
           >
-            <div v-memo="[cells, selected, zoom]">
+            <div
+              v-memo="[cells, zoom]"
+              @click="selectCell"
+            >
               <div
-                v-for="[r, c, text] in cells"
+                v-for="([r, c, text], i) in cells"
                 :key="r * 16384 + c"
                 class="grid-cell"
-                :class="{ active: selected?.row === r && selected.col === c }"
+                :data-cell="i"
                 :style="{
                   top: (r - cached.row) * y.size + 'px',
                   left: (c - cached.col) * x.size + 'px',
                 }"
-                @click="select(r, c, text)"
               >
                 {{ text }}
               </div>
             </div>
           </div>
+          <div
+            v-if="selected"
+            class="grid-selection"
+            :style="{
+              left: selected.col * x.size - x.offset + 'px',
+              top: selected.row * y.size - y.offset + 'px',
+            }"
+          />
         </div>
       </div>
     </div>
@@ -282,11 +305,20 @@ defineExpose({ find, pane });
 
   select {
     max-width: 40%;
+    padding: 2px 6px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-sm);
     color: inherit;
     background: var(--bg-secondary);
   }
 
+  span {
+    color: var(--accent);
+    font-weight: 600;
+  }
+
   div {
+    flex: 1;
     height: 100%;
     line-height: 28px;
     white-space: pre;
@@ -352,8 +384,16 @@ defineExpose({ find, pane });
   white-space: pre;
   text-overflow: ellipsis;
 
-  &.active {
-    box-shadow: inset 0 0 0 2px var(--accent);
+  &:hover {
+    background: var(--accent-light);
   }
+}
+
+.grid-selection {
+  position: absolute;
+  width: var(--cw);
+  height: var(--rh);
+  pointer-events: none;
+  box-shadow: inset 0 0 0 2px var(--accent);
 }
 </style>
