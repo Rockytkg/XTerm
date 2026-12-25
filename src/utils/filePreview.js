@@ -18,6 +18,14 @@ const PREVIEW_IMAGE_MIME_BY_EXTENSION = {
   tiff: "image/tiff",
   avif: "image/avif",
 };
+export function inlineImageMime(path) {
+  const ext = extensionOfFileName(path);
+  if (!Object.hasOwn(PREVIEW_IMAGE_MIME_BY_EXTENSION, ext)) return "";
+  const mime = PREVIEW_IMAGE_MIME_BY_EXTENSION[ext];
+  // TIFF 需要原生转换，内嵌图片只走浏览器解码。
+  return mime === "image/tiff" ? "" : mime;
+}
+
 const PREVIEW_AUDIO_MIME_BY_EXTENSION = {
   mp3: "audio/mpeg",
   wav: "audio/wav",
@@ -164,6 +172,9 @@ export function previewSource(kind, name, size, mime) {
   const mib = 1024 * 1024;
   if (["pdf", "audio", "video"].includes(kind)) return { kind };
   if (kind === "text" && size > PREVIEW_TEXT_MAX_BYTES) return { kind };
+  if (kind === "markdown") {
+    return { kind: "blob", limit: PREVIEW_TEXT_MAX_BYTES, blob: true };
+  }
   if (kind === "csv") {
     const tsv =
       mime === "text/tab-separated-values" ||

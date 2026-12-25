@@ -1,7 +1,12 @@
 import { Marked } from "marked";
+import { createHeadingSlugger, plainTokenText } from "./markdownResources.js";
 
 function escapeCode(text) {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+function escapeAttr(text) {
+  return escapeCode(String(text ?? "")).replaceAll('"', "&quot;");
 }
 
 // 由 marked 分词，避免在行内代码、围栏代码和转义美元符号中匹配公式。
@@ -40,6 +45,7 @@ export async function renderMarkdown(source) {
   let codeBudget = 100000;
   let mathBudget = 30000;
   const formulas = [];
+  const slugger = createHeadingSlugger();
   let katexModule;
   let highlighter;
   const parser = new Marked({
@@ -48,8 +54,13 @@ export async function renderMarkdown(source) {
       : [],
     async: true,
     renderer: {
-      // DOMPurify 不放行 align 属性和表单元素，表格对齐与任务勾选改用受限 class 表达；
-      // 外部图片不加载（安全策略），但用占位文本保留 alt 信息而非静默消失。
+      // 表格对齐与任务勾选使用受限 class 表达（DOMPurify 不放行表单元素）；
+      // 图片先输出标准 <img>，由 renderDocument 清洗并转为本地 SFTP 加载或安全占位。
+      heading(token) {
+        const tag = `h${token.depth >= 1 && token.depth <= 6 ? token.depth : 2}`;
+        const id = slugger.slug(plainTokenText(token.tokens) || token.text);
+        return `<${tag} id="${escapeAttr(id)}">${this.parser.parseInline(token.tokens)}</${tag}>\n`;
+      },
       tablecell(token) {
         const tag = token.header ? "th" : "td";
         const alignClass = ALIGN_VALUES.has(token.align) ? ` class="align-${token.align}"` : "";
@@ -60,7 +71,8 @@ export async function renderMarkdown(source) {
         return `<span class="${classes}"></span> `;
       },
       image(token) {
-        return `<span class="image-note">[${escapeCode(token.text || "")}]</span>`;
+        const title = token.title ? ` title="${escapeAttr(token.title)}"` : "";
+        return `<img src="${escapeAttr(token.href)}" alt="${escapeAttr(token.text)}"${title}>`;
       },
     },
     walkTokens(token) {

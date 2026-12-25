@@ -509,6 +509,12 @@ const showQueue = computed(
   () => !hasOpenFile.value || (openFile.value?.mode === "preview" && transfers.value.length > 0),
 );
 
+const markdownContext = computed(() => ({
+  connectionId: props.connection?.id || "",
+  sessionId: props.sessionId || "",
+  openPreview,
+}));
+
 // 仅在新一批传输开始时展开，避免每完成一项就打断用户手动折叠。
 watch(
   activeTransfers,
@@ -662,6 +668,7 @@ function setTableBodyRef(element) {
         :download-file="startDownload"
         :format-modified="formatModified"
         :file="openFile"
+        :markdown-context="markdownContext"
         :font-size-change="(size) => (preferences.editorFontSize = size)"
         :preferences="preferences"
         :resolved-editor-theme="resolvedEditorTheme"

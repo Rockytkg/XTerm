@@ -8,14 +8,18 @@ import PreviewGrid from "./PreviewGrid.vue";
 import PreviewPlayer from "./PreviewPlayer.vue";
 import { openWord } from "./wordPreview";
 import { findPreviewPage, readPreviewPage, previewSheets } from "../../services/sftp";
+import { openExternalUrl } from "../../services/appInfo";
 import { renderDocument } from "./renderDocument";
 import { documentSearch } from "./documentSearch";
 import { enhanceMarkdownContent } from "./markdownEnhancements";
+import { createMarkdownSftpResources } from "./markdownSftpLoader";
 
 const props = defineProps({
   file: { type: Blob, default: null },
   source: { type: Object, default: null },
   fileName: { type: String, required: true },
+  filePath: { type: String, default: "" },
+  markdownContext: { type: Object, default: null },
   kind: { type: String, required: true },
 });
 
@@ -209,7 +213,25 @@ onMounted(async () => {
       viewport.append(pages);
       if (content != null) {
         pages.append(content);
-        if (kind === "markdown") enhanceMarkdownContent(pages, { t, signal });
+        if (kind === "markdown") {
+          const ctx = props.markdownContext;
+          const resources =
+            ctx?.connectionId && ctx?.sessionId && props.filePath
+              ? createMarkdownSftpResources({
+                  ...ctx,
+                  filePath: props.filePath,
+                  signal,
+                })
+              : null;
+          enhanceMarkdownContent(pages, {
+            t,
+            signal,
+            filePath: props.filePath,
+            loadImage: resources?.loadImage,
+            onOpenRelative: resources?.openRelativeFile,
+            onOpenExternal: openExternalUrl,
+          });
+        }
       } else {
         pageHost = pages;
         await showPage(1);

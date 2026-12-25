@@ -16,6 +16,7 @@ defineProps({
   file: { type: Object, default: null },
   formatModified: { type: Function, required: true },
   fontSizeChange: { type: Function, required: true },
+  markdownContext: { type: Object, default: null },
   preferences: { type: Object, required: true },
   resolvedEditorTheme: { type: String, default: "light" },
   saveFile: { type: Function, required: true },
@@ -125,6 +126,8 @@ const { t } = useI18n();
           :file="file.blob"
           :kind="file.previewKind"
           :file-name="file.name"
+          :file-path="file.path || ''"
+          :markdown-context="markdownContext"
         />
       </div>
     </section>

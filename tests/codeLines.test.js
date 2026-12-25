@@ -51,7 +51,7 @@ test("未知语言代码块同样完整转义保留，不生成高亮 span 标�
   assert.ok(!html.includes("<script>"));
 });
 
-test("表格对齐、任务勾选和图片占位使用受限结构，不依赖被剥掉的属性或表单", async () => {
+test("表格对齐、任务勾选和图片保留安全结构，不依赖被剥掉的属性或表单", async () => {
   const { html } = await renderMarkdown(
     "| 左 | 中 | 右 |\n|:--|:-:|--:|\n| a | b | c |\n\n- [x] 已完成\n- [ ] 未完成\n\n![架构图](https://example.com/a.png)",
   );
@@ -62,21 +62,21 @@ test("表格对齐、任务勾选和图片占位使用受限结构，不依赖�
   assert.ok(!html.includes("<input"));
   assert.match(html, /<span class="task-checkbox task-checked"><\/span>/);
   assert.match(html, /<span class="task-checkbox"><\/span>/);
-  assert.ok(!html.includes("<img"));
-  assert.ok(!html.includes("example.com"));
-  assert.match(html, /<span class="image-note">\[架构图\]<\/span>/);
+  assert.match(html, /<img src="https:\/\/example\.com\/a\.png" alt="架构图">/);
 });
 
 test("文档 class 白名单只放行精确的安全组合", () => {
   assert.equal(isAllowedDocumentClass("th", "align-center"), true);
   assert.equal(isAllowedDocumentClass("td", "align-right"), true);
+  assert.equal(isAllowedDocumentClass("div", "align-center"), true);
+  assert.equal(isAllowedDocumentClass("p", "align-left"), true);
   assert.equal(isAllowedDocumentClass("span", "task-checkbox"), true);
   assert.equal(isAllowedDocumentClass("span", "task-checkbox task-checked"), true);
-  assert.equal(isAllowedDocumentClass("span", "image-note"), true);
 
   assert.equal(isAllowedDocumentClass("span", "markdown-code-block"), false);
   assert.equal(isAllowedDocumentClass("div", "markdown-code-block"), false);
   assert.equal(isAllowedDocumentClass("code", "align-center"), false);
+  assert.equal(isAllowedDocumentClass("span", "image-note"), false);
   assert.equal(isAllowedDocumentClass("span", "task-checkbox extra"), false);
   assert.equal(isAllowedDocumentClass("span", "task-checked"), false);
   assert.equal(isAllowedDocumentClass("th", "align-left align-right"), false);

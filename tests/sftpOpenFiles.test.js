@@ -599,3 +599,28 @@ test("打开预览期间关闭，迟到的句柄立即释放", async () => {
   assert.equal(api.openFile.value, null);
   assert.deepEqual(serviceCalls("closeSftpPreview")[0].args, ["late"]);
 });
+
+test("Markdown 内嵌图片复用路径、限制并发，取消时关闭在途句柄并跳过排队请求", async () => {
+  const { createMarkdownSftpResources } =
+    await import("../src/components/sftp/markdownSftpLoader.js");
+  const controller = new AbortController();
+  const { loadImage } = createMarkdownSftpResources({
+    connectionId: "c1",
+    sessionId: "s1",
+    filePath: "/home/a.md",
+    signal: controller.signal,
+  });
+  const pending = createDeferred();
+  mockSftpState.handlers.openSftpPreview = () => pending.promise;
+  const tasks = Array.from({ length: 8 }, (_, i) => loadImage(i + ".png"));
+  assert.equal(loadImage("./0.png"), tasks[0]);
+  await new Promise((resolve) => setImmediate(resolve));
+  const count = (name) => mockSftpState.calls.filter((call) => call.name === name).length;
+  assert.equal(count("openSftpPreview"), 4);
+  controller.abort();
+  pending.resolve({ id: "image" });
+  assert.deepEqual(await Promise.all(tasks), Array(8).fill(null));
+  assert.equal(mockSftpState.statCalls, 4);
+  assert.equal(count("readRemoteSftpFileBytes"), 0);
+  assert.equal(count("closeSftpPreview"), 4);
+});

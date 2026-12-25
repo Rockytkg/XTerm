@@ -1,21 +1,135 @@
-const HIGHLIGHT_CLASS_RE = /^tok-[a-zA-Z0-9]+( tok-[a-zA-Z0-9]+)*$/;
-const FORMULA_CLASS_RE = /^formula-\d+$/;
-const LANGUAGE_CLASS_RE = /^language-[\w.+#-]{1,32}$/;
+import { classifyMarkdownHref, cleanImageDimension, isSafeElementId } from "./markdownResources.js";
 
-// 除高亮与公式占位外，只放行渲染器自身生成的精确类名组合。
+const HIGHLIGHT_CLASS_RE = /^tok-[a-zA-Z0-9]+( tok-[a-zA-Z0-9]+)*$/;
+const FORMULA_CLASS_RE = /^formula-(\d+)$/;
+const LANGUAGE_CLASS_RE = /^language-[\w.+#-]{1,32}$/;
+const ALIGN_CLASS_RE = /^align-(left|center|right)$/;
+const ALIGN_VALUES = new Set(["left", "center", "right"]);
+const ALIGN_TAGS = new Set(["div", "p", "th", "td"]);
+const ID_TAGS = new Set(["a", "h1", "h2", "h3", "h4", "h5", "h6"]);
+
+const MARKDOWN_TAGS =
+  "p br hr h1 h2 h3 h4 h5 h6 blockquote pre code span strong b em i del s sub sup u mark kbd ul ol li table thead tbody tfoot caption tr th td a img details summary div".split(
+    " ",
+  );
+
+// 除高亮与对齐外，只放行渲染器自身生成的精确类名组合。
 // 文档里手写的 class（例如伪造 markdown-code-block）会被剥掉，不能套用预览 UI 样式。
 export function isAllowedDocumentClass(localName, classes) {
-  if (localName === "th" || localName === "td") {
-    return /^align-(left|center|right)$/.test(classes);
-  }
+  if (ALIGN_TAGS.has(localName)) return ALIGN_CLASS_RE.test(classes);
   if (localName === "span") {
-    return (
-      classes === "task-checkbox" ||
-      classes === "task-checkbox task-checked" ||
-      classes === "image-note"
-    );
+    return classes === "task-checkbox" || classes === "task-checkbox task-checked";
   }
   return false;
+}
+
+// DOMPurify 之后执行的白名单规范化：收窄属性适用范围、剥掉外链图片 src（改由本地加载器按需拉取）、
+// 校验链接协议与锚点 id。返回的片段可直接挂到 DOM，不会触发外部请求。
+export function normalizeMarkdownFragment(fragment, formulas = []) {
+  const seenIds = new Set();
+  // querySelectorAll 返回静态快照：替换公式占位后，不重复访问新插入的节点。
+  for (const node of fragment.querySelectorAll(
+    "[class],[align],[id],[href],[src],[open],[alt],[width],[height]",
+  )) {
+    const local = node.localName;
+    const classes = node.getAttribute("class") || "";
+
+    const formulaMatch = local === "span" ? FORMULA_CLASS_RE.exec(classes) : null;
+    if (formulaMatch) {
+      const formula = formulas[formulaMatch[1]];
+      if (formula) {
+        // 仅插入 worker 中 KaTeX 在 trust:false 下生成的内容，每个结果仅使用一次。
+        node.innerHTML = formula;
+        formulas[formulaMatch[1]] = null;
+      }
+    }
+
+    if (
+      local === "code" &&
+      node.parentElement?.localName === "pre" &&
+      LANGUAGE_CLASS_RE.test(classes)
+    ) {
+      node.parentElement.setAttribute("data-language", classes.slice(9));
+    }
+
+    const align = node.getAttribute("align")?.toLowerCase();
+    if (align != null) node.removeAttribute("align");
+    const highlight =
+      local === "span" && HIGHLIGHT_CLASS_RE.test(classes) && node.closest("pre > code");
+    if (!highlight && !isAllowedDocumentClass(local, classes)) {
+      if (ALIGN_TAGS.has(local) && ALIGN_VALUES.has(align)) node.className = `align-${align}`;
+      else node.removeAttribute("class");
+    }
+
+    const id = node.getAttribute("id");
+    if (id !== null) {
+      if (ID_TAGS.has(local) && isSafeElementId(id) && !seenIds.has(id)) {
+        seenIds.add(id);
+      } else {
+        node.removeAttribute("id");
+      }
+    }
+
+    if (local === "a") {
+      const href = node.getAttribute("href");
+      if (href !== null) {
+        const target = classifyMarkdownHref(href);
+        if (target.type === "blocked") {
+          // 保留链接文字，去掉危险协议链接。
+          node.removeAttribute("href");
+        }
+        if (target.type === "external") node.setAttribute("rel", "noopener noreferrer");
+      }
+    } else {
+      node.removeAttribute("href");
+    }
+
+    if (local !== "details") node.removeAttribute("open");
+
+    if (local === "img") {
+      const src = node.getAttribute("src") || "";
+      node.removeAttribute("src");
+      for (const dim of ["width", "height"]) {
+        const clean = cleanImageDimension(node.getAttribute(dim));
+        if (clean) node.setAttribute(dim, clean);
+        else node.removeAttribute(dim);
+      }
+      // data-src 仅在清洗后写入，enhanceMarkdownContent 读取后立即移除并替换为 blob: URL 或占位。
+      if (src) node.setAttribute("data-src", src);
+      else node.removeAttribute("data-src");
+    } else {
+      node.removeAttribute("src");
+      node.removeAttribute("alt");
+      node.removeAttribute("width");
+      node.removeAttribute("height");
+    }
+  }
+}
+
+export function sanitizeMarkdownHtml(purifier, html, formulas = []) {
+  // 原始 HTML 可进入文档结构，但脚本、表单、样式和外部资源属性在清洗与规范化中被剥除。
+  const fragment = purifier.sanitize(html, {
+    RETURN_DOM_FRAGMENT: true,
+    ALLOWED_TAGS: MARKDOWN_TAGS,
+    ALLOWED_ATTR: [
+      "colspan",
+      "rowspan",
+      "start",
+      "class",
+      "href",
+      "title",
+      "alt",
+      "src",
+      "width",
+      "height",
+      "id",
+      "align",
+      "open",
+    ],
+    ALLOW_DATA_ATTR: false,
+  });
+  normalizeMarkdownFragment(fragment, formulas);
+  return fragment;
 }
 
 export async function renderDocument(file, kind, signal) {
@@ -34,35 +148,7 @@ export async function renderDocument(file, kind, signal) {
       formulas.length && import("katex/dist/katex.min.css"),
     ]);
     signal.throwIfAborted();
-    // 只允许文档结构，禁止链接、外部资源、表单和自定义样式。
-    const fragment = purifier.sanitize(html, {
-      RETURN_DOM_FRAGMENT: true,
-      ALLOWED_TAGS:
-        "p br hr h1 h2 h3 h4 h5 h6 blockquote pre code span strong b em i del s sub sup u mark kbd ul ol li table thead tbody tr th td".split(
-          " ",
-        ),
-      ALLOWED_ATTR: ["colspan", "rowspan", "start", "class"],
-      ALLOW_DATA_ATTR: false,
-    });
-    // 文档中的原始 HTML 不能借 class 套用应用样式。
-    for (const node of fragment.querySelectorAll("[class]")) {
-      const classes = node.className;
-      if (node.matches("pre > code > span") && HIGHLIGHT_CLASS_RE.test(classes)) continue;
-      if (isAllowedDocumentClass(node.localName, classes)) continue;
-
-      node.removeAttribute("class");
-      const formula =
-        node.localName === "span" && FORMULA_CLASS_RE.test(classes) ? classes.slice(8) : null;
-      if (formula !== null && formulas[formula]) {
-        // 仅插入 worker 中 KaTeX 在 trust:false 下生成的内容，每个结果仅使用一次。
-        node.innerHTML = formulas[formula];
-        formulas[formula] = null;
-      }
-      if (node.matches("pre > code") && LANGUAGE_CLASS_RE.test(classes)) {
-        node.parentElement.dataset.language = classes.slice(9);
-      }
-    }
-    return fragment;
+    return sanitizeMarkdownHtml(purifier, html, formulas);
   } finally {
     worker.terminate();
   }

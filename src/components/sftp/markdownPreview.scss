@@ -115,14 +115,52 @@
     line-height: 1.4;
   }
 
-  > div {
-    > :first-child {
-      margin-top: 0;
+  > :first-child,
+  > div:first-child > :first-child {
+    margin-top: 0;
+  }
+
+  > :last-child,
+  > div:last-child > :last-child {
+    margin-bottom: 0;
+  }
+
+  :is(h1, h2, h3, h4, h5, h6),
+  a[id] {
+    scroll-margin-top: 0.75em;
+  }
+
+  a[href] {
+    color: var(--accent);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklch, var(--accent) 45%, transparent);
+    text-underline-offset: 0.2em;
+    cursor: pointer;
+
+    &:hover {
+      text-decoration-color: var(--accent);
     }
 
-    > :last-child {
-      margin-bottom: 0;
+    &:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
     }
+
+    &:has(> .image-note) {
+      text-decoration: none;
+    }
+  }
+
+  .align-left {
+    text-align: left;
+  }
+
+  .align-center {
+    text-align: center;
+  }
+
+  .align-right {
+    text-align: right;
   }
 
   hr {
@@ -168,14 +206,6 @@
 
   li + li {
     margin-top: 0.25em;
-  }
-
-  li > :first-child {
-    margin-top: 0;
-  }
-
-  li > :last-child {
-    margin-bottom: 0;
   }
 
   li > :is(p, ul, ol) {
@@ -233,19 +263,74 @@
     }
   }
 
-  .image-note {
-    display: inline-block;
+  img {
     max-width: 100%;
-    padding: 0.1em 0.55em;
+    height: auto;
+    vertical-align: middle;
+  }
+
+  details {
+    margin: 0 0 1.1em;
+    padding: 0 0.95em 0.8em;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--bg-primary);
+
+    > summary {
+      margin: 0 -0.95em;
+      padding: 0.65em 0.95em;
+      border-radius: calc(var(--radius-md) - 1px);
+      color: var(--text-primary);
+      cursor: pointer;
+      font-weight: 500;
+      user-select: none;
+
+      &:hover {
+        background: color-mix(in oklch, var(--bg-tertiary) 60%, transparent);
+      }
+
+      &::marker {
+        color: var(--text-tertiary);
+      }
+    }
+
+    &[open] > summary {
+      margin-bottom: 0.8em;
+      border-bottom: 1px solid var(--border-light);
+      border-radius: calc(var(--radius-md) - 1px) calc(var(--radius-md) - 1px) 0 0;
+    }
+
+    > :last-child,
+    .markdown-code-block:last-child,
+    .markdown-table-wrap:last-child {
+      margin-bottom: 0;
+    }
+  }
+
+  // 外部图片与加载失败的本地图片回退为徽章占位；位于链接内时可点击打开目标。
+  .image-note {
+    display: inline-flex;
+    align-items: center;
+    max-width: 28em;
+    margin: 0.08em 0.12em;
+    padding: 0.14em 0.6em;
     overflow: hidden;
-    border: 1px dashed var(--border);
-    border-radius: var(--radius-sm);
-    background: var(--bg-tertiary);
-    color: var(--text-tertiary);
-    font-size: 0.85em;
+    border: 1px solid color-mix(in oklch, var(--accent) 24%, var(--border));
+    border-radius: var(--radius-pill);
+    background: color-mix(in oklch, var(--accent) 7%, var(--bg-tertiary));
+    color: var(--text-secondary);
+    font-size: 0.8em;
+    font-weight: 500;
+    line-height: 1.45;
+    text-decoration: none;
     text-overflow: ellipsis;
     vertical-align: baseline;
     white-space: nowrap;
+  }
+
+  a:hover > .image-note {
+    border-color: var(--accent);
+    color: var(--accent);
   }
 
   .markdown-table-wrap {
@@ -276,23 +361,14 @@
       overflow-wrap: break-word;
     }
 
+    th:where(:not([class])) {
+      text-align: left;
+    }
+
     th {
       background: var(--bg-tertiary);
       font-weight: 600;
-      text-align: left;
       vertical-align: middle;
-    }
-
-    .align-left {
-      text-align: left;
-    }
-
-    .align-center {
-      text-align: center;
-    }
-
-    .align-right {
-      text-align: right;
     }
 
     tbody tr:nth-child(even) {

@@ -1095,6 +1095,7 @@ export default {
       tooLarge: "The file is too large to preview.",
       copyCode: "Copy code",
       copiedCode: "Copied",
+      image: "Image",
     },
   },
   terminal: {

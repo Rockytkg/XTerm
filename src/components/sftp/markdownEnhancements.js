@@ -1,6 +1,11 @@
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { createLogger } from "../../utils/logger.js";
 import { buildLineNumbers } from "./codeLines.js";
+import {
+  classifyMarkdownHref,
+  relativeImagePath,
+  resolveRelativePath,
+} from "./markdownResources.js";
 
 const logger = createLogger("frontend.sftp.markdownPreview");
 
@@ -71,10 +76,108 @@ function createCodeHeader(language, getCodeText, { t, signal }) {
   return header;
 }
 
-// 在 DOMPurify 清洗之后用原生 DOM 包装，无需把 div/button 加入文档白名单。
+function createImagePlaceholder(img, src, t) {
+  const placeholder = document.createElement("span");
+  placeholder.className = "image-note";
+  placeholder.textContent = img.getAttribute?.("alt") || t("sftp.preview.image");
+  if (src) placeholder.title = src;
+  return placeholder;
+}
+
+function enhanceImages(root, { loadImage, signal, t }) {
+  for (const img of root.querySelectorAll("img")) {
+    const src = img.getAttribute("data-src") || img.getAttribute("src") || "";
+    img.removeAttribute("data-src");
+    img.removeAttribute("src");
+    const relativePath = relativeImagePath(src);
+    if (!relativePath || typeof loadImage !== "function") {
+      img.replaceWith(createImagePlaceholder(img, src, t));
+      continue;
+    }
+
+    let finished = false;
+    const fallback = () => {
+      if (finished || signal?.aborted) return;
+      finished = true;
+      if (img.parentNode) img.replaceWith(createImagePlaceholder(img, src, t));
+    };
+    img.addEventListener("error", fallback, { once: true });
+    Promise.resolve()
+      .then(() => loadImage(relativePath))
+      .then((url) => {
+        if (finished || signal?.aborted) return;
+        if (typeof url === "string" && url.startsWith("blob:")) img.src = url;
+        else fallback();
+      })
+      .catch(fallback);
+  }
+}
+
+function scrollToFragment(root, fragment) {
+  if (!fragment) {
+    root.parentElement?.scrollTo?.({ top: 0, behavior: "smooth" });
+    return;
+  }
+  const target = root.querySelector(`#${CSS.escape(fragment)}`);
+  if (!target) return;
+  // 折叠块内的锚点目标先展开祖先 <details>，否则滚动不可见。
+  for (let el = target; el && el !== root; el = el.parentNode) {
+    if (el.localName === "details") el.open = true;
+  }
+  target.scrollIntoView?.({ block: "start", behavior: "smooth" });
+}
+
+function bindLinks(root, { filePath, onOpenRelative, onOpenExternal, signal }) {
+  const normalizedFilePath = filePath ? resolveRelativePath("/", filePath) : "";
+
+  root.addEventListener(
+    "click",
+    (event) => {
+      const link = event.target?.closest?.("a[href]");
+      if (!link || (root.contains && !root.contains(link))) return;
+      // 所有链接点击都拦截默认行为，避免 WebView 自身跳转离开应用。
+      event.preventDefault();
+      const target = classifyMarkdownHref(link.getAttribute("href"));
+
+      if (target.type === "anchor") {
+        scrollToFragment(root, target.fragment);
+      } else if (target.type === "external") {
+        Promise.resolve()
+          .then(() => onOpenExternal?.(target.url))
+          .catch((error) => logger.warn("markdown.link_open_failed", error));
+      } else if (target.type === "relative") {
+        const resolved = resolveRelativePath(filePath, target.path);
+        if (normalizedFilePath && resolved === normalizedFilePath) {
+          scrollToFragment(root, target.fragment);
+          return;
+        }
+        Promise.resolve()
+          .then(() => onOpenRelative?.(resolved))
+          .catch((error) => logger.warn("markdown.file_open_failed", error));
+      }
+    },
+    { signal },
+  );
+
+  root.addEventListener(
+    "auxclick",
+    (event) => {
+      if (event.target?.closest?.("a")) event.preventDefault();
+    },
+    { signal },
+  );
+}
+
+// 在 DOMPurify 清洗与规范化之后用原生 DOM 增强，无需把按钮、滚动容器加入文档白名单。
 // <code> 及其内部高亮节点原样移动、不拆不建：行号放在同级独立 gutter 文本里，
 // 复制 textContent 与手动选中都拿到完整原文，也不会因行重建丢失换行或特殊节点。
-export function enhanceMarkdownContent(root, { t, signal }) {
+export function enhanceMarkdownContent(
+  root,
+  { t = (key) => key, signal, loadImage, filePath, onOpenRelative, onOpenExternal } = {},
+) {
+  enhanceImages(root, { loadImage, signal, t });
+  bindLinks(root, { filePath, onOpenRelative, onOpenExternal, signal });
+
   for (const table of root.querySelectorAll("table")) {
     const wrapper = document.createElement("div");
     wrapper.className = "markdown-table-wrap";
