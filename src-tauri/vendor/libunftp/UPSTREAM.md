@@ -2,7 +2,7 @@
 
 来源为 crates.io 的 libunftp 0.27.2，提交号见 `.cargo_vcs_info.json`。官方 `.crate` 包的 SHA-256 记录在 `src-tauri/Cargo.toml` 的 `package.metadata.vendor-checksums`（`libunftp-0.27.2`）。
 
-应用不使用 libunftp 的通知回调做进度（通知只在成功结束时回调一次），也不使用其外部 `unftp-sbe-fs` 存储后端（4KB 缓冲且直接覆盖原文件）；实时进度、120 秒数据停滞超时和 `.part` 临时文件原子落盘由应用内 `src-tauri/src/file_service/ftp/storage.rs` 的 `FtpStorage` 实现。vendor 内仅保留让协议状态机正确配合的补丁，全部以 `PATCH(xterm)` 标注：
+通过 ServerBuilder::notify_data 注册 DataListener。可选的 start_transfer 为每次 RETR、STOR、APPE 创建独立 TransferObserver，复用 datachan/transport.rs 已有的 MeasuringReader 和 MeasuringWriter 统计有效载荷。回调同步执行，应快速返回。下载时尝试查询文件大小，上传只计本次接收字节。存储返回后调用 finish，取消时释放观察者由应用发出中断事件。升级时复核 notification、session、control_loop 及 datachan 的回调传递和释放顺序。应用的 FtpStorage 负责 120 秒停滞超时和临时文件原子替换。
 
 - `src/server/chancomms.rs` 与 `controlchan/commands/{retr,stor,stou,appe,list,mlsd,nlst}.rs`、`control_loop.rs`：对齐上游 PR #683（`DataChanRequest.start_pos`），`REST` 偏移在命令到达时即被取出并只作用于该次传输。上游在 `StorageError`、数据通道 425/550 失败时不重置 `session.start_pos`，会把旧偏移套到下一次传输导致静默错位写坏文件。可向上游升级时移除。
 - `src/server/datachan/mod.rs`：

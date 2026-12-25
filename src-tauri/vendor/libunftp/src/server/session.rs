@@ -135,6 +135,8 @@ where
     // The starting byte for a STOR or RETR command. Set by the _Restart of Interrupted Transfer (REST)_
     // command to support resume functionality.
     pub start_pos: u64,
+    // PATCH(xterm): shared with the data channel.
+    pub(crate) listener: Option<Arc<dyn crate::notification::DataListener>>,
     // Tells if the data loop is running. The control channel need to know if the data channel is
     // busy so that it doesn't time out while the session is still in progress.
     pub data_busy: bool,
@@ -174,6 +176,7 @@ where
             cmd_tls: ControlChannelTls::Plain,
             data_tls: false,
             collect_metrics: false,
+            listener: None,
             start_pos: 0,
             data_busy: false,
             cert_chain: None,

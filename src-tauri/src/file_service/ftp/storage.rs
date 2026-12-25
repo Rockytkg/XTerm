@@ -1,7 +1,6 @@
 use std::{
     fmt::Debug,
     io,
-    net::SocketAddr,
     path::{Component, Path, PathBuf},
     time::{Duration, SystemTime},
 };
@@ -20,37 +19,18 @@ use unftp_core::{
     },
 };
 
-use crate::file_service::{
-    models::FileTransferEvent,
-    transfer::{TransferEmitter, TransferProgress},
-};
-
 const IO_BUFFER_SIZE: usize = 64 * 1024;
 // FTP 数据连接没有协议层心跳；只有字节停滞才超时，避免误杀正常长传输。
 const STALL_TIMEOUT: Duration = Duration::from_secs(120);
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(super) struct FtpStorage {
     root: PathBuf,
-    peer: String,
-    emit: TransferEmitter,
 }
-
-impl std::fmt::Debug for FtpStorage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FtpStorage")
-            .field("root", &self.root)
-            .field("peer", &self.peer)
-            .finish_non_exhaustive()
-    }
-}
-
 impl FtpStorage {
-    pub(super) fn new(root: &Path, peer: SocketAddr, emit: TransferEmitter) -> io::Result<Self> {
+    pub(super) fn new(root: &Path) -> io::Result<Self> {
         Ok(Self {
             root: Self::validate_root(root)?,
-            peer: peer.to_string(),
-            emit,
         })
     }
 
@@ -189,28 +169,8 @@ impl StorageBackend<DefaultUser> for FtpStorage {
         W: AsyncWrite + Unpin + Sync + Send,
         P: AsRef<Path> + Send + Debug,
     {
-        let event = FileTransferEvent::new(
-            crate::ids::new_id(),
-            "read",
-            display_name(path.as_ref()),
-            self.peer.clone(),
-            0,
-        );
-        let mut progress = TransferProgress::start(
-            event,
-            self.emit.clone(),
-            "FTP download interrupted before completion",
-        );
-        let path = path.as_ref();
-        let result = async {
-            let (mut file, len) = self.open_download(path, start_pos).await?;
-            progress.set_progress(start_pos, len);
-            pump(&mut file, output, &mut progress)
-                .await
-                .map_err(io_error)
-        }
-        .await;
-        finish_transfer(progress, result)
+        let (mut file, _) = self.open_download(path.as_ref(), start_pos).await?;
+        pump(&mut file, output).await.map_err(io_error)
     }
 
     async fn put<P: AsRef<Path> + Send + Debug, R>(
@@ -225,77 +185,57 @@ impl StorageBackend<DefaultUser> for FtpStorage {
     {
         let path = path.as_ref();
         let transfer_id = crate::ids::new_id();
-        let event = FileTransferEvent::new(
-            transfer_id.clone(),
-            "write",
-            display_name(path),
-            self.peer.clone(),
-            0,
-        );
-        let mut progress = TransferProgress::start(
-            event,
-            self.emit.clone(),
-            "FTP upload interrupted before completion",
-        );
-
-        // 上传大小由客户端决定、协议 STOR 本身不携带总长度；total=0 时前端展示实时速率与字节数。
-        let result = async {
-            let target = self.resolve_entry(path).await?;
-            if fs::symlink_metadata(&target)
+        let target = self.resolve_entry(path).await?;
+        if fs::symlink_metadata(&target)
+            .await
+            .is_ok_and(|meta| meta.is_dir())
+        {
+            return Err(ErrorKind::PermanentFileNotAvailable.into());
+        }
+        let seed = if start_pos > 0 {
+            let (file, len) = self.open_download(path, 0).await?;
+            if len < start_pos {
+                return Err(ErrorKind::PermanentFileNotAvailable.into());
+            }
+            Some(file)
+        } else {
+            None
+        };
+        let temp = target.with_file_name(format!(".xterm-upload-{transfer_id}.part"));
+        // 创建成功后才接管清理职责，即使等待创建时被取消也会释放临时文件。
+        let (mut cleanup, mut file) = tokio::task::spawn_blocking(move || {
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp)?;
+            Ok::<_, io::Error>((
+                TempUpload {
+                    path: temp,
+                    committed: false,
+                },
+                fs::File::from_std(file),
+            ))
+        })
+        .await
+        .map_err(io::Error::other)?
+        .map_err(io_error)?;
+        if let Some(reader) = seed {
+            let mut prefix =
+                tokio::io::BufReader::with_capacity(IO_BUFFER_SIZE, reader.take(start_pos));
+            if tokio::io::copy_buf(&mut prefix, &mut file)
                 .await
-                .is_ok_and(|meta| meta.is_dir())
+                .map_err(io_error)?
+                != start_pos
             {
                 return Err(ErrorKind::PermanentFileNotAvailable.into());
             }
-            let seed = if start_pos > 0 {
-                let (file, len) = self.open_download(path, 0).await?;
-                if len < start_pos {
-                    return Err(ErrorKind::PermanentFileNotAvailable.into());
-                }
-                Some(file)
-            } else {
-                None
-            };
-            let temp = target.with_file_name(format!(".xterm-upload-{transfer_id}.part"));
-            // 创建成功后才接管清理职责，即使等待创建时被取消也会释放临时文件。
-            let (mut cleanup, mut file) = tokio::task::spawn_blocking(move || {
-                let file = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&temp)?;
-                Ok::<_, io::Error>((
-                    TempUpload {
-                        path: temp,
-                        committed: false,
-                    },
-                    fs::File::from_std(file),
-                ))
-            })
-            .await
-            .map_err(io::Error::other)?
-            .map_err(io_error)?;
-            if let Some(reader) = seed {
-                let mut prefix =
-                    tokio::io::BufReader::with_capacity(IO_BUFFER_SIZE, reader.take(start_pos));
-                if tokio::io::copy_buf(&mut prefix, &mut file)
-                    .await
-                    .map_err(io_error)?
-                    != start_pos
-                {
-                    return Err(ErrorKind::PermanentFileNotAvailable.into());
-                }
-            }
-            let bytes = pump(&mut input, &mut file, &mut progress)
-                .await
-                .map_err(io_error)?;
-            drop(file);
-            // 同目录原子替换失败时保留原文件，避免备份和回滚之间被取消。
-            fs::rename(&cleanup.path, target).await.map_err(io_error)?;
-            cleanup.committed = true;
-            Ok(bytes)
         }
-        .await;
-        finish_transfer(progress, result)
+        let bytes = pump(&mut input, &mut file).await.map_err(io_error)?;
+        drop(file);
+        // 同目录原子替换失败时保留原文件，避免备份和回滚之间被取消。
+        fs::rename(&cleanup.path, target).await.map_err(io_error)?;
+        cleanup.committed = true;
+        Ok(bytes)
     }
 
     async fn del<P: AsRef<Path> + Send + Debug>(
@@ -356,11 +296,7 @@ impl StorageBackend<DefaultUser> for FtpStorage {
     }
 }
 
-async fn pump<R, W>(
-    reader: &mut R,
-    writer: &mut W,
-    progress: &mut TransferProgress,
-) -> io::Result<u64>
+async fn pump<R, W>(reader: &mut R, writer: &mut W) -> io::Result<u64>
 where
     R: AsyncRead + Unpin + ?Sized,
     W: AsyncWrite + Unpin + ?Sized,
@@ -387,7 +323,7 @@ where
             if written == 0 {
                 return Err(io::ErrorKind::WriteZero.into());
             }
-            progress.add(written);
+
             total += written as u64;
             pending = &pending[written..];
         }
@@ -425,17 +361,8 @@ fn lexical_relative(path: &Path) -> PathBuf {
     relative
 }
 
-fn display_name(path: &Path) -> String {
-    path.to_string_lossy().to_string()
-}
-
 fn outside_root(message: &str) -> StorageError {
     StorageError::new(ErrorKind::PermissionDenied, message.to_string())
-}
-
-fn finish_transfer(progress: TransferProgress, result: StorageResult<u64>) -> StorageResult<u64> {
-    progress.finish(result.as_ref().err().map(ToString::to_string));
-    result
 }
 
 fn io_error(err: io::Error) -> StorageError {

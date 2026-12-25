@@ -40,6 +40,7 @@ where
     pub socket: TcpStream,
     pub control_msg_tx: Sender<ControlChanMsg>,
     pub storage: Arc<Storage>,
+    listener: Option<Arc<dyn crate::notification::DataListener>>,
     pub cwd: PathBuf,
     pub tls_policy: DataTlsPolicy,
     pub logger: slog::Logger,
@@ -119,8 +120,10 @@ where
     #[tracing_attributes::instrument(skip(abort_rx))]
     async fn exec_retr(self, path: String, start_pos: u64, abort_rx: &mut Receiver<()>) {
         let path = self.cwd.join(path);
+        // PATCH(xterm): observe payload bytes, but report success only after storage commits.
+        let observer = self.listener.as_ref().and_then(|listener| listener.start_transfer(&path, false, start_pos));
         let tx: Sender<ControlChanMsg> = self.control_msg_tx.clone();
-        let mut output = match writer(self.socket, self.tls_policy, &self.logger, "retr").await {
+        let mut output = match writer(self.socket, self.tls_policy, &self.logger, "retr", observer.clone()).await {
             Ok(writer) => writer,
             Err(err) => {
                 report_tls_error(&self.logger, &tx, err).await;
@@ -138,13 +141,22 @@ where
                 let _ = output.shutdown().await;
                 return;
             }
-            result = self
-                .storage
-                .get_into((*self.user).as_ref().unwrap(), path.clone(), start_pos, &mut output) => result,
+            result = async {
+                let user = (*self.user).as_ref().unwrap();
+                if let Some(observer) = &observer {
+                    if let Ok(meta) = self.storage.metadata(user, &path).await {
+                        observer.download_size(start_pos, meta.len());
+                    }
+                }
+                self.storage.get_into(user, path.clone(), start_pos, &mut output).await
+            } => result,
         };
 
         shutdown_writer(output.as_mut(), &self.logger, "RETR").await;
 
+        if let Some(observer) = observer {
+            observer.finish(result.as_ref().err().map(ToString::to_string));
+        }
         let duration = start_time.elapsed();
         match result {
             Ok(bytes_copied) => {
@@ -219,8 +231,10 @@ where
     #[tracing_attributes::instrument(skip(abort_rx))]
     async fn exec_stor(self, path: String, start_pos: u64, abort_rx: &mut Receiver<()>) {
         let path = self.cwd.join(path);
+        // PATCH(xterm): observe payload bytes, but report success only after storage commits.
+        let observer = self.listener.as_ref().and_then(|listener| listener.start_transfer(&path, true, start_pos));
         let tx = self.control_msg_tx.clone();
-        let input = match reader(self.socket, self.tls_policy, &self.logger, "stor").await {
+        let input = match reader(self.socket, self.tls_policy, &self.logger, "stor", observer.clone()).await {
             Ok(reader) => reader,
             Err(err) => {
                 report_tls_error(&self.logger, &tx, err).await;
@@ -238,6 +252,9 @@ where
             }
             result = self.storage.put((*self.user).as_ref().unwrap(), input, path.clone(), start_pos) => result,
         };
+        if let Some(observer) = observer {
+            observer.finish(put_result.as_ref().err().map(ToString::to_string));
+        }
         let duration = start_time.elapsed();
 
         match put_result {
@@ -285,19 +302,21 @@ where
     #[tracing_attributes::instrument(skip(abort_rx))]
     async fn exec_appe(self, path: String, abort_rx: &mut Receiver<()>) {
         let path = self.cwd.join(&path);
+        // Get current file size, or 0 if file doesn't exist
+        let start_pos = match self.storage.metadata((*self.user).as_ref().unwrap(), &path).await {
+            Ok(meta) => meta.len(),
+            Err(_) => 0,
+        };
+
+        // PATCH(xterm): observe payload bytes, but report success only after storage commits.
+        let observer = self.listener.as_ref().and_then(|listener| listener.start_transfer(&path, true, start_pos));
         let tx = self.control_msg_tx.clone();
-        let input = match reader(self.socket, self.tls_policy, &self.logger, "appe").await {
+        let input = match reader(self.socket, self.tls_policy, &self.logger, "appe", observer.clone()).await {
             Ok(reader) => reader,
             Err(err) => {
                 report_tls_error(&self.logger, &tx, err).await;
                 return;
             }
-        };
-
-        // Get current file size, or 0 if file doesn't exist
-        let start_pos = match self.storage.metadata((*self.user).as_ref().unwrap(), &path).await {
-            Ok(meta) => meta.len(),
-            Err(_) => 0,
         };
 
         let start_time = Instant::now();
@@ -310,6 +329,9 @@ where
             }
             result = self.storage.put((*self.user).as_ref().unwrap(), input, path.clone(), start_pos) => result,
         };
+        if let Some(observer) = observer {
+            observer.finish(put_result.as_ref().err().map(ToString::to_string));
+        }
         let duration = start_time.elapsed();
 
         match put_result {
@@ -352,7 +374,7 @@ where
     async fn exec_list_variant(self, path: Option<String>, command: ListCommand) {
         let path = self.resolve_path(path);
         let tx = self.control_msg_tx.clone();
-        let mut output = match writer(self.socket, self.tls_policy, &self.logger, command.as_lower_str()).await {
+        let mut output = match writer(self.socket, self.tls_policy, &self.logger, command.as_lower_str(), None).await {
             Ok(writer) => writer,
             Err(err) => {
                 report_tls_error(&self.logger, &tx, err).await;
@@ -439,7 +461,7 @@ where
     async fn exec_mlsd(self, path: Option<String>) {
         let path = self.resolve_path(path);
         let tx = self.control_msg_tx.clone();
-        let mut output = match writer(self.socket, self.tls_policy, &self.logger, "mlsd").await {
+        let mut output = match writer(self.socket, self.tls_policy, &self.logger, "mlsd", None).await {
             Ok(writer) => writer,
             Err(err) => {
                 report_tls_error(&self.logger, &tx, err).await;
@@ -647,6 +669,7 @@ where
             socket,
             control_msg_tx,
             storage: Arc::clone(&session.storage),
+            listener: session.listener.clone(),
             cwd: session.cwd.clone(),
             tls_policy,
             logger,

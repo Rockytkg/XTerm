@@ -84,8 +84,12 @@ pub struct EventMeta {
 /// in order to receive notifications.
 #[async_trait]
 pub trait DataListener: Sync + Send + Debug {
-    /// Called after the event happened. Event metadata is also passed to allow pinpointing the user
-    /// session for which it happened.
+    /// PATCH(xterm): opt into per-file progress. Upload size is unknown.
+    fn start_transfer(&self, _path: &std::path::Path, _upload: bool, _offset: u64) -> Option<Arc<dyn super::TransferObserver>> {
+        None
+    }
+
+    /// Receive the completed data event.
     async fn receive_data_event(&self, e: DataEvent, m: EventMeta);
 }
 
@@ -101,6 +105,10 @@ pub trait PresenceListener: Sync + Send + Debug {
 
 #[async_trait]
 impl DataListener for Box<dyn DataListener> {
+    fn start_transfer(&self, path: &std::path::Path, upload: bool, offset: u64) -> Option<Arc<dyn super::TransferObserver>> {
+        self.as_ref().start_transfer(path, upload, offset)
+    }
+
     async fn receive_data_event(&self, e: DataEvent, m: EventMeta) {
         self.as_ref().receive_data_event(e, m).await
     }
@@ -115,6 +123,10 @@ impl PresenceListener for Box<dyn PresenceListener> {
 
 #[async_trait]
 impl DataListener for Arc<dyn DataListener> {
+    fn start_transfer(&self, path: &std::path::Path, upload: bool, offset: u64) -> Option<Arc<dyn super::TransferObserver>> {
+        self.as_ref().start_transfer(path, upload, offset)
+    }
+
     async fn receive_data_event(&self, e: DataEvent, m: EventMeta) {
         self.as_ref().receive_data_event(e, m).await
     }

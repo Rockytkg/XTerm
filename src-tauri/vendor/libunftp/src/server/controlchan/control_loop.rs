@@ -136,6 +136,7 @@ where
 
     let mut logger = logger.new(slog::o!("trace-id" => format!("{}", session.trace_id), "source" => format!("{}", session.client_addr())));
 
+    session.listener = Some(data_listener.clone());
     let shared_session: SharedSession<Storage, User> = Arc::new(Mutex::new(session));
 
     let event_chain = PrimaryEventHandler {

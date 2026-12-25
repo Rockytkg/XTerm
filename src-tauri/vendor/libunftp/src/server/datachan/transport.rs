@@ -90,26 +90,30 @@ impl AsyncRead for UploadTlsReader {
 }
 
 /// [`AsyncWrite`] wrapper that records outgoing byte metrics per FTP command.
+type Observer = Option<Arc<dyn crate::notification::TransferObserver>>;
+
 struct MeasuringWriter<W> {
     writer: W,
     command: &'static str,
+    observer: Observer,
 }
 
 /// [`AsyncRead`] wrapper that records incoming byte metrics per FTP command.
 struct MeasuringReader<R> {
     reader: R,
     command: &'static str,
+    observer: Observer,
 }
 
 impl<W> MeasuringWriter<W> {
-    fn new(writer: W, command: &'static str) -> Self {
-        Self { writer, command }
+    fn new(writer: W, command: &'static str, observer: Observer) -> Self {
+        Self { writer, command, observer }
     }
 }
 
 impl<R> MeasuringReader<R> {
-    fn new(reader: R, command: &'static str) -> Self {
-        Self { reader, command }
+    fn new(reader: R, command: &'static str, observer: Observer) -> Self {
+        Self { reader, command, observer }
     }
 }
 
@@ -120,6 +124,11 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for MeasuringWriter<W> {
         let result = Pin::new(&mut this.writer).poll_write(cx, buf);
         if let Poll::Ready(Ok(bytes_written)) = &result {
             metrics::inc_sent_bytes(*bytes_written, this.command);
+            if let Some(observer) = &this.observer {
+                if *bytes_written > 0 {
+                    observer.advance(*bytes_written);
+                }
+            }
         }
 
         result
@@ -139,10 +148,16 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for MeasuringWriter<W> {
 impl<R: AsyncRead + Unpin> AsyncRead for MeasuringReader<R> {
     fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
         let this = self.get_mut();
+        let before = buf.filled().len();
         let result = Pin::new(&mut this.reader).poll_read(cx, buf);
         if let Poll::Ready(Ok(())) = &result {
-            let bytes_read = buf.filled().len();
+            let bytes_read = buf.filled().len() - before;
             metrics::inc_received_bytes(bytes_read, this.command);
+            if let Some(observer) = &this.observer {
+                if bytes_read > 0 {
+                    observer.advance(bytes_read);
+                }
+            }
         }
         result
     }
@@ -228,15 +243,16 @@ pub(super) async fn report_tls_error(logger: &slog::Logger, tx: &Sender<ControlC
 
 /// Wraps `socket` for server-to-client transfers (`RETR`, `LIST`, `NLST`, `MLSD`), upgrading to
 /// TLS according to `policy` and instrumenting outgoing byte counts.
-#[tracing_attributes::instrument]
+#[tracing_attributes::instrument(skip(observer))]
 pub(super) async fn writer(
     socket: TcpStream,
     policy: DataTlsPolicy,
     logger: &slog::Logger,
     command: &'static str,
+    observer: Observer,
 ) -> Result<Box<dyn AsyncWrite + Send + Unpin + Sync>, DataTlsError> {
     match policy.ftps_mode {
-        FtpsConfig::Off => Ok(Box::new(MeasuringWriter::new(socket, command)) as Box<dyn AsyncWrite + Send + Unpin + Sync>),
+        FtpsConfig::Off => Ok(Box::new(MeasuringWriter::new(socket, command, observer)) as Box<dyn AsyncWrite + Send + Unpin + Sync>),
         FtpsConfig::Building { .. } => panic!("Illegal state"),
         FtpsConfig::On { tls_config } => {
             let tls_stream = accept_tls(
@@ -248,22 +264,23 @@ pub(super) async fn writer(
                 logger,
             )
             .await?;
-            Ok(Box::new(MeasuringWriter::new(tls_stream, command)) as Box<dyn AsyncWrite + Send + Unpin + Sync>)
+            Ok(Box::new(MeasuringWriter::new(tls_stream, command, observer)) as Box<dyn AsyncWrite + Send + Unpin + Sync>)
         }
     }
 }
 
 /// Wraps `socket` for client-to-server transfers (`STOR`, `APPE`), upgrading to TLS according to
 /// `policy` and instrumenting incoming byte counts.
-#[tracing_attributes::instrument]
+#[tracing_attributes::instrument(skip(observer))]
 pub(super) async fn reader(
     socket: TcpStream,
     policy: DataTlsPolicy,
     logger: &slog::Logger,
     command: &'static str,
+    observer: Observer,
 ) -> Result<Box<dyn AsyncRead + Send + Unpin + Sync>, DataTlsError> {
     match policy.ftps_mode {
-        FtpsConfig::Off => Ok(Box::new(MeasuringReader::new(socket, command)) as Box<dyn AsyncRead + Send + Unpin + Sync>),
+        FtpsConfig::Off => Ok(Box::new(MeasuringReader::new(socket, command, observer)) as Box<dyn AsyncRead + Send + Unpin + Sync>),
         FtpsConfig::Building { .. } => panic!("Illegal state"),
         FtpsConfig::On { tls_config } => {
             let tls_stream = accept_tls(
@@ -281,6 +298,7 @@ pub(super) async fn reader(
                     eof: false,
                 },
                 command,
+                observer,
             )) as Box<dyn AsyncRead + Send + Unpin + Sync>)
         }
     }

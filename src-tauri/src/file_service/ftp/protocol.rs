@@ -1,7 +1,11 @@
 use std::{net::SocketAddr, ops::RangeInclusive, path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
-use libunftp::{options::ActivePassiveMode, Server, ServerBuilder};
+use libunftp::{
+    notification::{DataEvent, DataListener, EventMeta, TransferObserver},
+    options::ActivePassiveMode,
+    Server, ServerBuilder,
+};
 use tauri::AppHandle;
 use tokio::sync::watch;
 use unftp_core::auth::{AuthenticationError, Authenticator, Credentials, DefaultUser, Principal};
@@ -21,6 +25,65 @@ use crate::{
 };
 
 const FTP_IDLE_SESSION_TIMEOUT_SECS: u64 = 300;
+
+struct ProgressListener {
+    peer: SocketAddr,
+    emit: TransferEmitter,
+}
+
+impl std::fmt::Debug for ProgressListener {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProgressListener")
+            .field("peer", &self.peer)
+            .finish_non_exhaustive()
+    }
+}
+
+struct Progress(parking_lot::Mutex<Option<transfer::TransferProgress>>);
+
+impl TransferObserver for Progress {
+    fn download_size(&self, offset: u64, size: u64) {
+        if let Some(progress) = self.0.lock().as_mut() {
+            progress.set_progress(offset.min(size), size);
+        }
+    }
+    fn advance(&self, bytes: usize) {
+        if let Some(progress) = self.0.lock().as_mut() {
+            progress.add(bytes);
+        }
+    }
+    fn finish(&self, error: Option<String>) {
+        if let Some(progress) = self.0.lock().take() {
+            progress.finish(error);
+        }
+    }
+}
+
+#[async_trait]
+impl DataListener for ProgressListener {
+    fn start_transfer(
+        &self,
+        path: &std::path::Path,
+        upload: bool,
+        _offset: u64,
+    ) -> Option<Arc<dyn TransferObserver>> {
+        let event = crate::file_service::models::FileTransferEvent::new(
+            crate::ids::new_id(),
+            if upload { "write" } else { "read" },
+            path.to_string_lossy().into_owned(),
+            self.peer.to_string(),
+            0,
+        );
+        let progress = transfer::TransferProgress::start(
+            event,
+            self.emit.clone(),
+            "FTP transfer interrupted before completion",
+        );
+        Some(Arc::new(Progress(parking_lot::Mutex::new(Some(progress)))))
+    }
+
+    async fn receive_data_event(&self, _event: DataEvent, _meta: EventMeta) {}
+}
 
 struct PasswordAuthenticator {
     username: String,
@@ -77,9 +140,13 @@ impl Sessions {
         peer: SocketAddr,
     ) -> Result<Server<FtpStorage, DefaultUser>, String> {
         // 存储工厂本身不能返回错误；在阻塞线程提前确认共享目录可用，失效时只拒绝当前连接。
-        let storage = FtpStorage::new(&self.root, peer, self.emit.clone())
+        let storage = FtpStorage::new(&self.root)
             .map_err(|error| format!("failed to open FTP shared directory: {error}"))?;
         ServerBuilder::with_authenticator(Box::new(move || storage.clone()), self.auth.clone())
+            .notify_data(ProgressListener {
+                peer,
+                emit: self.emit.clone(),
+            })
             .binder(binder)
             .passive_ports(self.passive_ports.clone())
             .active_passive_mode(ActivePassiveMode::ActiveAndPassive)
@@ -772,6 +839,41 @@ mod tests {
         );
         assert!(!has_staging_files(&root));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn channel_progress_counts_append_payload_and_resumed_download() {
+        let events: SharedEvents = Arc::new(Mutex::new(Vec::new()));
+        let port = free_port();
+        let server = start_test_server_with_emitter(port..=port, recording_emitter(&events)).await;
+        std::fs::write(server.root.join("progress.bin"), b"seed").unwrap();
+        let mut client = FtpClient::connect(server.control_addr).await;
+        login(&mut client).await;
+        let (mut data, _) = passive_data_stream(&mut client).await;
+        assert_eq!(client.command("APPE progress.bin").await.0, 150);
+        data.write_all(b"xyz").await.unwrap();
+        data.shutdown().await.unwrap();
+        assert_eq!(client.read_reply().await.0, 226);
+        let upload = wait_for_event(&events, |e| e.done && e.direction == "write").await;
+        assert_eq!((upload.transferred, upload.total), (3, 3));
+        assert_eq!(client.command("REST 2").await.0, 350);
+        let (mut data, _) = passive_data_stream(&mut client).await;
+        assert_eq!(client.command("RETR progress.bin").await.0, 150);
+        assert_eq!(read_to_end(&mut data).await, b"edxyz");
+        assert_eq!(client.read_reply().await.0, 226);
+        let download = wait_for_event(&events, |e| e.done && e.direction == "read").await;
+        assert_eq!((download.transferred, download.total), (7, 7));
+        assert_ne!(upload.transfer_id, download.transfer_id);
+        assert_eq!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| e.done || e.error.is_some())
+                .count(),
+            2
+        );
+        server.stop().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
