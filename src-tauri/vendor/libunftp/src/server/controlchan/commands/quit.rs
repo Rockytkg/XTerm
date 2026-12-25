@@ -1,0 +1,50 @@
+//! The RFC 959 Logout (`QUIT`) command.
+//
+// This command terminates a USER and if file transfer is not
+// in progress, the server closes the control connection. If
+// file transfer is in progress, the connection will remain
+// open for result response and the server will then close it.
+// If the user-process is transferring files for several USERs
+// but does not wish to close and then reopen connections for
+// each, then the REIN command should be used instead of QUIT.
+//
+// An unexpected close on the control connection will cause the
+// server to take the effective action of an abort (ABOR) and a
+// logout (QUIT).
+
+use crate::{
+    auth::UserDetail,
+    server::{
+        chancomms::ControlChanMsg,
+        controlchan::{
+            Reply, ReplyCode,
+            error::ControlChanError,
+            handler::{CommandContext, CommandHandler},
+        },
+    },
+    storage::{Metadata, StorageBackend},
+};
+use async_trait::async_trait;
+use tokio::sync::mpsc::Sender;
+
+#[derive(Debug)]
+pub struct Quit;
+
+#[async_trait]
+impl<Storage, User> CommandHandler<Storage, User> for Quit
+where
+    User: UserDetail + 'static,
+    Storage: StorageBackend<User> + 'static,
+    Storage::Metadata: Metadata,
+{
+    #[tracing_attributes::instrument]
+    async fn handle(&self, args: CommandContext<Storage, User>) -> Result<Reply, ControlChanError> {
+        let tx: Sender<ControlChanMsg> = args.tx_control_chan.clone();
+        let logger = args.logger;
+        // Let the control loop know it can exit without awaiting its queue here.
+        // PATCH(xterm): never await the control loop's own queue inside its handler.
+        super::notify_control(&tx, ControlChanMsg::ExitControlLoop);
+        slog::info!(logger, "QUIT: User logged out");
+        Ok(Reply::new(ReplyCode::ClosingControlConnection, "Bye!"))
+    }
+}

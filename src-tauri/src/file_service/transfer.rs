@@ -57,6 +57,12 @@ impl TransferProgress {
         }
     }
 
+    // 存储校验后才拿到真实文件大小时回填；由后续节流事件或终态事件发出。
+    pub(super) fn set_progress(&mut self, transferred: u64, total: u64) {
+        self.event.transferred = transferred;
+        self.event.total = total;
+    }
+
     pub(super) fn add(&mut self, bytes: usize) {
         self.event.transferred = self.event.transferred.saturating_add(bytes as u64);
         if self.last_emit.elapsed() >= PROGRESS_INTERVAL {

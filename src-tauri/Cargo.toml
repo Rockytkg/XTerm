@@ -41,7 +41,6 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "rus
 russh = { version = "0.66.2", default-features = false, features = ["ring", "key-rsa", "key-encryption", "key-ecdsa", "hash-sha1", "cipher-3des", "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "kex-mlkem-nistp"] }
 russh-sftp = "4.0.0"
 libunftp = { version = "0.27", default-features = false, features = ["aws_lc_rs"] }
-unftp-sbe-fs = "0.4"
 unftp-core = "0.1"
 async-trait = "0.1"
 rand = "0.10"
@@ -129,7 +128,9 @@ strip = true
 # 对应上游版本及校验值供 tooling/vendor-patch.py 导出补丁。
 russh = { path = "vendor/russh" }
 ironrdp-async = { path = "vendor/ironrdp-async" }
+libunftp = { path = "vendor/libunftp" }
 
 [package.metadata.vendor-checksums]
 "russh-0.66.2" = "25af06e8bdcf60aef54e1aae1f26aa586eabdd7692c5167e15f7d5906c9963ec"
 "ironrdp-async-0.14.0" = "706a99a6aa0bdf81e40febb490c46ad028ac8bcbbc017f3e969e3be5f7113586"
+"libunftp-0.27.2" = "a94f09bd6382697f119a9f5818d41961c70f678ac02e8d1d38dd8fe946e7c4b4"

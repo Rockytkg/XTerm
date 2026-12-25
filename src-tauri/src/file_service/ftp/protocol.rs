@@ -1,27 +1,20 @@
-use std::{ops::RangeInclusive, path::PathBuf, sync::Arc};
+use std::{net::SocketAddr, ops::RangeInclusive, path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
-use libunftp::{
-    notification::{DataEvent, DataListener, EventMeta},
-    options::ActivePassiveMode,
-    Server, ServerBuilder,
-};
+use libunftp::{options::ActivePassiveMode, Server, ServerBuilder};
 use tauri::AppHandle;
 use tokio::sync::watch;
 use unftp_core::auth::{AuthenticationError, Authenticator, Credentials, DefaultUser, Principal};
-use unftp_sbe_fs::Filesystem;
 
-use super::passive::PassiveBinder;
+use super::{passive::PassiveBinder, storage::FtpStorage};
 use crate::file_service::listener;
 use crate::{
     file_service::{
         manager::SharedPassword,
-        models::{
-            emit_file_transfer, FileServicePublicConfig, FileTransferEvent,
-            DEFAULT_FTP_PASSIVE_END, DEFAULT_FTP_PASSIVE_START,
-        },
+        models::{FileServicePublicConfig, DEFAULT_FTP_PASSIVE_END, DEFAULT_FTP_PASSIVE_START},
         password::passwords_equal,
         runtime::Runtime,
+        transfer::{self, TransferEmitter},
         FileServiceProtocol,
     },
     logging,
@@ -69,61 +62,30 @@ impl Authenticator for PasswordAuthenticator {
     }
 }
 
-#[derive(Clone, Debug)]
-struct TransferListener(AppHandle);
-
-#[async_trait]
-impl DataListener for TransferListener {
-    async fn receive_data_event(&self, event: DataEvent, meta: EventMeta) {
-        if let Some(event) = completed_transfer(event, meta.username) {
-            emit_file_transfer(&self.0, &event);
-        }
-    }
-}
-
-// libunftp 只在传输成功结束后回调一次，没有可用于计算进度的开始时间。
-fn completed_transfer(event: DataEvent, peer: String) -> Option<FileTransferEvent> {
-    let (direction, name, bytes) = match event {
-        DataEvent::Got { path, bytes } => ("read", path, bytes),
-        DataEvent::Put { path, bytes } => ("write", path, bytes),
-        _ => return None,
-    };
-    let mut event = FileTransferEvent::new(crate::ids::new_id(), direction, name, peer, bytes);
-    event.transferred = bytes;
-    event.done = true;
-    Some(event)
-}
-
-// service() 消耗一个 Server，每个连接单独构建协议处理器。
-struct Sessions<L> {
+// service() 消耗一个 Server，每个连接单独构建协议处理器和共享其存储上下文。
+struct Sessions {
     root: PathBuf,
     auth: Arc<PasswordAuthenticator>,
     passive_ports: RangeInclusive<u16>,
-    events: L,
+    emit: TransferEmitter,
 }
 
-impl<L: DataListener + Clone + 'static> Sessions<L> {
-    fn server(&self, binder: PassiveBinder) -> Result<Server<Filesystem, DefaultUser>, String> {
-        // 库的存储工厂不能返回错误。提前打开目录，目录失效时仅拒绝当前连接。
-        let storage = Filesystem::new(&self.root)
+impl Sessions {
+    fn server(
+        &self,
+        binder: PassiveBinder,
+        peer: SocketAddr,
+    ) -> Result<Server<FtpStorage, DefaultUser>, String> {
+        // 存储工厂本身不能返回错误；在阻塞线程提前确认共享目录可用，失效时只拒绝当前连接。
+        let storage = FtpStorage::new(&self.root, peer, self.emit.clone())
             .map_err(|error| format!("failed to open FTP shared directory: {error}"))?;
-        let storage = parking_lot::Mutex::new(Some(storage));
-        ServerBuilder::with_authenticator(
-            Box::new(move || {
-                storage
-                    .lock()
-                    .take()
-                    .expect("one storage per FTP service call")
-            }),
-            self.auth.clone(),
-        )
-        .binder(binder)
-        .passive_ports(self.passive_ports.clone())
-        .active_passive_mode(ActivePassiveMode::ActiveAndPassive)
-        .idle_session_timeout(FTP_IDLE_SESSION_TIMEOUT_SECS)
-        .notify_data(self.events.clone())
-        .build()
-        .map_err(|error| error.to_string())
+        ServerBuilder::with_authenticator(Box::new(move || storage.clone()), self.auth.clone())
+            .binder(binder)
+            .passive_ports(self.passive_ports.clone())
+            .active_passive_mode(ActivePassiveMode::ActiveAndPassive)
+            .idle_session_timeout(FTP_IDLE_SESSION_TIMEOUT_SECS)
+            .build()
+            .map_err(|error| error.to_string())
     }
 
     async fn start(
@@ -133,12 +95,12 @@ impl<L: DataListener + Clone + 'static> Sessions<L> {
     ) -> Result<listener::Worker, String> {
         let sessions = Arc::new(self);
         let binder = PassiveBinder::default();
-        listener::start("ftp.runtime", socket, shutdown, move |stream, _| {
+        listener::start("ftp.runtime", socket, shutdown, move |stream, peer| {
             let binder = binder.clone();
             let sessions = sessions.clone();
             async move {
                 // 打开网络共享目录可能阻塞，不能占用所有会话共用的 I/O 线程。
-                let server = tokio::task::spawn_blocking(move || sessions.server(binder))
+                let server = tokio::task::spawn_blocking(move || sessions.server(binder, peer))
                     .await
                     .map_err(|error| error.to_string())??;
                 server
@@ -168,11 +130,11 @@ pub(crate) async fn start_runtime(
         root,
         auth,
         passive_ports,
-        events: TransferListener(app.clone()),
+        emit: transfer::emitter(app.clone()),
     };
     // 在授权前确认文件系统后端能够打开共享目录，无需创建一次性协议实例。
     let path = sessions.root.clone();
-    tokio::task::spawn_blocking(move || Filesystem::new(path).map(drop))
+    tokio::task::spawn_blocking(move || FtpStorage::validate_root(&path))
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| format!("failed to open FTP shared directory: {error}"))?;
@@ -187,13 +149,11 @@ mod tests {
     use std::{
         net::{IpAddr, Ipv4Addr, SocketAddr},
         ops::RangeInclusive,
-        path::PathBuf,
-        sync::Arc,
-        time::Duration,
+        path::{Path, PathBuf},
+        sync::{Arc, Mutex},
+        time::{Duration, Instant},
     };
 
-    use async_trait::async_trait;
-    use libunftp::notification::{DataEvent, DataListener, EventMeta};
     use tokio::{
         io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
         net::{
@@ -205,51 +165,51 @@ mod tests {
     };
 
     use super::{listener, FileServiceProtocol, PasswordAuthenticator, Sessions};
+    use crate::file_service::{models::FileTransferEvent, transfer::TransferEmitter};
 
     const IO_TIMEOUT: Duration = Duration::from_secs(10);
 
-    #[derive(Clone, Debug)]
-    struct NopListener;
+    type SharedEvents = Arc<Mutex<Vec<FileTransferEvent>>>;
 
-    #[async_trait]
-    impl DataListener for NopListener {
-        async fn receive_data_event(&self, _event: DataEvent, _meta: EventMeta) {}
+    fn noop_emitter() -> TransferEmitter {
+        Arc::new(|_| {})
     }
 
-    #[test]
-    fn transfer_notifications_are_terminal_even_for_empty_files() {
-        for (event, direction, bytes) in [
-            (
-                DataEvent::Got {
-                    path: "test".into(),
-                    bytes: 42,
-                },
-                "read",
-                42,
-            ),
-            (
-                DataEvent::Put {
-                    path: "test".into(),
-                    bytes: 0,
-                },
-                "write",
-                0,
-            ),
-        ] {
-            let result = super::completed_transfer(event, "user".into()).unwrap();
-            assert!(result.done && result.error.is_none());
-            assert_eq!(result.direction, direction);
-            assert_eq!(result.peer, "user");
-            assert_eq!(result.name, "test");
-            assert_eq!((result.transferred, result.total), (bytes, bytes));
+    fn recording_emitter(events: &SharedEvents) -> TransferEmitter {
+        let events = events.clone();
+        Arc::new(move |event| {
+            events.lock().unwrap().push(event.clone());
+        })
+    }
+
+    async fn wait_for_event(
+        events: &SharedEvents,
+        pred: impl Fn(&FileTransferEvent) -> bool,
+    ) -> FileTransferEvent {
+        let deadline = Instant::now() + IO_TIMEOUT;
+        loop {
+            if let Some(event) = events
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|event| pred(event))
+                .cloned()
+            {
+                return event;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for FTP transfer event"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert!(super::completed_transfer(
-            DataEvent::Deleted {
-                path: "test".into()
-            },
-            "user".into()
-        )
-        .is_none());
+    }
+
+    fn has_staging_files(root: &Path) -> bool {
+        std::fs::read_dir(root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| entry.file_name().to_string_lossy().contains(".part"))
     }
 
     fn free_port() -> u16 {
@@ -367,6 +327,13 @@ mod tests {
 
     /// 只跳过系统防火墙操作，监听和协议处理与生产路径一致。
     async fn start_test_server(passive_ports: RangeInclusive<u16>) -> TestServer {
+        start_test_server_with_emitter(passive_ports, noop_emitter()).await
+    }
+
+    async fn start_test_server_with_emitter(
+        passive_ports: RangeInclusive<u16>,
+        emit: TransferEmitter,
+    ) -> TestServer {
         let root = std::env::temp_dir().join(format!("xterm-ftp-e2e-{}", crate::ids::new_id()));
         std::fs::create_dir(&root).unwrap();
         // 与生产路径一致使用 canonical 形式（Windows 上为 \\?\ 前缀路径）。
@@ -383,7 +350,7 @@ mod tests {
             root: root.clone(),
             auth,
             passive_ports,
-            events: NopListener,
+            emit,
         }
         .start(socket, shutdown_rx)
         .await
@@ -578,6 +545,307 @@ mod tests {
         let (code, _) = client.read_reply().await;
         assert_eq!(code, 226, "RETR completion reply");
         assert_eq!(received, b"via interface");
+
+        server.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stor_streams_live_progress_and_atomically_replaces_target() {
+        let events: SharedEvents = Arc::new(Mutex::new(Vec::new()));
+        let port = free_port();
+        let server = start_test_server_with_emitter(port..=port, recording_emitter(&events)).await;
+        std::fs::write(server.root.join("report.cfg"), b"original config").unwrap();
+
+        let mut client = FtpClient::connect(server.control_addr).await;
+        login(&mut client).await;
+        let (mut data, _) = passive_data_stream(&mut client).await;
+        assert_eq!(client.command("STOR report.cfg").await.0, 150);
+
+        let chunk = vec![0x5au8; 64 * 1024];
+        data.write_all(&chunk).await.unwrap();
+        // TransferProgress 按 80ms 节流：跨过窗口再写一批，确保产生非终态进度事件。
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        data.write_all(&chunk).await.unwrap();
+
+        let live = wait_for_event(&events, |event| {
+            !event.done && event.error.is_none() && event.transferred > 0
+        })
+        .await;
+        assert_eq!(live.direction, "write");
+        assert!(
+            live.peer.starts_with("127.0.0.1:"),
+            "peer must be client socket addr: {}",
+            live.peer
+        );
+        assert_eq!(live.total, 0, "STOR total is unknown while streaming");
+        assert_eq!(
+            std::fs::read(server.root.join("report.cfg")).unwrap(),
+            b"original config",
+            "target must not be truncated while upload is in progress"
+        );
+        assert!(
+            has_staging_files(&server.root),
+            "upload should stage into a .part file"
+        );
+
+        data.write_all(b"tail-bytes").await.unwrap();
+        data.shutdown().await.unwrap();
+        assert_eq!(client.read_reply().await.0, 226);
+        drop(data);
+
+        let done = wait_for_event(&events, |event| {
+            event.transfer_id == live.transfer_id && event.done
+        })
+        .await;
+        assert!(done.error.is_none());
+        assert_eq!(done.transferred, 2 * 64 * 1024 + b"tail-bytes".len() as u64);
+        assert_eq!(done.total, done.transferred);
+        let mut expected = Vec::new();
+        expected.extend_from_slice(&chunk);
+        expected.extend_from_slice(&chunk);
+        expected.extend_from_slice(b"tail-bytes");
+        assert_eq!(
+            std::fs::read(server.root.join("report.cfg")).unwrap(),
+            expected
+        );
+        assert!(
+            !has_staging_files(&server.root),
+            "no staging files left after commit"
+        );
+        assert!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|event| event.transfer_id == done.transfer_id),
+            "a single STOR must use one transfer id"
+        );
+
+        // 空文件上传也必须产生完成终态（覆盖原先 DataEvent::Put 空文件测试的语义）。
+        let events_before = events.lock().unwrap().len();
+        let (mut empty_data, _) = passive_data_stream(&mut client).await;
+        assert_eq!(client.command("STOR empty.bin").await.0, 150);
+        empty_data.shutdown().await.unwrap();
+        assert_eq!(client.read_reply().await.0, 226);
+        drop(empty_data);
+        let empty_done = wait_for_event(&events, |event| {
+            event.name.contains("empty.bin") && event.done && event.error.is_none()
+        })
+        .await;
+        assert_eq!(empty_done.transferred, 0);
+        assert!(events.lock().unwrap().len() > events_before);
+
+        server.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stor_early_error_emits_terminal_event_and_no_temp_files() {
+        let events: SharedEvents = Arc::new(Mutex::new(Vec::new()));
+        let port = free_port();
+        let server = start_test_server_with_emitter(port..=port, recording_emitter(&events)).await;
+        let mut client = FtpClient::connect(server.control_addr).await;
+        login(&mut client).await;
+
+        let (data, _) = passive_data_stream(&mut client).await;
+        assert_eq!(client.command("STOR missing-dir/f.cfg").await.0, 150);
+        let (code, _) = client.read_reply().await;
+        assert_eq!(
+            code, 550,
+            "missing parent directory must be rejected with 550"
+        );
+        drop(data);
+
+        let failed = wait_for_event(&events, |event| event.error.is_some()).await;
+        assert!(!failed.done);
+        assert_eq!(failed.transferred, 0);
+        assert!(failed.name.contains("f.cfg"));
+        assert!(!has_staging_files(&server.root));
+        assert_eq!(client.command("NOOP").await.0, 200);
+
+        server.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn abor_during_stor_aborts_at_once_and_preserves_target() {
+        let events: SharedEvents = Arc::new(Mutex::new(Vec::new()));
+        let port = free_port();
+        let server = start_test_server_with_emitter(port..=port, recording_emitter(&events)).await;
+        std::fs::write(server.root.join("abort.cfg"), b"keep me intact").unwrap();
+
+        let mut client = FtpClient::connect(server.control_addr).await;
+        login(&mut client).await;
+        let (mut data, _) = passive_data_stream(&mut client).await;
+        assert_eq!(client.command("STOR abort.cfg").await.0, 150);
+
+        let chunk = vec![7u8; 64 * 1024];
+        data.write_all(&chunk).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        data.write_all(&chunk).await.unwrap();
+        let live = wait_for_event(&events, |event| !event.done && event.transferred > 0).await;
+
+        let (code, _) = client.command("ABOR").await;
+        assert_eq!(code, 226, "ABOR must be answered while STOR is in progress");
+        assert_eq!(
+            client.command("NOOP").await.0,
+            200,
+            "control loop must remain usable"
+        );
+        drop(data);
+
+        let failed = wait_for_event(&events, |event| {
+            event.transfer_id == live.transfer_id && (event.done || event.error.is_some())
+        })
+        .await;
+        assert!(!failed.done && failed.error.is_some());
+        assert_eq!(
+            std::fs::read(server.root.join("abort.cfg")).unwrap(),
+            b"keep me intact"
+        );
+        assert!(!has_staging_files(&server.root));
+
+        server.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn abor_during_retr_with_stalled_client_stops_at_once() {
+        let events: SharedEvents = Arc::new(Mutex::new(Vec::new()));
+        let port = free_port();
+        let server = start_test_server_with_emitter(port..=port, recording_emitter(&events)).await;
+        let sparse = std::fs::File::create(server.root.join("huge.bin")).unwrap();
+        sparse.set_len(16 * 1024 * 1024).unwrap();
+
+        let mut client = FtpClient::connect(server.control_addr).await;
+        login(&mut client).await;
+        let (data, _) = passive_data_stream(&mut client).await;
+        assert_eq!(client.command("RETR huge.bin").await.0, 150);
+        // 客户端不读取数据连接，让服务器在写 socket 上阻塞。
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        let started = Instant::now();
+        let (code, _) = client.command("ABOR").await;
+        assert_eq!(code, 226, "ABOR must interrupt a blocked RETR");
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(client.command("NOOP").await.0, 200);
+        drop(data);
+
+        let failed = wait_for_event(&events, |event| event.error.is_some()).await;
+        assert!(!failed.done);
+        assert_eq!(failed.direction, "read");
+
+        server.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stop_server_mid_upload_emits_terminal_error_and_cleans_staging() {
+        let events: SharedEvents = Arc::new(Mutex::new(Vec::new()));
+        let port = free_port();
+        let server = start_test_server_with_emitter(port..=port, recording_emitter(&events)).await;
+        std::fs::write(server.root.join("stop.cfg"), b"before stop").unwrap();
+
+        let mut client = FtpClient::connect(server.control_addr).await;
+        login(&mut client).await;
+        let (mut data, _) = passive_data_stream(&mut client).await;
+        assert_eq!(client.command("STOR stop.cfg").await.0, 150);
+        data.write_all(&vec![1u8; 64 * 1024]).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        data.write_all(&[2u8; 1024]).await.unwrap();
+        wait_for_event(&events, |event| !event.done && event.transferred > 0).await;
+
+        // listener 停机先 drop 子任务再结束 worker channel，返回时 Drop 副作用已全部发生。
+        let TestServer {
+            shutdown,
+            task,
+            root,
+            ..
+        } = server;
+        let _ = shutdown.send(true);
+        timeout(IO_TIMEOUT, task).await.unwrap().unwrap().unwrap();
+        drop(data);
+        drop(client);
+
+        let interrupted = wait_for_event(&events, |event| event.error.is_some()).await;
+        assert!(!interrupted.done);
+        assert_eq!(
+            std::fs::read(root.join("stop.cfg")).unwrap(),
+            b"before stop",
+            "aborted upload must preserve the previous target file"
+        );
+        assert!(!has_staging_files(&root));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rest_offset_is_single_use_and_pipelined_quit_never_hangs() {
+        let port = free_port();
+        let server = start_test_server(port..=port).await;
+        std::fs::write(server.root.join("seed.bin"), b"0123456789").unwrap();
+
+        let mut client = FtpClient::connect(server.control_addr).await;
+        login(&mut client).await;
+
+        // 失败的 RETR 后不能残留偏移。
+        assert_eq!(client.command("REST 4").await.0, 350);
+        let (mut data, _) = passive_data_stream(&mut client).await;
+        assert_eq!(client.command("RETR missing.bin").await.0, 150);
+        assert_eq!(read_to_end(&mut data).await, b"");
+        assert_eq!(client.read_reply().await.0, 550);
+        drop(data);
+
+        let (mut data, _) = passive_data_stream(&mut client).await;
+        assert_eq!(client.command("RETR seed.bin").await.0, 150);
+        assert_eq!(read_to_end(&mut data).await, b"0123456789");
+        assert_eq!(client.read_reply().await.0, 226);
+        drop(data);
+
+        assert_eq!(client.command("REST 11").await.0, 350);
+        let (mut data, _) = passive_data_stream(&mut client).await;
+        assert_eq!(client.command("RETR seed.bin").await.0, 150);
+        assert_eq!(read_to_end(&mut data).await, b"");
+        assert_eq!(client.read_reply().await.0, 550);
+        drop(data);
+
+        // 425（无数据连接）同样消费 REST 偏移。
+        assert_eq!(client.command("REST 6").await.0, 350);
+        assert_eq!(client.command("STOR leak.bin").await.0, 425);
+        let (mut data, _) = passive_data_stream(&mut client).await;
+        assert_eq!(client.command("STOR leak.bin").await.0, 150);
+        data.write_all(b"abc").await.unwrap();
+        data.shutdown().await.unwrap();
+        assert_eq!(client.read_reply().await.0, 226);
+        drop(data);
+        assert_eq!(std::fs::read(server.root.join("leak.bin")).unwrap(), b"abc");
+
+        // REST STOR 保留前缀并写入新字节。
+        assert_eq!(client.command("REST 4").await.0, 350);
+        let (mut data, _) = passive_data_stream(&mut client).await;
+        assert_eq!(client.command("STOR seed.bin").await.0, 150);
+        data.write_all(b"XYZ").await.unwrap();
+        data.shutdown().await.unwrap();
+        assert_eq!(client.read_reply().await.0, 226);
+        drop(data);
+        assert_eq!(
+            std::fs::read(server.root.join("seed.bin")).unwrap(),
+            b"0123XYZ"
+        );
+
+        // 流水线连发 QUIT 不能因内部队列满而卡死控制循环。
+        client
+            .writer
+            .write_all(b"NOOP\r\nQUIT\r\nNOOP\r\nQUIT\r\n")
+            .await
+            .unwrap();
+        let mut codes = Vec::new();
+        for _ in 0..5 {
+            let (code, _) = client.read_reply().await;
+            codes.push(code);
+            if code == 221 {
+                break;
+            }
+        }
+        assert!(
+            codes.contains(&200) && codes.contains(&221),
+            "unexpected pipelined replies: {codes:?}"
+        );
 
         server.stop().await;
     }
