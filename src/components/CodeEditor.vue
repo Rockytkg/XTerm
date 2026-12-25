@@ -1,5 +1,9 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowReactive, shallowRef, watch } from "vue";
+import { Search } from "@lucide/vue";
+import { getSearchQuery, openSearchPanel, search } from "@codemirror/search";
+import AppTooltip from "./AppTooltip.vue";
+import EditorSearchPanel from "./EditorSearchPanel.vue";
 import { useI18n } from "vue-i18n";
 import { LanguageDescription, syntaxTree } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
@@ -48,6 +52,33 @@ const emit = defineEmits([
 const { t, locale } = useI18n();
 
 const editorRoot = ref(null);
+const searchPanel = shallowRef(null);
+const showReplace = ref(false);
+
+const searchExtension = search({
+  createPanel(editor) {
+    const dom = document.createElement("div");
+    const panel = shallowReactive({ dom, editor, query: getSearchQuery(editor.state) });
+    searchPanel.value = panel;
+    return {
+      dom,
+      top: true,
+      update({ state }) {
+        panel.query = getSearchQuery(state);
+      },
+      destroy() {
+        searchPanel.value = null;
+        showReplace.value = false;
+      },
+    };
+  },
+});
+
+function openReplace(editor) {
+  if (editor.state.readOnly) return false;
+  showReplace.value = true;
+  return openSearchPanel(editor);
+}
 const readonlyCompartment = new Compartment();
 const featureCompartment = new Compartment();
 const languageCompartment = new Compartment();
@@ -167,21 +198,10 @@ function featureExtensions() {
 
 function searchPhrasesExtension() {
   return EditorState.phrases.of({
-    Find: t("sftp.editor.search.find"),
-    Replace: t("sftp.editor.search.replace"),
-    all: t("sftp.editor.search.all"),
-    "by word": t("sftp.editor.search.byWord"),
-    close: t("sftp.editor.search.close"),
     "current match": t("sftp.editor.search.currentMatch"),
     "Go to line": t("sftp.editor.search.goToLine"),
     go: t("sftp.editor.search.go"),
-    "match case": t("sftp.editor.search.matchCase"),
-    next: t("sftp.editor.search.next"),
     "on line": t("sftp.editor.search.onLine"),
-    previous: t("sftp.editor.search.previous"),
-    regexp: t("sftp.editor.search.regexp"),
-    replace: t("sftp.editor.search.replaceButton"),
-    "replace all": t("sftp.editor.search.replaceAll"),
     "replaced $ matches": t("sftp.editor.search.replacedMatches"),
     "replaced match on line $": t("sftp.editor.search.replacedMatchOnLine"),
   });
@@ -201,14 +221,8 @@ function cssFontFamily(fontFamily) {
 }
 
 // Ctrl+滚轮缩放的字号覆盖值（null = 跟随 prop），变化时通知父级持久化。
-// 字号经 --sftp-editor-font-size CSS 变量生效（见模板 style 绑定与 sftp.scss），
-// 无需重建任何编辑器扩展。
 const zoomedFontSize = ref(null);
 const effectiveFontSize = computed(() => clampFontSize(zoomedFontSize.value ?? props.fontSize));
-
-function editorFontSize() {
-  return `${effectiveFontSize.value}px`;
-}
 
 function handleEditorWheel(event) {
   if (!isPrimaryModifier(event)) return;
@@ -235,6 +249,7 @@ function createEditorState() {
   return EditorState.create({
     doc: props.content,
     extensions: [
+      searchExtension,
       editorSetup,
       themeCompartment.of(editorThemeExtension(props.resolvedTheme)),
       editorChromeTheme,
@@ -243,6 +258,7 @@ function createEditorState() {
       readonlyCompartment.of(readonlyExtension(props.readonly || props.loading)),
       featureCompartment.of(featureExtensions()),
       keymap.of([
+        { key: "Mod-h", mac: "Mod-Alt-f", run: openReplace, scope: "editor search-panel" },
         {
           key: "Mod-s",
           preventDefault: true,
@@ -339,7 +355,7 @@ watch(
 
 watch(
   () => props.resolvedTheme,
-  (theme) => reconfigureEditorTheme(theme),
+  reconfigureEditorTheme,
   { flush: "post" },
 );
 
@@ -377,10 +393,10 @@ onBeforeUnmount(() => {
 
 <template>
   <section
-    class="sftp-editor"
+    class="sftp-editor sftp-code-editor"
     :style="{
       '--sftp-editor-font-family': cssFontFamily(fontFamily),
-      '--sftp-editor-font-size': editorFontSize(),
+      '--sftp-editor-font-size': `${effectiveFontSize}px`,
     }"
   >
     <FileEditorHeader
@@ -389,6 +405,20 @@ onBeforeUnmount(() => {
       :path="path"
       @back="$emit('back')"
     >
+      <AppTooltip
+        :content="t('sftp.editor.search.find')"
+        side="bottom"
+      >
+        <button
+          type="button"
+          class="sftp-button"
+          :aria-label="t('sftp.editor.search.find')"
+          :aria-expanded="!!searchPanel"
+          @click="openSearchPanel(view)"
+        >
+          <Search :size="15" />
+        </button>
+      </AppTooltip>
       <slot name="actions">
         <button
           v-if="formattingEnabled"
@@ -427,6 +457,16 @@ onBeforeUnmount(() => {
       :data-editor-theme="resolvedTheme"
       @wheel="handleEditorWheel"
     />
+    <Teleport
+      v-if="searchPanel"
+      :to="searchPanel.dom"
+    >
+      <EditorSearchPanel
+        v-model:expanded="showReplace"
+        :panel="searchPanel"
+        :readonly="readonly || loading"
+      />
+    </Teleport>
     <footer class="sftp-editor-statusbar">
       <div class="sftp-editor-status-group">
         <span
