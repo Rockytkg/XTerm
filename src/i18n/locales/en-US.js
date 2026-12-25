@@ -1093,6 +1093,8 @@ export default {
       reset: "Reset zoom",
       sizeLabel: "Size",
       tooLarge: "The file is too large to preview.",
+      copyCode: "Copy code",
+      copiedCode: "Copied",
     },
   },
   terminal: {

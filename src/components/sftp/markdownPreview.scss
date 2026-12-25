@@ -1,15 +1,45 @@
+// 全局 *::-webkit-scrollbar 在 @layer base 内且为 4px，这里在未分层样式中用内缩滑块
+// 让视觉滑块更细但抓取区域保持 10px；不设置 scrollbar-width，避免 Chromium 优先
+// 采用标准属性而忽略 ::-webkit-scrollbar。
+@mixin preview-scrollbar {
+  &::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+    background: transparent;
+  }
+
+  &::-webkit-scrollbar-track,
+  &::-webkit-scrollbar-track-piece {
+    background: transparent;
+  }
+
+  &::-webkit-scrollbar-thumb {
+    border: 3px solid transparent;
+    border-radius: var(--radius-pill);
+    background-color: color-mix(in oklch, var(--text-tertiary) 48%, transparent);
+    background-clip: padding-box;
+  }
+
+  &::-webkit-scrollbar-thumb:hover {
+    background-color: color-mix(in oklch, var(--text-secondary) 72%, transparent);
+    background-clip: padding-box;
+  }
+
+  &::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+}
+
 // 仅作用于经过清洗的 Markdown 文档，避免修改工作表、Word 或应用主题。
 // 根选择器带上 .sftp-preview-viewer 以提高特异性，稳定覆盖组件 scoped 的 .preview-content 基础样式。
 .sftp-preview-viewer .preview-content.markdown {
-  padding: clamp(16px, 4cqw, 48px);
   line-height: 1.75;
+  overflow-wrap: break-word;
+  background: var(--bg-secondary);
 
-  > div {
-    max-width: 880px;
-    margin: auto;
-  }
+  @include preview-scrollbar;
 
-  :is(p, pre, table, ul, ol, blockquote) {
+  :is(p, ul, ol, blockquote) {
     margin: 0 0 1em;
   }
 
@@ -27,15 +57,15 @@
   }
 
   h1 {
-    font-size: 2em;
+    font-size: 1.85em;
   }
 
   h2 {
-    font-size: 1.5em;
+    font-size: 1.45em;
   }
 
   h3 {
-    font-size: 1.25em;
+    font-size: 1.22em;
   }
 
   h4 {
@@ -55,25 +85,67 @@
     font-weight: 650;
   }
 
-  > div > :first-child {
-    margin-top: 0;
+  sub,
+  sup {
+    font-size: 0.78em;
+    line-height: 0;
+  }
+
+  del,
+  s {
+    color: var(--text-secondary);
+  }
+
+  mark {
+    padding: 0 0.2em;
+    border-radius: 3px;
+    background: var(--warning-bg);
+    color: inherit;
+  }
+
+  kbd {
+    padding: 0.08em 0.42em;
+    border: 1px solid var(--border);
+    border-bottom-width: 2px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-secondary);
+    box-shadow: 0 1px 0 var(--border-light);
+    font-family: var(--font-mono);
+    font-size: 0.84em;
+    line-height: 1.4;
+  }
+
+  > div {
+    > :first-child {
+      margin-top: 0;
+    }
+
+    > :last-child {
+      margin-bottom: 0;
+    }
   }
 
   hr {
-    margin: 1.8em 0;
+    margin: 1.6em 0;
     border: 0;
-    border-top: 2px solid var(--border);
+    border-top: 1px solid var(--border);
   }
 
   blockquote {
-    padding: 0.65em 1em;
+    padding: 0.65em 1.05em;
     border-left: 3px solid var(--accent);
     border-radius: 0 var(--radius-md) var(--radius-md) 0;
-    background: var(--bg-tertiary);
+    background: color-mix(in oklch, var(--accent) 6%, var(--bg-tertiary));
     color: var(--text-secondary);
 
     > :last-child {
       margin-bottom: 0;
+    }
+
+    blockquote {
+      margin-bottom: 0;
+      border-left-color: var(--border);
+      background: transparent;
     }
   }
 
@@ -95,11 +167,27 @@
   }
 
   li + li {
-    margin-top: 0.2em;
+    margin-top: 0.25em;
   }
 
-  li :is(ul, ol) {
-    margin: 0.2em 0;
+  li > :first-child {
+    margin-top: 0;
+  }
+
+  li > :last-child {
+    margin-bottom: 0;
+  }
+
+  li > :is(p, ul, ol) {
+    margin: 0.25em 0;
+  }
+
+  li > :first-child {
+    margin-top: 0;
+  }
+
+  li > :last-child {
+    margin-bottom: 0;
   }
 
   li ul {
@@ -110,32 +198,114 @@
     list-style: square;
   }
 
-  table {
-    display: block;
-    overflow-x: auto;
-    border-collapse: collapse;
-    font-size: 0.94em;
+  li:has(> .task-checkbox),
+  li:has(> p > .task-checkbox) {
+    list-style: none;
+    margin-left: -1.25em;
   }
 
-  :is(th, td) {
-    padding: 0.4em 0.85em;
-    border: 1px solid var(--border);
+  .task-checkbox {
+    position: relative;
+    display: inline-block;
+    width: 1em;
+    height: 1em;
+    margin-right: 0.45em;
+    border: 1.5px solid var(--text-tertiary);
+    border-radius: 4px;
+    background: var(--bg-primary);
+    vertical-align: -0.14em;
+
+    &.task-checked {
+      border-color: var(--accent);
+      background: var(--accent);
+    }
+
+    &.task-checked::after {
+      content: "";
+      position: absolute;
+      top: 12%;
+      left: 28%;
+      width: 32%;
+      height: 58%;
+      border: solid #fff;
+      border-width: 0 1.8px 1.8px 0;
+      transform: rotate(45deg);
+    }
+  }
+
+  .image-note {
+    display: inline-block;
+    max-width: 100%;
+    padding: 0.1em 0.55em;
+    overflow: hidden;
+    border: 1px dashed var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-tertiary);
+    color: var(--text-tertiary);
+    font-size: 0.85em;
+    text-overflow: ellipsis;
+    vertical-align: baseline;
     white-space: nowrap;
   }
 
-  th {
-    background: var(--bg-tertiary);
-    font-weight: 600;
-  }
+  .markdown-table-wrap {
+    width: 100%;
+    margin: 0 0 1.1em;
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--bg-secondary);
 
-  tbody tr:nth-child(even) {
-    background: color-mix(in oklch, var(--bg-tertiary) 45%, transparent);
-  }
+    @include preview-scrollbar;
 
-  code,
-  pre {
-    font-family: var(--font-mono);
-    font-variant-ligatures: none;
+    table {
+      width: 100%;
+      margin: 0;
+      border-collapse: collapse;
+      font-size: 0.94em;
+      line-height: 1.55;
+      table-layout: auto;
+    }
+
+    :is(th, td) {
+      min-width: 2.5em;
+      padding: 0.55em 0.9em;
+      border-bottom: 1px solid var(--border-light);
+      white-space: normal;
+      vertical-align: top;
+      overflow-wrap: break-word;
+    }
+
+    th {
+      background: var(--bg-tertiary);
+      font-weight: 600;
+      text-align: left;
+      vertical-align: middle;
+    }
+
+    .align-left {
+      text-align: left;
+    }
+
+    .align-center {
+      text-align: center;
+    }
+
+    .align-right {
+      text-align: right;
+    }
+
+    tbody tr:nth-child(even) {
+      background: color-mix(in oklch, var(--bg-tertiary) 38%, transparent);
+    }
+
+    tbody tr:hover {
+      background: color-mix(in oklch, var(--bg-tertiary) 65%, transparent);
+    }
+
+    tbody tr:last-child :is(td, th) {
+      border-bottom: 0;
+    }
   }
 
   :not(pre) > code {
@@ -144,72 +314,234 @@
     border-radius: var(--radius-sm);
     background: var(--accent-light);
     color: var(--accent);
+    font-family: var(--font-mono);
     font-size: 0.88em;
+    font-variant-ligatures: none;
     box-decoration-break: clone;
+    overflow-wrap: break-word;
   }
 
   pre {
-    overflow-x: auto;
-    padding: 0;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    background: var(--bg-tertiary);
-    color: var(--text-primary);
-    font-size: 0.9em;
-    line-height: 1.65;
-    tab-size: 4;
+    margin: 0;
     white-space: pre;
-    overflow-wrap: normal;
+  }
 
-    &[data-language]::before {
-      content: attr(data-language);
-      display: block;
-      padding: 0.45em 1.35em;
+  .markdown-code-block {
+    --code-body-bg: color-mix(in oklch, var(--bg-tertiary) 42%, var(--bg-primary));
+    --code-gutter-bg: var(--bg-tertiary);
+
+    margin: 0 0 1.1em;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--code-body-bg);
+    box-shadow: var(--shadow-sm);
+
+    .code-block-header {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      height: 38px;
+      padding: 0 10px 0 14px;
       border-bottom: 1px solid var(--border);
-      background: var(--bg-secondary);
-      color: var(--text-secondary);
-      font-size: 0.88em;
-      font-weight: 600;
-      letter-spacing: 0.04em;
+      background: var(--bg-tertiary);
+      font-family: var(--font-sans);
       user-select: none;
     }
 
-    &:has(> code) {
-      overflow: hidden;
+    .code-block-dots {
+      display: inline-flex;
+      flex: none;
+      gap: 7px;
+
+      i {
+        display: block;
+        width: 11px;
+        height: 11px;
+        border-radius: 50%;
+        box-shadow: inset 0 0 0 1px rgb(0 0 0 / 12%);
+      }
+
+      i:nth-child(1) {
+        background: #ff5f57;
+      }
+
+      i:nth-child(2) {
+        background: #febc2e;
+      }
+
+      i:nth-child(3) {
+        background: #28c840;
+      }
     }
 
-    > code {
-      display: block;
-      padding: 1em 1.2em;
-      overflow-x: auto;
-      font-size: inherit;
-      scrollbar-width: thin;
+    .code-block-lang {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .code-block-copy {
+      display: inline-flex;
+      flex: none;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 8px;
+      border: 1px solid transparent;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--text-secondary);
+      cursor: pointer;
+      font-family: inherit;
+      font-size: 12px;
+      line-height: 1.2;
+      transition:
+        background-color var(--motion-duration-base) var(--ease-default),
+        color var(--motion-duration-base) var(--ease-default);
+
+      &:hover {
+        border-color: var(--border-light);
+        background: var(--bg-secondary);
+        color: var(--text-primary);
+      }
+
+      &:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 1px;
+      }
+
+      &.copied {
+        border-color: color-mix(in oklch, var(--accent) 35%, transparent);
+        background: var(--accent-light);
+        color: var(--accent);
+      }
+    }
+
+    .code-block-copy-icon {
+      display: inline-flex;
+
+      svg {
+        width: 13px;
+        height: 13px;
+      }
+    }
+
+    // 唯一滚动容器：行号栏与 pre 都是它的 flex 子项。gutter 与 pre 共享同一
+    // 字体/字号/行高与上下 padding，垂直滚动天然同步；gutter 只吸左不吸顶。
+    .code-scroll {
+      display: flex;
+      align-items: stretch;
+      max-height: 32em;
+      overflow: auto;
+      overscroll-behavior: contain;
+      color: var(--text-primary);
+      font-family: var(--font-mono);
+      font-size: 0.88em;
+      font-variant-ligatures: none;
+      line-height: 1.65;
+      tab-size: 4;
+
+      @include preview-scrollbar;
+    }
+
+    .code-gutter {
+      flex: none;
+      position: sticky;
+      left: 0;
+      z-index: 1;
+      padding: 10px 16px 10px 14px;
+      background: var(--code-gutter-bg);
+      box-shadow: inset -1px 0 0 var(--border-light);
+      color: var(--text-tertiary);
+      text-align: right;
+      user-select: none;
+      white-space: pre;
+      min-width: calc(var(--line-number-digits, 2) * 1ch + 44px);
+    }
+
+    .code-scroll pre {
+      flex: 1 0 auto;
+      margin: 0;
+      padding: 10px 16px 10px 14px;
+      border: 0;
+      background: transparent;
+      font: inherit;
+      font-variant-ligatures: none;
+      white-space: pre;
+      overflow-wrap: normal;
+    }
+
+    .code-scroll pre > code {
+      font: inherit;
+      font-variant-ligatures: none;
     }
   }
 
+  // 仅保留 Lezer classHighlighter 实际输出的 tok-* 类名，剔除不存在的死选择器。
   .tok-comment {
-    color: var(--text-tertiary);
+    color: color-mix(in oklch, var(--text-tertiary) 88%, var(--text-primary));
     font-style: italic;
   }
 
-  :is(.tok-keyword, .tok-operator, .tok-deleted) {
+  .tok-operator {
+    color: var(--text-secondary);
+  }
+
+  .tok-string {
+    color: color-mix(in oklch, var(--success) 80%, var(--text-primary));
+  }
+
+  .tok-inserted {
+    color: color-mix(in oklch, var(--success) 80%, var(--text-primary));
+  }
+
+  .tok-link,
+  .tok-url {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .tok-emphasis {
+    font-style: italic;
+  }
+
+  .tok-strong {
+    font-weight: 650;
+  }
+
+  .tok-invalid {
+    color: var(--danger);
+    text-decoration: underline wavy;
+    text-underline-offset: 3px;
+  }
+  /* stylelint-disable selector-class-pattern -- Lezer classHighlighter 的固定类名 */
+  :is(.tok-keyword, .tok-deleted, .tok-variableName2) {
     color: var(--danger);
   }
 
-  :is(.tok-string, .tok-inserted) {
-    color: var(--success);
+  :is(.tok-string2, .tok-meta, .tok-macroName) {
+    color: color-mix(in oklch, var(--warning) 84%, var(--text-primary));
   }
 
-  :is(.tok-string2, .tok-meta) {
-    color: var(--warning);
-  }
-  /* stylelint-disable selector-class-pattern -- Lezer classHighlighter 的固定类名 */
-  :is(.tok-number, .tok-bool, .tok-atom, .tok-propertyName) {
+  :is(.tok-number, .tok-bool, .tok-atom, .tok-literal, .tok-propertyName) {
     color: var(--accent);
   }
 
-  :is(.tok-definition, .tok-className, .tok-typeName) {
+  :is(.tok-typeName, .tok-className, .tok-namespace, .tok-labelName),
+  .tok-variableName.tok-definition {
     color: var(--info);
+  }
+
+  .tok-heading {
+    color: var(--accent);
+    font-weight: 650;
   }
   /* stylelint-enable selector-class-pattern */
 
@@ -221,5 +553,7 @@
     margin: 0.75em 0;
     padding: 0.6em 0;
     overflow: auto hidden;
+
+    @include preview-scrollbar;
   }
 }

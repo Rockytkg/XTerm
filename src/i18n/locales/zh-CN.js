@@ -1096,6 +1096,8 @@ export default {
       reset: "重置缩放",
       sizeLabel: "大小",
       tooLarge: "文件过大，无法预览。",
+      copyCode: "复制代码",
+      copiedCode: "已复制",
     },
   },
   connectionErrors: {

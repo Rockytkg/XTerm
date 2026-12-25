@@ -66,18 +66,24 @@ export function documentSearch(container, updateMatches) {
     }
     selection.removeAllRanges();
     selection.addRange(range);
-    if (code) {
+    // 由内向外只滚动会遮挡命中的滚动容器（如限高代码块与外层预览面板），
+    // 已可见时不滚动；左侧留足行号栏宽度，避免横向定位后命中被吸左行号遮住。
+    const target = code || node.parentElement;
+    for (let el = target; el; el = el.parentElement) {
       const rect = range.getBoundingClientRect();
-      const bounds = code.getBoundingClientRect();
-      if (rect.left < bounds.left || rect.right > bounds.right) {
-        code.scrollLeft += rect.left - bounds.left - bounds.width / 2;
+      const bounds = el.getBoundingClientRect();
+      let dx = 0;
+      let dy = 0;
+      if (el.scrollWidth > el.clientWidth) {
+        if (rect.left < bounds.left + 80) dx = rect.left - bounds.left - 80;
+        else if (rect.right > bounds.right - 32) dx = rect.right - bounds.right + 32;
       }
+      if (el.scrollHeight > el.clientHeight) {
+        if (rect.top < bounds.top + 16) dy = rect.top - bounds.top - 24;
+        else if (rect.bottom > bounds.bottom - 16) dy = rect.bottom - bounds.bottom + 24;
+      }
+      if (dx || dy) el.scrollBy(dx, dy);
+      if (el === container) break;
     }
-    const rect = range.getBoundingClientRect();
-    const viewport = container.getBoundingClientRect();
-    container.scrollBy(
-      rect.left - viewport.left - viewport.width / 2,
-      rect.top - viewport.top - viewport.height / 2,
-    );
   };
 }

@@ -10,6 +10,7 @@ import { openWord } from "./wordPreview";
 import { findPreviewPage, readPreviewPage, previewSheets } from "../../services/sftp";
 import { renderDocument } from "./renderDocument";
 import { documentSearch } from "./documentSearch";
+import { enhanceMarkdownContent } from "./markdownEnhancements";
 
 const props = defineProps({
   file: { type: Blob, default: null },
@@ -208,6 +209,7 @@ onMounted(async () => {
       viewport.append(pages);
       if (content != null) {
         pages.append(content);
+        if (kind === "markdown") enhanceMarkdownContent(pages, { t, signal });
       } else {
         pageHost = pages;
         await showPage(1);
