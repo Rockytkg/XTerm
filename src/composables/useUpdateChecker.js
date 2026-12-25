@@ -6,9 +6,7 @@ import { createLogger } from "../utils/logger";
 
 const logger = createLogger("frontend.updates");
 
-// 静默检测复用结果的新鲜度窗口：启动自动检测、进入关于页等相邻触发的静默检测
-// 在窗口内直接复用上次结果，避免重复请求 GitHub Releases API（未认证限流 60 次/时）。
-// 手动检测始终走网络；通道是缓存键的一部分，切换通道后必然重新检测。
+// 启动检测和通道切换可复用同通道的近期结果，减少 GitHub API 请求。
 const SILENT_RESULT_MAX_AGE_MS = 5 * 60 * 1000;
 
 // 模块级共享状态：App.vue 挂载的 UpdateDialog 与设置页手动检查共用同一份
@@ -21,7 +19,7 @@ const state = reactive({
 // 静默复用缓存的键：最近一次成功检测的通道与时间。
 let lastCheckedChannel = null;
 let lastCheckedAt = 0;
-// 同通道的并发检测共享同一个 Promise（如关于页进入检测与启动自动检测重叠）。
+// 同通道的并发检测共享同一个 Promise。
 let inflightCheck = null;
 
 let autoCheckScheduled = false;
@@ -58,12 +56,6 @@ function requestUpdateCheck(channel) {
   return promise;
 }
 
-function runUpdateCheck({ reuseFreshResult = false } = {}) {
-  const channel = currentUpdateChannel();
-  if (reuseFreshResult && hasFreshResult(channel)) return Promise.resolve(state.status);
-  return requestUpdateCheck(channel);
-}
-
 // 自动检测的弹窗策略：总开关关闭、或用户已对当前最新版点过"暂不提醒"时，
 // 只更新状态不弹窗；出现更新的版本后恢复提醒。
 function shouldAutoNotify(status) {
@@ -74,12 +66,11 @@ function shouldAutoNotify(status) {
 
 // 启动后延迟静默检测一次；仅在发现新版本时弹窗，失败不打扰用户。
 // 唯一调用点在 App.vue setup，main.js 启动门控已完成偏好水合，可直接读 preferences。
-// 紧邻的静默检测（如启动后立刻打开关于页）已拿过结果时直接复用，不重复请求。
 export function scheduleAutoUpdateCheck(delayMs = 4000) {
   if (autoCheckScheduled) return;
   autoCheckScheduled = true;
   setTimeout(() => {
-    runUpdateCheck({ reuseFreshResult: true })
+    runSilentUpdateCheck()
       .then((status) => {
         if (state.status?.latestVersion === status?.latestVersion && shouldAutoNotify(status))
           state.dialogOpen = true;
@@ -88,16 +79,15 @@ export function scheduleAutoUpdateCheck(delayMs = 4000) {
   }, delayMs);
 }
 
-// 静默检测：只刷新共享状态，不弹窗（关于页进入时与切换通道后使用）；
-// 新鲜度窗口内复用上次结果。
 export function runSilentUpdateCheck() {
-  return runUpdateCheck({ reuseFreshResult: true });
+  const channel = currentUpdateChannel();
+  return hasFreshResult(channel) ? Promise.resolve(state.status) : requestUpdateCheck(channel);
 }
 
 // 设置页手动检测：显式用户意图，始终走网络；命中更新即弹模态框，
 // 不受总开关与跳过版本限制。
 export function runManualUpdateCheck() {
-  return runUpdateCheck().then((status) => {
+  return requestUpdateCheck(currentUpdateChannel()).then((status) => {
     if (status?.updateAvailable && state.status?.latestVersion === status.latestVersion)
       state.dialogOpen = true;
     return status;

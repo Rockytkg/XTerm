@@ -83,7 +83,7 @@ async function handleDownload() {
   >
     <ModalPortal>
       <DialogOverlay class="dialog-overlay conn-dialog-overlay" />
-      <DialogContent class="dialog-content conn-dialog dialog-reader">
+      <DialogContent class="dialog-content conn-dialog">
         <header class="conn-dialog-header">
           <div
             class="conn-dialog-header-icon"
@@ -94,7 +94,7 @@ async function handleDownload() {
               stroke-width="1.8"
             />
           </div>
-          <div class="flex-1 min-w-0">
+          <div class="flex-1 min-w-0 [overflow-wrap:anywhere]">
             <DialogTitle class="conn-dialog-title">
               {{ t("settings.about.update.dialog.title", { version: status?.latestVersion }) }}
             </DialogTitle>
@@ -108,9 +108,18 @@ async function handleDownload() {
         </header>
 
         <div class="conn-dialog-body flex flex-col gap-[10px] min-h-0">
-          <span class="text-[0.8571em] font-medium text-[var(--text-primary)]">
-            {{ t("settings.about.update.dialog.notes") }}
-          </span>
+          <div class="flex flex-wrap items-center justify-between gap-2 text-[0.8571em] font-medium">
+            <span>{{ t("settings.about.update.dialog.notes") }}</span>
+            <button
+              v-if="status?.releaseUrl"
+              type="button"
+              class="flex items-center gap-1 text-accent hover:underline"
+              @click="openUpdateReleasePage"
+            >
+              {{ t("settings.about.update.dialog.viewRelease") }}
+              <ExternalLink :size="13" />
+            </button>
+          </div>
           <div class="min-h-[120px] max-h-[46vh] overflow-auto rounded-[6px] bg-[var(--bg-secondary)] px-[16px] py-[14px] text-[0.9286em] leading-[1.7] text-[var(--text-secondary)] select-text">
             <span
               v-if="loadingNotes"
@@ -129,17 +138,6 @@ async function handleDownload() {
         </div>
 
         <footer class="conn-dialog-footer">
-          <button
-            type="button"
-            class="ui-button-secondary flex items-center gap-[6px]"
-            @click="openUpdateReleasePage"
-          >
-            <ExternalLink
-              :size="13"
-              stroke-width="1.8"
-            />
-            {{ t("settings.about.update.dialog.viewRelease") }}
-          </button>
           <button
             type="button"
             class="ui-button-secondary flex items-center gap-[6px]"

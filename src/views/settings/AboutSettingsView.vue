@@ -21,8 +21,6 @@ const logger = createLogger("frontend.settings.about");
 
 const { t } = useI18n();
 const { preferences } = storeToRefs(useWorkspaceStore());
-// 更新状态与 UpdateDialog 共享同一份：本页的静默/手动检测都经 useUpdateChecker，
-// 通道（preferences.updateChannel）也在那里统一读取并传给后端。
 const { status: updateStatus } = useUpdateChecker();
 
 const metadata = ref(null);
@@ -92,20 +90,15 @@ const linkRows = computed(() => {
   return rows;
 });
 
-onActivated(() => {
-  // 元数据与更新检测互不依赖：并行发起，失败互不影响。
-  if (!metadata.value) void loadMetadata();
-  void checkUpdates();
-});
-
-async function loadMetadata() {
+onActivated(async () => {
+  if (metadata.value) return;
   try {
     metadata.value = await getAppMetadata();
   } catch (error) {
     // 元数据是编译期常量，取不到说明 IPC 异常：记录日志，外链行不渲染即可
     logger.error("metadata.load.failed", error);
   }
-}
+});
 
 const updateStatusText = computed(() => {
   if (checkingUpdates.value) return t("settings.about.update.checking");
@@ -119,7 +112,7 @@ const updateStatusText = computed(() => {
 
 let checkSequence = 0;
 
-async function checkUpdates({ manual = false } = {}) {
+async function checkUpdates(manual) {
   const sequence = ++checkSequence;
   checkingUpdates.value = true;
   updateError.value = false;
@@ -139,13 +132,11 @@ async function checkUpdates({ manual = false } = {}) {
   }
 }
 
-// 通道切换后立即按新通道静默重检（通道是结果缓存键的一部分，必然走网络），
-// 让状态文本与后续自动检测基于同一通道
 function handleChannelChange(value) {
   // single 模式下重复点击已选项会发出 undefined（取消选择），通道必须始终有值
   if (!value) return;
   preferences.value.updateChannel = value;
-  void checkUpdates();
+  void checkUpdates(false);
 }
 </script>
 
@@ -208,7 +199,7 @@ function handleChannelChange(value) {
           type="button"
           class="ui-button-secondary flex items-center gap-[6px] text-[0.8571em]"
           :disabled="checkingUpdates"
-          @click="checkUpdates({ manual: true })"
+          @click="checkUpdates(true)"
         >
           <RefreshCw
             :size="13"
