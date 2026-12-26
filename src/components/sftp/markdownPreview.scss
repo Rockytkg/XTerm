@@ -410,7 +410,6 @@
 
   .markdown-code-block {
     --code-body-bg: color-mix(in oklch, var(--bg-tertiary) 42%, var(--bg-primary));
-    --code-gutter-bg: var(--bg-tertiary);
 
     margin: 0 0 1.1em;
     overflow: hidden;
@@ -514,11 +513,10 @@
       }
     }
 
-    // 唯一滚动容器：行号栏与 pre 都是它的 flex 子项。gutter 与 pre 共享同一
-    // 字体/字号/行高与上下 padding，垂直滚动天然同步；gutter 只吸左不吸顶。
+    // 限高只作用于滚动视口，网格行按完整内容撑开，避免行号背景在首屏后截断。
     .code-scroll {
-      display: flex;
-      align-items: stretch;
+      display: grid;
+      grid-template: max-content / max-content minmax(max-content, 1fr);
       max-height: 32em;
       overflow: auto;
       overscroll-behavior-x: contain;
@@ -533,7 +531,6 @@
     }
 
     .code-gutter {
-      flex: none;
       position: sticky;
       left: 0;
       z-index: 1;
@@ -541,7 +538,7 @@
       min-width: 2ch;
       padding: 10px 12px;
       font-variant-numeric: tabular-nums;
-      background: var(--code-gutter-bg);
+      background: var(--bg-tertiary);
       box-shadow: inset -1px 0 0 var(--border-light);
       color: var(--text-tertiary);
       text-align: right;
@@ -550,20 +547,14 @@
     }
 
     .code-scroll pre {
-      flex: 1 0 auto;
-      margin: 0;
       padding: 10px 16px 10px 12px;
-      border: 0;
-      background: transparent;
-      font: inherit;
-      font-variant-ligatures: none;
-      white-space: pre;
       overflow-wrap: normal;
     }
 
+    .code-scroll pre,
     .code-scroll pre > code {
       font: inherit;
-      font-variant-ligatures: none;
+      font-variant-ligatures: inherit;
     }
   }
 
