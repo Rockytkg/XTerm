@@ -178,6 +178,14 @@
   }
 }
 
+// 首次 resize 或光标移动前，xterm 默认将输入框放在屏外且宽高为零。
+// 给输入法一个有效的初始定位区域，后续由 xterm 的内联样式跟随光标。
+.terminal-mount .xterm .xterm-helper-textarea {
+  left: 0;
+  width: 1ch;
+  height: 1em;
+}
+
 // xterm.css is intentionally imported as an unlayered stylesheet. Keep this
 // behavioral override unlayered as well; otherwise its opacity: 0 can lose to
 // xterm's unlayered .xterm-visible { opacity: 1 } despite a more specific

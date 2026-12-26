@@ -27,10 +27,28 @@ test("focusTerminal is best-effort for missing or failing bridges", (t) => {
   assert.equal(focusTerminal("failing-focus-test-session"), false);
 });
 
+const frames = new Set();
+
+test.beforeEach(() => {
+  globalThis.requestAnimationFrame = (callback) => {
+    frames.add(callback);
+    return callback;
+  };
+  globalThis.cancelAnimationFrame = (callback) => frames.delete(callback);
+});
+
+test.afterEach(() => {
+  frames.clear();
+  delete globalThis.requestAnimationFrame;
+  delete globalThis.cancelAnimationFrame;
+});
+
 async function flushActivation() {
-  // 先完成组件更新，再等待前台面板的 nextTick 聚焦。
   await nextTick();
-  await nextTick();
+  for (const callback of [...frames]) {
+    frames.delete(callback);
+    callback();
+  }
 }
 
 function createFocusHarness(t, active = false) {
@@ -48,9 +66,17 @@ function createFocusHarness(t, active = false) {
     closest: () => null,
   };
   const events = [];
+  let focused = false;
   const terminal = {
     textarea,
+    element: { classList: { contains: (name) => name === "focus" && focused } },
+    blur: () => {
+      events.push("blur");
+      focused = false;
+      doc.activeElement = body;
+    },
     focus: () => {
+      focused = true;
       events.push("focus");
       doc.activeElement = textarea;
     },
@@ -105,7 +131,7 @@ test("切换标签等待 v-show 更新并在聚焦前复核前台状态", async 
   foreground.value = true;
   await nextTick();
   foreground.value = false;
-  await nextTick();
+  await flushActivation();
   assert.equal(doc.activeElement, doc.body);
 });
 
@@ -130,7 +156,7 @@ test("连接完成只恢复丢失的焦点，保留搜索框和侧栏的输入",
   await flushActivation();
   assert.equal(doc.activeElement, field);
   connected.value = true;
-  await nextTick();
+  await flushActivation();
   assert.equal(doc.activeElement, field);
   connected.value = false;
   await nextTick();
@@ -140,7 +166,7 @@ test("连接完成只恢复丢失的焦点，保留搜索框和侧栏的输入",
   assert.equal(doc.activeElement, doc.body);
   searchOpen.value = false;
   connected.value = true;
-  await nextTick();
+  await flushActivation();
   assert.equal(doc.activeElement, textarea);
 });
 
@@ -158,10 +184,10 @@ test("等待最后一层弹窗关闭再恢复当前终端", async (t) => {
   foreground.value = true;
   await nextTick();
   modalStack.remove(child);
-  await nextTick();
+  await flushActivation();
   assert.equal(doc.activeElement, doc.body);
   modalStack.remove(parent);
-  await nextTick();
+  await flushActivation();
   assert.equal(doc.activeElement, textarea);
 });
 
@@ -172,7 +198,7 @@ test("切换终端后只聚焦一次，重复请求和连接完成不干扰已�
   await flushActivation();
   focus();
   connected.value = true;
-  await nextTick();
+  await flushActivation();
   assert.deepEqual(events, ["focus"]);
 });
 
@@ -182,7 +208,7 @@ test("等待显示期间卸载的终端不再聚焦", async (t) => {
   foreground.value = true;
   await nextTick();
   textarea.isConnected = false;
-  await nextTick();
+  await flushActivation();
   assert.deepEqual(events, []);
 });
 
@@ -204,11 +230,11 @@ test("窗口未激活时合并挂起的请求，返回时不覆盖已恢复的�
   doc.hasFocus = () => true;
   doc.defaultView.dispatchEvent(new Event("focus"));
   doc.activeElement = { closest: () => null, getClientRects: () => [1] };
-  await nextTick();
+  await flushActivation();
   assert.deepEqual(events, []);
   doc.activeElement = doc.body;
   doc.defaultView.dispatchEvent(new Event("focus"));
-  await nextTick();
+  await flushActivation();
   assert.deepEqual(events, []);
 });
 
@@ -221,7 +247,7 @@ test("窗口恢复只执行一次有效请求，卸载后取消未完成的聚�
     doc.hasFocus = () => true;
     doc.defaultView.dispatchEvent(new Event("focus"));
     if (stop) scope.stop();
-    await nextTick();
+    await flushActivation();
     assert.deepEqual(events, stop ? [] : ["focus"]);
   }
 });
@@ -248,4 +274,44 @@ test("点击标签栏空白、标题栏或分隔条释放终端，终端内选�
   ownerDocument.activeElement = field;
   press({});
   assert.equal(field.blur.mock.callCount(), 0);
+});
+
+test("窗口未激活时保留的 activeElement 不代表 xterm 已恢复输入焦点", async (t) => {
+  const { doc, textarea, events, focus } = createFocusHarness(t, true);
+  textarea.isConnected = true;
+  doc.activeElement = textarea;
+  doc.hasFocus = () => false;
+  await flushActivation();
+  assert.deepEqual(events, []);
+  doc.hasFocus = () => true;
+  doc.defaultView.dispatchEvent(new Event("focus"));
+  assert.deepEqual(events, []);
+  await flushActivation();
+  focus();
+  assert.deepEqual(events, ["blur", "focus"]);
+});
+
+test("首帧前打开搜索框时取消自动聚焦", async (t) => {
+  const { textarea, searchOpen, events } = createFocusHarness(t, true);
+  textarea.isConnected = true;
+  await nextTick();
+  assert.deepEqual(events, []);
+  searchOpen.value = true;
+  await flushActivation();
+  assert.deepEqual(events, []);
+});
+
+test("切回应用时仅恢复离开前持有焦点的终端", async (t) => {
+  const { doc, textarea, events } = createFocusHarness(t, true);
+  textarea.isConnected = true;
+  await flushActivation();
+  for (const active of [doc.body, textarea]) {
+    doc.activeElement = active;
+    doc.defaultView.dispatchEvent(new Event("blur"));
+    doc.activeElement = doc.body;
+    doc.defaultView.dispatchEvent(new Event("focus"));
+    await flushActivation();
+    assert.equal(doc.activeElement, active);
+  }
+  assert.deepEqual(events, ["focus", "focus"]);
 });
