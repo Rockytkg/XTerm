@@ -422,10 +422,6 @@
     outline-offset: 2px;
   }
 
-  .dialog-content:is(.conn-dialog, .conn-jump-dialog, .connect-dialog-content) {
-    block-size: var(--dialog-height);
-  }
-
   .dialog-content.conn-dialog {
     inline-size: min(var(--dialog-width, 560px), calc(100dvi - 2 * var(--dialog-gutter)));
   }
@@ -448,7 +444,7 @@
 
   .dialog-log-output {
     flex: 1;
-    min-block-size: min(240px, 32dvb);
+    min-block-size: 0;
     max-block-size: 55dvb;
     overflow: auto;
     margin: 0;
