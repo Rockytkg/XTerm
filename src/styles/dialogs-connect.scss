@@ -10,7 +10,6 @@
     container: connect-dialog / inline-size;
     display: grid;
     grid-template-rows: auto minmax(0, 1fr) auto;
-    max-block-size: min(680px, calc(var(--viewport-min-block) - var(--space-6)));
   }
 
   .connect-dialog-header {

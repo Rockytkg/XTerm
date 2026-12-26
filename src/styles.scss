@@ -351,6 +351,7 @@
   }
 
   .dialog-content {
+    --dialog-height: calc(var(--viewport-min-block) - var(--space-6));
     --dialog-gutter: clamp(14px, 3vi, 20px);
     --dialog-footer-bg: color-mix(in oklch, var(--bg-primary) 40%, var(--bg-secondary));
 
@@ -359,7 +360,7 @@
     left: 50%;
     z-index: var(--dialog-content-z, 31);
     max-inline-size: calc(100dvi - 2 * var(--dialog-gutter));
-    max-block-size: calc(100dvb - 2 * var(--dialog-gutter));
+    max-block-size: min(var(--dialog-height), calc(100dvb - 2 * var(--dialog-gutter)));
     overscroll-behavior: contain;
     outline: none;
     pointer-events: auto;
@@ -421,9 +422,12 @@
     outline-offset: 2px;
   }
 
+  .dialog-content:is(.conn-dialog, .conn-jump-dialog, .connect-dialog-content) {
+    block-size: var(--dialog-height);
+  }
+
   .dialog-content.conn-dialog {
     inline-size: min(var(--dialog-width, 560px), calc(100dvi - 2 * var(--dialog-gutter)));
-    overflow-y: auto;
   }
 
   .dialog-compact {
@@ -938,7 +942,6 @@
     }
 
     .conn-dialog-body {
-      max-block-size: 68cqb;
       padding: 16px;
     }
 

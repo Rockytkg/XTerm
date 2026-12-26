@@ -186,7 +186,7 @@ export default defineConfig({
       "z-index": "30",
       background: "var(--overlay-bg)",
     },
-    // 宽度与 max-block-size 由 .dialog-content.conn-dialog 统一管理（--dialog-width）。
+    // 弹窗尺寸由 styles.scss 统一管理。
     "conn-dialog":
       "grid grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden rounded-[14px] border border-border bg-bg-secondary shadow-[0_24px_70px_oklch(0_0_0/0.2),0_6px_18px_oklch(0_0_0/0.12)]",
     "conn-dialog-header": "flex items-start",
@@ -223,7 +223,7 @@ export default defineConfig({
       background: "var(--overlay-bg)",
     },
     "conn-jump-dialog":
-      "grid grid-rows-[auto_minmax(0,1fr)_auto] [inline-size:min(920px,calc(var(--viewport-min-inline)-var(--space-6)))] [block-size:min(680px,calc(var(--viewport-min-block)-var(--space-6)))] overflow-hidden rounded-[14px] border border-border bg-bg-secondary shadow-[0_24px_70px_oklch(0_0_0/0.2),0_6px_18px_oklch(0_0_0/0.12)]",
+      "grid grid-rows-[auto_minmax(0,1fr)_auto] [inline-size:min(920px,calc(var(--viewport-min-inline)-var(--space-6)))] overflow-hidden rounded-[14px] border border-border bg-bg-secondary shadow-[0_24px_70px_oklch(0_0_0/0.2),0_6px_18px_oklch(0_0_0/0.12)]",
     "conn-jump-dialog-header": "flex items-start",
     "conn-jump-dialog-body": "min-h-0 grid grid-cols-[280px_minmax(0,1fr)] overflow-hidden",
     "conn-jump-dialog-footer": "flex items-center justify-end",
