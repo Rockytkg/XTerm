@@ -24,9 +24,7 @@ defineEmits(["back"]);
       />
       <span>{{ backLabel }}</span>
     </button>
-    <div
-      class="sftp-editor-title"
-    >
+    <div class="sftp-editor-title">
       <span class="sftp-editor-title-text">{{ title }}</span>
       <AppTooltip
         overflow-only
@@ -44,8 +42,14 @@ defineEmits(["back"]);
 
 <style scoped lang="scss">
 .sftp-editor-actions :deep(.sftp-button) {
+  flex: 0 0 auto;
   min-width: 0;
   white-space: nowrap;
+}
+
+.sftp-editor-actions :deep(.sftp-button:has(svg):not(:has(span))) {
+  inline-size: 30px;
+  padding-inline: 0;
 }
 
 @container sftp-panel (max-width: 460px) {
@@ -55,7 +59,7 @@ defineEmits(["back"]);
   }
 
   .sftp-editor-back,
-  .sftp-editor-actions :deep(.sftp-button:has(svg)) {
+  .sftp-editor-actions :deep(.sftp-button:has(svg):has(span)) {
     padding-inline: 7px;
   }
 }

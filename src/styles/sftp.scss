@@ -159,7 +159,7 @@
       margin-inline-start: 0;
     }
 
-    .sftp-button {
+    .sftp-toolbar-actions .sftp-button {
       flex: 1;
     }
 
@@ -638,7 +638,8 @@
 
   .sftp-code-editor {
     grid-template-columns: minmax(0, 1fr);
-    background: color-mix(in oklch, var(--bg-primary) 60%, var(--bg-tertiary));
+    background: var(--bg-secondary);
+    container-type: inline-size;
   }
 
   .sftp-editor-root {
@@ -647,6 +648,7 @@
     grid-row: 3;
     min-block-size: 0;
     overflow: hidden;
+    background: var(--bg-primary);
   }
 
   .sftp-editor-statusbar {
@@ -680,8 +682,98 @@
   .sftp-editor-status-item {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     min-width: 0;
+    flex-shrink: 0;
+  }
+
+  .sftp-editor-status-button {
+    min-height: 20px;
+    margin: 0 -4px;
+    padding: 2px 5px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-secondary);
+    font: inherit;
+    cursor: pointer;
+
+    &:hover {
+      background: var(--bg-tertiary);
+      color: var(--text-primary);
+    }
+
+    &:focus-visible {
+      outline: 1px solid var(--accent);
+      outline-offset: -1px;
+    }
+
+    &.is-problem {
+      color: var(--danger);
+      font-variant-numeric: tabular-nums;
+
+      &:hover {
+        background: color-mix(in oklch, var(--danger) 12%, transparent);
+        color: var(--danger);
+      }
+    }
+  }
+
+  .sftp-editor-language-picker {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    gap: 2px;
+    max-inline-size: 176px;
+    padding-inline-end: 5px;
+    border-radius: 4px;
+    color: var(--text-secondary);
+    cursor: pointer;
+
+    &:hover {
+      background: var(--bg-tertiary);
+      color: var(--text-primary);
+    }
+
+    &.is-overridden {
+      color: var(--accent);
+    }
+  }
+
+  .sftp-editor-language-select {
+    min-width: 0;
+    max-inline-size: 164px;
+    min-height: 20px;
+    padding: 0 0 0 6px;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    appearance: none;
+
+    option {
+      background: var(--bg-secondary);
+      color: var(--text-primary);
+      font-size: 12px;
+    }
+  }
+
+  @container (max-width: 640px) {
+    .sftp-editor-status-lines {
+      display: none;
+    }
+  }
+
+  @container (max-width: 480px) {
+    .sftp-editor-status-optional {
+      display: none;
+    }
+
+    .sftp-editor-language-select {
+      max-inline-size: 104px;
+    }
   }
 
   .sftp-editor-status-item.is-dirty {

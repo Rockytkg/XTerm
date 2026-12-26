@@ -8,6 +8,11 @@
     color: var(--text-primary);
   }
 
+  .scripts-root > .sftp-code-editor {
+    flex: 1 1 auto;
+    min-block-size: 0;
+  }
+
   .scripts-actions {
     display: flex;
     align-items: center;

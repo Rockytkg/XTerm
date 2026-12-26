@@ -34,6 +34,7 @@ const { t } = useI18n();
   >
     <CodeEditor
       v-if="file.mode === 'edit'"
+      :key="file.id"
       :back-label="t('sftp.editor.backToFiles')"
       :content="file.content"
       :dirty="file.content !== file.savedContent"

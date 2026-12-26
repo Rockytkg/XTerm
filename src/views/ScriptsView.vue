@@ -498,12 +498,12 @@ const { importRoot, preview } = useImportDrop(
 
     <CodeEditor
       v-else
+      :key="editingScript.id"
       :back-label="t('scripts.back')"
       :content="editorContent"
       :dirty="editorDirty"
       :font-family="preferences.editorFontFamily"
       :font-size="scriptFontSize"
-      :format-label="t('scripts.format')"
       formatting-enabled
       :highlight-current-line="preferences.editorHighlightActiveLine"
       :line-wrapping="preferences.editorLineWrapping"
@@ -512,6 +512,7 @@ const { importRoot, preview } = useImportDrop(
       :resolved-theme="resolvedEditorTheme"
       :save-label="t('actions.save')"
       :saving="editorSaving"
+      scripting
       :tab-size="preferences.editorTabSize"
       :title="editingScript.name || t('scripts.untitled')"
       @back="requestCloseEditor"
