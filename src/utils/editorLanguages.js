@@ -7,7 +7,13 @@ export const editorLanguageNames = languages
   .map((language) => language.name)
   .sort((a, b) => a.localeCompare(b));
 
-const FALLBACK_FILENAME_LANGUAGES = [
+const FILENAME_LANGUAGES = [
+  { pattern: /\.(?:zsh|sh\.in)$/i, name: "Shell" },
+  { pattern: /^(?:Containerfile|Dockerfile)(?:\..+)?$/i, name: "Dockerfile" },
+  { pattern: /^(?:Gemfile|Rakefile|Podfile)$/i, name: "Ruby" },
+  { pattern: /^(?:Jenkinsfile|Gradlefile)$/i, name: "Groovy" },
+  { pattern: /^(?:\.editorconfig|\.gitmodules)$/i, name: "Properties files" },
+  { pattern: /^(?:\.clang-format|\.clang-tidy|\.yamllint)$/i, name: "YAML" },
   { pattern: /^\.env(?:\..+)?$/i, name: "Shell" },
   {
     pattern: /^\.(?:bashrc|bash_profile|bash_logout|zshrc|zshenv|zprofile|profile)$/i,
@@ -16,7 +22,19 @@ const FALLBACK_FILENAME_LANGUAGES = [
   { pattern: /^\.(?:npmrc|gitconfig)$/i, name: "Properties files" },
 ];
 
-export function resolveLanguageDescription(path, override = "") {
+const interpreters = [
+  [/^(?:ba|da|k|z|a)?sh$/, "Shell"],
+  [/^(?:python|pypy)[\d.]*$/, "Python"],
+  [/^(?:node|nodejs|bun)$/, "JavaScript"],
+  [/^(?:deno|ts-node|tsx)$/, "TypeScript"],
+  [/^ruby[\d.]*$/, "Ruby"],
+  [/^perl$/, "Perl"],
+  [/^lua[\d.]*$/, "Lua"],
+  [/^php[\d.]*$/, "PHP"],
+  [/^pwsh$/, "PowerShell"],
+];
+
+export function resolveLanguageDescription(path, override = "", content = "") {
   if (override === PLAIN_LANGUAGE_VALUE) return null;
   if (override) {
     return languages.find((language) => language.name === override) || null;
@@ -26,9 +44,14 @@ export function resolveLanguageDescription(path, override = "") {
     String(path || "")
       .split(/[\\/]/)
       .pop() || "";
+  const special = FILENAME_LANGUAGES.find((entry) => entry.pattern.test(basename));
+  if (special) return languages.find((language) => language.name === special.name);
   const matched = LanguageDescription.matchFilename(languages, basename);
   if (matched) return matched;
 
-  const fallback = FALLBACK_FILENAME_LANGUAGES.find((entry) => entry.pattern.test(basename));
-  return fallback ? languages.find((language) => language.name === fallback.name) || null : null;
+  const header = content.slice(0, 256).split(/[\r\n]/, 1)[0];
+  const interpreter = header.match(/^#!\s*(?:[^\s/]*\/)*(?:env\s+(?:-S\s+)?)?([\w.-]+)/)?.[1];
+  if (!interpreter) return null;
+  const entry = interpreters.find(([pattern]) => pattern.test(interpreter));
+  return entry ? languages.find((language) => language.name === entry[1]) : null;
 }

@@ -10,6 +10,7 @@ import { useI18n } from "vue-i18n";
 import AppTooltip from "./AppTooltip.vue";
 import EditorSearchPanel from "./EditorSearchPanel.vue";
 import FileEditorHeader from "./FileEditorHeader.vue";
+import { scriptDiagnosticsExtension } from "../utils/editorDiagnostics.js";
 import { activeLineExtension, editorSetup } from "../utils/editorSetup.js";
 import { editorChromeTheme, editorThemeExtension } from "../utils/editorTheme.js";
 import {
@@ -105,7 +106,7 @@ const cursorCount = ref(1);
 const selectionLength = ref(0);
 const lineCount = ref(1);
 const problemCount = ref(0);
-const detectedLanguage = computed(() => resolveLanguageDescription(props.path));
+const detectedLanguage = computed(() => resolveLanguageDescription(props.path, "", props.content));
 // "" 自动检测；PLAIN_LANGUAGE_VALUE 强制纯文本；其余为 language-data 语言名。
 const languageOverride = ref("");
 
@@ -128,7 +129,8 @@ async function configureLanguage() {
     : detectedLanguage.value;
   const support = await description?.load().catch(() => null);
   if (!view || token !== languageLoadToken) return;
-  view.dispatch({ effects: languageCompartment.reconfigure(support ?? []) });
+  const diagnostics = scriptDiagnosticsExtension(description?.name, props.scripting);
+  view.dispatch({ effects: languageCompartment.reconfigure([support ?? [], diagnostics]) });
 }
 
 async function formatContent() {
@@ -386,9 +388,9 @@ watch(locale, () => {
 });
 
 watch(
-  () => props.path,
-  () => {
-    if (languageOverride.value) languageOverride.value = "";
+  [() => props.path, detectedLanguage],
+  ([path], [previous]) => {
+    if (path !== previous && languageOverride.value) languageOverride.value = "";
     else configureLanguage();
   },
 );

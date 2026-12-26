@@ -144,3 +144,15 @@ test("script suggestions follow locale and ignore unrelated members", () => {
     i18n.global.locale.value = previous;
   }
 });
+
+test("language detection respects overrides, filenames, and interpreter headers", () => {
+  const header = "#!/usr/bin/env -S python3.12 -u\nprint(1)";
+  assert.equal(resolveLanguageDescription("tool", "", header)?.name, "Python");
+  assert.equal(resolveLanguageDescription("tool", "", "#!/bin/bash")?.name, "Shell");
+  assert.equal(resolveLanguageDescription("tool.js", "", header)?.name, "JavaScript");
+  assert.equal(resolveLanguageDescription("tool", PLAIN_LANGUAGE_VALUE, header), null);
+  assert.equal(resolveLanguageDescription("tool", "Rust", header)?.name, "Rust");
+  assert.equal(resolveLanguageDescription(".env.local")?.name, "Shell");
+  assert.equal(resolveLanguageDescription("Containerfile.dev")?.name, "Dockerfile");
+  assert.equal(resolveLanguageDescription("Jenkinsfile")?.name, "Groovy");
+});

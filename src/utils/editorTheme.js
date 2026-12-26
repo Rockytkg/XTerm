@@ -3,7 +3,7 @@ import { EditorView } from "@codemirror/view";
 import { githubDarkInit, githubLightInit } from "@uiw/codemirror-theme-github";
 
 // 颜色全部走 data-editor-theme 作用域下的 token（见 tokens.scss）：
-// 正文用 --bg-primary，行号/折叠/诊断栏与顶部工具栏、底部状态栏一致使用 --bg-secondary。
+// 正文用 --bg-primary，行号/折叠栏与顶部工具栏、底部状态栏一致使用 --bg-secondary。
 const surfaceSettings = {
   background: "var(--bg-primary)",
   foreground: "var(--text-primary)",
@@ -26,17 +26,6 @@ const packagedThemes = {
 export function editorThemeExtension(theme) {
   return theme === "dark" ? packagedThemes.dark : packagedThemes.light;
 }
-
-function markerSvg(markup) {
-  return `url("data:image/svg+xml,${encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">${markup}</svg>`,
-  )}")`;
-}
-
-const errorMarker = markerSvg('<circle cx="20" cy="20" r="13" fill="#e5534b"/>');
-const warningMarker = markerSvg(
-  '<path d="M20 7L35 33H5Z" fill="#d99626" stroke-linejoin="round"/>',
-);
 
 // 编辑器独立明暗模式时，组件内部通过 --bg-* / --text-* 继承对应作用域变量。
 export const editorChromeTheme = Prec.high(
@@ -63,7 +52,7 @@ export const editorChromeTheme = Prec.high(
       borderLeftWidth: "2px",
     },
     ".cm-line": {
-      padding: "0 14px 0 10px",
+      padding: "0 14px 0 6px",
     },
     ".cm-gutters": {
       backgroundColor: "var(--bg-secondary)",
@@ -76,7 +65,7 @@ export const editorChromeTheme = Prec.high(
     },
     ".cm-lineNumbers .cm-gutterElement": {
       minWidth: "2.5ch",
-      padding: "0 10px 0 12px",
+      padding: "0 4px 0 8px",
       fontVariantNumeric: "tabular-nums",
       fontSize: "0.9em",
     },
@@ -108,22 +97,6 @@ export const editorChromeTheme = Prec.high(
       margin: "0 6px",
       padding: "0 6px",
       cursor: "pointer",
-    },
-    ".cm-gutter-lint": {
-      width: "1.15em",
-    },
-    ".cm-gutter-lint .cm-gutterElement": {
-      padding: "0.22em 0.05em",
-    },
-    ".cm-lint-marker": {
-      width: "0.85em",
-      height: "0.85em",
-    },
-    ".cm-lint-marker-error": {
-      content: errorMarker,
-    },
-    ".cm-lint-marker-warning": {
-      content: warningMarker,
     },
     ".cm-activeLine": {
       backgroundColor: "color-mix(in srgb, var(--accent) 6%, transparent)",
