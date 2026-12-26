@@ -9,7 +9,7 @@ import {
   indentOnInput,
   syntaxHighlighting,
 } from "@codemirror/language";
-import { lintKeymap } from "@codemirror/lint";
+import { lintGutter, lintKeymap } from "@codemirror/lint";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { EditorState } from "@codemirror/state";
 import {
@@ -38,6 +38,7 @@ export const editorSetup = [
   highlightSpecialChars(),
   history(),
   foldGutter({ openText: "▾", closedText: "▸" }),
+  lintGutter(),
   syntaxErrorLinter,
   drawSelection(),
   dropCursor(),
