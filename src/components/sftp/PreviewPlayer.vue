@@ -205,7 +205,6 @@ async function toggleFullscreen() {
   min-width: 0;
   min-height: 0;
   height: 100%;
-  background: var(--bg-primary);
   container-type: inline-size;
 }
 
@@ -214,14 +213,12 @@ video {
   flex: 1;
   width: 100%;
   object-fit: contain;
-  background: #101216;
   cursor: pointer;
 }
 
 .audio {
   justify-content: safe center;
   overflow: auto;
-  background: radial-gradient(ellipse at center, var(--accent-light), var(--bg-primary) 72%);
 }
 
 .track {

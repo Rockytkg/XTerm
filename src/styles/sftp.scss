@@ -642,41 +642,11 @@
   }
 
   .sftp-editor-root {
-    --editor-surface: color-mix(in oklch, var(--bg-terminal) 30%, white);
-    --editor-gutter: color-mix(in oklch, var(--text-terminal) 5%, var(--editor-surface));
-    --editor-line: color-mix(in oklch, var(--accent) 9%, transparent);
-
     display: grid;
     grid-template: minmax(0, 1fr) / minmax(0, 1fr);
     grid-row: 3;
     min-block-size: 0;
-    margin: 8px clamp(6px, 1%, 12px);
     overflow: hidden;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--editor-surface);
-    box-shadow: 0 2px 6px rgb(0 0 0 / 6%);
-    transition: border-color var(--motion-duration-quick) var(--ease-default);
-
-    &[data-editor-theme="dark"] {
-      --editor-surface: color-mix(in oklch, var(--bg-terminal) 75%, #101722);
-      --editor-line: color-mix(in oklch, var(--accent) 12%, transparent);
-    }
-
-    &:focus-within {
-      border-color: color-mix(in oklch, var(--accent) 55%, var(--border));
-      box-shadow: 0 0 0 2px color-mix(in oklch, var(--accent) 10%, transparent);
-    }
-  }
-
-  .sftp-editor-root .cm-editor {
-    min-block-size: 0;
-    font-family: var(--sftp-editor-font-family);
-  }
-
-  /* 搜索面板展开时允许滚动区收缩。 */
-  .sftp-editor-root .cm-scroller {
-    min-block-size: 0;
   }
 
   .sftp-editor-statusbar {
@@ -688,7 +658,7 @@
     min-block-size: 26px;
     padding: 0 10px;
     border-top: 1px solid var(--border-light);
-    background: color-mix(in oklch, var(--bg-secondary) 86%, var(--bg-terminal));
+    background: var(--bg-secondary);
     color: var(--text-tertiary);
     font-size: var(--font-size-xs);
     line-height: 1;

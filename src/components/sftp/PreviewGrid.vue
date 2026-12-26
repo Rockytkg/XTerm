@@ -291,7 +291,6 @@ defineExpose({ find, pane });
   grid-template: 30px 24px minmax(0, 1fr) / 64px minmax(0, 1fr);
   font-size: var(--font-size-xs);
   font-variant-numeric: tabular-nums;
-  background: var(--bg-secondary);
 }
 
 .grid-bar {
@@ -301,7 +300,6 @@ defineExpose({ find, pane });
   gap: 10px;
   padding: 0 8px;
   border-bottom: 1px solid var(--border);
-  background: var(--bg-primary);
 
   select {
     max-width: 40%;
@@ -358,7 +356,6 @@ defineExpose({ find, pane });
 
 .grid-pane {
   overflow: auto;
-  background: var(--bg-primary);
   overscroll-behavior: contain;
 }
 

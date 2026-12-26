@@ -487,7 +487,7 @@ function onPreviewKey(event) {
         <div
           v-else-if="image"
           ref="container"
-          class="preview-media"
+          class="preview-viewport preview-media"
           :class="{ enlarged: zoom > 100 }"
           tabindex="0"
           @dblclick.left="changeZoom(zoom === 100 ? 200 : 100, $event)"
@@ -504,12 +504,12 @@ function onPreviewKey(event) {
         <div
           v-else-if="word"
           ref="container"
-          class="preview-word"
+          class="preview-viewport"
         />
         <div
           v-else-if="kind === 'pdf'"
           ref="container"
-          class="preview-pdf"
+          class="preview-viewport"
           tabindex="0"
         >
           <div class="pdfViewer" />
@@ -517,7 +517,7 @@ function onPreviewKey(event) {
         <div
           v-else
           ref="container"
-          class="preview-content"
+          class="preview-viewport preview-content"
           :class="{ plain: kind === 'text', markdown: kind === 'markdown', sheet }"
           tabindex="0"
         />
@@ -541,7 +541,6 @@ function onPreviewKey(event) {
   min-width: 0;
   min-height: 0;
   color: var(--text-primary);
-  background: var(--bg-secondary);
   container-type: inline-size;
 }
 
@@ -564,7 +563,6 @@ function onPreviewKey(event) {
   gap: 4px 12px;
   padding: 6px 10px;
   border-bottom: 1px solid var(--border-light);
-  background: var(--bg-primary);
   font-size: var(--font-size-xs);
   font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
@@ -661,10 +659,7 @@ function onPreviewKey(event) {
   }
 }
 
-.preview-media,
-.preview-word,
-.preview-pdf,
-.preview-content {
+.preview-viewport {
   position: absolute;
   inset: 0;
   overflow: auto;
@@ -677,7 +672,6 @@ function onPreviewKey(event) {
   user-select: none;
   overflow-anchor: none;
   overscroll-behavior: contain;
-  background: var(--bg-tertiary);
 
   &.enlarged {
     cursor: grab;
@@ -699,7 +693,6 @@ function onPreviewKey(event) {
 .preview-content {
   padding: clamp(12px, 3cqi, 24px);
   overflow-wrap: anywhere;
-  background: var(--bg-primary);
 
   &.plain {
     font-family: var(--font-mono);

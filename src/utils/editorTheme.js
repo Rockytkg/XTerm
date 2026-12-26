@@ -1,31 +1,37 @@
 import { EditorView } from "@codemirror/view";
 import { githubDarkInit, githubLightInit } from "@uiw/codemirror-theme-github";
 
-// 由 GitHub 主题统一生成基础样式，字体缩放和配色通过 CSS 变量实时更新。
-const sharedSettings = {
-  background: "var(--editor-surface)",
-  caret: "var(--text-terminal)",
-  fontFamily: "var(--sftp-editor-font-family)",
-  fontSize: "var(--sftp-editor-font-size)",
-  foreground: "var(--text-terminal)",
-  gutterBackground: "var(--editor-gutter)",
-  gutterForeground: "var(--text-terminal-dim)",
-  lineHighlight: "var(--editor-line)",
-};
+// 固定行号栏需要不透明底色，否则横向滚动时正文会透到行号下方。
+function editorSurface(background) {
+  return {
+    background,
+    gutterBackground: background,
+    fontFamily: "var(--sftp-editor-font-family)",
+    fontSize: "var(--sftp-editor-font-size)",
+  };
+}
 
 const packagedThemes = {
   light: githubLightInit({
     settings: {
-      ...sharedSettings,
-      selection: "color-mix(in oklch, var(--accent) 28%, transparent)",
-      selectionMatch: "color-mix(in oklch, var(--warning) 32%, transparent)",
+      ...editorSurface("#fafafb"),
+      caret: "#1f2328",
+      gutterForeground: "#747983",
+      gutterActiveForeground: "#24292f",
+      lineHighlight: "rgba(45, 55, 72, 0.045)",
+      selection: "rgba(54, 136, 255, 0.24)",
+      selectionMatch: "rgba(54, 136, 255, 0.14)",
     },
   }),
   dark: githubDarkInit({
     settings: {
-      ...sharedSettings,
-      selection: "color-mix(in oklch, var(--accent) 32%, transparent)",
-      selectionMatch: "color-mix(in oklch, var(--warning) 30%, transparent)",
+      ...editorSurface("#1d2026"),
+      caret: "#f0f6fc",
+      gutterForeground: "#8b949e",
+      gutterActiveForeground: "#e6edf3",
+      lineHighlight: "rgba(255, 255, 255, 0.045)",
+      selection: "rgba(65, 139, 255, 0.36)",
+      selectionMatch: "rgba(65, 139, 255, 0.19)",
     },
   }),
 };
@@ -36,6 +42,11 @@ export function editorThemeExtension(theme) {
 
 // CodeMirror 注入的无层样式优先于项目 SCSS，在这里补充主题未覆盖的细节。
 export const editorChromeTheme = EditorView.theme({
+  "&": { minHeight: "0" },
+  ".cm-scroller": {
+    minHeight: "0",
+    lineHeight: "1.6",
+  },
   "&.cm-focused": {
     outline: "none",
   },
@@ -46,29 +57,23 @@ export const editorChromeTheme = EditorView.theme({
   ".cm-line": {
     padding: "0 12px",
   },
+  ".cm-gutters": { border: "none" },
   ".cm-lineNumbers .cm-gutterElement": {
     minWidth: "calc(2ch + 20px)",
     padding: "0 10px",
     fontVariantNumeric: "tabular-nums",
   },
-  ".cm-lineNumbers .cm-activeLineGutter": {
-    color: "var(--text-terminal)",
-    boxShadow: "inset 2px 0 var(--accent)",
-  },
-  ".cm-gutters": {
-    borderRight: "1px solid var(--border-light)",
-  },
   ".cm-matchingBracket": {
-    backgroundColor: "color-mix(in oklch, var(--success-bg) 72%, transparent)",
-    outline: "1px solid color-mix(in oklch, var(--success) 36%, transparent)",
+    backgroundColor: "color-mix(in oklch, #3fb950 20%, transparent)",
+    outline: "1px solid color-mix(in oklch, #3fb950 50%, transparent)",
   },
   ".cm-nonmatchingBracket": {
-    backgroundColor: "color-mix(in oklch, var(--danger-bg) 72%, transparent)",
-    color: "var(--danger)",
-    outline: "1px solid color-mix(in oklch, var(--danger) 42%, transparent)",
+    backgroundColor: "color-mix(in oklch, #f85149 20%, transparent)",
+    color: "#e5534b",
+    outline: "1px solid color-mix(in oklch, #e5534b 42%, transparent)",
   },
   ".cm-diagnostic": {
-    textDecorationColor: "var(--danger)",
+    textDecorationColor: "#e5534b",
   },
   ".cm-panels": {
     border: "0",
@@ -77,11 +82,11 @@ export const editorChromeTheme = EditorView.theme({
     fontFamily: "var(--font-sans)",
   },
   ".cm-searchMatch": {
-    backgroundColor: "color-mix(in oklch, var(--warning) 32%, transparent)",
-    outline: "1px solid color-mix(in oklch, var(--warning) 42%, transparent)",
+    backgroundColor: "color-mix(in oklch, #e3ad35 32%, transparent)",
+    outline: "1px solid color-mix(in oklch, #e3ad35 42%, transparent)",
   },
   ".cm-searchMatch.cm-searchMatch-selected": {
-    backgroundColor: "color-mix(in oklch, var(--accent) 38%, transparent)",
-    outlineColor: "var(--accent)",
+    backgroundColor: "color-mix(in oklch, #388bfd 38%, transparent)",
+    outlineColor: "#388bfd",
   },
 });

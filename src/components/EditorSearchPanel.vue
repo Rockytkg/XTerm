@@ -253,7 +253,7 @@ button {
   padding: 2px 3px 2px 9px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: var(--editor-surface);
+  background: var(--bg-primary);
 
   &:focus-within {
     border-color: var(--accent);
@@ -267,7 +267,7 @@ input {
   border: none;
   outline: none;
   background: transparent;
-  color: var(--text-terminal);
+  color: var(--text-primary);
   font: 13px var(--sftp-editor-font-family);
 }
 
