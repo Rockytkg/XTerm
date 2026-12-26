@@ -104,7 +104,6 @@
     transition:
       background-color var(--motion-duration-base) var(--ease-default),
       border-color var(--motion-duration-base) var(--ease-default),
-      box-shadow var(--motion-duration-base) var(--ease-default),
       color var(--motion-duration-base) var(--ease-default);
   }
 
@@ -113,7 +112,6 @@
   .shortcut-capture-active {
     border-color: var(--accent);
     background: var(--bg-secondary);
-    box-shadow: var(--focus-ring);
     color: var(--accent);
     outline: none;
   }
@@ -342,7 +340,6 @@
   .highlight-swatch:hover,
   .highlight-swatch:focus-within {
     border-color: var(--accent);
-    box-shadow: var(--focus-ring);
     transform: scale(1.08);
   }
 
@@ -351,6 +348,7 @@
     inset: 0;
     padding: 0;
     border: none;
+    outline: none;
     opacity: 0;
     cursor: pointer;
   }

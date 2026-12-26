@@ -132,10 +132,6 @@
     color: var(--text-tertiary);
   }
 
-  .toast-close:focus-visible {
-    outline: 2px solid var(--accent);
-  }
-
   .toast-close:hover {
     background: var(--bg-tertiary);
     color: var(--text-primary);

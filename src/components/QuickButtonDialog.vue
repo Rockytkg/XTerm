@@ -244,8 +244,7 @@ function submit() {
     box-shadow var(--motion-duration-base) var(--ease-default);
 }
 
-.quick-color-swatch:hover,
-.quick-color-swatch.selected {
+.quick-color-swatch:is(:hover, .selected):not(:focus-visible) {
   border-color: var(--bg-primary);
   box-shadow: var(--focus-ring);
 }
@@ -259,15 +258,12 @@ function submit() {
   border: 1px solid var(--border);
   border-radius: var(--radius-pill);
   cursor: pointer;
-  transition:
-    border-color var(--motion-duration-base) var(--ease-default),
-    box-shadow var(--motion-duration-base) var(--ease-default);
+  transition: border-color var(--motion-duration-base) var(--ease-default);
 }
 
 .quick-color-custom:hover,
 .quick-color-custom:focus-within {
   border-color: var(--accent);
-  box-shadow: var(--focus-ring);
 }
 
 .quick-color-custom-input {
@@ -275,6 +271,7 @@ function submit() {
   inset: 0;
   padding: 0;
   border: none;
+  outline: none;
   opacity: 0;
   cursor: pointer;
 }

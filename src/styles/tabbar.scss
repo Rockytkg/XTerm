@@ -72,10 +72,8 @@
     font-weight: 500;
   }
 
-  .ui-session-tab:focus-visible,
-  .ui-session-tab:focus-within:not(.ui-session-tab-active) {
+  .ui-session-tab:focus-visible {
     border-color: var(--accent);
-    box-shadow: 0 0 0 2px var(--accent-glow);
   }
 
   .session-tab-label {
@@ -114,11 +112,6 @@
     background: var(--bg-tertiary);
     color: var(--text-primary);
     border-color: var(--border);
-  }
-
-  .workspace-tabbar-tool-button:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 1px;
   }
 
   .workspace-tabbar-tool-button:disabled {

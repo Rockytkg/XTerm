@@ -228,12 +228,6 @@
   .auth-dialog-fields textarea {
     min-inline-size: 0;
     min-block-size: 92px;
-    padding: 7px 9px;
-    border: 1px solid var(--border-light);
-    border-radius: var(--radius-lg);
-    outline: none;
-    background: var(--bg-primary);
-    color: var(--text-primary);
     font-family: var(--font-mono);
     font-size: var(--font-size-base);
     resize: vertical;
@@ -415,11 +409,6 @@
     white-space: normal;
     block-size: auto;
     min-block-size: 34px;
-  }
-
-  .dialog-content :focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
   }
 
   .dialog-content.conn-dialog {

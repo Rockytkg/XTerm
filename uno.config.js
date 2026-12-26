@@ -84,9 +84,8 @@ export default defineConfig({
     "ui-fill-inline": "[inline-size:-webkit-fill-available] [inline-size:stretch]",
     "ui-fill-block": "[block-size:-webkit-fill-available] [block-size:stretch]",
     "ui-input":
-      "h-[40px] rounded-[8px] border-[1.5px] border-transparent bg-[var(--bg-tertiary)] px-[14px] text-[0.9286em] text-[var(--text-primary)] outline-none transition-[background-color,border-color,box-shadow,opacity] duration-[var(--motion-duration-base)] ease-[var(--ease-default)] placeholder:text-[var(--text-tertiary)] focus:border-[var(--accent)] focus:bg-[var(--bg-secondary)] focus:shadow-[var(--focus-ring)] disabled:opacity-50",
-    "ui-input-inline":
-      "h-[32px] w-[96px] shrink-0 rounded-[7px] border-[1.5px] border-transparent bg-[var(--bg-tertiary)] px-[10px] text-[0.9286em] text-[var(--text-primary)] outline-none transition-[background-color,border-color,box-shadow,opacity] duration-[var(--motion-duration-base)] ease-[var(--ease-default)] focus:border-[var(--accent)] focus:bg-[var(--bg-secondary)] focus:shadow-[var(--focus-ring)]",
+      "h-[40px] rounded-[8px] border-[1.5px] border-transparent bg-[var(--bg-tertiary)] px-[14px] text-[0.9286em] text-[var(--text-primary)] outline-none transition-[background-color,border-color,opacity] duration-[var(--motion-duration-base)] ease-[var(--ease-default)] placeholder:text-[var(--text-tertiary)] focus:border-[var(--accent)] focus:bg-[var(--bg-secondary)] disabled:opacity-50",
+    "ui-input-inline": "ui-input h-[32px] w-[96px] shrink-0 rounded-[7px] px-[10px]",
     "ui-overline":
       "text-[0.7857em] font-500 uppercase tracking-[0.7px] text-[var(--text-tertiary)]",
     "ui-icon-button":
@@ -154,7 +153,7 @@ export default defineConfig({
       "h-[34px] border-b border-border-light bg-transparent text-left text-text-secondary cursor-default select-none hover:bg-bg-tertiary hover:text-text-primary",
     "sftp-name-cell": "min-w-0 ui-fill-inline flex items-center gap-[8px]",
     "sftp-inline-name-input":
-      "min-w-[120px] [inline-size:min(360px,62cqi)] h-[24px] rounded-[4px] border border-accent bg-bg-primary px-[5px] text-[0.8214em] text-text-primary shadow-[0_0_0_2px_var(--accent-glow)] outline-none cursor-text select-text",
+      "min-w-[120px] [inline-size:min(360px,62cqi)] h-[24px] rounded-[4px] border border-accent bg-bg-primary px-[5px] text-[0.8214em] text-text-primary outline-none cursor-text select-text",
     "sftp-state":
       "min-h-[190px] flex flex-col items-center justify-center gap-[8px] text-[0.8571em] text-text-tertiary",
     "sftp-queue-heading":
@@ -267,10 +266,10 @@ export default defineConfig({
     "conn-port-col": "min-w-0",
     "conn-seg-tabs": "flex gap-[8px]",
     "conn-seg-tab":
-      "flex-1 min-h-[38px] flex items-center justify-center gap-[7px] rounded-[8px] border border-border bg-bg-primary px-[12px] py-[7px] text-[0.8571em] font-600 text-text-secondary transition-[background-color,border-color,box-shadow,color] duration-[var(--motion-duration-base)] hover:border-[color-mix(in_oklch,var(--accent)_36%,var(--border))] hover:text-text-primary focus-visible:border-[color-mix(in_oklch,var(--accent)_36%,var(--border))] focus-visible:text-text-primary focus-visible:outline-none",
+      "flex-1 min-h-[38px] flex items-center justify-center gap-[7px] rounded-[8px] border border-border bg-bg-primary px-[12px] py-[7px] text-[0.8571em] font-600 text-text-secondary transition-[background-color,border-color,color] duration-[var(--motion-duration-base)] hover:border-[color-mix(in_oklch,var(--accent)_36%,var(--border))] hover:text-text-primary focus-visible:border-[color-mix(in_oklch,var(--accent)_36%,var(--border))] focus-visible:text-text-primary focus-visible:outline-none",
     "conn-protocol-grid": "grid gap-[8px]",
     "conn-protocol-card":
-      "min-h-[40px] flex items-center justify-center gap-[7px] rounded-[8px] border border-border bg-bg-primary text-[0.8571em] font-600 text-text-secondary transition-[background-color,border-color,box-shadow,color] duration-[var(--motion-duration-base)] hover:bg-bg-tertiary hover:text-text-primary focus-visible:border-accent focus-visible:shadow-[var(--focus-ring)] focus-visible:outline-none disabled:cursor-default",
+      "min-h-[40px] flex items-center justify-center gap-[7px] rounded-[8px] border border-border bg-bg-primary text-[0.8571em] font-600 text-text-secondary transition-[background-color,border-color,color] duration-[var(--motion-duration-base)] hover:bg-bg-tertiary hover:text-text-primary focus-visible:border-accent focus-visible:outline-none disabled:cursor-default",
     "conn-browse-btn":
       "h-[34px] shrink-0 flex items-center gap-[5px] rounded-[7px] border border-border bg-bg-primary px-[12px] text-[0.8571em] text-text-secondary transition-[background-color,color] duration-[var(--motion-duration-base)] hover:bg-bg-tertiary hover:text-text-primary",
   },

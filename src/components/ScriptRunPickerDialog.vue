@@ -155,6 +155,7 @@ button.script-picker-item {
 button.script-picker-item:hover,
 button.script-picker-item:focus-visible {
   border-color: var(--accent);
+  outline: none;
   color: var(--accent);
   background: var(--accent-light);
 }

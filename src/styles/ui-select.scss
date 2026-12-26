@@ -22,8 +22,7 @@
     user-select: none;
     transition:
       background-color var(--motion-duration-base) var(--ease-default),
-      border-color var(--motion-duration-base) var(--ease-default),
-      box-shadow var(--motion-duration-base) var(--ease-default);
+      border-color var(--motion-duration-base) var(--ease-default);
   }
 
   .ui-select-trigger:hover,
@@ -31,7 +30,6 @@
   .ui-select-trigger[data-state="open"] {
     border-color: var(--accent);
     background: var(--bg-secondary);
-    box-shadow: var(--focus-ring);
     outline: none;
   }
 

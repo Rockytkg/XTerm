@@ -27,10 +27,6 @@
     color: var(--accent);
   }
 
-  :is(.conn-seg-tab, .conn-protocol-card)[data-state="on"] {
-    box-shadow: 0 0 0 3px var(--accent-glow);
-  }
-
   .conn-jump-chain-actions .ui-row-action:disabled {
     opacity: 0.38;
     pointer-events: none;
@@ -53,6 +49,7 @@
     &:hover,
     &:focus-visible {
       border-color: var(--accent);
+      outline: none;
     }
   }
 

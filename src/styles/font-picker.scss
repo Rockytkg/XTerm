@@ -24,8 +24,7 @@
     text-align: left;
     transition:
       background-color var(--motion-duration-base) var(--ease-default),
-      border-color var(--motion-duration-base) var(--ease-default),
-      box-shadow var(--motion-duration-base) var(--ease-default);
+      border-color var(--motion-duration-base) var(--ease-default);
   }
 
   .font-picker-trigger:hover,
@@ -33,7 +32,6 @@
   .font-picker:has(.font-picker-chevron-button[data-state="open"]) .font-picker-trigger {
     border-color: var(--accent);
     background: var(--bg-secondary);
-    box-shadow: var(--focus-ring);
     outline: none;
   }
 
@@ -61,6 +59,11 @@
     border-radius: var(--radius-md);
     background: transparent;
     color: var(--text-tertiary);
+  }
+
+  .font-picker-chevron-button:focus-visible {
+    outline: none;
+    color: var(--accent);
   }
 
   .font-picker-chevron {
@@ -115,7 +118,6 @@
   .font-picker-option[data-highlighted] {
     background: var(--bg-tertiary);
     color: var(--text-primary);
-    outline: none;
   }
 
   .font-picker-option[data-state="checked"] {

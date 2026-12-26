@@ -123,7 +123,6 @@
   .connect-dialog-option:focus-visible {
     border-color: color-mix(in oklch, var(--accent) 58%, var(--border));
     background: var(--bg-secondary);
-    box-shadow: var(--focus-ring);
     outline: none;
     transform: translateY(-1px);
   }

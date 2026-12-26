@@ -33,6 +33,13 @@
     cursor: not-allowed;
   }
 
+  /* 键盘焦点兜底外框放在 base 层，组件/utility 的 outline-none 可正常关闭它；
+     文本输入框的焦点由自身 border-color 承担，避免 border + outline 双框。 */
+  :where(button, a, select, summary, [role="button"], [role="switch"], [role="tab"]):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
