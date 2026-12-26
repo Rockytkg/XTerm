@@ -52,7 +52,7 @@ defineEmits(["back"]);
   padding-inline: 0;
 }
 
-@container sftp-panel (max-width: 460px) {
+@container (max-width: 460px) {
   .sftp-editor-back span,
   .sftp-editor-actions :deep(.sftp-button:has(svg) span) {
     display: none;

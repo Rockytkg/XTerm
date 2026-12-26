@@ -195,30 +195,31 @@ function onKeydown(event) {
     </div>
     <span
       v-if="term && !query.valid"
+      class="search-message is-error"
       role="alert"
     >{{ label("invalid") }}</span>
     <span
       v-else-if="message"
+      class="search-message"
       role="status"
     >{{ label(message) }}</span>
   </div>
 </template>
 
 <style scoped lang="scss">
+/* 外层容器边框和背景由 CodeMirror 的 .cm-panels / .cm-panels-top 主题统一提供，避免叠出双边框。 */
 .editor-search {
   container-type: inline-size;
   padding: 8px;
-  border-bottom: 1px solid var(--border-light);
-  background: var(--bg-secondary);
   font-size: 12px;
+}
 
-  span {
-    display: block;
-    margin-top: 5px;
-    color: var(--text-secondary);
-  }
+.search-message {
+  display: block;
+  margin-top: 5px;
+  color: var(--text-secondary);
 
-  [role="alert"] {
+  &.is-error {
     color: var(--danger);
   }
 }

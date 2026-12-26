@@ -538,9 +538,14 @@
     /* 行轨固定为 工具栏 / 提示条 / 编辑区 / 状态栏，子元素用 grid-row 显式归位：
        error、loading 缺省时第 2 行 auto 轨道塌缩为 0，编辑区仍占满 1fr。 */
     grid-template-rows: auto auto minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr);
     block-size: 100%;
     min-block-size: 0;
     overflow: hidden;
+    background: var(--bg-secondary);
+
+    /* 作为工具栏和状态栏的无名 container 查询上下文，脱离 .sftp-root 时同样生效。 */
+    container-type: inline-size;
   }
 
   .sftp-editor-toolbar {
@@ -629,12 +634,6 @@
   .sftp-editor-loading {
     background: color-mix(in oklch, var(--accent-light) 62%, var(--bg-secondary));
     color: var(--text-secondary);
-  }
-
-  .sftp-code-editor {
-    grid-template-columns: minmax(0, 1fr);
-    background: var(--bg-secondary);
-    container-type: inline-size;
   }
 
   .sftp-editor-root {

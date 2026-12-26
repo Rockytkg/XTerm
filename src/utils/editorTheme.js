@@ -43,8 +43,6 @@ export const editorChromeTheme = Prec.high(
   EditorView.theme({
     "&": {
       minHeight: "0",
-      backgroundColor: "var(--bg-primary)",
-      color: "var(--text-primary)",
     },
     ".cm-scroller": {
       minHeight: "0",
@@ -53,26 +51,19 @@ export const editorChromeTheme = Prec.high(
     "&.cm-focused": {
       outline: "none",
     },
+    // 背景/前景/光标色由 surfaceSettings 下发给 GitHub 主题；drawSelection 已隐藏原生光标，无需再设 caretColor。
     ".cm-content": {
       padding: "10px 0 14px",
-      minHeight: "100%",
-      caretColor: "var(--accent)",
     },
     ".cm-cursor, .cm-dropCursor": {
-      borderLeftColor: "var(--accent)",
       borderLeftWidth: "2px",
     },
     ".cm-line": {
       padding: "0 14px 0 6px",
     },
     ".cm-gutters": {
-      backgroundColor: "var(--bg-secondary)",
-      color: "var(--text-tertiary)",
       borderRight: "1px solid var(--border)",
       borderLeft: "none",
-    },
-    ".cm-gutter": {
-      backgroundColor: "transparent",
     },
     ".cm-lineNumbers .cm-gutterElement": {
       minWidth: "2.5ch",
@@ -87,11 +78,13 @@ export const editorChromeTheme = Prec.high(
       fontWeight: "600",
     },
     // 折叠栏首项是 CodeMirror 用来测宽的隐藏占位符，后续行才可能有实际标记。
+    // 基础主题对 .cm-gutter 设了 display: flex !important，隐藏规则必须同样带 !important 才能生效。
     ".cm-foldGutter:not(:has(> .cm-gutterElement:not(:first-child) > span))": {
-      display: "none",
+      display: "none !important",
     },
-    ".cm-gutter-lint:not(:has(.cm-lint-marker))": {
-      display: "none",
+    // lintGutter 无测宽占位符，且默认 renderEmptyElements: false，无标记时即为 :empty。
+    ".cm-gutter-lint:empty": {
+      display: "none !important",
     },
     ".cm-foldGutter .cm-gutterElement": {
       width: "20px",
@@ -133,18 +126,13 @@ export const editorChromeTheme = Prec.high(
     ".cm-lint-marker-warning": {
       content: warningMarker,
     },
-    ".cm-activeLine": {
-      backgroundColor: "color-mix(in srgb, var(--accent) 6%, transparent)",
-    },
-    ".cm-selectionMatch": {
-      backgroundColor: "color-mix(in srgb, var(--warning) 28%, transparent)",
-    },
-    ".cm-matchingBracket": {
+    // 基础主题的 &.cm-focused .cm-*Bracket 背景规则多一层类优先级，需一并覆盖避免聚焦时背景与描边配色不一致。
+    ".cm-matchingBracket, &.cm-focused .cm-matchingBracket": {
       backgroundColor: "color-mix(in srgb, var(--success) 20%, transparent)",
       outline: "1px solid color-mix(in srgb, var(--success) 48%, transparent)",
       borderRadius: "2px",
     },
-    ".cm-nonmatchingBracket": {
+    ".cm-nonmatchingBracket, &.cm-focused .cm-nonmatchingBracket": {
       backgroundColor: "color-mix(in srgb, var(--danger) 18%, transparent)",
       color: "var(--danger)",
       outline: "1px solid color-mix(in srgb, var(--danger) 42%, transparent)",
@@ -231,19 +219,17 @@ export const editorChromeTheme = Prec.high(
     ".cm-diagnostic-info, .cm-diagnostic-hint": {
       borderLeft: "3px solid var(--info)",
     },
-    ".cm-lintRange-error": {
+    ".cm-lintRange-error, .cm-lintRange-warning": {
       backgroundImage: "none",
       textDecorationLine: "underline",
       textDecorationStyle: "wavy",
-      textDecorationColor: "var(--danger)",
       textUnderlineOffset: "3px",
     },
+    ".cm-lintRange-error": {
+      textDecorationColor: "var(--danger)",
+    },
     ".cm-lintRange-warning": {
-      backgroundImage: "none",
-      textDecorationLine: "underline",
-      textDecorationStyle: "wavy",
       textDecorationColor: "var(--warning)",
-      textUnderlineOffset: "3px",
     },
     ".cm-lintRange-active": {
       backgroundColor: "color-mix(in srgb, var(--danger) 14%, transparent)",
@@ -276,7 +262,6 @@ export const editorChromeTheme = Prec.high(
       textDecoration: "none",
     },
     ".cm-dialog": {
-      position: "relative",
       padding: "8px 38px 8px 12px",
       backgroundColor: "var(--bg-secondary)",
       color: "var(--text-primary)",

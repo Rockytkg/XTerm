@@ -407,7 +407,7 @@ onBeforeUnmount(() => {
 
 <template>
   <section
-    class="sftp-editor sftp-code-editor"
+    class="sftp-editor"
     :data-editor-theme="resolvedTheme"
     :style="{
       '--sftp-editor-font-family': cssFontFamily(fontFamily),
