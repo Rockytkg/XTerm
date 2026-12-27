@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from "vue";
+import { computed } from "vue";
 import { RouterView, useRoute } from "vue-router";
 import { storeToRefs } from "pinia";
 import { SplitterGroup, SplitterPanel, SplitterResizeHandle } from "reka-ui";
@@ -42,7 +42,6 @@ const {
 const isWorkspace = computed(() => route.name === "workspace");
 const isShellWorkspace = computed(() => isWorkspace.value && activeTab.value === "shell");
 const showRightSidebar = computed(() => isShellWorkspace.value && props.rightSidebarOpen);
-const rightSidebarPanel = ref(null);
 
 function selectSession(id) {
   // 标签阻止了鼠标默认聚焦，主动选择会话时需结束侧栏编辑。
@@ -55,18 +54,6 @@ function selectSession(id) {
   }
   workspace.selectConnection(id);
 }
-
-// collapsible 固定开启，避免展开时 reka 先按 min-size 重算再被 resize 覆盖；
-// default-size 固定初始折叠值，开关只产生一次目标布局。
-watch(
-  [showRightSidebar, rightSidebarPanel],
-  ([open, panel]) => {
-    if (!panel) return;
-    if (open) panel.resize(props.rightSidebarWidth);
-    else panel.collapse();
-  },
-  { flush: "post" },
-);
 </script>
 
 <template>
@@ -113,29 +100,23 @@ watch(
     </SplitterPanel>
 
     <SplitterResizeHandle
+      v-if="showRightSidebar"
       class="app-right-resize-handle"
-      :class="{ 'app-right-resize-handle-hidden': !showRightSidebar }"
-      :disabled="!showRightSidebar"
-      :tabindex="showRightSidebar ? 0 : -1"
     >
       <div class="app-right-resize-handle-grip" />
     </SplitterResizeHandle>
 
     <SplitterPanel
-      ref="rightSidebarPanel"
-      collapsible
-      :collapsed-size="0"
+      v-if="showRightSidebar"
       :order="2"
-      :default-size="0"
+      :default-size="rightSidebarWidth"
       :min-size="WORKSPACE_SIDEBAR_MIN_WIDTH"
       :max-size="WORKSPACE_SIDEBAR_MAX_WIDTH"
       size-unit="px"
       class="app-right-gutter"
-      :class="{ 'app-right-gutter-open': showRightSidebar }"
     >
       <aside class="app-right-sidebar-shell">
         <WorkspaceSidebar
-          v-if="showRightSidebar"
           :active-connection="activeConnectionInfo"
           :active-connection-state="activeConnectionState"
           :active-view="rightSidebarView"
