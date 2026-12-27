@@ -147,7 +147,7 @@ export function registerTerminalOptionWatchers({
         },
       );
       terminal.options = options;
-      if (shouldRefresh && props.visible) {
+      if (shouldRefresh && isForegroundRuntime()) {
         // 只刷新视口，不清图集：字形相关选项已经由 xterm 自己重建图集。
         refreshTerminalViewport();
       }

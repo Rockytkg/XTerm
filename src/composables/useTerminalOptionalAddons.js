@@ -91,7 +91,7 @@ export function useTerminalOptionalAddons({
 
   function cancelLigaturesLoad() {
     ligaturesLoadToken += 1;
-    if (!ligaturesLoadHandle) return;
+    if (ligaturesLoadHandle === null) return;
     if (window.cancelIdleCallback) {
       window.cancelIdleCallback(ligaturesLoadHandle);
     } else {
@@ -115,6 +115,7 @@ export function useTerminalOptionalAddons({
           token !== ligaturesLoadToken ||
           current.disposed ||
           current.generation !== generation ||
+          !current.isForegroundRuntime ||
           !current.terminal
         ) {
           return;
@@ -133,10 +134,10 @@ export function useTerminalOptionalAddons({
   }
 
   function schedulePostOpenTerminalAddons(generation) {
-    cancelLigaturesLoad();
+    if (ligaturesAddon || ligaturesLoadPromise || ligaturesLoadHandle !== null) return;
     const load = () => {
       ligaturesLoadHandle = null;
-      void installLigaturesAddon(generation);
+      if (getContext().isForegroundRuntime) void installLigaturesAddon(generation);
     };
     if (window.requestIdleCallback) {
       ligaturesLoadHandle = window.requestIdleCallback(load, { timeout: 600 });
@@ -151,7 +152,7 @@ export function useTerminalOptionalAddons({
     webglRecoveryTimer = setTimeout(() => {
       webglRecoveryTimer = undefined;
       const current = getContext();
-      // 后台/已关闭的终端不恢复：返回前台时 applyRuntimePresentation 会走常规
+      // 后台/已关闭的终端不恢复：返回前台时会走常规
       // sync 路径重新加载，无需消耗退避次数。
       if (
         current.disposed ||

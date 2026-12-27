@@ -77,6 +77,12 @@ export class TerminalOutputAddon {
     return this._writeLock;
   }
 
+  resetViewport() {
+    this.drop();
+    // 旧输出可能仍在 xterm 的解析队列里。CAN 终止残缺序列，RIS 按 FIFO 重置视口。
+    this.queue("\x18\x1bc");
+  }
+
   drop() {
     this._generation += 1;
     for (const done of this._serialWrites) done();

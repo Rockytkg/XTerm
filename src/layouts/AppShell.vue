@@ -52,7 +52,6 @@ const {
   rightSidebarOpen,
   rightSidebarView,
   rightSidebarWidth,
-  rightSidebarSearchToken,
   toggleActiveSessionRecording,
   tabbarSideButtons,
 } = useWorkspaceShellController({
@@ -179,7 +178,6 @@ onBeforeUnmount(() => {
         :on-connection-created="onConnectionCreated"
         :on-connect-to="onConnectTo"
         :right-sidebar-open="rightSidebarOpen"
-        :right-sidebar-search-token="rightSidebarSearchToken"
         :right-sidebar-view="rightSidebarView"
         :right-sidebar-width="rightSidebarWidth"
         :tabbar-side-buttons="tabbarSideButtons"

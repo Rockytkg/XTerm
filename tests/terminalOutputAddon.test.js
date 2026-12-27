@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import xterm from "@xterm/xterm";
 import { TerminalOutputAddon } from "../src/utils/terminal/addons/output/TerminalOutputAddon.js";
 
 // autoParse 模式模拟 xterm：write 的解析回调在后续事件循环回合触发。
@@ -232,5 +233,28 @@ for (const serial of [true, false]) {
     await pending;
     receive("after close");
     assert.deepEqual(recorded, ["中文", "\x1b[0m", "last\r\n"]);
+  });
+}
+
+for (const serial of [false, true]) {
+  test(`重连按解析顺序清除旧输出并恢复隐藏光标，串口模式 ${serial}`, async (t) => {
+    const terminal = new xterm.Terminal();
+    const addon = createAddon({ isSerial: () => serial });
+    terminal.loadAddon(addon);
+    t.after(() => terminal.dispose());
+    const replies = [];
+    terminal.onData((data) => replies.push(data));
+
+    // 旧会话已进入 xterm 的写队列，断开时停在未结束的 OSC 中。
+    terminal.write("old\x1b[?25l\x1b]0;unfinished");
+    addon.resetViewport();
+    addon.queue("new\x1b[?25$p");
+    await addon.waitForFlush();
+    assert.equal(terminal.buffer.active.getLine(0).translateToString(true), "new");
+    assert.deepEqual(replies, ["\x1b[?25;1$y"]);
+
+    addon.queue("\x1b[?25l\x1b[?25$p");
+    await addon.waitForFlush();
+    assert.equal(replies.at(-1), "\x1b[?25;2$y");
   });
 }

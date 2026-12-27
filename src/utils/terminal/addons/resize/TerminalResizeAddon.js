@@ -117,12 +117,18 @@ export class TerminalResizeAddon {
     if (!this._resizeObserver) return;
     if (!mount || !this._isEnabled()) {
       this._cancelFitScheduling();
+      this._cancelBackendSync();
+      this._lastObservedSize = { width: 0, height: 0 };
       if (this._observedMount) this._resizeObserver.disconnect();
       this._observedMount = null;
       return;
     }
     if (this._observedMount === mount) return;
     this._resizeObserver.disconnect();
+    // 首次观察通知即使尺寸不变也会触发。复用当前测量值，避免切换后再排两次 fit。
+    this._lastObservedSize = readResizeObserverEntrySize({
+      contentRect: mount.getBoundingClientRect(),
+    });
     this._resizeObserver.observe(mount);
     this._observedMount = mount;
   }
@@ -131,13 +137,6 @@ export class TerminalResizeAddon {
     const terminal = this._terminal;
     const mount = this._getMount();
     if (!terminal || !mount || !this._isEnabled()) {
-      return false;
-    }
-
-    const size = this._hasObservedSize()
-      ? this._lastObservedSize
-      : readResizeObserverEntrySize({ contentRect: mount.getBoundingClientRect() });
-    if (size.width === 0 || size.height === 0) {
       return false;
     }
 
@@ -257,10 +256,14 @@ export class TerminalResizeAddon {
     );
   }
 
-  resetBackendSyncState() {
+  _cancelBackendSync() {
     clearTimeout(this._backendResizeTimer);
     this._backendResizeTimer = undefined;
     this._pendingBackendSize = null;
+  }
+
+  resetBackendSyncState() {
+    this._cancelBackendSync();
     this._lastSyncedBackendSize = { sessionId: "", cols: 0, rows: 0, widthPx: 0, heightPx: 0 };
   }
 
@@ -320,7 +323,8 @@ export class TerminalResizeAddon {
 
   _syncBackendSize(size = null) {
     const terminal = this._terminal;
-    const sessionId = size?.sessionId || this._getSessionId();
+    const sessionId = this._getSessionId();
+    if (size && size.sessionId !== sessionId) return;
     if (!terminal || !sessionId || !this._canSyncBackend()) return;
 
     const nextSize = size ?? { cols: terminal.cols, rows: terminal.rows };

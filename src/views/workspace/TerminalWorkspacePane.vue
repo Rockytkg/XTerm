@@ -1,5 +1,7 @@
 <script setup>
-import { computed, defineAsyncComponent } from "vue";
+import { computed, defineAsyncComponent, watch } from "vue";
+import { useWorkspaceUiStore } from "../../stores/workspaceUiStore";
+import { releaseSessionFocus } from "../../utils/focusGuards";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { capabilitiesCan } from "../../utils/connectionCapabilities";
 import { isRdpProtocol, isVncProtocol } from "../../utils/connectionProtocols";
@@ -10,9 +12,8 @@ const RdpDesktopPane = defineAsyncComponent(() => import("../../components/RdpDe
 
 const props = defineProps({
   activeConnectionId: { type: String, default: "" },
-  runtimeModeFor: { type: Function, required: true },
+  foregroundSessionId: { type: String, default: "" },
   getRecordingActive: { type: Function, default: () => false },
-  searchOpenToken: { type: Number, default: 0 },
   sessions: { type: Array, default: () => [] },
   terminalOptions: { type: Object, default: () => ({}) },
 });
@@ -26,6 +27,17 @@ const emit = defineEmits([
 ]);
 
 const { sessionRegistry } = useWorkspaceStore();
+const workspaceUi = useWorkspaceUiStore();
+
+// 在子面板收到后台状态前结束旧输入。此时已上屏的文字仍能发往原会话。
+watch(
+  () => props.foregroundSessionId,
+  (id, previous) => {
+    if (previous) releaseSessionFocus(previous);
+    const request = workspaceUi.terminalSearchRequest;
+    if (request && request.sessionId !== id) workspaceUi.terminalSearchRequest = null;
+  },
+);
 
 // 桌面协议握手期间尚无能力信息，仍需挂载对应面板。
 const panes = computed(() => {
@@ -37,6 +49,9 @@ const panes = computed(() => {
     else if (isRdpProtocol(session.protocol)) rdp.push(session);
     else if (!capabilitiesCan(session.capabilities, "video")) terminal.push(session);
   }
+  // 标签栏拖动只改变导航顺序。Vue 移动带焦点的 DOM 子树会触发 blur，
+  // 面板绝对定位，按稳定标识排列可让已挂载的输入框始终留在原节点上。
+  terminal.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return { vnc, rdp, terminal };
 });
 </script>
@@ -68,17 +83,14 @@ const panes = computed(() => {
     />
     <TerminalPanel
       v-for="session in panes.terminal"
-      v-show="session.id === activeConnectionId"
       :key="session.terminalKey || session.id"
       v-bind="terminalOptions"
       class="absolute inset-0"
       :active-connection="session"
       :connection-state="session.connectionState"
       :session-id="session.sessionId || ''"
-      :visible="session.id === activeConnectionId"
-      :runtime-mode="runtimeModeFor(session.id)"
+      :foreground="session.id === foregroundSessionId"
       :recording-active="getRecordingActive(session.id)"
-      :search-open-token="searchOpenToken"
       @terminal-font-size-change="emit('fontSizeChange', $event)"
       @terminal-resize="emit('resize', session.id, $event)"
       @terminal-record-chunk="emit('recordChunk', session.id, $event)"

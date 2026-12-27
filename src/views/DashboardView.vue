@@ -8,10 +8,6 @@ import { useWorkspaceDecks } from "./workspace/useWorkspaceDecks";
 
 const workspace = useWorkspaceStore();
 
-const props = defineProps({
-  searchOpenToken: { type: Number, default: 0 },
-});
-
 const {
   activeConnectionInfo,
   activeRemoteWorkingDirectory,
@@ -23,7 +19,7 @@ const {
   sessionRecordings,
 } = storeToRefs(workspace);
 
-const { activeConnectionId, sftpConnection, runtimeModeFor, terminalOptions } = useWorkspaceDecks({
+const { activeConnectionId, sftpConnection, foregroundSessionId, terminalOptions } = useWorkspaceDecks({
   activeConnectionInfo,
   activeTab,
   isDark,
@@ -71,9 +67,8 @@ function isRecordingActive(sessionId) {
       <TerminalWorkspacePane
         v-show="activeTab === 'shell'"
         :active-connection-id="activeConnectionId"
-        :runtime-mode-for="runtimeModeFor"
+        :foreground-session-id="foregroundSessionId"
         :get-recording-active="isRecordingActive"
-        :search-open-token="props.searchOpenToken"
         :sessions="openSessions"
         :terminal-options="terminalOptions"
         @font-size-change="preferences.terminalFontSize = $event"

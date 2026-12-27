@@ -76,6 +76,8 @@ export function useTerminalFocus({ getTerminal, isForeground, searchOpen, isConn
       // WebView 可能保留 activeElement，却未向 xterm 派发恢复焦点事件。
       // 仅在两者明确失同步时重新建立焦点，避免打断正在进行的组合输入。
       if (terminal.element.classList.contains("focus")) return;
+      // xterm 的 blur 会清空 textarea，导致稍后提交的组合文本丢失。
+      if (input.parentElement?.querySelector(".composition-view.active")) return;
       terminal.blur();
       if (doc.activeElement === body) focus({ recover: true });
       return;

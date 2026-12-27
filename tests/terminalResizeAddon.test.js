@@ -202,3 +202,37 @@ test("fit before activation sync uses the visible mount geometry", () => {
     );
   });
 });
+
+test("标签隐藏后取消在途尺寸防抖，切回时使用当前面板尺寸", (t) => {
+  const snapshots = [];
+  const { addon, mount } = createAddon({ onBackendResize: (size) => snapshots.push(size) });
+  const cancel = globalThis.cancelAnimationFrame;
+  globalThis.cancelAnimationFrame = () => {};
+  t.after(() => {
+    if (cancel) globalThis.cancelAnimationFrame = cancel;
+    else delete globalThis.cancelAnimationFrame;
+  });
+  let foreground = true;
+  addon._isEnabled = () => foreground;
+  addon._resizeObserver = { observe() {}, disconnect() {} };
+  addon.observe();
+  addon._lastObservedSize = { width: 600, height: 300 };
+  addon.queueBackendSync({ cols: 60, rows: 10 });
+  foreground = false;
+  addon.observe();
+  foreground = true;
+  mount.getBoundingClientRect = () => ({ width: 800, height: 400 });
+  addon.observe();
+  addon._flushBackendSync();
+  assert.deepEqual(snapshots, []);
+  addon.queueBackendSync(null, { immediate: true });
+  assert.equal(snapshots[0].widthPx, 800);
+  assert.equal(snapshots[0].heightPx, 400);
+});
+
+test("旧会话排队的 resize 不发给新绑定", () => {
+  const { addon } = createAddon({ onBackendResize: () => assert.fail("stale resize") });
+  addon.queueBackendSync();
+  addon._getSessionId = () => "session-2";
+  addon._flushBackendSync();
+});

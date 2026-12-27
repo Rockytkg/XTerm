@@ -20,7 +20,6 @@ const props = defineProps({
   onConnectionCreated: { type: Function, default: () => {} },
   onConnectTo: { type: Function, default: () => {} },
   rightSidebarOpen: { type: Boolean, default: false },
-  rightSidebarSearchToken: { type: Number, default: 0 },
   rightSidebarView: { type: String, default: null },
   rightSidebarWidth: { type: Number, required: true },
   tabbarSideButtons: { type: Array, default: () => [] },
@@ -104,7 +103,6 @@ watch(
           <component
             :is="Component"
             v-if="route.name === 'workspace'"
-            :search-open-token="rightSidebarSearchToken"
           />
         </KeepAlive>
         <component

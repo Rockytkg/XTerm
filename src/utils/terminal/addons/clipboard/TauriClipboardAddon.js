@@ -61,10 +61,10 @@ export class TauriClipboardAddon {
     return true;
   }
 
-  async pasteIntoTerminal() {
+  async pasteIntoTerminal(isCurrent) {
     if (!this._terminal) return false;
     const text = await readTauriClipboardText();
-    if (!text || !this._terminal) return false;
+    if (!text || !this._terminal || !isCurrent()) return false;
     this._terminal.paste(text);
     return true;
   }

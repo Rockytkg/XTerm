@@ -18,6 +18,7 @@ import {
   watch,
 } from "vue";
 import { useI18n } from "vue-i18n";
+import { useWorkspaceUiStore } from "../stores/workspaceUiStore";
 import { useWorkspaceStore } from "../stores/workspaceStore";
 import { openExternalUrl } from "../services/appInfo";
 import { openContextMenu } from "../services/contextMenu";
@@ -80,8 +81,7 @@ const props = defineProps({
     default: () => ({ status: "idle", phase: null, error: null }),
   },
   sessionId: { type: String, default: "" },
-  visible: { type: Boolean, default: true },
-  runtimeMode: { type: String, default: "active" },
+  foreground: { type: Boolean, default: true },
   recordingActive: { type: Boolean, default: false },
   terminalFontSize: { type: Number, default: 16 },
   terminalFontFamily: { type: String, default: "Cascadia Code" },
@@ -112,7 +112,6 @@ const props = defineProps({
   transferMaxChunkSize: { type: Number, default: 10 * 1024 * 1024 },
   transferDragInitTimeout: { type: Number, default: 3000 },
   terminalSearchShortcut: { type: String, default: "Ctrl+F" },
-  searchOpenToken: { type: Number, default: 0 },
   terminalHighlightSchemes: { type: Array, default: () => [] },
 });
 
@@ -125,6 +124,7 @@ const emit = defineEmits([
 ]);
 const { t, te, locale } = useI18n();
 const { sessionRegistry } = useWorkspaceStore();
+const workspaceUi = useWorkspaceUiStore();
 const logger = createLogger("frontend.terminal.panel");
 const terminalMount = ref(null);
 const searchPopoverRef = ref(null);
@@ -157,7 +157,7 @@ function refreshTerminalViewport() {
 }
 
 function isForegroundRuntime() {
-  return props.runtimeMode === "active";
+  return props.foreground;
 }
 
 const terminalBg = computed(() => getTerminalTheme(props.terminalTheme).background);
@@ -192,7 +192,7 @@ const terminalResizeAddon = new TerminalResizeAddon({
     return true;
   },
   canSyncBackend: () => !!sessionRuntimeController?.canSyncBackend(),
-  isEnabled: () => isForegroundRuntime(),
+  isEnabled: isForegroundRuntime,
   isDisposed: () => disposed,
 });
 const terminalHighlightAddon = new TerminalHighlightAddon({
@@ -263,7 +263,14 @@ const {
   setSearchResults,
   syncSearchOpenRequest,
 } = useTerminalSearchPanel({
-  props,
+  getSearchRequest: () => {
+    if (!props.foreground) return null;
+    const request = workspaceUi.terminalSearchRequest;
+    return request?.sessionId === props.activeConnection?.id ? request : null;
+  },
+  consumeSearchRequest: () => {
+    workspaceUi.terminalSearchRequest = null;
+  },
   t,
   focusTerminal: () => focusTerminal(),
   isForegroundRuntime,
@@ -305,30 +312,9 @@ const terminalOptionalAddons = useTerminalOptionalAddons({
 });
 
 function refitTerminalAfterFontMetricsChange() {
-  if (!props.visible) return;
+  if (!props.foreground) return;
   refreshTerminalViewport();
   nextTick(() => terminalResizeAddon.scheduleFontMetricsRefit());
-}
-
-function applyRuntimePresentation() {
-  if (!terminal) return;
-
-  const cursorBlink = props.terminalCursorBlink && isForegroundRuntime();
-  if (terminal.options.cursorBlink !== cursorBlink) terminal.options.cursorBlink = cursorBlink;
-  highlightAddon?.setRules(compiledHighlightRules.value);
-
-  terminalOptionalAddons.syncTerminalRenderer(setupGeneration);
-  if (isForegroundRuntime()) {
-    nextTick(() => {
-      if (disposed || !isForegroundRuntime()) return;
-      terminalResizeAddon.scheduleFit({ immediate: true });
-      refreshTerminalViewport();
-    });
-    return;
-  }
-
-  resetSearchState();
-  terminal.blur();
 }
 
 function resetTerminalOutputCursor() {
@@ -409,7 +395,10 @@ const terminalStatusAddon = new TerminalStatusAddon({
 });
 
 const connectionPresenter = new TerminalConnectionPresenter({
-  dropOutput: () => terminalOutputAddon.drop(),
+  resetViewport: () => {
+    terminalOutputAddon.resetViewport();
+    invalidateHighlightCache();
+  },
   getState: () => props.connectionState,
   handleStatus: (status, phase) => sessionRuntimeController?.handleConnectionStatus(status, phase),
   onConnecting: () => void signalTerminalReadyAfterPaint(),
@@ -448,13 +437,7 @@ terminalSessionRuntime = useTerminalSessionRuntime({
   onSessionData: (payload) => {
     enqueueTerminalPayload(payload);
   },
-  queueResizeSync: () => {
-    // A tab can be reattached before the next-frame presentation fit runs.
-    // Recompute from the currently visible mount first so activation never
-    // sends the hidden tab's stale xterm geometry to the remote PTY.
-    terminalResizeAddon.fitIfNeeded();
-    terminalResizeAddon.queueBackendSync(null, { immediate: true });
-  },
+  queueResizeSync: syncTerminalGeometry,
   releaseStatus: () => terminalStatusAddon.release(),
   setActiveSessionChannel: (connectionId, channelId) => {
     const frontendSessionId = props.activeConnection?.id || "";
@@ -575,6 +558,7 @@ function installStableTerminalAddons() {
             capabilities: props.activeConnection?.capabilities || null,
           };
         },
+        restoreFocus: () => focusTerminal({ recover: true }),
         sendText: queueBackendInput,
         sendBytes: queueBackendBytes,
         setRawOutput: ({ enabled }) => {
@@ -610,16 +594,12 @@ function setupTerminal() {
     return;
   }
 
-  const generation = ++setupGeneration;
+  setupGeneration += 1;
   terminal = new Terminal(createXtermOptions(props, isForegroundRuntime()));
   installStableTerminalAddons();
   terminal.open(terminalMount.value);
   loadTerminalAddon("scrollbar-auto-hide", () => new TerminalScrollbarAutoHideAddon());
   syncSearchOpenRequest();
-  terminalOptionalAddons.schedulePostOpenTerminalAddons(generation);
-  if (isForegroundRuntime()) {
-    terminalResizeAddon.fitIfNeeded();
-  }
   syncTerminalRuntimeResources();
   replayConnectionStatus();
   syncSerialBaudPresentation();
@@ -628,8 +608,8 @@ function setupTerminal() {
   terminal.attachCustomKeyEventHandler(handleTerminalKey);
 
   terminal.onData((data) => {
-    if (isDisconnectedState.value && data === "\r") {
-      resetTerminalViewportState();
+    if (isForegroundRuntime() && isDisconnectedState.value && data === "\r") {
+      resetTerminalSession();
       emit("retryConnection");
       return;
     }
@@ -678,7 +658,10 @@ async function copyTerminalSelection() {
 }
 
 async function pasteClipboardIntoTerminal() {
-  if (props.sessionId && (await clipboardAddon?.pasteIntoTerminal())) focusTerminal();
+  const sessionId = props.sessionId;
+  if (!sessionId || !props.foreground) return;
+  const current = () => !disposed && props.foreground && sessionId === props.sessionId;
+  if (await clipboardAddon?.pasteIntoTerminal(current)) focusTerminal({ recover: true });
 }
 
 function selectAllTerminal() {
@@ -694,23 +677,10 @@ function clearTerminalOutput() {
   focusTerminal();
 }
 
-function resetTerminalViewportState() {
-  if (!terminal) return;
+function resetTerminalSession(options) {
   morePromptCleanup.reset();
-  connectionPresenter.reset();
   resetTerminalOutputCursor();
-  terminal.reset();
-  invalidateHighlightCache();
-}
-
-function resetBackendSessionState({ preserveViewport = false } = {}) {
-  morePromptCleanup.reset();
-  connectionPresenter.resetBackendSession({ preserveViewport });
-  resetTerminalOutputCursor();
-  if (!preserveViewport) {
-    invalidateHighlightCache();
-    terminal?.reset();
-  }
+  connectionPresenter.reset(options);
 }
 
 async function provideTerminalContextMenu(event) {
@@ -750,7 +720,8 @@ registerTerminalOptionWatchers({
   isForegroundRuntime,
 });
 
-watch(isForegroundRuntime, syncTerminalRuntimeResources);
+// 等 v-show 和 KeepAlive 更新 DOM 后再量尺寸，先于下一帧的输入框聚焦。
+watch(isForegroundRuntime, syncTerminalRuntimeResources, { flush: "post" });
 
 watch(
   () => props.terminalTrzsz,
@@ -789,9 +760,9 @@ watch(
     resetSearchState();
     // 注册表在同一轮更新中解除绑定。必须在清空旧游标前补齐尾部。
     if (!sessionId && previousSessionId) flushFinalOutput(previousSessionId);
-    if (!sessionId) terminalResizeAddon.resetBackendSyncState();
+    terminalResizeAddon.resetBackendSyncState();
     const preserveViewport = !sessionId || !previousSessionId;
-    resetBackendSessionState({ preserveViewport });
+    resetTerminalSession({ preserveViewport, replay: true });
   },
 );
 
@@ -917,11 +888,29 @@ function syncSerialBaudPresentation() {
   serialBaudPresentation.sync(props.sessionId, props.connectionState);
 }
 
+function syncTerminalGeometry() {
+  if (!isForegroundRuntime() || disposed) return;
+  terminalResizeAddon.fitIfNeeded();
+  terminalResizeAddon.queueBackendSync(null, { immediate: true });
+}
+
 function syncTerminalRuntimeResources() {
-  applyRuntimePresentation();
-  backgroundSuspender.sync(isForegroundRuntime());
+  if (!terminal || disposed) return;
+  const foreground = isForegroundRuntime();
+  const blink = foreground && props.terminalCursorBlink;
+  if (terminal.options.cursorBlink !== blink) terminal.options.cursorBlink = blink;
+  highlightAddon?.setRules(compiledHighlightRules.value);
+  backgroundSuspender.sync(foreground);
   terminalResizeAddon.observe();
-  if (isForegroundRuntime()) sessionRuntimeController.flushPendingInputs();
+  if (!foreground) {
+    resetSearchState();
+    return;
+  }
+
+  syncTerminalGeometry();
+  terminalOptionalAddons.schedulePostOpenTerminalAddons(setupGeneration);
+  terminalOptionalAddons.syncTerminalRenderer(setupGeneration);
+  sessionRuntimeController.flushPendingInputs();
 }
 
 onMounted(() => {
@@ -954,6 +943,7 @@ onBeforeUnmount(() => {
 
 <template>
   <article
+    v-show="foreground"
     class="terminal-workspace flex flex-1 flex-col overflow-hidden"
     @contextmenu="provideTerminalContextMenu"
   >
@@ -972,6 +962,7 @@ onBeforeUnmount(() => {
       />
       <div
         ref="terminalMount"
+        :data-session-id="activeConnection.id"
         class="terminal-mount ui-fill-block ui-fill-inline"
         @wheel.capture="handleTerminalWheel"
       />

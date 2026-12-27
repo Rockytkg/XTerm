@@ -8,8 +8,8 @@ export function useWorkspaceDecks({ activeConnectionInfo, activeTab, isDark, pre
   const activeConnectionId = computed(() => activeConnectionInfo.value?.id || "");
   // KeepAlive 缓存期间也会创建新面板，必须等路由返回工作区后才激活。
   const route = useRoute();
-  const shellWorkspaceActive = computed(
-    () => route.name === "workspace" && activeTab.value === "shell",
+  const foregroundSessionId = computed(() =>
+    route.name === "workspace" && activeTab.value === "shell" ? activeConnectionId.value : "",
   );
 
   const resolvedTerminalTheme = computed(() => {
@@ -58,17 +58,10 @@ export function useWorkspaceDecks({ activeConnectionInfo, activeTab, isDark, pre
     return { ...session, id: session.connectionId };
   });
 
-  function runtimeModeFor(connectionId) {
-    if (!connectionId) return "inactive";
-    return shellWorkspaceActive.value && activeConnectionId.value === connectionId
-      ? "active"
-      : "inactive";
-  }
-
   return {
     activeConnectionId,
     sftpConnection,
-    runtimeModeFor,
+    foregroundSessionId,
     terminalOptions,
   };
 }

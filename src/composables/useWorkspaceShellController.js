@@ -1,6 +1,5 @@
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { storeToRefs } from "pinia";
 import {
   Activity,
   FileCode,
@@ -75,7 +74,6 @@ export function useWorkspaceShellController({
   const { t } = useI18n();
   const { showToast, updateToast } = useToasts();
   const workspaceUi = useWorkspaceUiStore();
-  const { terminalSearchOpenToken } = storeToRefs(workspaceUi);
   const isShellTab = computed(() => activeTab.value === "shell");
   const {
     handleWorkspaceSplitLayout,
@@ -223,7 +221,7 @@ export function useWorkspaceShellController({
 
   function openTerminalSearch() {
     if (!activeConnectionInfo.value || activeTab.value !== "shell") return;
-    workspaceUi.requestTerminalSearch();
+    workspaceUi.requestTerminalSearch(activeConnection.value);
   }
 
   function restoreTerminalFocus(sessionId) {
@@ -315,7 +313,6 @@ export function useWorkspaceShellController({
     rightSidebarOpen,
     rightSidebarView,
     rightSidebarWidth,
-    rightSidebarSearchToken: terminalSearchOpenToken,
     tabbarSideButtons,
     toggleActiveSessionRecording,
   };

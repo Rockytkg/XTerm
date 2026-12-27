@@ -9,7 +9,7 @@ function createSearchHarness({
   addon = null,
   focusSearchInput = null,
 } = {}) {
-  const props = reactive({ searchOpenToken: token, visible });
+  const props = reactive({ searchRequest: token ? { sessionId: "a" } : null, visible });
   const state = {
     clearCalls: 0,
     selectionClears: 0,
@@ -33,7 +33,10 @@ function createSearchHarness({
     },
   };
   const panel = useTerminalSearchPanel({
-    props,
+    getSearchRequest: () => props.searchRequest,
+    consumeSearchRequest: () => {
+      props.searchRequest = null;
+    },
     t: (key) => key,
     focusTerminal: () => {},
     focusSearchInput,
@@ -68,8 +71,8 @@ test("search state cleanup removes decorations, selection and stale result state
   assert.equal(harness.panel.searchOpen.value, false);
   assert.equal(harness.panel.searchTerm.value, "");
   assert.equal(harness.panel.searchResultLabel.value, "terminal.searchIdle");
-  // open(1) + 输入 watch(1) + 关闭时 watch(1) + 关闭时显式清理(1)
-  assert.equal(harness.state.clearCalls, 4);
+  // 修改查询、关闭各清理一次。
+  assert.equal(harness.state.clearCalls, 2);
   // 关闭必须清掉 addon 为命中项设置的终端选区，否则最后命中处残留“高亮”
   assert.ok(harness.state.selectionClears > 0);
 });
@@ -139,9 +142,8 @@ test("search preserves whitespace and reports when the addon result limit is rea
 });
 
 test("a search request received while hidden is consumed by the visible terminal only", async () => {
-  // 打开请求是一次性广播：隐藏面板直接消费掉 token，否则切换 tab 时每个
-  // 面板都会各弹一次搜索框。
   const harness = createSearchHarness({ token: 1, visible: false });
+  assert.equal(harness.panel.syncSearchOpenRequest(), false);
   assert.equal(harness.panel.searchOpen.value, false);
 
   harness.props.visible = true;
@@ -169,9 +171,12 @@ test("re-opening the search panel keeps the query and focuses the input", async 
 
 test("an initial search request can be synchronized after the addon is installed", () => {
   let searchAddon = null;
-  const props = reactive({ searchOpenToken: 1, visible: true });
+  const props = reactive({ searchRequest: { sessionId: "a" }, visible: true });
   const panel = useTerminalSearchPanel({
-    props,
+    getSearchRequest: () => props.searchRequest,
+    consumeSearchRequest: () => {
+      props.searchRequest = null;
+    },
     t: (key) => key,
     focusTerminal: () => {},
     isForegroundRuntime: () => true,
@@ -184,4 +189,25 @@ test("an initial search request can be synchronized after the addon is installed
   searchAddon = { clearDecorations() {} };
   assert.equal(panel.syncSearchOpenRequest(), true);
   assert.equal(panel.searchOpen.value, true);
+});
+
+test("定向搜索只消费一次，切走后不再执行延迟聚焦", async () => {
+  let focused = 0;
+  const { panel, props } = createSearchHarness({ focusSearchInput: () => focused++ });
+  props.searchRequest = { sessionId: "a" };
+  await nextTick();
+  assert.equal(panel.searchOpen.value, true);
+  assert.equal(props.searchRequest, null);
+  props.visible = false;
+  panel.resetSearchState();
+  await nextTick();
+  assert.equal(focused, 0);
+  assert.equal(panel.syncSearchOpenRequest(), false);
+});
+
+test("未打开搜索时切换标签保留普通选区，不触发装饰清理", () => {
+  const { panel, state } = createSearchHarness();
+  panel.resetSearchState();
+  assert.equal(state.selectionClears, 0);
+  assert.equal(state.clearCalls, 0);
 });

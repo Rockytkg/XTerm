@@ -4,20 +4,20 @@ import { defineStore } from "pinia";
 export const useWorkspaceUiStore = defineStore("workspaceUi", () => {
   const navExpanded = ref(false);
   const rightSidebarView = ref(null);
-  const terminalSearchOpenToken = ref(0);
+  const terminalSearchRequest = ref(null);
 
   function toggleNavExpanded() {
     navExpanded.value = !navExpanded.value;
   }
 
-  function requestTerminalSearch() {
-    terminalSearchOpenToken.value += 1;
+  function requestTerminalSearch(sessionId) {
+    if (sessionId) terminalSearchRequest.value = { sessionId };
   }
 
   return {
     navExpanded,
     rightSidebarView,
-    terminalSearchOpenToken,
+    terminalSearchRequest,
     toggleNavExpanded,
     requestTerminalSearch,
   };

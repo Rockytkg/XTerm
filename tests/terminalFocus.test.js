@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { effectScope, nextTick, ref, watch } from "vue";
-import { releaseTerminalFocus } from "../src/utils/focusGuards.js";
+import { releaseSessionFocus, releaseTerminalFocus } from "../src/utils/focusGuards.js";
 import { modalStack } from "../src/composables/modalStack.js";
 import { useTerminalFocus } from "../src/composables/useTerminalFocus.js";
 import { focusTerminal, registerScriptBridge } from "../src/services/scripting/bridges.js";
@@ -314,4 +314,38 @@ test("切回应用时仅恢复离开前持有焦点的终端", async (t) => {
     assert.equal(doc.activeElement, active);
   }
   assert.deepEqual(events, ["focus", "focus"]);
+});
+
+test("焦点标记失同步时不以 blur 清除组合中的文本", async (t) => {
+  const { doc, textarea, events, focus } = createFocusHarness(t, true);
+  textarea.isConnected = true;
+  doc.activeElement = textarea;
+  textarea.parentElement = {
+    querySelector: (selector) => selector === ".composition-view.active",
+  };
+  await flushActivation();
+  assert.deepEqual(events, []);
+  textarea.parentElement.querySelector = () => null;
+  focus();
+  assert.deepEqual(events, ["blur", "focus"]);
+});
+
+test("点击标签不提前打断输入，只有离开的会话释放焦点", (t) => {
+  const mount = { dataset: { sessionId: "a" }, contains: () => false };
+  const input = { closest: () => mount, blur: t.mock.fn() };
+  const previous = globalThis.document;
+  globalThis.document = { activeElement: input };
+  t.after(() => {
+    if (previous) globalThis.document = previous;
+    else delete globalThis.document;
+  });
+  releaseTerminalFocus({
+    button: 0,
+    currentTarget: { ownerDocument: document },
+    target: { closest: (selector) => selector === ".workspace-session-tab-item" },
+  });
+  releaseSessionFocus("b");
+  assert.equal(input.blur.mock.callCount(), 0);
+  releaseSessionFocus("a");
+  assert.equal(input.blur.mock.callCount(), 1);
 });

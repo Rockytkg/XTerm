@@ -12,7 +12,8 @@ const SEARCH_DECORATIONS = Object.freeze({
 const EMPTY_SEARCH_RESULT = Object.freeze({ resultIndex: -1, resultCount: 0 });
 
 export function useTerminalSearchPanel({
-  props,
+  getSearchRequest,
+  consumeSearchRequest,
   t,
   focusTerminal,
   focusSearchInput,
@@ -23,7 +24,6 @@ export function useTerminalSearchPanel({
   const searchOpen = ref(false);
   const searchTerm = ref("");
   const searchResult = ref(EMPTY_SEARCH_RESULT);
-  let handledSearchOpenToken = 0;
   let searchQueryActive = false;
 
   const searchResultLabel = computed(() => {
@@ -77,11 +77,10 @@ export function useTerminalSearchPanel({
   );
 
   function resetSearchState() {
+    if (!searchOpen.value) return;
     searchOpen.value = false;
+    // 非空查询的同步 watcher 已负责清理高亮与选区。
     searchTerm.value = "";
-    searchQueryActive = false;
-    resetSearchResult();
-    clearSearchPaint();
   }
 
   function openSearchPanel() {
@@ -93,19 +92,18 @@ export function useTerminalSearchPanel({
       focusSearchInput?.();
       return true;
     }
-    // 只清 decoration：用户在打开搜索前手动选择的文本不应被清掉。
-    searchAddon.clearDecorations();
     searchOpen.value = true;
-    searchTerm.value = "";
-    searchQueryActive = false;
-    resetSearchResult();
-    nextTick(() => focusSearchInput?.());
+    nextTick(() => {
+      if (searchOpen.value && isForegroundRuntime()) focusSearchInput?.();
+    });
     return true;
   }
 
   function closeSearchPanel() {
     resetSearchState();
-    nextTick(() => focusTerminal());
+    nextTick(() => {
+      if (!searchOpen.value && isForegroundRuntime()) focusTerminal();
+    });
   }
 
   function runSearch({ previous = false } = {}) {
@@ -128,21 +126,14 @@ export function useTerminalSearchPanel({
     else searchAddon.findNext(term, options);
   }
 
+  // 新挂载的面板在 addon 安装后同步一次。后续只响应新的定向请求。
   function syncSearchOpenRequest() {
-    const token = Number(props.searchOpenToken) || 0;
-    if (!token || token === handledSearchOpenToken) return false;
-    if (!props.visible) {
-      // 打开请求是一次性广播，只应由当前可见的终端消费；隐藏面板若延后
-      // 消费，之后每切换到一个 tab 都会各弹一次搜索框。
-      handledSearchOpenToken = token;
-      return false;
-    }
-    if (!openSearchPanel()) return false;
-    handledSearchOpenToken = token;
+    if (!getSearchRequest() || !openSearchPanel()) return false;
+    consumeSearchRequest();
     return true;
   }
 
-  watch(() => [props.searchOpenToken, props.visible], syncSearchOpenRequest, { immediate: true });
+  watch(getSearchRequest, syncSearchOpenRequest);
 
   return {
     closeSearchPanel,
