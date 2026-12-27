@@ -10,7 +10,9 @@ const chromeRules = EditorState.create({ extensions: [editorChromeTheme] })
 
 test("empty fold and lint gutters override CodeMirror flex !important base rule", () => {
   const foldRule = chromeRules.find((rule) => rule.includes(".cm-foldGutter:not("));
-  const lintRule = chromeRules.find((rule) => rule.includes(".cm-gutter-lint:empty"));
+  const lintRule = chromeRules.find((rule) =>
+    rule.includes(".cm-gutter-lint:not(:has(.cm-lint-marker))"),
+  );
 
   assert.ok(foldRule?.includes(":not(:first-child)"), "fold gutter ignores its spacer element");
   assert.ok(foldRule?.includes("display: none !important"));

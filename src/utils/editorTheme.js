@@ -77,15 +77,12 @@ export const editorChromeTheme = Prec.high(
       color: "var(--accent)",
       fontWeight: "600",
     },
-    // 折叠栏首项是 CodeMirror 用来测宽的隐藏占位符，后续行才可能有实际标记。
-    // 基础主题对 .cm-gutter 设了 display: flex !important，隐藏规则必须同样带 !important 才能生效。
-    ".cm-foldGutter:not(:has(> .cm-gutterElement:not(:first-child) > span))": {
-      display: "none !important",
-    },
-    // lintGutter 无测宽占位符，且默认 renderEmptyElements: false，无标记时即为 :empty。
-    ".cm-gutter-lint:empty": {
-      display: "none !important",
-    },
+    // 折叠栏首项用于测宽，当前行高亮也会在诊断栏插入空行。只统计实际标记。
+    // CodeMirror 基础主题用 flex !important 显示栏。
+    ".cm-foldGutter:not(:has(> .cm-gutterElement:not(:first-child) > span)), .cm-gutter-lint:not(:has(.cm-lint-marker))":
+      {
+        display: "none !important",
+      },
     ".cm-foldGutter .cm-gutterElement": {
       width: "20px",
       padding: "0",
