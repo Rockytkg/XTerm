@@ -46,17 +46,20 @@ pub(crate) async fn get_or_create_sftp_session(
 ) -> Result<SftpSession, String> {
     let session = shared_ssh_session(state, connection_id, session_id)?;
     let slot = state.sftp_slot(session_id)?;
-    slot.get_or_init(|| open_sftp_session(session)).await
+    // 限制整个初始化阶段，避免无响应的子系统占住 OnceCell，阻塞后续所有操作。
+    slot.get_or_init(|| async {
+        tokio::time::timeout(Duration::from_secs(30), open_sftp_session(session))
+            .await
+            .map_err(|_| "SFTP setup timed out".to_owned())?
+    })
+    .await
 }
 
 async fn open_sftp_session(session: SharedSshSession) -> Result<RusshSftpSession, String> {
-    let channel = {
-        let session = session.lock().await;
-        session
-            .channel_open_session()
-            .await
-            .map_err(|error| format!("failed to open SFTP channel: {error}"))?
-    };
+    let channel = session
+        .channel_open_session()
+        .await
+        .map_err(|error| format!("failed to open SFTP channel: {error}"))?;
     channel
         .request_subsystem(true, "sftp")
         .await
@@ -66,28 +69,19 @@ async fn open_sftp_session(session: SharedSshSession) -> Result<RusshSftpSession
         .map_err(|error| format!("failed to initialize SFTP subsystem: {error}"))
 }
 
-async fn measure_ssh_protocol_latency(session: &SharedSshSession) -> Option<f32> {
-    const LATENCY_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+const PROBE_INTERVAL: Duration = Duration::from_secs(5);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
-    // 会话正在创建其他通道时跳过本轮探测，避免把排队时间算进 RTT。
-    let session = session.try_lock().ok()?;
+async fn measure_ssh_protocol_latency(session: &SharedSshSession) -> Option<(Instant, f32)> {
+    // 全局请求的回复按 FIFO 配对。取消等待不会撤回已发出的请求，超时后继续
+    // 等待同一份回复，避免不响应探测的设备持续积累未决请求。
     let started_at = Instant::now();
-    let result = tokio::time::timeout(LATENCY_PROBE_TIMEOUT, session.send_ping()).await;
-    match result {
-        Ok(Ok(())) => Some((started_at.elapsed().as_secs_f64() * 1000.0) as f32),
-        Ok(Err(error)) => {
-            log::debug!(target: "ssh.auxiliary", "ssh protocol latency probe failed: {error}");
-            None
-        }
-        Err(_) => {
-            log::debug!(
-                target: "ssh.auxiliary",
-                "ssh protocol latency probe timed out after {}ms",
-                LATENCY_PROBE_TIMEOUT.as_millis()
-            );
-            None
-        }
+    if let Err(error) = session.send_ping().await {
+        log::debug!(target: "ssh.auxiliary", "ssh protocol latency probe failed: {error}");
+        return None;
     }
+    let elapsed = started_at.elapsed();
+    (elapsed <= PROBE_TIMEOUT).then(|| (Instant::now(), elapsed.as_secs_f32() * 1000.0))
 }
 
 /// 跨采样保留的计数器快照：CPU 占用率与网络/磁盘速率都依赖相邻两次采样的差分。
@@ -210,17 +204,11 @@ async fn open_metrics_stream(
     session: &SharedSshSession,
     guard: &MonitorTaskGuard,
 ) -> Result<Option<russh::Channel<russh::client::Msg>>, String> {
-    let channel = {
-        let session = tokio::select! {
-            biased;
-            _ = guard.stopped() => return Ok(None),
-            session = session.lock() => session,
-        };
-        // OPEN 已提交后等待确认，停止时也要拿到通道才能显式关闭它。
-        session
-            .channel_open_session()
-            .await
-            .map_err(|error| format!("failed to open runtime metrics channel: {error}"))?
+    let channel = tokio::select! {
+        biased;
+        _ = guard.stopped() => return Ok(None),
+        result = session.channel_open_session() => result
+            .map_err(|error| format!("failed to open runtime metrics channel: {error}"))?,
     };
     let result = tokio::select! {
         biased;
@@ -325,7 +313,7 @@ async fn monitor_session(
     // exec 入队成功不代表设备支持脚本，首个有效样本之前不发送全局探测。
     let first_sample_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     let mut stream_ready = false;
-    let mut latency_ms = None;
+    let mut latency = None;
     let probe_session = &session;
     let probe = |delay| async move {
         tokio::time::sleep(delay).await;
@@ -346,8 +334,8 @@ async fn monitor_session(
                 break;
             }
             result = &mut latency_probe, if stream_ready => {
-                latency_ms = result;
-                latency_probe.set(probe(Duration::from_secs(5)));
+                latency = result;
+                latency_probe.set(probe(PROBE_INTERVAL));
                 continue;
             }
             message = channel.wait() => message,
@@ -372,6 +360,9 @@ async fn monitor_session(
                     let Some(block) = take_sample_block(&mut buffer) else {
                         break;
                     };
+                    let latency_ms = latency
+                        .filter(|(at, _)| at.elapsed() <= PROBE_INTERVAL + PROBE_TIMEOUT)
+                        .map(|(_, ms)| ms);
                     stream_ready |= process_sample(&ctx, &mut diff, &block, latency_ms);
                 }
             }

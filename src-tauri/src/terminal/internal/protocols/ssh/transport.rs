@@ -8,7 +8,7 @@ use super::{
     ssh_client::{SharedSshSession, SshShellTransport},
     transport_events::{
         resolve_unsupported_transport_capability, send_transport_data, send_transport_ready,
-        write_all_and_flush_transport,
+        write_all_transport,
     },
 };
 
@@ -19,10 +19,10 @@ pub(super) fn spawn_ssh_transport_actor(
     event_tx: tokio::sync::mpsc::Sender<SessionWorkerEvent>,
 ) {
     tauri::async_runtime::spawn(async move {
-        if !send_transport_ready(&event_tx).await {
-            return;
-        }
-        if !send_transport_data(&event_tx, transport.early_data).await {
+        if !send_transport_ready(&event_tx).await
+            || !send_transport_data(&event_tx, transport.early_data).await
+        {
+            disconnect_ssh_session(&transport.session, "").await;
             return;
         }
         log::info!(target: "ssh.transport",
@@ -78,7 +78,7 @@ pub(super) fn spawn_ssh_transport_actor(
             started.elapsed().as_millis()
         );
         let _ = event_tx.send(end).await;
-        let _ = disconnect_ssh_session(&transport.session).await;
+        disconnect_ssh_session(&transport.session, "").await;
     });
 }
 
@@ -146,23 +146,22 @@ impl ShellEnding {
     }
 }
 
-async fn disconnect_ssh_session(session: &SharedSshSession) -> Result<(), russh::Error> {
-    // 死网络下 disconnect 可能无限挂起；关停必须有界，否则 actor 任务
-    // 滞留到 TCP 超时才消失。
-    match tokio::time::timeout(Duration::from_secs(5), async {
-        session
-            .lock()
-            .await
-            .disconnect(russh::Disconnect::ByApplication, "", "")
-            .await
-    })
+pub(super) fn schedule_disconnect(session: SharedSshSession, reason: &'static str) {
+    tauri::async_runtime::spawn(async move {
+        disconnect_ssh_session(&session, reason).await;
+    });
+}
+
+async fn disconnect_ssh_session(session: &SharedSshSession, reason: &str) {
+    // 断网时 russh 命令队列可能已满，不能让清理任务一直持有连接。
+    if tokio::time::timeout(
+        Duration::from_secs(5),
+        session.disconnect(russh::Disconnect::ByApplication, reason, ""),
+    )
     .await
+    .is_err()
     {
-        Ok(result) => result,
-        Err(_) => {
-            log::warn!(target: "ssh.transport", "SSH session disconnect timed out; giving up");
-            Ok(())
-        }
+        log::warn!(target: "ssh.transport", "SSH session disconnect timed out");
     }
 }
 
@@ -173,14 +172,7 @@ async fn handle_ssh_transport_command(
 ) -> Result<TransportCommandOutcome, String> {
     match command {
         TransportCommand::Write(bytes) => {
-            // A stalled write means the channel is wedged; fail the transport
-            // so the session is torn down instead of blocking the actor.
-            tokio::time::timeout(
-                WRITE_STALL_TIMEOUT,
-                write_all_and_flush_transport(writer, &bytes, "SSH channel"),
-            )
-            .await
-            .map_err(|_| "SSH channel write timed out".to_string())??;
+            write_all_transport(writer, &bytes, "SSH channel", WRITE_STALL_TIMEOUT).await?;
             Ok(TransportCommandOutcome::Continue)
         }
         TransportCommand::InvokeCapability(command) => {

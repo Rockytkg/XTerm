@@ -372,20 +372,10 @@ fn resolve_jump_auth(state: &AppState, hop: &JumpHostHop) -> ConnectionResult<ju
 
 impl SshHostKeyPending {
     pub(crate) fn disconnect(self, reason: &'static str) {
-        let pending = self;
-        tauri::async_runtime::spawn(async move {
-            let _ = pending
-                .session
-                .disconnect(russh::Disconnect::ByApplication, reason, "")
-                .await;
-            for session in pending.chain_sessions {
-                let _ = session
-                    .lock()
-                    .await
-                    .disconnect(russh::Disconnect::ByApplication, reason, "")
-                    .await;
-            }
-        });
+        super::ssh_transport::schedule_disconnect(Arc::new(self.session), reason);
+        for session in self.chain_sessions {
+            super::ssh_transport::schedule_disconnect(session, reason);
+        }
     }
 }
 
@@ -401,12 +391,7 @@ async fn connect_ssh_tcp(
     // 未启用 SSH 全局保活请求时，仅由内核探测空闲链路。重试间隔
     // 独立于首次探测时间，避免短暂丢包导致过早断开。
     if config.keepalive_interval.is_none() {
-        let probes = socket2::TcpKeepalive::new()
-            .with_time(Duration::from_secs(5))
-            .with_interval(Duration::from_secs(30));
-        if let Err(error) = socket2::SockRef::from(&stream).set_tcp_keepalive(&probes) {
-            log::warn!(target: "ssh.transport", "TCP keepalive failed: {error}");
-        }
+        super::util::configure_tcp_keepalive(&stream, 5);
     }
     russh::client::connect_stream(config, stream, client).await
 }
@@ -505,13 +490,10 @@ async fn jump_tunnel(
     host: &str,
     port: u16,
 ) -> ConnectionResult<russh::ChannelStream<russh::client::Msg>> {
-    tokio::time::timeout(Duration::from_millis(CONNECT_TIMEOUT_MS), async {
-        upstream
-            .lock()
-            .await
-            .channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0u32)
-            .await
-    })
+    tokio::time::timeout(
+        Duration::from_millis(CONNECT_TIMEOUT_MS),
+        upstream.channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0u32),
+    )
     .await
     .map_err(|_| jump_timeout(host, port))?
     .map(|channel| channel.into_stream())
@@ -592,7 +574,7 @@ async fn connect_jump_chain(
         context
             .authenticate(&mut session, username, auth, allow_legacy_algorithms)
             .await?;
-        sessions.push(Arc::new(tokio::sync::Mutex::new(session)));
+        sessions.push(Arc::new(session));
     }
     Ok(sessions)
 }
@@ -1078,7 +1060,7 @@ impl SshConnectionFactory {
         //（部分交换机）会在 exec 探测时被远端断开整个会话。
         let mut capabilities = ConnectionCapabilities::ssh();
         capabilities.metrics = request.runtime_metrics.unwrap_or(true);
-        let shared_session = Arc::new(tokio::sync::Mutex::new(connected.session));
+        let shared_session = Arc::new(connected.session);
         let session_id = spawn_bound_session(
             app.clone(),
             state,

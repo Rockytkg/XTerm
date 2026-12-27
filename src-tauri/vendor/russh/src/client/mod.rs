@@ -2520,7 +2520,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "flate2")]
     fn authenticated_session() -> Session {
         let config = Arc::new(Config::default());
         let (receiver_sender, receiver) = channel(config.channel_buffer_size);
@@ -2547,6 +2546,9 @@ mod tests {
                     last_rekey: russh_util::time::Instant::now(),
                     server_compression: Compression::None,
                     client_compression: Compression::None,
+                    #[cfg(not(feature = "flate2"))]
+                    decompress: Decompress::None,
+                    #[cfg(feature = "flate2")]
                     decompress: Decompress::Zlib(flate2::Decompress::new(true)),
                     rekey_wanted: false,
                     received_extensions: Vec::new(),
@@ -2568,6 +2570,33 @@ mod tests {
         session.open_global_requests = VecDeque::new();
         let _ = receiver_sender;
         session
+    }
+
+    #[tokio::test]
+    async fn local_close_and_cancelled_open_retire_channel_senders() {
+        let mut session = authenticated_session();
+        for cancelled in [false, true] {
+            let id = session.channel_open_session().unwrap();
+            let (tx, rx) = channel(1);
+            session.channels.insert(id, ChannelRef::new(tx));
+            let mut receiver = (!cancelled).then_some(rx);
+            let mut packet = vec![msg::CHANNEL_OPEN_CONFIRMATION];
+            id.encode(&mut packet).unwrap();
+            for value in [42u32, 65536, 32768] {
+                value.encode(&mut packet).unwrap();
+            }
+            session
+                .process_packet(&mut TestHandler, &packet)
+                .await
+                .unwrap();
+            if let Some(rx) = receiver.as_mut() {
+                assert!(matches!(rx.try_recv(), Ok(ChannelMsg::Open { .. })));
+                session.close(id).unwrap();
+                assert!(rx.is_closed());
+            }
+            assert!(!session.channels.contains_key(&id));
+            assert!(!session.common.is_established_channel(id));
+        }
     }
 
     fn oversized_prompt_count_packet() -> Vec<u8> {

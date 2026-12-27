@@ -101,3 +101,33 @@ pub(super) fn unique_terminal_transfer_download_path(directory: &Path, file_name
 
     path
 }
+
+// 仅探测空闲 TCP 链路，不向设备发送应用数据。部分平台不支持自定义重试次数。
+pub(super) fn configure_tcp_keepalive(stream: &tokio::net::TcpStream, idle_secs: u64) {
+    use std::time::Duration;
+    let socket = socket2::SockRef::from(stream);
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(Duration::from_secs(idle_secs))
+        .with_interval(Duration::from_secs(30));
+    #[cfg(any(
+        target_os = "android",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "fuchsia",
+        target_os = "illumos",
+        target_os = "ios",
+        target_os = "visionos",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "netbsd",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "cygwin",
+        target_os = "windows",
+        all(target_os = "wasi", not(target_env = "p1")),
+    ))]
+    let keepalive = keepalive.with_retries(3);
+    if let Err(error) = socket.set_tcp_keepalive(&keepalive) {
+        log::warn!(target: "terminal.transport", "failed to configure TCP keepalive: {error}");
+    }
+}

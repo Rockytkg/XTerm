@@ -543,7 +543,11 @@ impl Session {
 
     pub fn close(&mut self, channel: ChannelId) -> Result<(), crate::Error> {
         if let Some(ref mut enc) = self.common.encrypted {
-            enc.close(channel)
+            enc.close(channel)?;
+            // The peer's CLOSE is ignored once enc removes the channel. Retire
+            // the local sender here, including when pending data defers CLOSE.
+            self.channels.remove(&channel);
+            Ok(())
         } else {
             unreachable!()
         }

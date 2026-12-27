@@ -409,8 +409,7 @@ async fn run_session_actor(
                         );
                         match setup.await {
                             Ok(Ok(())) => {
-                                state.dirty.clear();
-                                if state.client.take().is_some() && !state.release_all_input().await {
+                                if !state.detach_client().await {
                                     break;
                                 }
                                 if state.clipboard_stalled && send_message(&mut next, &ServerMessage::ClipboardStalled(true)).await.is_err() {
@@ -479,11 +478,7 @@ async fn run_session_actor(
                     }
                     // 前端断开/出错：会话继续存活，重连时重发 Hello + 全帧。
                     Some(Ok(Message::Close(_))) | None | Some(Err(_)) => {
-                        state.dirty.clear();
-                        *state.client = None;
-                        // 浏览器断开后不会再发送 keyup/pointerup；清理数据库状态并
-                        // 把释放事件发给服务器，避免重连前远端仍卡住输入。
-                        if !state.release_all_input().await {
+                        if !state.detach_client().await {
                             break;
                         }
                     }
@@ -573,34 +568,35 @@ impl ActorState<'_> {
                     {
                         Ok((desktop_size, share_id)) => {
                             self.active.set_share_id(share_id);
-                            if desktop_size.width != self.image.width()
-                                || desktop_size.height != self.image.height()
-                            {
+                            let resized = desktop_size.width != self.image.width()
+                                || desktop_size.height != self.image.height();
+                            if resized {
                                 *self.image = DecodedImage::new(
                                     PixelFormat::RgbA32,
                                     desktop_size.width,
                                     desktop_size.height,
                                 );
-                                if let Some(active_client) = self.client.as_mut() {
-                                    if let Err(error) = send_message(
-                                        active_client,
-                                        &ServerMessage::Resize {
-                                            width: desktop_size.width,
-                                            height: desktop_size.height,
-                                        },
-                                    )
-                                    .await
-                                    {
-                                        log::warn!(target: "terminal.rdp", "rdp bridge resize notify failed: {error}");
-                                        *self.client = None;
-                                    }
-                                }
                             }
-                            if let Some(active_client) = self.client.as_mut() {
-                                if let Err(error) = send_full_frame(active_client, self.image).await
-                                {
-                                    log::warn!(target: "terminal.rdp", "rdp bridge frame send failed: {error}");
-                                    *self.client = None;
+                            if let Some(client) = self.client.as_mut() {
+                                let refresh = async {
+                                    if resized {
+                                        send_message(
+                                            client,
+                                            &ServerMessage::Resize {
+                                                width: desktop_size.width,
+                                                height: desktop_size.height,
+                                            },
+                                        )
+                                        .await?;
+                                    }
+                                    send_full_frame(client, self.image).await
+                                };
+                                if let Err(error) = refresh.await {
+                                    log::warn!(target: "terminal.rdp", "rdp bridge refresh failed: {error}");
+                                    // 释放按键也会生成 ActiveStage 输出，只有异常路径需要间接调用。
+                                    if !Box::pin(self.detach_client()).await {
+                                        return false;
+                                    }
                                 }
                             }
                         }
@@ -652,8 +648,7 @@ impl ActorState<'_> {
         self.next_frame = started + interval;
         if let Err(error) = result {
             log::warn!(target: "terminal.rdp", "rdp bridge frame send failed: {error}");
-            *self.client = None;
-            return self.release_all_input().await;
+            return self.detach_client().await;
         }
         true
     }
@@ -767,8 +762,7 @@ impl ActorState<'_> {
         if let Some(client) = self.client.as_mut() {
             if let Err(error) = send_message(client, &message).await {
                 log::warn!(target: "terminal.rdp", "clipboard delivery failed: {error}");
-                *self.client = None;
-                return self.release_all_input().await;
+                return self.detach_client().await;
             }
         }
         true
@@ -845,7 +839,13 @@ impl ActorState<'_> {
         self.apply_input_events(&events).await
     }
 
-    async fn release_all_input(&mut self) -> bool {
+    // 所有桥断开路径都必须补发 keyup/pointerup，防止远端一直按住修饰键或鼠标。
+    async fn detach_client(&mut self) -> bool {
+        self.dirty.clear();
+        if self.client.take().is_none() {
+            return true;
+        }
+        *self.pending_resize = None;
         let events = self.input_db.release_all();
         self.apply_input_events(&events).await
     }

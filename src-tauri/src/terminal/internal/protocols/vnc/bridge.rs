@@ -75,8 +75,9 @@ async fn run_bridge_actor(
         mut server,
         handshake,
     } = transport;
-    let passthrough = matches!(handshake, ServerHandshake::Passthrough(_));
-    let _ = event_tx.try_send(SessionWorkerEvent::Ready);
+    if event_tx.send(SessionWorkerEvent::Ready).await.is_err() {
+        return;
+    }
 
     let mut buffer = BytesMut::with_capacity(READ_SIZE);
     let forwarding = async {
@@ -109,20 +110,17 @@ async fn run_bridge_actor(
             let (mut sink, mut stream) = ws.split();
             let (mut reader, mut writer) = server.split();
             // 两个方向各自在写完一块后再读，避免慢速接收方阻塞反向输入。
-            let mut sending = false;
             let downstream = async {
                 loop {
                     if let Err(end) = read_server(&mut reader, &mut buffer).await {
                         return end;
                     }
                     let payload = buffer.split().freeze();
-                    sending = true;
                     if let Err(error) = bridge_write(sink.send(Message::Binary(payload))).await {
                         return SessionWorkerEvent::Failed(format!(
                             "VNC frontend write failed: {error}"
                         ));
                     }
-                    sending = false;
                 }
             };
             let upstream = async {
@@ -153,10 +151,9 @@ async fn run_bridge_actor(
                     }
                 }
             }
-            // WS 发送可能已消费部分 RFB 帧，不能对下一位客户端重放半帧。
-            if passthrough || sending {
-                return SessionWorkerEvent::Closed(Some("VNC client disconnected".into()));
-            }
+            // RFB 的帧边界、像素格式和压缩字典都由前端持有。即使当前没有在写，
+            // 新客户端也不能复用旧字节流，必须重新建立 RFB 会话。
+            return SessionWorkerEvent::Closed(Some("VNC client disconnected".into()));
         }
     };
     tokio::pin!(forwarding);
@@ -168,7 +165,7 @@ async fn run_bridge_actor(
                 }
             }
             end = &mut forwarding => {
-                let _ = event_tx.try_send(end);
+                let _ = event_tx.send(end).await;
                 return;
             }
         }
@@ -225,4 +222,61 @@ async fn send_binary(ws: &mut WebSocketStream<TcpStream>, bytes: &[u8]) -> Resul
     bridge_write(ws.send(Message::Binary(Bytes::copy_from_slice(bytes))))
         .await
         .map_err(|error| format!("failed to send handshake replay: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::handshake::TerminatedHandshake;
+    use super::*;
+    use crate::terminal::internal::loopback_bridge::bind_loopback_bridge;
+
+    #[tokio::test]
+    async fn frontend_close_releases_idle_rfb_stream() {
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            let remote = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let server = TcpStream::connect(remote.local_addr().unwrap())
+                .await
+                .unwrap();
+            let (mut peer, _) = remote.accept().await.unwrap();
+            let bridge = bind_loopback_bridge("vnc").await.unwrap();
+            let socket = TcpStream::connect(bridge.listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            let transport = VncSessionTransport {
+                listener: bridge.listener,
+                token: bridge.token,
+                server,
+                handshake: ServerHandshake::Terminated(TerminatedHandshake {
+                    server_init: vec![0; 24],
+                    desktop_name: String::new(),
+                    width: 1,
+                    height: 1,
+                }),
+            };
+            let (_commands, rx) = tokio::sync::mpsc::unbounded_channel();
+            let (tx, mut events) = tokio::sync::mpsc::channel(1);
+            let actor = run_bridge_actor(transport, rx, tx);
+            let client = async {
+                let (mut ws, _) = tokio_tungstenite::client_async(bridge.url, socket)
+                    .await
+                    .unwrap();
+                for _ in 0..4 {
+                    assert!(matches!(ws.next().await, Some(Ok(Message::Binary(_)))));
+                }
+                ws.close(None).await.unwrap();
+                assert!(matches!(
+                    events.recv().await,
+                    Some(SessionWorkerEvent::Ready)
+                ));
+                assert!(matches!(
+                    events.recv().await,
+                    Some(SessionWorkerEvent::Closed(_))
+                ));
+                assert_eq!(peer.read(&mut [0; 1]).await.unwrap(), 0);
+            };
+            tokio::join!(actor, client);
+        })
+        .await
+        .unwrap();
+    }
 }

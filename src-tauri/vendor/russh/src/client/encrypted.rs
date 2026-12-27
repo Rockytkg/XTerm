@@ -538,14 +538,19 @@ impl Session {
                 };
 
                 if let Some(channel) = self.channels.get(&local_id) {
-                    channel
+                    if channel
                         .send(ChannelMsg::Open {
                             id: local_id,
                             max_packet_size: msg.maximum_packet_size,
                             window_size: msg.initial_window_size,
                         })
                         .await
-                        .unwrap_or(());
+                        .is_err()
+                    {
+                        // The opener was cancelled while waiting for confirmation.
+                        self.close(local_id)?;
+                        return Ok(());
+                    }
                 } else {
                     error!("no channel for id {local_id:?}");
                 }

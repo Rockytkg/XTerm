@@ -113,6 +113,7 @@ impl RdpConnectionFactory {
         stream
             .set_nodelay(true)
             .map_err(|error| connect_failed_error(&target, &host, port, &error))?;
+        super::util::configure_tcp_keepalive(&stream, 30);
         let client_addr = stream
             .local_addr()
             .map_err(|error| connect_failed_error(&target, &host, port, &error))?;

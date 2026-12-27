@@ -149,7 +149,7 @@ impl TelnetConnectionFactory {
                 true,
             )
         })?;
-        configure_telnet_tcp_keepalive(&stream);
+        super::util::configure_tcp_keepalive(&stream, 30);
 
         let encoding = normalize_telnet_charset(request.encoding.as_deref());
         let open_context = request.session_open_context();
@@ -220,11 +220,8 @@ impl TelnetRuntime {
     }
 
     async fn flush_startup(&mut self) -> Result<(), String> {
-        if self.state.pending_writes.is_empty() {
-            return Ok(());
-        }
-        let bytes = self.state.pending_writes.split().freeze();
-        write_telnet_socket(&mut self.stream, &bytes).await
+        let bytes = self.state.pending_writes.split();
+        write_all_transport(&mut self.stream, &bytes, "telnet", WRITE_STALL_TIMEOUT).await
     }
 }
 
@@ -413,50 +410,6 @@ fn collect_protocol_writes(events: Vec<EngineEvent>) -> Vec<u8> {
         }
     }
     writes
-}
-
-async fn write_telnet_socket(writer: &mut TcpStream, bytes: &[u8]) -> Result<(), String> {
-    if !bytes.is_empty() {
-        tokio::time::timeout(
-            WRITE_STALL_TIMEOUT,
-            write_all_transport(writer, bytes, "telnet"),
-        )
-        .await
-        .map_err(|_| "telnet write timed out".to_string())??;
-    }
-    Ok(())
-}
-
-/// Enables TCP keepalive on the telnet socket (30s idle, 30s interval,
-/// 3 retries where the platform supports configuring the retry count).
-/// Best-effort: a platform or driver that rejects these options must not
-/// block an otherwise healthy connection.
-fn configure_telnet_tcp_keepalive(stream: &TcpStream) {
-    let socket = socket2::SockRef::from(stream);
-    let keepalive = socket2::TcpKeepalive::new()
-        .with_time(Duration::from_secs(30))
-        .with_interval(Duration::from_secs(30));
-    #[cfg(any(
-        target_os = "android",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "fuchsia",
-        target_os = "illumos",
-        target_os = "ios",
-        target_os = "visionos",
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "netbsd",
-        target_os = "tvos",
-        target_os = "watchos",
-        target_os = "cygwin",
-        target_os = "windows",
-        all(target_os = "wasi", not(target_env = "p1")),
-    ))]
-    let keepalive = keepalive.with_retries(3);
-    if let Err(error) = socket.set_tcp_keepalive(&keepalive) {
-        log::warn!(target: "telnet.runtime", "failed to configure telnet TCP keepalive: {error}");
-    }
 }
 
 fn terminal_type_cycle(primary: &str) -> Vec<String> {

@@ -99,6 +99,17 @@ impl SftpSession {
         session
     }
 
+    // 长传输可以占用锁，但会话关闭后排队的操作无需再等待传输结束。
+    async fn lock_open(
+        &self,
+    ) -> Result<tokio::sync::MutexGuard<'_, russh_sftp::client::SftpSession>, String> {
+        self.closed
+            .run_until_cancelled(self.inner.lock())
+            .await
+            .filter(|_| !self.closed.is_cancelled())
+            .ok_or_else(|| "SFTP session is closed".to_owned())
+    }
+
     pub async fn run<R, F>(&self, job: F) -> Result<R, String>
     where
         R: Send + 'static,
@@ -109,13 +120,7 @@ impl SftpSession {
             + Send
             + 'static,
     {
-        if self.is_closed() {
-            return Err("SFTP session is closed".to_string());
-        }
-        let sftp = self.inner.lock().await;
-        if self.is_closed() {
-            return Err("SFTP session is closed".to_string());
-        }
+        let sftp = self.lock_open().await?;
         let result = job(&sftp).await;
         if result.is_err() {
             self.close();
@@ -133,16 +138,7 @@ impl SftpSession {
             + Send
             + 'static,
     {
-        if self.is_closed() {
-            return Err("SFTP session is closed".to_string());
-        }
-        // Lock waits are deliberately unbounded: a long transfer holding the
-        // session must not fail queued commands. The keepalive loop owns
-        // wedged-session detection (see spawn_keepalive).
-        let sftp = self.inner.lock().await;
-        if self.is_closed() {
-            return Err("SFTP session is closed".to_string());
-        }
+        let sftp = self.lock_open().await?;
         let result = tokio::time::timeout(timeout, job(&sftp)).await;
         match result {
             Ok(Ok(value)) => Ok(value),
@@ -169,10 +165,6 @@ impl SftpSession {
 
     pub fn close(&self) {
         self.closed.cancel();
-    }
-
-    pub(crate) fn is_closed(&self) -> bool {
-        self.closed.is_cancelled()
     }
 
     pub(crate) fn preview_token(&self) -> tokio_util::sync::CancellationToken {
@@ -839,6 +831,31 @@ mod tests {
         assert!(!state.has_connection_open("profile"));
         drop(state);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn closing_sftp_unblocks_waiters_while_transfer_holds_lock() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (client, mut peer) = tokio::io::duplex(128);
+        let handshake = async {
+            let mut init = [0; 9];
+            peer.read_exact(&mut init).await.unwrap();
+            assert_eq!(init[4], 1);
+            peer.write_all(&[0, 0, 0, 5, 2, 0, 0, 0, 3]).await.unwrap();
+        };
+        let (client, ()) = tokio::join!(russh_sftp::client::SftpSession::new(client), handshake);
+        let session = super::SftpSession::new(client.unwrap(), Default::default());
+        let transfer = session.lock_open().await.unwrap();
+        let waiter = session.lock_open();
+        tokio::pin!(waiter);
+        assert!(futures_util::poll!(&mut waiter).is_pending());
+        session.close();
+        assert!(matches!(
+            futures_util::poll!(&mut waiter),
+            std::task::Poll::Ready(Err(_))
+        ));
+        drop(transfer);
+        assert!(session.lock_open().await.is_err());
     }
 
     #[tokio::test]

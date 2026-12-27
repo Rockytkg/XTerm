@@ -9,7 +9,7 @@ use super::{
     ssh_transport::spawn_ssh_transport_actor,
 };
 
-pub(crate) type SharedSshSession = Arc<tokio::sync::Mutex<russh::client::Handle<RusshClient>>>;
+pub(crate) type SharedSshSession = Arc<russh::client::Handle<RusshClient>>;
 
 pub(super) struct SshShellTransport {
     pub(super) session: SharedSshSession,

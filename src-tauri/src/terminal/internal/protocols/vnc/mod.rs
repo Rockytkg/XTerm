@@ -77,6 +77,7 @@ impl VncConnectionFactory {
         stream
             .set_nodelay(true)
             .map_err(|error| connect_failed_error(&target, &host, port, &error))?;
+        super::util::configure_tcp_keepalive(&stream, 30);
 
         let password = resolve_vnc_password(state, &request)?;
         let shared = request.vnc_shared.unwrap_or(true);

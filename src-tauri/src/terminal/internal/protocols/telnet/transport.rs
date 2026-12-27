@@ -59,7 +59,7 @@ pub(super) async fn run(
                     return;
                 }
             },
-            // write 可安全取消。部分写入只推进游标，读流量不能延长当前帧的截止时间。
+            // write 可安全取消。仅实际写入字节时更新停滞截止时间，读流量不续期。
             result = tokio::time::timeout_at(deadline, writer.write(&pending)), if !was_idle => {
                 let failure = match result {
                     Ok(Ok(0)) => Some("telnet write returned zero".into()),
@@ -69,6 +69,7 @@ pub(super) async fn run(
                     }
                     Ok(Ok(n)) => {
                         pending.advance(n);
+                        deadline = tokio::time::Instant::now() + WRITE_STALL_TIMEOUT;
                         None
                     }
                     Ok(Err(error)) => Some(format!("telnet write failed: {error}")),

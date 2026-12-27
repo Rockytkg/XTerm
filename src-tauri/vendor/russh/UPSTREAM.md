@@ -13,6 +13,8 @@
 - src/helpers.rs 的 decode_server 仅用于客户端读取服务端列表。OpenSSH match.c 的 match_list 会在空项处停止；为兼容旧设备，此处继续检查后续项，每个异常名称保留空占位，避免删除首项改变 first_kex_packet_follows 的判断。仍限制为 16 KiB 和 1024 项，空占位计入上限。服务端接收的名称列表继续使用上游严格解析。
 - src/negotiation.rs 仅选择读取方式，保留上游算法选择、优先级和完整性检查。0.66.2 已支持单个尾逗号并处理压缩关闭时的常量告警。两方向的 cipher 列表均由上游协商，不能按旧补丁丢弃其中一个。
 
+- 客户端主动关闭通道时同步移除消息发送端。等待 OPEN 确认的接收端已取消时，收到确认后立即关闭该通道。升级时复核 client/session.rs、client/encrypted.rs 和回归测试 local_close_and_cancelled_open_retire_channel_senders。
+
 ## 升级验证
 
 导出补丁后检查新版的 Decoder、名称列表限制、请求分发和扩展处理。若上游已实现兼容，优先移除对应改动。修改清单后同步更新应用与本目录的 Cargo.lock。在本目录运行以下命令验证实际启用的功能组合。

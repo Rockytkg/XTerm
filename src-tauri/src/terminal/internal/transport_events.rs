@@ -69,27 +69,27 @@ pub(super) fn resolve_unsupported_transport_capability(
     }
 }
 
+// 大段粘贴可能在低带宽链路上持续很久。仅在连续没有进展时判定写入停滞。
 pub(super) async fn write_all_transport(
     writer: &mut (impl AsyncWrite + Unpin),
-    bytes: &[u8],
+    mut bytes: &[u8],
     context: &str,
+    stall: std::time::Duration,
 ) -> Result<(), String> {
-    writer
-        .write_all(bytes)
+    while !bytes.is_empty() {
+        let n = tokio::time::timeout(stall, writer.write(bytes))
+            .await
+            .map_err(|_| format!("{context} write timed out"))?
+            .map_err(|error| format!("failed to write {context} data: {error}"))?;
+        if n == 0 {
+            return Err(format!("{context} write returned zero"));
+        }
+        bytes = &bytes[n..];
+    }
+    tokio::time::timeout(stall, writer.flush())
         .await
-        .map_err(|error| format!("failed to write {context} data: {error}"))
-}
-
-pub(super) async fn write_all_and_flush_transport(
-    writer: &mut (impl AsyncWrite + Unpin),
-    bytes: &[u8],
-    context: &str,
-) -> Result<(), String> {
-    write_all_transport(writer, bytes, context).await?;
-    writer
-        .flush()
-        .await
-        .map_err(|error| format!("failed to flush {context} data: {error}"))
+        .map_err(|_| format!("{context} flush timed out"))?
+        .map_err(|error| format!("failed to flush {context}: {error}"))
 }
 
 /// 会话接收端退出后给协议留出正常关闭的时间，避免慢写长期占用连接。
@@ -109,6 +109,25 @@ pub(super) async fn supervise_transport(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn slow_writes_advance_in_order_and_stalled_writes_fail() {
+        use tokio::{io::AsyncReadExt, time::Duration};
+        let (mut writer, mut reader) = tokio::io::duplex(1);
+        let write = write_all_transport(&mut writer, b"abcd", "test", Duration::from_millis(200));
+        let read = async {
+            for expected in b"abcd" {
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                assert_eq!(reader.read_u8().await.unwrap(), *expected);
+            }
+        };
+        tokio::join!(write, read).0.unwrap();
+        let error = write_all_transport(&mut writer, b"xy", "test", Duration::from_millis(10))
+            .await
+            .unwrap_err();
+        assert_eq!(error, "test write timed out");
+        assert_eq!(reader.read_u8().await.unwrap(), b'x');
+    }
 
     #[tokio::test]
     async fn write_error_preserves_pending_reads_in_order() {

@@ -656,14 +656,10 @@ impl SessionDisposableResource {
         match self {
             SessionDisposableResource::SshChain { sessions } => {
                 for jump_session in sessions {
-                    let jump_session = jump_session.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let _ = jump_session
-                            .lock()
-                            .await
-                            .disconnect(russh::Disconnect::ByApplication, "connection closed", "")
-                            .await;
-                    });
+                    super::ssh_transport::schedule_disconnect(
+                        jump_session.clone(),
+                        "connection closed",
+                    );
                 }
             }
         }
