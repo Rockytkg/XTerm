@@ -59,31 +59,8 @@ impl MonitorTaskGuard {
     /// 等待停止信号；sender 被丢弃（绑定随注册表销毁）同样视为停止。
     pub(crate) async fn stopped(&self) {
         let mut stop = self.stop.clone();
-        loop {
-            if *stop.borrow() {
-                return;
-            }
-            if stop.changed().await.is_err() {
-                return;
-            }
-        }
+        let _ = stop.wait_for(|stopped| *stopped).await;
     }
-}
-
-/// Heuristic for errors that indicate the SFTP/SSH protocol stream is broken
-/// (as opposed to ordinary remote operation failures).
-fn sftp_error_is_fatal(error: &str) -> bool {
-    let lowered = error.to_ascii_lowercase();
-    [
-        "channel closed",
-        "connection closed",
-        "broken pipe",
-        "disconnect",
-        "eof",
-        "protocol",
-    ]
-    .iter()
-    .any(|needle| lowered.contains(needle))
 }
 
 impl SftpSession {
@@ -91,16 +68,14 @@ impl SftpSession {
         sftp: russh_sftp::client::SftpSession,
         closed: tokio_util::sync::CancellationToken,
     ) -> Self {
-        let session = Self {
+        Self {
             inner: Arc::new(tokio::sync::Mutex::new(sftp)),
             closed,
-        };
-        session.spawn_keepalive();
-        session
+        }
     }
 
     // 长传输可以占用锁，但会话关闭后排队的操作无需再等待传输结束。
-    async fn lock_open(
+    pub(crate) async fn lock_open(
         &self,
     ) -> Result<tokio::sync::MutexGuard<'_, russh_sftp::client::SftpSession>, String> {
         self.closed
@@ -108,24 +83,6 @@ impl SftpSession {
             .await
             .filter(|_| !self.closed.is_cancelled())
             .ok_or_else(|| "SFTP session is closed".to_owned())
-    }
-
-    pub async fn run<R, F>(&self, job: F) -> Result<R, String>
-    where
-        R: Send + 'static,
-        F: for<'a> FnOnce(
-                &'a russh_sftp::client::SftpSession,
-            )
-                -> Pin<Box<dyn Future<Output = Result<R, String>> + Send + 'a>>
-            + Send
-            + 'static,
-    {
-        let sftp = self.lock_open().await?;
-        let result = job(&sftp).await;
-        if result.is_err() {
-            self.close();
-        }
-        result
     }
 
     pub async fn run_with_timeout<R, F>(&self, timeout: Duration, job: F) -> Result<R, String>
@@ -140,27 +97,23 @@ impl SftpSession {
     {
         let sftp = self.lock_open().await?;
         let result = tokio::time::timeout(timeout, job(&sftp)).await;
-        match result {
-            Ok(Ok(value)) => Ok(value),
-            Ok(Err(error)) => {
-                // Only errors that indicate a broken protocol stream justify
-                // killing the whole session; ordinary remote errors (permits,
-                // missing files, ...) must not tear it down.
-                if sftp_error_is_fatal(&error) {
+        if !matches!(result, Ok(Ok(_))) {
+            // SSH 负责保活。仅在操作失败后检查独立的 SFTP 子系统是否仍能应答。
+            // 目录无权限等 STATUS 也是有效应答，不能根据包含路径的错误文案判断断线。
+            use russh_sftp::client::error::Error;
+            let probe = tokio::time::timeout(Duration::from_secs(10), sftp.metadata("."));
+            if let Some(reply) = self.closed.run_until_cancelled(probe).await {
+                if !matches!(reply, Ok(Ok(_) | Err(Error::Status(_) | Error::Limited(_)))) {
                     self.close();
                 }
-                Err(error)
-            }
-            Err(_) => {
-                // An IO timeout does not prove the session is dead — the
-                // keepalive probe makes that call. Closing here would kill
-                // healthy sessions on every slow remote.
-                Err(format!(
-                    "SFTP operation timed out after {} seconds",
-                    timeout.as_secs()
-                ))
             }
         }
+        result.map_err(|_| {
+            format!(
+                "SFTP operation timed out after {} seconds",
+                timeout.as_secs()
+            )
+        })?
     }
 
     pub fn close(&self) {
@@ -169,36 +122,6 @@ impl SftpSession {
 
     pub(crate) fn preview_token(&self) -> tokio_util::sync::CancellationToken {
         self.closed.child_token()
-    }
-
-    fn spawn_keepalive(&self) {
-        let session = self.clone();
-        tokio::spawn(async move {
-            const SFTP_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
-            loop {
-                let probe = async {
-                    tokio::time::sleep(SFTP_KEEPALIVE_INTERVAL).await;
-                    let sftp = session.inner.lock().await;
-                    tokio::time::timeout(Duration::from_secs(10), sftp.metadata(".")).await
-                };
-                let Some(result) = session.closed.run_until_cancelled(probe).await else {
-                    break;
-                };
-                match result {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(error)) => {
-                        log::warn!(target: "state.sftp", "SFTP keepalive failed: {error}");
-                        session.close();
-                        break;
-                    }
-                    Err(_) => {
-                        log::warn!(target: "state.sftp", "SFTP keepalive timed out");
-                        session.close();
-                        break;
-                    }
-                }
-            }
-        });
     }
 }
 
@@ -834,7 +757,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn closing_sftp_unblocks_waiters_while_transfer_holds_lock() {
+    async fn sftp_permission_denied_preserves_session_and_close_unblocks_waiters() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let (client, mut peer) = tokio::io::duplex(128);
         let handshake = async {
@@ -845,6 +768,27 @@ mod tests {
         };
         let (client, ()) = tokio::join!(russh_sftp::client::SftpSession::new(client), handshake);
         let session = super::SftpSession::new(client.unwrap(), Default::default());
+        // 模拟受限账号，连当前目录的 STAT 都会被拒绝。
+        let denied = async {
+            let len = peer.read_u32().await.unwrap();
+            let mut packet = vec![0; len as usize];
+            peer.read_exact(&mut packet).await.unwrap();
+            assert_eq!(packet[0], 17);
+            peer.write_u32(17).await.unwrap();
+            peer.write_u8(101).await.unwrap();
+            peer.write_all(&packet[1..5]).await.unwrap();
+            peer.write_u32(3).await.unwrap();
+            peer.write_u64(0).await.unwrap();
+        };
+        let operation = session.run_with_timeout(std::time::Duration::from_secs(1), |_| {
+            Box::pin(async { Err::<(), _>("permission denied: protocol.log".into()) })
+        });
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            tokio::join!(operation, denied)
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.unwrap_err(), "permission denied: protocol.log");
         let transfer = session.lock_open().await.unwrap();
         let waiter = session.lock_open();
         tokio::pin!(waiter);

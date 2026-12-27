@@ -228,11 +228,6 @@ struct SftpRemoteTree {
     files: Vec<SftpTransferFile>,
 }
 
-struct SftpTransferAttemptError {
-    record: SftpTransferRecord,
-    error: String,
-}
-
 struct SftpTransferEntry {
     record: SftpTransferRecord,
     control: Option<Arc<SftpTransferControl>>,
@@ -716,28 +711,20 @@ async fn transfer_with_retries(
         attempt = attempt.saturating_add(1);
         let sftp_session =
             get_or_create_sftp_session(state, &record.connection_id, &record.session_id).await?;
-        let attempt_result = match run_sftp_transfer_attempt(
-            &sftp_session,
-            app.clone(),
-            record.clone(),
-            control.clone(),
-        )
-        .await
-        {
-            Ok(result) => result,
-            Err(error) => Err(SftpTransferAttemptError {
-                record: record.clone(),
-                error,
-            }),
+        let attempt_result = match sftp_session.lock_open().await {
+            Ok(sftp) => match record.direction {
+                SftpTransferDirection::Upload => {
+                    upload_resumable_path(&sftp, app, record, control).await
+                }
+                SftpTransferDirection::Download => {
+                    download_resumable_path(&sftp, app, record, control).await
+                }
+            },
+            Err(error) => Err(error),
         };
         match attempt_result {
-            Ok(updated_record) => {
-                *record = updated_record;
-                break Ok(());
-            }
-            Err(failed) => {
-                *record = failed.record;
-                let error = failed.error;
+            Ok(()) => break Ok(()),
+            Err(error) => {
                 if error == "paused" || error == "canceled" {
                     break Err(error);
                 }
@@ -757,36 +744,6 @@ async fn transfer_with_retries(
             }
         }
     }
-}
-
-async fn run_sftp_transfer_attempt(
-    sftp_session: &crate::state::SftpSession,
-    app: AppHandle,
-    record: SftpTransferRecord,
-    control: Arc<SftpTransferControl>,
-) -> Result<Result<SftpTransferRecord, SftpTransferAttemptError>, String> {
-    sftp_session
-        .run(move |sftp| {
-            Box::pin(async move {
-                let mut attempt_record = record;
-                let result = match attempt_record.direction {
-                    SftpTransferDirection::Upload => {
-                        upload_resumable_path(sftp, &app, &mut attempt_record, &control).await
-                    }
-                    SftpTransferDirection::Download => {
-                        download_resumable_path(sftp, &app, &mut attempt_record, &control).await
-                    }
-                };
-                match result {
-                    Ok(()) => Ok(Ok(attempt_record)),
-                    Err(error) => Ok(Err(SftpTransferAttemptError {
-                        record: attempt_record,
-                        error,
-                    })),
-                }
-            })
-        })
-        .await
 }
 
 async fn upload_resumable_path(
