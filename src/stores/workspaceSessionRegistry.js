@@ -39,7 +39,7 @@ export function createWorkspaceSessionRegistry({ onRetireBackendSession } = {}) 
 
   function emptyRecord() {
     return {
-      activeChannelId: null,
+      activeChannel: null,
       attemptToken: null,
       backendSessionId: "",
       capabilities: EMPTY_CONNECTION_CAPABILITIES,
@@ -88,7 +88,7 @@ export function createWorkspaceSessionRegistry({ onRetireBackendSession } = {}) 
       }
     }
     patchRecord(frontendSessionId, {
-      activeChannelId: null,
+      activeChannel: null,
       backendSessionId: "",
       capabilities: EMPTY_CONNECTION_CAPABILITIES,
       rdpBridge: null,
@@ -169,7 +169,7 @@ export function createWorkspaceSessionRegistry({ onRetireBackendSession } = {}) 
     pendingBackendEvents.delete(backendSessionId);
     for (const entry of pending) {
       if (!entry.connectionId || entry.connectionId === record.connectionId) {
-        applyBackendEvent(frontendSessionId, entry.event);
+        if (applyBackendEvent(frontendSessionId, entry.event)) break;
       }
     }
     return true;
@@ -241,7 +241,7 @@ export function createWorkspaceSessionRegistry({ onRetireBackendSession } = {}) 
   }
 
   function getActiveSessionChannelId(frontendSessionId) {
-    return recordFor(frontendSessionId)?.activeChannelId ?? null;
+    return recordFor(frontendSessionId)?.activeChannel?.channelId ?? null;
   }
 
   function getRuntimeMetrics(frontendSessionId) {
@@ -252,15 +252,12 @@ export function createWorkspaceSessionRegistry({ onRetireBackendSession } = {}) 
     return recordFor(frontendSessionId)?.workingDirectory || "";
   }
 
-  function setActiveSessionChannel(frontendSessionId, channelId) {
-    if (!frontendSessionId) return;
-    const previous = getActiveSessionChannelId(frontendSessionId);
-    // 后端 channel id 从 1 起分配；Number(null)===0 会通过有限性检查，
-    // 因此只接受真正的有限 number，其余一律视为清除。
-    const normalized =
-      typeof channelId === "number" && Number.isFinite(channelId) ? channelId : null;
-    if (previous === normalized) return;
-    patchRecord(frontendSessionId, { activeChannelId: normalized });
+  function setActiveSessionChannel(lease, active) {
+    const record = recordFor(getFrontendSessionId(lease.sessionId));
+    if (!record || !Number.isSafeInteger(lease.channelId) || lease.channelId <= 0) return;
+    // 同一通道允许有多个订阅，旧面板卸载时只能清除自己登记的租约。
+    if (active) record.activeChannel = lease;
+    else if (record.activeChannel === lease) record.activeChannel = null;
   }
 
   function setConnectionCapabilities(frontendSessionId, capabilities) {

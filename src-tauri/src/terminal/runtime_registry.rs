@@ -5,7 +5,7 @@ use tauri::ipc::Channel;
 use tokio::sync::watch;
 
 use crate::{
-    state::SessionRuntimeState,
+    logging,
     terminal::{api::dto::TerminalSessionChannelPayload, internal::TerminalSession},
 };
 
@@ -20,11 +20,37 @@ pub(crate) struct MonitorTaskSlot {
 pub(crate) struct TerminalRuntimeRegistry {
     pub(crate) sessions: Mutex<HashMap<String, TerminalSession>>,
     pub(crate) monitor_tasks: Mutex<HashMap<String, Arc<MonitorTaskSlot>>>,
-    pub(crate) session_connections: Mutex<HashMap<String, String>>,
-    pub(crate) session_runtime: Mutex<HashMap<String, SessionRuntimeState>>,
-    pub(crate) connection_sessions: Mutex<HashMap<String, Vec<String>>>,
-    pub(crate) output_subscriptions:
-        Mutex<HashMap<String, HashMap<u64, TerminalOutputSubscription>>>,
+    index: Mutex<SessionIndex>,
+}
+
+#[derive(Default)]
+struct SessionIndex {
+    sessions: HashMap<String, SessionRuntimeState>,
+    by_connection: HashMap<String, Vec<String>>,
+}
+
+struct SessionRuntimeState {
+    connection_id: String,
+    lifecycle_state: String,
+    active_channel_id: Option<u64>,
+    next_channel_id: u64,
+    next_subscription_id: u64,
+    subscriptions: HashMap<u64, Channel<TerminalSessionChannelPayload>>,
+    transition: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl SessionRuntimeState {
+    fn new(connection_id: &str) -> Self {
+        Self {
+            connection_id: connection_id.into(),
+            lifecycle_state: "pending".into(),
+            active_channel_id: None,
+            next_channel_id: 1,
+            next_subscription_id: 1,
+            subscriptions: HashMap::new(),
+            transition: Arc::default(),
+        }
+    }
 }
 
 impl TerminalRuntimeRegistry {
@@ -32,83 +58,230 @@ impl TerminalRuntimeRegistry {
         Self {
             sessions: Mutex::new(HashMap::new()),
             monitor_tasks: Mutex::new(HashMap::new()),
-            session_connections: Mutex::new(HashMap::new()),
-            session_runtime: Mutex::new(HashMap::new()),
-            connection_sessions: Mutex::new(HashMap::new()),
-            output_subscriptions: Mutex::new(HashMap::new()),
+            index: Mutex::default(),
         }
     }
 
     pub(crate) fn bind_session_connection(&self, session_id: &str, connection_id: &str) {
-        self.session_connections
-            .lock()
-            .insert(session_id.to_string(), connection_id.to_string());
-        let mut connection_sessions = self.connection_sessions.lock();
-        let sessions = connection_sessions
-            .entry(connection_id.to_string())
-            .or_default();
-        if !sessions.iter().any(|candidate| candidate == session_id) {
-            sessions.push(session_id.to_string());
+        let mut index = self.index.lock();
+        if index.sessions.contains_key(session_id) {
+            return;
         }
+        index
+            .sessions
+            .insert(session_id.into(), SessionRuntimeState::new(connection_id));
+        index
+            .by_connection
+            .entry(connection_id.into())
+            .or_default()
+            .push(session_id.into());
+    }
+
+    pub(crate) fn connection_id_for_session(&self, session_id: &str) -> Option<String> {
+        Some(
+            self.index
+                .lock()
+                .sessions
+                .get(session_id)?
+                .connection_id
+                .clone(),
+        )
     }
 
     pub(crate) fn unbind_session_connection(&self, session_id: &str) -> Option<String> {
-        let connection_id = self.session_connections.lock().remove(session_id);
-        if let Some(connection_id) = &connection_id {
-            let mut connection_sessions = self.connection_sessions.lock();
-            if let Some(sessions) = connection_sessions.get_mut(connection_id) {
-                sessions.retain(|candidate| candidate != session_id);
-                if sessions.is_empty() {
-                    connection_sessions.remove(connection_id);
-                }
+        let mut index = self.index.lock();
+        let session = index.sessions.remove(session_id)?;
+        let connection_id = session.connection_id;
+        if let Some(ids) = index.by_connection.get_mut(&connection_id) {
+            ids.retain(|id| id != session_id);
+            if ids.is_empty() {
+                index.by_connection.remove(&connection_id);
             }
         }
-        self.session_runtime.lock().remove(session_id);
-        connection_id
+        // Channel 析构会通知 WebView，不能在注册表锁内执行。
+        drop(index);
+        Some(connection_id)
     }
 
     pub(crate) fn session_ids_for_connection(&self, connection_id: &str) -> Vec<String> {
-        self.connection_sessions
+        self.index
             .lock()
+            .by_connection
             .get(connection_id)
             .cloned()
             .unwrap_or_default()
     }
-}
 
-#[derive(Clone)]
-pub(crate) struct TerminalOutputSubscription {
-    pub(crate) session_id: String,
-    pub(crate) channel_id: Option<u64>,
-    pub(crate) channel: Channel<TerminalSessionChannelPayload>,
-}
-
-impl TerminalOutputSubscription {
-    pub(crate) fn accepts(&self, payload: &TerminalSessionChannelPayload) -> bool {
-        Self::accepts_session_channel(&self.session_id, self.channel_id, payload)
+    pub(crate) fn set_session_lifecycle(
+        &self,
+        session_id: &str,
+        lifecycle: &str,
+    ) -> Option<String> {
+        let mut runtime = self.index.lock();
+        let entry = runtime.sessions.get_mut(session_id)?;
+        Some(std::mem::replace(
+            &mut entry.lifecycle_state,
+            lifecycle.into(),
+        ))
     }
 
-    pub(crate) fn accepts_session_channel(
-        subscription_session_id: &str,
-        subscription_channel_id: Option<u64>,
-        payload: &TerminalSessionChannelPayload,
+    pub(crate) fn active_session_channel(&self, session_id: &str) -> Option<u64> {
+        self.index
+            .lock()
+            .sessions
+            .get(session_id)?
+            .active_channel_id
+    }
+
+    // 仅串行化同一会话的订阅变更，等待 worker 确认期间不能持有注册表锁。
+    pub(crate) async fn lock_channel_transition(
+        &self,
+        session_id: &str,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        let transition = self
+            .index
+            .lock()
+            .sessions
+            .get(session_id)?
+            .transition
+            .clone();
+        Some(transition.lock_owned().await)
+    }
+
+    pub(crate) fn subscribe_terminal_output(
+        &self,
+        session_id: &str,
+        channel: Channel<TerminalSessionChannelPayload>,
+    ) -> Option<(u64, u64, bool)> {
+        let mut runtime = self.index.lock();
+        let entry = runtime.sessions.get_mut(session_id)?;
+        let already_active = entry.active_channel_id.is_some();
+        let channel_id = *entry.active_channel_id.get_or_insert_with(|| {
+            let id = entry.next_channel_id;
+            entry.next_channel_id += 1;
+            id
+        });
+        let subscription_id = entry.next_subscription_id;
+        entry.next_subscription_id += 1;
+        entry.subscriptions.insert(subscription_id, channel);
+        Some((channel_id, subscription_id, already_active))
+    }
+
+    pub(crate) fn is_last_terminal_subscription(
+        &self,
+        session_id: &str,
+        channel_id: u64,
+        subscription_id: u64,
     ) -> bool {
-        if payload.session_id() != subscription_session_id {
-            return false;
-        }
-        subscription_channel_id == Some(payload.channel_id())
+        self.index
+            .lock()
+            .sessions
+            .get(session_id)
+            .is_some_and(|entry| {
+                entry.active_channel_id == Some(channel_id)
+                    && entry.subscriptions.len() == 1
+                    && entry.subscriptions.contains_key(&subscription_id)
+            })
     }
 
-    pub(crate) fn send(&self, payload: TerminalSessionChannelPayload) -> Result<(), String> {
-        self.channel
-            .send(payload)
-            .map_err(|error| error.to_string())
+    pub(crate) fn release_terminal_output_subscription(
+        &self,
+        session_id: &str,
+        channel_id: u64,
+        subscription_id: u64,
+    ) {
+        let mut runtime = self.index.lock();
+        let Some(entry) = runtime.sessions.get_mut(session_id) else {
+            return;
+        };
+        if entry.active_channel_id != Some(channel_id) {
+            return;
+        }
+        let removed = entry.subscriptions.remove(&subscription_id);
+        if entry.subscriptions.is_empty() {
+            entry.active_channel_id = None;
+        }
+        drop(runtime);
+        drop(removed);
+    }
+
+    pub(crate) fn send_terminal_output(
+        &self,
+        session_id: &str,
+        payload: TerminalSessionChannelPayload,
+    ) -> usize {
+        let payload_channel_id = payload.channel_id();
+        let targets = {
+            let index = self.index.lock();
+            index
+                .sessions
+                .get(session_id)
+                .filter(|entry| {
+                    entry.active_channel_id == Some(payload_channel_id)
+                        && payload.session_id() == session_id
+                })
+                .map(|entry| {
+                    entry
+                        .subscriptions
+                        .iter()
+                        .map(|(subscription_id, subscription)| {
+                            (*subscription_id, subscription.clone())
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
+        if targets.is_empty() {
+            return 0;
+        }
+
+        let mut delivered = 0_usize;
+        let mut payload = Some(payload);
+        let target_count = targets.len();
+        for (index, (subscription_id, subscription)) in targets.into_iter().enumerate() {
+            // Channel::send consumes its payload. Move the original into the
+            // final subscriber and clone only for earlier fan-out targets;
+            // the common single-subscriber path is therefore allocation-free
+            // for the large terminal data fields.
+            let outbound = if index + 1 == target_count {
+                payload
+                    .take()
+                    .expect("terminal output payload must remain for final subscriber")
+            } else {
+                payload
+                    .as_ref()
+                    .expect("terminal output payload must remain during fan-out")
+                    .clone()
+            };
+            match subscription.send(outbound) {
+                Ok(()) => {
+                    delivered = delivered.saturating_add(1);
+                }
+                Err(error) => {
+                    logging::event(
+                        "state.terminal_output",
+                        "terminal_output_channel.send_failed",
+                    )
+                    .field("session_id", session_id)
+                    .field("subscription_id", subscription_id)
+                    .field("error", error.to_string())
+                    .warn();
+                    self.release_terminal_output_subscription(
+                        session_id,
+                        payload_channel_id,
+                        subscription_id,
+                    );
+                }
+            }
+        }
+
+        delivered
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{TerminalOutputSubscription, TerminalRuntimeRegistry};
+    use super::*;
     use crate::terminal::api::dto::TerminalSessionChannelPayload;
 
     fn terminal_text_payload(session_id: &str, channel_id: u64) -> TerminalSessionChannelPayload {
@@ -123,29 +296,36 @@ mod tests {
     }
 
     #[test]
-    fn terminal_output_data_requires_matching_channel() {
-        let payload = terminal_text_payload("session-1", 7);
-
-        assert!(TerminalOutputSubscription::accepts_session_channel(
-            "session-1",
-            Some(7),
-            &payload
-        ));
-        assert!(!TerminalOutputSubscription::accepts_session_channel(
-            "session-1",
-            Some(8),
-            &payload
-        ));
-        assert!(!TerminalOutputSubscription::accepts_session_channel(
-            "session-1",
-            None,
-            &payload
-        ));
-        assert!(!TerminalOutputSubscription::accepts_session_channel(
-            "session-2",
-            Some(7),
-            &payload
-        ));
+    fn subscriptions_are_scoped_to_the_live_session_and_channel() {
+        let registry = TerminalRuntimeRegistry::new();
+        let subscribe = || registry.subscribe_terminal_output("s", Channel::new(|_| Ok(())));
+        let send = |session, channel| {
+            registry.send_terminal_output("s", terminal_text_payload(session, channel))
+        };
+        assert!(subscribe().is_none());
+        registry.bind_session_connection("s", "c");
+        let (id, first, reused) = subscribe().unwrap();
+        assert!(!reused);
+        let (_, second, reused) = subscribe().unwrap();
+        assert!(reused);
+        assert_eq!(send("other", id), 0);
+        assert_eq!(send("s", id + 1), 0);
+        assert_eq!(send("s", id), 2);
+        assert!(!registry.is_last_terminal_subscription("s", id, first));
+        registry.release_terminal_output_subscription("s", id, first);
+        assert!(registry.is_last_terminal_subscription("s", id, second));
+        assert!(!registry.is_last_terminal_subscription("s", id, first));
+        assert_eq!(send("s", id), 1);
+        registry.release_terminal_output_subscription("s", id, second);
+        let (next, third, reused) = subscribe().unwrap();
+        assert!(!reused);
+        assert_ne!(id, next);
+        registry.release_terminal_output_subscription("s", id, third);
+        assert_eq!(send("s", next), 1);
+        registry.unbind_session_connection("s");
+        assert_eq!(send("s", next), 0);
+        assert!(subscribe().is_none());
+        assert!(registry.set_session_lifecycle("s", "ready").is_none());
     }
 
     #[test]

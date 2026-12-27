@@ -4,11 +4,15 @@ import { TERMINAL_FRAME_TYPES, normalizeOutputFrame } from "../protocol/frames";
 import { createTerminalChannelLease, leaseKey } from "../sessionIdentity";
 import { createFrameSender } from "./frameSender";
 
+// 同一后端会话的旧、新面板必须共享发送队列，避免后发按键越过在途粘贴。
+const frames = createFrameSender((frames) => invoke("terminal_send_batch", { frames }));
+// Tauri 在收到 end 之前仍会调用处理函数，包括已经排队的消息。
+function ignoreOutput() {}
+
 class TauriTerminalTransport {
   constructor({ logger } = {}) {
     this.logger = logger;
     this.outputSubscriptions = new Map();
-    this.frames = createFrameSender((frames) => invoke("terminal_send_batch", { frames }));
   }
 
   async attach(sessionId, handler) {
@@ -54,7 +58,7 @@ class TauriTerminalTransport {
       this.outputSubscriptions.set(key, subscription);
       return lease;
     } catch (error) {
-      channel.onmessage = null;
+      channel.onmessage = ignoreOutput;
       throw error;
     }
   }
@@ -65,7 +69,7 @@ class TauriTerminalTransport {
     );
     try {
       // 已接受的按键必须先于 detach 到达；写入失败仍需释放订阅。
-      await this.frames.drain(sessionId)?.catch(() => {});
+      await frames.drain(sessionId)?.catch(() => {});
       await this.invokeDetach({
         sessionId,
         channelId,
@@ -100,7 +104,7 @@ class TauriTerminalTransport {
 
   detachOutputSubscription(subscription) {
     if (!subscription) return;
-    subscription.channel.onmessage = null;
+    subscription.channel.onmessage = ignoreOutput;
     const key = leaseKey(subscription.lease);
     // 迟到的 detach 不能删掉已覆盖同一键的新订阅。
     if (this.outputSubscriptions.get(key) === subscription) {
@@ -108,11 +112,7 @@ class TauriTerminalTransport {
     }
   }
 
-  /**
-   * 本地丢弃输出订阅，不发 IPC。用于后端连接已失败/关闭、或 attach 结果
-   * 被判 stale 等无需（或不应）再通知后端的场景，避免 outputSubscriptions
-   * 残留到组件卸载才回收。
-   */
+  // 会话已终结，后端随会话释放订阅。
   dropSubscription(sessionId, channelId = null, subscriptionId = null) {
     this.detachOutputSubscription(
       this.outputSubscriptions.get(leaseKey({ sessionId, channelId, subscriptionId })),
@@ -129,7 +129,7 @@ class TauriTerminalTransport {
       case TERMINAL_FRAME_TYPES.INPUT_BYTES:
       case TERMINAL_FRAME_TYPES.RESIZE:
       case TERMINAL_FRAME_TYPES.RAW_OUTPUT:
-        return this.frames.send(frame);
+        return frames.send(frame);
       default:
         this.logger?.warn("Unsupported terminal transport frame", frame);
         return Promise.reject(new Error(`Unsupported terminal transport frame '${frame?.type}'`));

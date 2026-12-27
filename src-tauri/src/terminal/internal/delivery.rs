@@ -20,7 +20,6 @@ use crate::{
     },
 };
 
-const REPLAY_BATCH_MAX_BYTES: usize = 64 * 1024;
 /// 尾块合并的尺寸上限：低波特率下输出以每秒数百个几字节小块到达，逐块入缓存
 /// 会把分配/记账开销放大数十倍；同编码的纯文本小块直接追加进尾块。超过上限
 /// 另起新块，保持裁剪与回放批次的粒度有界。
@@ -68,12 +67,7 @@ pub(super) struct SessionDeliveryState {
     pub(super) connection_id: String,
     pub(super) raw_bytes_supported: bool,
     pub(super) active_channel_id: Option<u64>,
-    pub(super) output_ready_channel_id: Option<u64>,
-    pub(super) replay_channel_id: Option<u64>,
-    pub(super) raw_output_channel_id: Option<u64>,
-    /// Remembers whether raw output was requested (via SetRawOutput or trzsz
-    /// trigger auto-arm) so a re-attached channel re-arms raw delivery; the
-    /// frontend does not resend SetRawOutput on re-attach.
+    // 原始字节模式属于会话，后台暂时脱离通道时仍需保留后续传输块。
     pub(super) raw_output_enabled: bool,
     pub(super) last_input_sequence: Option<u64>,
     base_offset: usize,
@@ -92,9 +86,6 @@ impl SessionDeliveryState {
             connection_id,
             raw_bytes_supported,
             active_channel_id: None,
-            output_ready_channel_id: None,
-            replay_channel_id: None,
-            raw_output_channel_id: None,
             raw_output_enabled: false,
             last_input_sequence: None,
             base_offset: 0,
@@ -136,6 +127,22 @@ impl SessionDeliveryState {
         })
     }
 
+    fn mark_delivered(&mut self, end_offset: usize) {
+        self.delivered_offset = end_offset;
+        // 终态事件只需补发最近一批在途文本。整块释放，避免每次按键都搬移缓存。
+        let cutoff = end_offset.saturating_sub(OUTPUT_FLUSH_MAX_BYTES);
+        while self
+            .cache
+            .front()
+            .is_some_and(|chunk| chunk.end_offset <= cutoff)
+        {
+            let chunk = self.cache.pop_front().unwrap();
+            self.cache_bytes -= chunk.cached_bytes();
+            self.base_offset = chunk.end_offset;
+            self.delivery_cursor = self.delivery_cursor.saturating_sub(1);
+        }
+    }
+
     fn sync_delivery_cursor(&mut self) {
         while self
             .cache
@@ -152,7 +159,7 @@ impl SessionDeliveryState {
     pub(super) fn raw_bytes_mode(&self) -> RawBytesMode {
         if !self.raw_bytes_supported {
             RawBytesMode::Disabled
-        } else if self.raw_output_channel_id.is_some() {
+        } else if self.raw_output_enabled {
             RawBytesMode::Armed
         } else {
             RawBytesMode::Detect
@@ -162,9 +169,8 @@ impl SessionDeliveryState {
     fn push_cached_output(&mut self, data: String, encoding: String, raw_bytes: Option<Vec<u8>>) {
         let raw_bytes = raw_bytes.unwrap_or_default();
         let preserve_raw_bytes = self.raw_bytes_supported
-            && (self.raw_output_channel_id.is_some() || contains_trzsz_trigger(&raw_bytes));
-        if self.raw_output_channel_id.is_none() && preserve_raw_bytes {
-            self.raw_output_channel_id = self.active_channel_id;
+            && (self.raw_output_enabled || contains_trzsz_trigger(&raw_bytes));
+        if preserve_raw_bytes {
             self.raw_output_enabled = true;
         }
         let cached_bytes = data.len()
@@ -248,71 +254,48 @@ pub(super) fn emit_terminal_data(
 }
 
 pub(super) fn should_flush_live_output(delivery: &SessionDeliveryState) -> bool {
-    delivery.output_ready_channel_id.is_some()
-        && delivery.replay_channel_id.is_none()
-        && pending_live_output_bytes(delivery) > 0
+    delivery.active_channel_id.is_some() && delivery.delivered_offset < delivery.next_offset
 }
 
-pub(super) fn drain_terminal_replay(
+pub(super) fn flush_output_batch(
     app: &AppHandle,
     session_id: &str,
     delivery: &mut SessionDeliveryState,
 ) {
-    let Some(channel_id) = delivery.replay_channel_id else {
+    let Some(channel_id) = delivery.active_channel_id else {
         return;
     };
-    if delivery.output_ready_channel_id != Some(channel_id) {
-        return;
-    }
     if delivery.delivered_offset >= delivery.next_offset {
-        delivery.replay_channel_id = None;
         return;
     }
-    if matches!(
-        emit_output_batch(
-            app,
-            session_id,
-            delivery,
-            channel_id,
-            REPLAY_BATCH_MAX_BYTES,
-        ),
-        TerminalOutputDelivery::NoSubscriber
+    if !emit_output_batch(
+        app,
+        session_id,
+        delivery,
+        channel_id,
+        OUTPUT_FLUSH_MAX_BYTES,
     ) {
-        return;
-    }
-    if delivery.delivered_offset >= delivery.next_offset {
-        delivery.replay_channel_id = None;
+        // 发送快照取出后可能已有新订阅加入同一通道，下一轮应向它重试。
+        if app
+            .state::<AppState>()
+            .terminal
+            .active_session_channel(session_id)
+            != Some(channel_id)
+        {
+            delivery.active_channel_id = None;
+        }
     }
 }
 
+// 关闭、编码切换等边界必须同步排空旧模式下的剩余输出。
 pub(super) fn drain_live_output(
     app: &AppHandle,
     session_id: &str,
     delivery: &mut SessionDeliveryState,
 ) {
-    let Some(channel_id) = delivery.output_ready_channel_id else {
-        return;
-    };
-    while delivery.delivered_offset < delivery.next_offset {
-        if matches!(
-            emit_output_batch(
-                app,
-                session_id,
-                delivery,
-                channel_id,
-                OUTPUT_FLUSH_MAX_BYTES,
-            ),
-            TerminalOutputDelivery::NoSubscriber
-        ) {
-            return;
-        }
+    while should_flush_live_output(delivery) {
+        flush_output_batch(app, session_id, delivery);
     }
-}
-
-fn pending_live_output_bytes(delivery: &SessionDeliveryState) -> usize {
-    delivery
-        .next_offset
-        .saturating_sub(delivery.delivered_offset)
 }
 
 fn cache_terminal_data(
@@ -377,9 +360,9 @@ fn emit_output_batch(
     delivery: &mut SessionDeliveryState,
     channel_id: u64,
     max_bytes: usize,
-) -> TerminalOutputDelivery {
+) -> bool {
     let Some(batch) = plan_output_batch(delivery, channel_id, max_bytes) else {
-        return TerminalOutputDelivery::Delivered;
+        return false;
     };
 
     let end_offset = batch.end_offset();
@@ -411,11 +394,9 @@ fn emit_output_batch(
     };
     let emitted = send_terminal_data_payload(app, session_id, payload);
     if emitted {
-        delivery.delivered_offset = end_offset;
-        TerminalOutputDelivery::Delivered
-    } else {
-        TerminalOutputDelivery::NoSubscriber
+        delivery.mark_delivered(end_offset);
     }
+    emitted
 }
 
 /// One planned output batch. `RawBytes` always carries the exact bytes the
@@ -464,7 +445,7 @@ fn plan_output_batch(
         }
     }
     let start_offset = delivery.delivered_offset;
-    if delivery.raw_output_channel_id == Some(channel_id) {
+    if delivery.raw_output_enabled && delivery.active_channel_id == Some(channel_id) {
         plan_raw_output_batch(delivery, start_offset, max_bytes)
     } else {
         plan_text_output_batch(delivery, start_offset, max_bytes)
@@ -627,6 +608,7 @@ fn send_terminal_data_payload(
 ) -> bool {
     let delivered = app
         .state::<AppState>()
+        .terminal
         .send_terminal_output(session_id, payload);
     if delivered == 0 {
         log::trace!(target: "terminal.delivery", "terminal output for session '{session_id}' had no channel subscribers");
@@ -647,11 +629,6 @@ fn emit_working_directory(app: &AppHandle, session_id: &str, directory: RemoteWo
     );
 }
 
-enum TerminalOutputDelivery {
-    Delivered,
-    NoSubscriber,
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
@@ -668,8 +645,7 @@ mod tests {
     fn raw_delivery() -> SessionDeliveryState {
         let mut delivery = SessionDeliveryState::new("connection".to_string(), true);
         delivery.active_channel_id = Some(7);
-        delivery.output_ready_channel_id = Some(7);
-        delivery.raw_output_channel_id = Some(7);
+        delivery.raw_output_enabled = true;
         delivery
     }
 
@@ -695,7 +671,7 @@ mod tests {
         let mut state = raw_delivery();
         state.push_cached_output("binary".into(), "utf-8".into(), Some(vec![1, 2]));
         assert!(state.final_output().is_none());
-        state.raw_output_channel_id = None;
+        state.raw_output_enabled = false;
         state.push_cached_output("done".into(), "utf-8".into(), None);
         let tail = state.final_output().unwrap();
         assert_eq!((tail.start_offset, tail.end_offset), (6, 10));
@@ -703,22 +679,50 @@ mod tests {
     }
 
     #[test]
+    fn delivered_history_retains_only_the_in_flight_tail_and_pending_bytes() {
+        let mut state = delivery();
+        let size = super::OUTPUT_FLUSH_MAX_BYTES;
+        for _ in 0..8 {
+            state.push_cached_output("X".repeat(size), "utf-8".into(), None);
+            state.mark_delivered(state.next_offset);
+        }
+        assert_eq!(state.cache_bytes, size);
+        state.push_cached_output("尾".into(), "utf-8".into(), None);
+        let batch = plan_output_batch(&mut state, 7, size).unwrap();
+        assert_eq!(batch.end_offset(), state.next_offset);
+        let tail = state.final_output().unwrap();
+        assert!(tail.data.ends_with('尾'));
+        assert_eq!(tail.data.len(), size);
+    }
+
+    #[test]
+    fn detached_raw_stream_retains_exact_bytes_for_the_next_channel() {
+        let mut state = raw_delivery();
+        state.active_channel_id = None;
+        state.push_cached_output("流".into(), "gbk".into(), Some(vec![0xc1, 0xf7]));
+        state.active_channel_id = Some(8);
+        let Some(OutputBatch::RawBytes { data_base64, .. }) =
+            plan_output_batch(&mut state, 8, 1024)
+        else {
+            panic!("raw bytes lost")
+        };
+        assert_eq!(STANDARD_NO_PAD.decode(data_base64).unwrap(), [0xc1, 0xf7]);
+    }
+
+    #[test]
     fn trickle_output_flushes_immediately_without_coalescing() {
         let mut delivery = delivery();
         delivery.active_channel_id = Some(7);
-        delivery.output_ready_channel_id = Some(7);
         // 无待交付字节时不冲刷。
         assert!(!should_flush_live_output(&delivery));
 
         delivery.push_cached_output("echo".to_string(), "utf-8".to_string(), None);
         assert!(should_flush_live_output(&delivery));
 
-        // 无订阅通道或回放进行中时不冲刷。
-        delivery.output_ready_channel_id = None;
+        delivery.active_channel_id = None;
         assert!(!should_flush_live_output(&delivery));
-        delivery.output_ready_channel_id = Some(7);
-        delivery.replay_channel_id = Some(7);
-        assert!(!should_flush_live_output(&delivery));
+        delivery.active_channel_id = Some(8);
+        assert!(should_flush_live_output(&delivery));
     }
 
     #[test]

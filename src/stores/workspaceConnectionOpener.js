@@ -3,7 +3,6 @@ import { createLogger } from "../utils/logger";
 import { formatConnectionError } from "./workspaceUtils";
 import { CONNECTION_EVENT } from "./connectionStateMachine";
 import { resolveTerminalGeometry } from "./terminalGeometry";
-import { applyOpenResponseMetadata } from "./workspaceRuntimeSync";
 
 const logger = createLogger("frontend.workspace.connection_opener");
 
@@ -63,18 +62,7 @@ export function createWorkspaceConnectionOpener({
         return;
       }
       if (response?.status === "connected" && response?.sessionId) {
-        const sessionId = onSessionOpened?.(connectionId, response.sessionId, {
-          response,
-          attemptToken,
-          sessionId: options.sessionId || "",
-          preserveActiveTab: !!options.preserveActiveTab,
-        });
-        applyOpenResponseMetadata({
-          dispatchConnectionEvent,
-          response,
-          sessionId: sessionId || response.sessionId,
-          sessionRegistry,
-        });
+        onSessionOpened(connectionId, response, { attemptToken, sessionId: frontendSessionId });
       }
       onOpenResponse?.(connectionId, response, {
         attemptToken,

@@ -18,11 +18,11 @@ use crate::{
     },
 };
 
-pub(super) fn validate_aux_ssh_target(
+fn shared_ssh_session(
     state: &AppState,
     connection_id: &str,
     session_id: &str,
-) -> Result<(), String> {
+) -> Result<SharedSshSession, String> {
     let bound = state.connection_id_for_session(session_id).ok_or_else(|| {
         "An active terminal session is required for SSH auxiliary work.".to_string()
     })?;
@@ -31,29 +31,12 @@ pub(super) fn validate_aux_ssh_target(
             "The active terminal session does not match the requested connection.".to_string(),
         );
     }
-    let session = state.sessions().get(session_id).cloned().ok_or_else(|| {
-        "An active terminal session is required for SSH auxiliary work.".to_string()
-    })?;
-    if session.capabilities.sftp && session.resources.ssh_aux_session().is_some() {
-        Ok(())
-    } else {
-        Err("SFTP and runtime metrics require an SSH-capable session".to_string())
-    }
-}
-
-fn shared_ssh_session(
-    state: &AppState,
-    connection_id: &str,
-    session_id: &str,
-) -> Result<SharedSshSession, String> {
-    validate_aux_ssh_target(state, connection_id, session_id)?;
-    let session = state.sessions().get(session_id).cloned().ok_or_else(|| {
-        "An active terminal session is required for SSH auxiliary work.".to_string()
-    })?;
-    session
-        .resources
-        .ssh_aux_session()
-        .ok_or_else(|| "The active backend session is not an SSH session.".to_string())
+    state
+        .sessions()
+        .get(session_id)
+        .filter(|session| session.capabilities.sftp)
+        .and_then(|session| session.resources.ssh_aux_session())
+        .ok_or_else(|| "An active SSH session is required".to_string())
 }
 
 pub(crate) async fn get_or_create_sftp_session(
@@ -61,25 +44,12 @@ pub(crate) async fn get_or_create_sftp_session(
     connection_id: &str,
     session_id: &str,
 ) -> Result<SftpSession, String> {
-    validate_aux_ssh_target(state, connection_id, session_id)?;
-    if let Some(existing) = state.sftp_session(session_id) {
-        if !existing.is_closed() {
-            log::debug!(target: "ssh.auxiliary", "reusing sftp session for '{session_id}'");
-            return Ok(existing);
-        }
-        state.invalidate_sftp_session(session_id);
-    }
-    let session_lock = state.sftp_session_lock(session_id);
-    let _session_guard = session_lock.lock().await;
-    if let Some(existing) = state.sftp_session(session_id) {
-        if !existing.is_closed() {
-            log::debug!(target: "ssh.auxiliary", "reusing sftp session for '{session_id}' after init wait");
-            return Ok(existing);
-        }
-        state.invalidate_sftp_session(session_id);
-    }
-    log::info!(target: "ssh.auxiliary", "opening async sftp session for '{session_id}' connection='{connection_id}'");
     let session = shared_ssh_session(state, connection_id, session_id)?;
+    let slot = state.sftp_slot(session_id)?;
+    slot.get_or_init(|| open_sftp_session(session)).await
+}
+
+async fn open_sftp_session(session: SharedSshSession) -> Result<RusshSftpSession, String> {
     let channel = {
         let session = session.lock().await;
         session
@@ -91,14 +61,9 @@ pub(crate) async fn get_or_create_sftp_session(
         .request_subsystem(true, "sftp")
         .await
         .map_err(|error| format!("failed to request SFTP subsystem: {error}"))?;
-    let sftp = RusshSftpSession::new(channel.into_stream())
+    RusshSftpSession::new(channel.into_stream())
         .await
-        .map_err(|error| format!("failed to initialize SFTP subsystem: {error}"))?;
-    validate_aux_ssh_target(state, connection_id, session_id)?;
-    let sftp_session = SftpSession::new(sftp);
-    state.bind_sftp_session(session_id, sftp_session.clone());
-    log::info!(target: "ssh.auxiliary", "sftp session ready for '{session_id}'");
-    Ok(sftp_session)
+        .map_err(|error| format!("failed to initialize SFTP subsystem: {error}"))
 }
 
 async fn measure_ssh_protocol_latency(session: &SharedSshSession) -> Option<f32> {

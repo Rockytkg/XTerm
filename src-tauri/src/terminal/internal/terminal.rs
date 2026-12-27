@@ -15,7 +15,7 @@ use super::{
         TransportCapabilityCommand, TransportCommand,
     },
     delivery::{
-        drain_live_output, drain_terminal_replay, emit_terminal_data, flush_terminal_output,
+        drain_live_output, emit_terminal_data, flush_output_batch, flush_terminal_output,
         should_flush_live_output, SessionDeliveryState,
     },
     startup_auth::{SessionAuth, StartupPasswordAuth},
@@ -159,9 +159,16 @@ async fn run_session_worker(runtime: SessionWorkerRuntime<'_>) {
 
     loop {
         let auth_deadline = session_loop.startup_auth.deadline();
-        let event = next_session_event(&mut rx, &mut event_rx, auth_deadline).await;
+        let event = next_session_event(
+            &mut rx,
+            &mut event_rx,
+            auth_deadline,
+            should_flush_live_output(&session_loop.delivery),
+        )
+        .await;
 
         match event {
+            SessionLoopEvent::ContinueOutput => {}
             SessionLoopEvent::Command(command) => {
                 if !handle_session_command(&mut session_loop, command) {
                     return;
@@ -193,20 +200,12 @@ async fn run_session_worker(runtime: SessionWorkerRuntime<'_>) {
             }
         }
 
-        drain_terminal_replay(
+        // 每轮最多发送一个批次。仍有积压时主动续排，让控制命令和输入有机会执行。
+        flush_output_batch(
             &session_loop.app,
             &session_loop.session_id,
             &mut session_loop.delivery,
         );
-        if session_loop.delivery.replay_channel_id.is_none()
-            && should_flush_live_output(&session_loop.delivery)
-        {
-            drain_live_output(
-                &session_loop.app,
-                &session_loop.session_id,
-                &mut session_loop.delivery,
-            );
-        }
     }
 }
 
@@ -216,34 +215,20 @@ fn handle_session_command(
 ) -> bool {
     match command {
         SessionCommand::Activate { channel_id, reply } => {
-            session_loop.delivery.active_channel_id = Some(channel_id);
-            session_loop.delivery.last_input_sequence = None;
-            session_loop.delivery.output_ready_channel_id = None;
-            session_loop.delivery.replay_channel_id = (session_loop.delivery.delivered_offset
-                < session_loop.delivery.next_offset)
-                .then_some(channel_id);
-            // Re-arm raw output on the fresh channel: the frontend does not
-            // resend SetRawOutput after a re-attach.
-            session_loop.delivery.raw_output_channel_id = session_loop
-                .delivery
-                .raw_output_enabled
-                .then_some(channel_id);
-            let _ = reply.send(Ok(()));
+            if reply.send(Ok(())).is_ok() {
+                session_loop.delivery.active_channel_id = Some(channel_id);
+                session_loop.delivery.last_input_sequence = None;
+            }
             true
         }
         SessionCommand::Deactivate { channel_id, reply } => {
-            if channel_id.is_none() || session_loop.delivery.active_channel_id == channel_id {
+            if session_loop.delivery.active_channel_id == Some(channel_id) {
                 drain_live_output(
                     &session_loop.app,
                     &session_loop.session_id,
                     &mut session_loop.delivery,
                 );
                 session_loop.delivery.active_channel_id = None;
-                session_loop.delivery.output_ready_channel_id = None;
-                session_loop.delivery.replay_channel_id = None;
-            }
-            if channel_id.is_none() || session_loop.delivery.raw_output_channel_id == channel_id {
-                session_loop.delivery.raw_output_channel_id = None;
             }
             let _ = reply.send(Ok(()));
             true
@@ -262,20 +247,6 @@ fn handle_session_command(
                 SessionInput::Bytes(bytes) => bytes,
             };
             forward_session_input(session_loop, bytes, budget);
-            true
-        }
-        SessionCommand::FlushOutput => {
-            session_loop.delivery.output_ready_channel_id = session_loop.delivery.active_channel_id;
-            drain_terminal_replay(
-                &session_loop.app,
-                &session_loop.session_id,
-                &mut session_loop.delivery,
-            );
-            drain_live_output(
-                &session_loop.app,
-                &session_loop.session_id,
-                &mut session_loop.delivery,
-            );
             true
         }
         SessionCommand::SetEncodingDetection {
@@ -372,12 +343,6 @@ fn handle_raw_output_command(
         &mut session_loop.delivery,
     );
     session_loop.delivery.raw_output_enabled = enabled;
-    session_loop.delivery.raw_output_channel_id =
-        enabled.then_some(channel_id).flatten().or_else(|| {
-            enabled
-                .then_some(session_loop.delivery.output_ready_channel_id)
-                .flatten()
-        });
     true
 }
 
@@ -575,6 +540,7 @@ fn should_forward_resize(
 }
 
 enum SessionLoopEvent {
+    ContinueOutput,
     Command(SessionCommand),
     CommandChannelClosed,
     Worker(SessionWorkerEvent),
@@ -586,6 +552,7 @@ async fn next_session_event(
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<SessionCommand>,
     event_rx: &mut tokio::sync::mpsc::Receiver<SessionWorkerEvent>,
     auth_deadline: Option<std::time::Instant>,
+    pending_output: bool,
 ) -> SessionLoopEvent {
     // 静默设备也应按时释放凭据，认证计时不影响输入转发。
     let auth_expired = async move {
@@ -595,6 +562,7 @@ async fn next_session_event(
         }
     };
     tokio::select! {
+        _ = tokio::task::yield_now(), if pending_output => SessionLoopEvent::ContinueOutput,
         _ = auth_expired => SessionLoopEvent::StartupAuthExpired,
         command = rx.recv() => command.map(SessionLoopEvent::Command).unwrap_or(SessionLoopEvent::CommandChannelClosed),
         event = event_rx.recv() => event.map(SessionLoopEvent::Worker).unwrap_or(SessionLoopEvent::WorkerChannelClosed),
@@ -633,7 +601,6 @@ fn emit_session_status(
         log::warn!(target: "terminal.runtime", "failed to clean backend session state for '{session_id}': {error}");
     }
     update_connection_status_after_session_end(app, &connection_id, lifecycle, reason);
-    state.remove_terminal_output_channels(session_id);
 }
 
 fn update_connection_status_after_session_end(
@@ -653,7 +620,7 @@ fn update_connection_status_after_session_end(
     }
     // A superseding open may be in flight (force-reconnect): the old session
     // ending must not clobber the new attempt's connecting/connected state.
-    if state.current_connection_open_scope(connection_id).is_some() {
+    if state.has_connection_open(connection_id) {
         return;
     }
     // Deep-link (transient) connections have no persisted profile; once their
@@ -767,6 +734,17 @@ pub(crate) fn shutdown_all_sessions<R: tauri::Runtime>(
 mod tests {
     use super::{accept_input_sequence, should_forward_resize, SessionDeliveryState};
     use crate::terminal::internal::core::TerminalResize;
+
+    #[tokio::test]
+    async fn replay_progresses_without_new_transport_events() {
+        let (_commands, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (_events, mut events) = tokio::sync::mpsc::channel(1);
+        let next = super::next_session_event(&mut rx, &mut events, None, true);
+        let event = tokio::time::timeout(std::time::Duration::from_secs(1), next)
+            .await
+            .unwrap();
+        assert!(matches!(event, super::SessionLoopEvent::ContinueOutput));
+    }
 
     #[test]
     fn partial_writes_hold_input_budget_until_last_slice_is_dropped() {

@@ -5,9 +5,8 @@ use crate::{
     terminal::{
         domain::ConnectionCapabilities,
         internal::{
-            discard_pending_ssh_connection, run_runtime_metrics_monitor, ConnectionError,
-            ConnectionOpenResult, ConnectionResult, ResolvedConnection, SshConnectionFactory,
-            SshRuntimeMetricsRequest,
+            run_runtime_metrics_monitor, ConnectionError, ConnectionOpenResult, ConnectionResult,
+            ResolvedConnection, SshConnectionFactory, SshRuntimeMetricsRequest,
         },
         protocol::common::{DriverFuture, ProtocolDriver},
     },
@@ -97,9 +96,5 @@ impl ProtocolDriver for SshProtocolDriver {
     ) -> Result<(), String> {
         state.remove_monitor_task(&request.session_id);
         Ok(())
-    }
-
-    fn discard_pending_connection(&self, connection_id: &str) {
-        discard_pending_ssh_connection(connection_id);
     }
 }

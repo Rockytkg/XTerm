@@ -47,11 +47,9 @@ pub(crate) fn emit_session_lifecycle(
     final_output: Option<crate::terminal::api::dto::FinalTerminalOutput>,
 ) -> Result<(), String> {
     let next_state = lifecycle.as_str();
-    let previous_state = state
-        .session_runtime(session_id)
-        .map(|value| value.lifecycle_state)
-        .unwrap_or_else(|| "pending".to_string());
-    state.set_session_lifecycle(session_id, next_state.to_string());
+    let Some(previous_state) = state.terminal.set_session_lifecycle(session_id, next_state) else {
+        return Ok(());
+    };
     let payload = SessionStatusChangedPayload {
         connection_id: connection_id.to_string(),
         session_id: session_id.to_string(),

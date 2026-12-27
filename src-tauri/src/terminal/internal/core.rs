@@ -738,7 +738,7 @@ pub(crate) enum SessionCommand {
         reply: tokio::sync::oneshot::Sender<Result<(), String>>,
     },
     Deactivate {
-        channel_id: Option<u64>,
+        channel_id: u64,
         reply: tokio::sync::oneshot::Sender<Result<(), String>>,
     },
     Write {
@@ -747,7 +747,6 @@ pub(crate) enum SessionCommand {
         input_sequence: Option<u64>,
         data: SessionInput,
     },
-    FlushOutput,
     SetEncodingDetection {
         channel_id: Option<u64>,
         enabled: bool,

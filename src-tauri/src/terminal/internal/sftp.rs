@@ -717,7 +717,7 @@ async fn transfer_with_retries(
         let sftp_session =
             get_or_create_sftp_session(state, &record.connection_id, &record.session_id).await?;
         let attempt_result = match run_sftp_transfer_attempt(
-            sftp_session,
+            &sftp_session,
             app.clone(),
             record.clone(),
             control.clone(),
@@ -743,7 +743,8 @@ async fn transfer_with_retries(
                 }
                 let retryable = is_retryable_sftp_transfer_error(&error);
                 if retryable {
-                    state.remove_sftp_session(&record.session_id);
+                    // 失败回调可能迟于重新建连，只关闭本轮使用的实例。
+                    sftp_session.close();
                 }
                 if attempt < SFTP_TRANSFER_MAX_ATTEMPTS && retryable {
                     record.error = Some(format!("retrying after transfer error: {error}"));
@@ -759,7 +760,7 @@ async fn transfer_with_retries(
 }
 
 async fn run_sftp_transfer_attempt(
-    sftp_session: crate::state::SftpSession,
+    sftp_session: &crate::state::SftpSession,
     app: AppHandle,
     record: SftpTransferRecord,
     control: Arc<SftpTransferControl>,

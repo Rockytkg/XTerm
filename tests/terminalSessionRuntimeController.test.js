@@ -120,12 +120,10 @@ test("terminal input uses one monotonic sequence per active channel", async () =
   await Promise.resolve();
 
   assert.deepEqual(
-    frames.map(({ inputSequence, data }) => ({ inputSequence, data })),
-    [
-      { inputSequence: 1, data: "\r" },
-      { inputSequence: 2, data: "show version\r" },
-    ],
+    frames.map((frame) => frame.data),
+    ["\r", "show version\r"],
   );
+  assert.equal(frames[1].inputSequence, frames[0].inputSequence + 1);
 });
 
 test("terminal input is discarded while serial baud detection owns the port", () => {
@@ -347,7 +345,7 @@ test("a late attach releases its exact lease before opening the next session", a
   await Promise.resolve();
   context.sessionId = "next";
   const second = controller.syncRuntimeResources();
-  attach.resolve({ sessionId: "new", channelId: 1, subscriptionId: 42 });
+  attach.resolve({ sessionId: "new", channelId: 1, subscriptionId: 42, alreadyActive: true });
   await Promise.all([first, second]);
   assert.equal(frames[0].type, "terminal.detach");
   assert.equal(frames[0].subscriptionId, 42);
@@ -388,4 +386,14 @@ test("late callbacks cannot write after reattaching with the same channel id", a
   frames[0].onOutput(output("stale"));
   frames[2].onOutput(output("current"));
   assert.deepEqual(data, ["current"]);
+});
+
+test("replacement panel continues input numbering on the same backend channel", async () => {
+  const old = runtimeFixture();
+  const next = runtimeFixture();
+  await old.controller.activate();
+  old.controller.queueText("x".repeat(131073));
+  await next.controller.activate();
+  next.controller.queueText("y");
+  assert.equal(next.frames.at(-1).inputSequence, old.frames.at(-1).inputSequence + 2);
 });

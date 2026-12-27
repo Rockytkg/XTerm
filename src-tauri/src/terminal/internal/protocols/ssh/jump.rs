@@ -1,4 +1,11 @@
 use super::*;
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        OnceLock,
+    },
+};
 use tauri::Emitter;
 use tokio::sync::oneshot;
 
@@ -21,6 +28,7 @@ pub(crate) enum Answer {
 }
 
 type Replies = HashMap<u64, oneshot::Sender<Answer>>;
+static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 static REPLIES: OnceLock<Mutex<Replies>> = OnceLock::new();
 
 fn replies() -> &'static Mutex<Replies> {
@@ -60,7 +68,7 @@ pub(super) struct Context<'a> {
 
 impl Context<'_> {
     async fn ask(&self, mut data: serde_json::Value) -> ConnectionResult<Answer> {
-        let token = PENDING_HOST_KEY_TOKEN.fetch_add(1, Ordering::Relaxed);
+        let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         replies().lock().insert(token, tx);
         let _pending = Pending(self.app, token);

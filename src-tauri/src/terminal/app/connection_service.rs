@@ -2,7 +2,7 @@ use tauri::AppHandle;
 
 use crate::{
     logging,
-    state::{AppState, ConnectionStatus},
+    state::{AppState, ConnectionOpenScope, ConnectionStatus},
     terminal::{
         api::dto::{
             ConnectionAuthenticateCommand, ConnectionHostKeyChallengePayload,
@@ -21,6 +21,22 @@ use crate::{
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ConnectionApplicationService;
+
+// 作用域覆盖校验、异步连接和事件发布。只有等待主机密钥确认时才跨 IPC 保留。
+struct OpenAttempt<'a> {
+    state: &'a AppState,
+    id: &'a str,
+    scope: &'a ConnectionOpenScope,
+    awaiting_confirmation: bool,
+}
+
+impl Drop for OpenAttempt<'_> {
+    fn drop(&mut self) {
+        if !self.awaiting_confirmation {
+            self.state.finish_connection_open(self.id, self.scope);
+        }
+    }
+}
 
 impl ConnectionApplicationService {
     pub(crate) fn new() -> Self {
@@ -44,7 +60,7 @@ impl ConnectionApplicationService {
         let resolved =
             resolve_connection_request(state, request).map_err(TerminalApiError::from)?;
         let open_request_id = resolved.open_request_id.as_deref().unwrap_or(&resolved.id);
-        let open_scope = state.begin_connection_open(open_request_id);
+        let open_scope = state.begin_connection_open(open_request_id, &resolved.id);
         let resolved = resolved.with_open_scope(open_scope);
         self.connect(app, state, resolved, log).await
     }
@@ -60,6 +76,17 @@ impl ConnectionApplicationService {
         resolved: ResolvedConnection,
         log: crate::logging::LogEvent,
     ) -> Result<ConnectionOpenResponse, TerminalApiError> {
+        let scope = resolved
+            .open_scope
+            .as_ref()
+            .ok_or_else(|| TerminalApiError::invalid("missing open scope"))?;
+        let open_request_id = resolved.open_request_id.as_deref().unwrap_or(&resolved.id);
+        let mut attempt = OpenAttempt {
+            state,
+            id: open_request_id,
+            scope,
+            awaiting_confirmation: false,
+        };
         let protocol = resolved.protocol;
         let driver = protocol_registry().require_driver(protocol);
         driver.validate(&resolved).map_err(TerminalApiError::from)?;
@@ -70,15 +97,7 @@ impl ConnectionApplicationService {
             .maybe_field("port", resolved.port)
             .maybe_field("user", resolved.user.clone());
 
-        let open_scope = resolved.open_scope.clone();
-        let open_request_id = resolved.open_request_id.as_deref().unwrap_or(&resolved.id);
-        if !open_scope
-            .as_ref()
-            .is_some_and(|scope| state.connection_open_matches(open_request_id, scope))
-        {
-            if let Some(scope) = open_scope.as_ref() {
-                state.finish_connection_open(open_request_id, scope);
-            }
+        if !state.connection_open_matches(open_request_id, scope) {
             return Err(TerminalApiError::invalid("connection open was superseded"));
         }
         set_connection_state(
@@ -98,14 +117,8 @@ impl ConnectionApplicationService {
                 rdp_bridge,
                 ..
             }) => {
-                if !open_scope
-                    .as_ref()
-                    .is_some_and(|scope| state.connection_open_matches(open_request_id, scope))
-                {
+                if !state.connection_open_matches(open_request_id, scope) {
                     let _ = session_service().close(state, &session_id);
-                    if let Some(scope) = open_scope.as_ref() {
-                        state.finish_connection_open(open_request_id, scope);
-                    }
                     log.clone()
                         .field("session_id", &session_id)
                         .field("result", "stale_connected_discarded")
@@ -124,9 +137,6 @@ impl ConnectionApplicationService {
                     ConnectionStatus::Connected,
                     None,
                 );
-                if let Some(scope) = open_scope.as_ref() {
-                    state.finish_connection_open(open_request_id, scope);
-                }
                 // 会话选项可裁剪能力（如关闭运行时指标），响应必须返回该会话的
                 // 实际能力；用协议默认值会让前端发起后端已禁用的探测。
                 let capabilities = state
@@ -135,7 +145,7 @@ impl ConnectionApplicationService {
                     .map(|session| session.capabilities.clone())
                     .unwrap_or_else(|| driver.capabilities());
                 Ok(ConnectionOpenResponse::Connected {
-                    connection_id: resolved.id,
+                    connection_id: resolved.id.clone(),
                     session_id,
                     protocol,
                     capabilities,
@@ -151,14 +161,7 @@ impl ConnectionApplicationService {
                 algorithm,
                 fingerprint,
             }) => {
-                if !open_scope
-                    .as_ref()
-                    .is_some_and(|scope| state.connection_open_matches(open_request_id, scope))
-                {
-                    protocol_registry().discard_pending_connections(&resolved.id);
-                    if let Some(scope) = open_scope.as_ref() {
-                        state.finish_connection_open(open_request_id, scope);
-                    }
+                if !state.connection_open_matches(open_request_id, scope) {
                     log.clone()
                         .field("host", &host)
                         .field("port", port)
@@ -187,7 +190,6 @@ impl ConnectionApplicationService {
                     // attempt: tear it down like a cancelled open instead of
                     // leaking the open scope and parking the runtime state on
                     // "connecting" forever.
-                    protocol_registry().discard_pending_connections(&resolved.id);
                     set_connection_state(
                         state,
                         &resolved.id,
@@ -195,39 +197,28 @@ impl ConnectionApplicationService {
                         ConnectionStatus::Failed,
                         Some(error.clone()),
                     );
-                    if let Some(scope) = open_scope.as_ref() {
-                        state.finish_connection_open(open_request_id, scope);
-                    }
                     log.clone()
                         .field("result", "host_key_challenge_emit_failed")
                         .field("error", &error)
                         .error();
                     return Err(TerminalApiError::from(error));
                 }
+                attempt.awaiting_confirmation = true;
                 Ok(ConnectionOpenResponse::HostKeyChallenge {
                     awaiting: "hostKeyChallenge",
-                    connection_id: resolved.id,
+                    connection_id: resolved.id.clone(),
                     protocol,
                 })
             }
             Err(error) => {
                 if error.is_cancelled() {
-                    if let Some(scope) = open_scope.as_ref() {
-                        state.finish_connection_open(open_request_id, scope);
-                    }
                     log.clone()
                         .field("error_code", error.code)
                         .field("result", "cancelled_open_ignored")
                         .debug();
                     return Err(TerminalApiError::invalid("connection open was cancelled"));
                 }
-                if !open_scope
-                    .as_ref()
-                    .is_some_and(|scope| state.connection_open_matches(open_request_id, scope))
-                {
-                    if let Some(scope) = open_scope.as_ref() {
-                        state.finish_connection_open(open_request_id, scope);
-                    }
+                if !state.connection_open_matches(open_request_id, scope) {
                     log.clone()
                         .field("error_code", error.code)
                         .field("result", "stale_error_ignored")
@@ -246,9 +237,6 @@ impl ConnectionApplicationService {
                     ConnectionStatus::Failed,
                     Some(error.detail.clone()),
                 );
-                if let Some(scope) = open_scope.as_ref() {
-                    state.finish_connection_open(open_request_id, scope);
-                }
                 Err(error.into())
             }
         }
@@ -269,14 +257,19 @@ impl ConnectionApplicationService {
             );
         log.clone().info();
 
+        if request.trust_host_key.unwrap_or(false) == request.accept_host_key_once.unwrap_or(false)
+        {
+            return Err(TerminalApiError::invalid(
+                "expected one SSH host key decision",
+            ));
+        }
+        let id = request
+            .open_request_id
+            .clone()
+            .unwrap_or_else(|| request.connection_id.clone());
         let open_scope = state
-            .current_connection_open_scope(
-                request
-                    .open_request_id
-                    .as_deref()
-                    .unwrap_or(&request.connection_id),
-            )
-            .ok_or_else(|| TerminalApiError::invalid("connection open was superseded"))?;
+            .claim_ssh_challenge(&id, &request.connection_id)
+            .ok_or_else(|| TerminalApiError::invalid("SSH host key challenge expired"))?;
         let open_request = ConnectionOpenRequest {
             connection_id: request.connection_id,
             open_request_id: request.open_request_id,
@@ -291,8 +284,13 @@ impl ConnectionApplicationService {
             vnc_password: None,
             rdp_password: None,
         };
-        let resolved =
-            resolve_connection_request(state, open_request).map_err(TerminalApiError::from)?;
+        let resolved = resolve_connection_request(state, open_request)
+            .inspect_err(|_| state.finish_connection_open(&id, &open_scope))
+            .map_err(TerminalApiError::from)?;
+        if resolved.protocol != ProtocolKind::Ssh {
+            state.finish_connection_open(&id, &open_scope);
+            return Err(TerminalApiError::invalid("SSH target changed"));
+        }
         self.connect(app, state, resolved.with_open_scope(open_scope), log)
             .await
     }

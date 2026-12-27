@@ -51,8 +51,6 @@ pub(crate) trait ProtocolDriver: Send + Sync {
     ) -> Result<(), String> {
         Err("metrics are not supported for this protocol".to_string())
     }
-
-    fn discard_pending_connection(&self, _connection_id: &str) {}
 }
 
 static SSH_DRIVER: SshProtocolDriver = SshProtocolDriver;
@@ -73,10 +71,6 @@ static PROTOCOL_DRIVERS: [&dyn ProtocolDriver; 5] = [
 pub(crate) struct ProtocolRegistry;
 
 impl ProtocolRegistry {
-    pub(crate) fn drivers(&self) -> &'static [&'static dyn ProtocolDriver] {
-        &PROTOCOL_DRIVERS
-    }
-
     pub(crate) fn driver(&self, protocol: ProtocolKind) -> Option<&'static dyn ProtocolDriver> {
         PROTOCOL_DRIVERS
             .iter()
@@ -87,12 +81,6 @@ impl ProtocolRegistry {
     pub(crate) fn require_driver(&self, protocol: ProtocolKind) -> &'static dyn ProtocolDriver {
         self.driver(protocol)
             .expect("ProtocolKind must have a registered ProtocolDriver")
-    }
-
-    pub(crate) fn discard_pending_connections(&self, connection_id: &str) {
-        for driver in self.drivers() {
-            driver.discard_pending_connection(connection_id);
-        }
     }
 }
 

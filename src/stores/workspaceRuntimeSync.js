@@ -7,7 +7,7 @@ export function applyOpenResponseMetadata({
   sessionId = "",
   sessionRegistry,
 }) {
-  if (!sessionId) return;
+  if (!sessionId || sessionRegistry.getBackendSessionId(sessionId) !== response?.sessionId) return;
 
   if (capabilitiesCan(response?.capabilities, "serialBaudDetection")) {
     dispatchConnectionEvent(sessionId, {
@@ -16,7 +16,7 @@ export function applyOpenResponseMetadata({
     });
   }
 
-  sessionRegistry?.setConnectionCapabilities(sessionId, response?.capabilities || null);
-  sessionRegistry?.setSessionVncBridge(sessionId, response?.vncBridge || null);
-  sessionRegistry?.setSessionRdpBridge(sessionId, response?.rdpBridge || null);
+  sessionRegistry.setConnectionCapabilities(sessionId, response?.capabilities || null);
+  sessionRegistry.setSessionVncBridge(sessionId, response?.vncBridge || null);
+  sessionRegistry.setSessionRdpBridge(sessionId, response?.rdpBridge || null);
 }

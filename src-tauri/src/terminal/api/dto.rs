@@ -149,8 +149,8 @@ pub(crate) struct SessionMetricsEnabledCommand {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SessionDetachCommand {
     pub session_id: String,
-    pub channel_id: Option<u64>,
-    pub subscription_id: Option<u64>,
+    pub channel_id: u64,
+    pub subscription_id: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]

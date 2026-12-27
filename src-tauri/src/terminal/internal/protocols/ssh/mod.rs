@@ -1,16 +1,9 @@
 pub(crate) mod jump;
 use super::ssh_host_keys::*;
-use std::{
-    collections::HashMap,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc, OnceLock,
-    },
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 use parking_lot::Mutex;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use crate::{
     credentials::credential_secret_by_id,
@@ -26,15 +19,11 @@ use crate::{
             ssh_client::{RusshClient, SharedSshSession, SshSessionTransport, SshShellTransport},
             telnet::normalize_terminal_type,
             terminal::{spawn_bound_session, BoundSessionOptions},
-            util::{cancelable_open, ensure_open_current, ensure_open_not_cancelled, required},
+            util::{cancelable_open, ensure_open_current, required},
         },
     },
     workspace::{workspace_connection_by_id, ConnectionProfile, JumpHostHop},
 };
-
-static PENDING_SSH_HOST_KEY_CONNECTIONS: OnceLock<Mutex<HashMap<String, SshHostKeyPending>>> =
-    OnceLock::new();
-static PENDING_HOST_KEY_TOKEN: AtomicU64 = AtomicU64::new(0);
 
 /// 挂起的 host key 确认无人应答时，已完成握手的连接不能无限期挂起：
 /// 超时后由清理任务断开并从表中移除。
@@ -48,10 +37,7 @@ struct ResolvedJumpHop {
     allow_legacy_algorithms: bool,
 }
 
-struct SshHostKeyPending {
-    /// 身份令牌：超时清理任务凭它只移除"同一个"pending，避免误删
-    /// 应答后被取代的新条目。
-    token: u64,
+pub(crate) struct SshHostKeyPending {
     session: russh::client::Handle<RusshClient>,
     chain_sessions: Vec<SharedSshSession>,
     host: String,
@@ -95,13 +81,7 @@ struct SshConnectParams {
     cols: u32,
     rows: u32,
     trusted_fingerprint: Option<String>,
-    trust_host_key: bool,
-    accept_host_key_once: bool,
     allow_legacy_algorithms: bool,
-}
-
-fn pending_ssh_connections() -> &'static Mutex<HashMap<String, SshHostKeyPending>> {
-    PENDING_SSH_HOST_KEY_CONNECTIONS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn ssh_client_config(allow_legacy_algorithms: bool) -> russh::client::Config {
@@ -390,57 +370,22 @@ fn resolve_jump_auth(state: &AppState, hop: &JumpHostHop) -> ConnectionResult<ju
     }
 }
 
-fn store_pending_ssh_connection(connection_id: &str, pending: SshHostKeyPending) {
-    let token = pending.token;
-    let mut pending_connections = pending_ssh_connections().lock();
-    if let Some(previous) = pending_connections.insert(connection_id.to_string(), pending) {
-        disconnect_pending_ssh_connection(previous, "host key prompt superseded");
-    }
-    drop(pending_connections);
-    // 用户可能把确认对话框晾在一边：超时后仅当条目仍是同一 pending
-    // （未被应答/取代/取消）才断开并移除。
-    let connection_id = connection_id.to_string();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(PENDING_HOST_KEY_TIMEOUT).await;
-        let expired = {
-            let mut pending_connections = pending_ssh_connections().lock();
-            match pending_connections.get(&connection_id) {
-                Some(current) if current.token == token => {
-                    pending_connections.remove(&connection_id)
-                }
-                _ => None,
-            }
-        };
-        if let Some(expired) = expired {
-            log::info!(target: "ssh.connect", "ssh host key prompt for {connection_id} expired unanswered");
-            disconnect_pending_ssh_connection(expired, "host key prompt timed out");
-        }
-    });
-}
-
-fn take_pending_ssh_connection(connection_id: &str) -> Option<SshHostKeyPending> {
-    pending_ssh_connections().lock().remove(connection_id)
-}
-
-fn disconnect_pending_ssh_connection(pending: SshHostKeyPending, reason: &'static str) {
-    tauri::async_runtime::spawn(async move {
-        let _ = pending
-            .session
-            .disconnect(russh::Disconnect::ByApplication, reason, "")
-            .await;
-        for session in pending.chain_sessions {
-            let _ = session
-                .lock()
-                .await
+impl SshHostKeyPending {
+    pub(crate) fn disconnect(self, reason: &'static str) {
+        let pending = self;
+        tauri::async_runtime::spawn(async move {
+            let _ = pending
+                .session
                 .disconnect(russh::Disconnect::ByApplication, reason, "")
                 .await;
-        }
-    });
-}
-
-pub(crate) fn discard_pending_ssh_connection(connection_id: &str) {
-    if let Some(pending) = pending_ssh_connections().lock().remove(connection_id) {
-        disconnect_pending_ssh_connection(pending, "connection closed");
+            for session in pending.chain_sessions {
+                let _ = session
+                    .lock()
+                    .await
+                    .disconnect(russh::Disconnect::ByApplication, reason, "")
+                    .await;
+            }
+        });
     }
 }
 
@@ -476,8 +421,6 @@ async fn connect_ssh_async(params: SshConnectParams) -> ConnectionResult<SshConn
         cols,
         rows,
         trusted_fingerprint,
-        trust_host_key,
-        accept_host_key_once,
         allow_legacy_algorithms,
     } = params;
 
@@ -526,24 +469,20 @@ async fn connect_ssh_async(params: SshConnectParams) -> ConnectionResult<SshConn
     let key_trusted = trusted_fingerprint.as_deref() == Some(&host_key.fingerprint);
     if !key_trusted {
         log::warn!(target: "ssh.connect", "ssh host key is not trusted for {host}:{port}");
-        if !trust_host_key && !accept_host_key_once {
-            return Ok(SshConnectOutcome::HostKeyPrompt {
-                pending: SshHostKeyPending {
-                    token: PENDING_HOST_KEY_TOKEN.fetch_add(1, Ordering::Relaxed),
-                    session,
-                    chain_sessions: Vec::new(),
-                    host: host.clone(),
-                    port,
-                    fingerprint: host_key.fingerprint.clone(),
-                    allow_legacy_algorithms,
-                },
-                host,
+        return Ok(SshConnectOutcome::HostKeyPrompt {
+            pending: SshHostKeyPending {
+                session,
+                chain_sessions: Vec::new(),
+                host: host.clone(),
                 port,
-                algorithm: host_key.algorithm,
-                fingerprint: host_key.fingerprint,
-            });
-        }
-        log::info!(target: "ssh.connect", "accepting ssh host key for {host}:{port}");
+                fingerprint: host_key.fingerprint.clone(),
+                allow_legacy_algorithms,
+            },
+            host,
+            port,
+            algorithm: host_key.algorithm,
+            fingerprint: host_key.fingerprint,
+        });
     }
 
     authenticate_russh_session(&mut session, &username, auth, allow_legacy_algorithms).await?;
@@ -674,8 +613,6 @@ async fn connect_via_jump_chain(
         cols,
         rows,
         trusted_fingerprint,
-        trust_host_key,
-        accept_host_key_once,
         allow_legacy_algorithms,
     } = params;
 
@@ -725,10 +662,9 @@ async fn connect_via_jump_chain(
     })?;
 
     let key_trusted = trusted_fingerprint.as_deref() == Some(&host_key.fingerprint);
-    if !key_trusted && !trust_host_key && !accept_host_key_once {
+    if !key_trusted {
         return Ok(SshConnectOutcome::HostKeyPrompt {
             pending: SshHostKeyPending {
-                token: PENDING_HOST_KEY_TOKEN.fetch_add(1, Ordering::Relaxed),
                 session,
                 chain_sessions,
                 host: host.clone(),
@@ -890,8 +826,27 @@ async fn connect_new_ssh_session(
             algorithm,
             fingerprint,
         } => {
-            ensure_open_not_cancelled(request)?;
-            store_pending_ssh_connection(&request.id, pending);
+            let mut scope = request
+                .open_scope
+                .clone()
+                .ok_or_else(ConnectionError::cancelled)?;
+            let id = request
+                .open_request_id
+                .as_deref()
+                .unwrap_or(&request.id)
+                .to_owned();
+            if !state.park_ssh_challenge(&id, &scope, pending) {
+                return Err(ConnectionError::cancelled());
+            }
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if tokio::time::timeout(PENDING_HOST_KEY_TIMEOUT, scope.cancelled())
+                    .await
+                    .is_err()
+                {
+                    app.state::<AppState>().expire_ssh_challenge(&id, &scope);
+                }
+            });
             SshOpenResolution::HostKeyPrompt(ConnectionOpenResult::HostKeyPrompt {
                 host,
                 port,
@@ -1053,26 +1008,23 @@ impl SshConnectionFactory {
         let cols = request.cols.unwrap_or(80).clamp(1, 1_000);
         let rows = request.rows.unwrap_or(24).clamp(1, 1_000);
 
-        let pending = if trust_host_key || accept_host_key_once {
-            take_pending_ssh_connection(&request.id).and_then(|pending| {
-                if pending.host == host && pending.port == port {
-                    Some(pending)
-                } else {
-                    disconnect_pending_ssh_connection(pending, "host key decision did not match");
-                    None
-                }
-            })
-        } else {
-            if let Some(pending) = take_pending_ssh_connection(&request.id) {
-                disconnect_pending_ssh_connection(pending, "host key prompt restarted");
+        // 确认只对展示该指纹的握手有效。过期后必须重新发起连接和确认。
+        let connected = if trust_host_key || accept_host_key_once {
+            let request_id = request.open_request_id.as_deref().unwrap_or(&request.id);
+            let pending = request
+                .open_scope
+                .as_ref()
+                .and_then(|scope| state.take_ssh_challenge(request_id, scope))
+                .ok_or_else(|| {
+                    ConnectionError::connection_not_active("SSH host key challenge expired")
+                })?;
+            if pending.host != host || pending.port != port {
+                pending.disconnect("host key decision did not match");
+                return Err(ConnectionError::connection_not_active("SSH target changed"));
             }
-            None
-        };
-
-        let connected = if let Some(pending) = pending {
             cancelable_open(
                 &request,
-                connect_pending_ssh_async(pending, &username, auth, &term, cols, rows),
+                connect_pending_ssh_async(*pending, &username, auth, &term, cols, rows),
             )
             .await?
         } else {
@@ -1092,8 +1044,6 @@ impl SshConnectionFactory {
                         cols,
                         rows,
                         trusted_fingerprint: trusted_fp_for_task,
-                        trust_host_key,
-                        accept_host_key_once,
                         allow_legacy_algorithms,
                     },
                 ),
@@ -1266,6 +1216,39 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn simultaneous_host_key_prompts_are_bound_to_their_own_handshakes() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::state::AppState::new(
+            crate::storage::Store::open(dir.path()).unwrap(),
+            crate::paths::AppPaths::for_tests(dir.path().into()),
+        );
+        let pending = async |fingerprint: &str| super::SshHostKeyPending {
+            session: connect_test_client(false).await,
+            host: "example".into(),
+            port: 22,
+            chain_sessions: vec![],
+            fingerprint: fingerprint.into(),
+            allow_legacy_algorithms: false,
+        };
+        let a = state.begin_connection_open("a", "profile");
+        let b = state.begin_connection_open("b", "profile");
+        assert!(state.park_ssh_challenge("a", &a, pending("first").await));
+        assert!(state.park_ssh_challenge("b", &b, pending("second").await));
+        assert!(state.claim_ssh_challenge("b", "wrong").is_none());
+        state.expire_ssh_challenge("a", &a);
+        assert!(state.claim_ssh_challenge("a", "profile").is_none());
+        let claim = state.claim_ssh_challenge("b", "profile").unwrap();
+        assert!(state.claim_ssh_challenge("b", "profile").is_none());
+        state.expire_ssh_challenge("b", &b);
+        assert!(state.take_ssh_challenge("b", &a).is_none());
+        let session = state.take_ssh_challenge("b", &claim).unwrap();
+        assert_eq!(session.fingerprint, "second");
+        assert!(state.take_ssh_challenge("b", &claim).is_none());
+        session.disconnect("test finished");
+        state.finish_connection_open("b", &claim);
     }
 
     #[tokio::test]

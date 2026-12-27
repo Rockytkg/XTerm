@@ -380,7 +380,6 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     connectionRuntime,
     getConnection,
     getSessionInstance,
-    createSessionInstance,
     createPendingSessionInstance,
     bindSessionInstanceToTerminalSession,
     clearSessionInstanceTerminalSession,

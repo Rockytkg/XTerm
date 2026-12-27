@@ -2,7 +2,6 @@ use std::{collections::HashMap, future::Future, pin::Pin, sync::Arc, time::Durat
 
 use parking_lot::{Mutex, MutexGuard};
 use serde::Serialize;
-use tauri::ipc::Channel;
 use tokio::sync::watch;
 
 use crate::{
@@ -11,11 +10,36 @@ use crate::{
     proxy::ProxyManager,
     storage::Store,
     terminal::{
-        api::dto::TerminalSessionChannelPayload,
         internal::{trzsz::TrzszRuntime, ResolvedConnection, TerminalSession},
-        runtime_registry::{MonitorTaskSlot, TerminalOutputSubscription, TerminalRuntimeRegistry},
+        runtime_registry::{MonitorTaskSlot, TerminalRuntimeRegistry},
     },
 };
+
+// 初始化和缓存共享同一个取消信号。关闭后在途初始化只能写入已失效的槽位。
+#[derive(Default)]
+pub(crate) struct SftpSlot {
+    session: tokio::sync::OnceCell<SftpSession>,
+    closed: tokio_util::sync::CancellationToken,
+}
+
+impl SftpSlot {
+    pub(crate) async fn get_or_init<F, Fut>(&self, open: F) -> Result<SftpSession, String>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<russh_sftp::client::SftpSession, String>>,
+    {
+        let init = self.session.get_or_try_init(|| async {
+            open()
+                .await
+                .map(|client| SftpSession::new(client, self.closed.clone()))
+        });
+        self.closed
+            .run_until_cancelled(init)
+            .await
+            .ok_or_else(|| "SFTP session is closed".to_string())?
+            .cloned()
+    }
+}
 
 /// Serialized async handle for a cached SFTP subsystem.
 #[derive(Clone)]
@@ -63,10 +87,13 @@ fn sftp_error_is_fatal(error: &str) -> bool {
 }
 
 impl SftpSession {
-    pub fn new(sftp: russh_sftp::client::SftpSession) -> Self {
+    fn new(
+        sftp: russh_sftp::client::SftpSession,
+        closed: tokio_util::sync::CancellationToken,
+    ) -> Self {
         let session = Self {
             inner: Arc::new(tokio::sync::Mutex::new(sftp)),
-            closed: Default::default(),
+            closed,
         };
         session.spawn_keepalive();
         session
@@ -157,13 +184,13 @@ impl SftpSession {
         tokio::spawn(async move {
             const SFTP_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
             loop {
-                tokio::time::sleep(SFTP_KEEPALIVE_INTERVAL).await;
-                if session.is_closed() {
-                    break;
-                }
-                let result = {
+                let probe = async {
+                    tokio::time::sleep(SFTP_KEEPALIVE_INTERVAL).await;
                     let sftp = session.inner.lock().await;
                     tokio::time::timeout(Duration::from_secs(10), sftp.metadata(".")).await
+                };
+                let Some(result) = session.closed.run_until_cancelled(probe).await else {
+                    break;
                 };
                 match result {
                     Ok(Ok(_)) => {}
@@ -239,14 +266,6 @@ pub struct ConnectionRuntimeState {
     pub last_error: Option<String>,
 }
 
-#[derive(Clone, Debug)]
-pub struct SessionRuntimeState {
-    pub lifecycle_state: String,
-    pub active_channel_id: Option<u64>,
-    pub next_channel_id: u64,
-    pub next_subscription_id: u64,
-}
-
 /// Acquires a lock on the given mutex. Because `parking_lot::Mutex` never
 /// poisons on panic, this cannot fail.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -266,20 +285,30 @@ pub struct AppState {
     proxy_operation_lock: Arc<tokio::sync::Mutex<()>>,
     file_service: Mutex<FileServiceManager>,
     file_service_operation_lock: Arc<tokio::sync::Mutex<()>>,
-    terminal: TerminalRuntimeRegistry,
+    pub(crate) terminal: TerminalRuntimeRegistry,
     transient_connections: Mutex<HashMap<String, ResolvedConnection>>,
     connection_runtime: Mutex<HashMap<String, ConnectionRuntimeState>>,
     connection_open_scopes: Mutex<HashMap<String, ConnectionOpenState>>,
     temporary_host_keys: Mutex<HashMap<String, TemporaryHostKeyTrust>>,
     pub(crate) previews: crate::terminal::internal::preview::Registry,
-    sftp_sessions: Mutex<HashMap<String, SftpSession>>,
-    sftp_session_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    sftp_sessions: Mutex<HashMap<String, Arc<SftpSlot>>>,
     trzsz_runtime: Mutex<TrzszRuntime>,
 }
 
 struct ConnectionOpenState {
+    connection_id: String,
+    pending_ssh: Option<Box<crate::terminal::internal::SshHostKeyPending>>,
+    authenticating: bool,
     guard: Arc<()>,
     cancel: watch::Sender<bool>,
+}
+
+impl Drop for ConnectionOpenState {
+    fn drop(&mut self) {
+        if let Some(pending) = self.pending_ssh.take() {
+            pending.disconnect("host key confirmation ended");
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -332,7 +361,6 @@ impl AppState {
             temporary_host_keys: Mutex::new(HashMap::new()),
             previews: Default::default(),
             sftp_sessions: Mutex::new(HashMap::new()),
-            sftp_session_locks: Mutex::new(HashMap::new()),
             trzsz_runtime: Mutex::new(TrzszRuntime::default()),
         }
     }
@@ -461,9 +489,7 @@ impl AppState {
     }
 
     pub fn connection_id_for_session(&self, session_id: &str) -> Option<String> {
-        lock(&self.terminal.session_connections)
-            .get(session_id)
-            .cloned()
+        self.terminal.connection_id_for_session(session_id)
     }
 
     pub fn unbind_session_connection(&self, session_id: &str) -> Option<String> {
@@ -535,26 +561,76 @@ impl AppState {
         previous
     }
 
-    pub fn begin_connection_open(&self, connection_id: &str) -> ConnectionOpenScope {
-        let mut scopes = lock(&self.connection_open_scopes);
-        if let Some(previous) = scopes.remove(connection_id) {
-            let _ = previous.cancel.send(true);
-        }
+    pub fn begin_connection_open(
+        &self,
+        request_id: &str,
+        connection_id: &str,
+    ) -> ConnectionOpenScope {
         let (cancel, receiver) = watch::channel(false);
         let guard = Arc::new(());
-        scopes.insert(
-            connection_id.to_string(),
+        let previous = lock(&self.connection_open_scopes).insert(
+            request_id.to_string(),
             ConnectionOpenState {
+                connection_id: connection_id.into(),
                 guard: guard.clone(),
                 cancel,
+                pending_ssh: None,
+                authenticating: false,
             },
         );
-        logging::event("state.connection_runtime", "connection_open.begin")
-            .field("connection_id", connection_id)
-            .debug();
+        if let Some(previous) = previous {
+            previous.cancel.send_replace(true);
+        }
         ConnectionOpenScope {
             guard,
             cancel: receiver,
+        }
+    }
+
+    pub fn has_connection_open(&self, connection_id: &str) -> bool {
+        lock(&self.connection_open_scopes)
+            .values()
+            .any(|entry| entry.connection_id == connection_id)
+    }
+
+    pub(crate) fn park_ssh_challenge(
+        &self,
+        request_id: &str,
+        scope: &ConnectionOpenScope,
+        pending: crate::terminal::internal::SshHostKeyPending,
+    ) -> bool {
+        let mut opens = lock(&self.connection_open_scopes);
+        if let Some(entry) = opens.get_mut(request_id).filter(|entry| {
+            scope.matches(&entry.guard) && entry.pending_ssh.is_none() && !entry.authenticating
+        }) {
+            entry.pending_ssh = Some(Box::new(pending));
+            return true;
+        }
+        drop(opens);
+        pending.disconnect("connection superseded");
+        false
+    }
+
+    pub(crate) fn take_ssh_challenge(
+        &self,
+        request_id: &str,
+        scope: &ConnectionOpenScope,
+    ) -> Option<Box<crate::terminal::internal::SshHostKeyPending>> {
+        lock(&self.connection_open_scopes)
+            .get_mut(request_id)
+            .filter(|entry| entry.authenticating && scope.matches(&entry.guard))?
+            .pending_ssh
+            .take()
+    }
+
+    pub(crate) fn expire_ssh_challenge(&self, request_id: &str, scope: &ConnectionOpenScope) {
+        let mut opens = lock(&self.connection_open_scopes);
+        if opens.get(request_id).is_some_and(|entry| {
+            scope.matches(&entry.guard) && !entry.authenticating && entry.pending_ssh.is_some()
+        }) {
+            let expired = opens.remove(request_id);
+            drop(opens);
+            drop(expired);
         }
     }
 
@@ -574,134 +650,54 @@ impl AppState {
             .is_some_and(|current| !*current.cancel.borrow() && scope.matches(&current.guard))
     }
 
-    pub fn current_connection_open_scope(
+    pub fn claim_ssh_challenge(
         &self,
+        request_id: &str,
         connection_id: &str,
     ) -> Option<ConnectionOpenScope> {
-        lock(&self.connection_open_scopes)
-            .get(connection_id)
-            .filter(|scope| !*scope.cancel.borrow())
-            .map(|scope| ConnectionOpenScope {
-                guard: scope.guard.clone(),
-                cancel: scope.cancel.subscribe(),
-            })
+        let mut opens = lock(&self.connection_open_scopes);
+        let entry = opens.get_mut(request_id)?;
+        if entry.connection_id != connection_id
+            || entry.authenticating
+            || entry.pending_ssh.is_none()
+        {
+            return None;
+        }
+        entry.authenticating = true;
+        Some(ConnectionOpenScope {
+            guard: entry.guard.clone(),
+            cancel: entry.cancel.subscribe(),
+        })
     }
 
-    pub fn finish_connection_open(&self, connection_id: &str, scope: &ConnectionOpenScope) {
-        let mut scopes = lock(&self.connection_open_scopes);
-        let removed = scopes
-            .get(connection_id)
-            .is_some_and(|current| scope.matches(&current.guard));
-        if removed {
-            scopes.remove(connection_id);
-            logging::event("state.connection_runtime", "connection_open.finish")
-                .field("connection_id", connection_id)
-                .debug();
+    pub fn finish_connection_open(&self, request_id: &str, scope: &ConnectionOpenScope) {
+        let mut opens = lock(&self.connection_open_scopes);
+        if opens
+            .get(request_id)
+            .is_some_and(|entry| scope.matches(&entry.guard))
+        {
+            let finished = opens.remove(request_id);
+            drop(opens);
+            drop(finished);
         }
     }
 
-    pub fn cancel_connection_open(&self, connection_id: &str) {
-        let mut scopes = lock(&self.connection_open_scopes);
-        let previous = scopes.remove(connection_id);
-        if let Some(previous) = previous.as_ref() {
-            let _ = previous.cancel.send(true);
+    pub fn cancel_connection_open(&self, request_id: &str, connection_id: &str) {
+        let mut opens = lock(&self.connection_open_scopes);
+        if opens
+            .get(request_id)
+            .is_some_and(|entry| entry.connection_id == connection_id)
+        {
+            let previous = opens.remove(request_id);
+            drop(opens);
+            if let Some(previous) = previous {
+                previous.cancel.send_replace(true);
+            }
         }
-        logging::event("state.connection_runtime", "connection_open.cancel")
-            .field("connection_id", connection_id)
-            .field("cancelled", previous.is_some())
-            .debug();
     }
 
     pub fn connection_runtime(&self, connection_id: &str) -> Option<ConnectionRuntimeState> {
         lock(&self.connection_runtime).get(connection_id).cloned()
-    }
-
-    pub fn set_session_lifecycle(
-        &self,
-        session_id: &str,
-        lifecycle_state: impl Into<String>,
-    ) -> Option<SessionRuntimeState> {
-        let mut runtime = lock(&self.terminal.session_runtime);
-        let next_channel_id = runtime
-            .get(session_id)
-            .map(|value| value.next_channel_id)
-            .unwrap_or(1);
-        let next_subscription_id = runtime
-            .get(session_id)
-            .map(|value| value.next_subscription_id)
-            .unwrap_or(1);
-        let active_channel_id = runtime
-            .get(session_id)
-            .and_then(|value| value.active_channel_id);
-        let previous = runtime.insert(
-            session_id.to_string(),
-            SessionRuntimeState {
-                lifecycle_state: lifecycle_state.into(),
-                active_channel_id,
-                next_channel_id,
-                next_subscription_id,
-            },
-        );
-        if let Some(current) = runtime.get(session_id) {
-            logging::event("state.session_runtime", "session_lifecycle.set")
-                .field("session_id", session_id)
-                .field("lifecycle_state", &current.lifecycle_state)
-                .maybe_field("active_channel_id", current.active_channel_id)
-                .field("next_channel_id", current.next_channel_id)
-                .debug();
-        }
-        previous
-    }
-
-    pub fn session_runtime(&self, session_id: &str) -> Option<SessionRuntimeState> {
-        lock(&self.terminal.session_runtime)
-            .get(session_id)
-            .cloned()
-    }
-
-    /// Atomically returns the active channel or allocates a new one under the
-    /// same lock. The `bool` is true when an already-active channel was
-    /// returned, so concurrent attaches cannot both allocate fresh channels.
-    pub fn activate_session_channel(&self, session_id: &str) -> (u64, bool) {
-        let mut runtime = lock(&self.terminal.session_runtime);
-        let entry = runtime
-            .entry(session_id.to_string())
-            .or_insert(SessionRuntimeState {
-                lifecycle_state: "pending".to_string(),
-                active_channel_id: None,
-                next_channel_id: 1,
-                next_subscription_id: 1,
-            });
-        if let Some(active_channel_id) = entry.active_channel_id {
-            return (active_channel_id, true);
-        }
-        let channel_id = entry.next_channel_id;
-        entry.next_channel_id = entry.next_channel_id.saturating_add(1).max(1);
-        entry.active_channel_id = Some(channel_id);
-        logging::event("state.session_runtime", "session_channel.activate")
-            .field("session_id", session_id)
-            .field("channel_id", channel_id)
-            .debug();
-        (channel_id, false)
-    }
-
-    pub fn deactivate_session_channel(
-        &self,
-        session_id: &str,
-        channel_id: Option<u64>,
-    ) -> Option<u64> {
-        let mut runtime = lock(&self.terminal.session_runtime);
-        let entry = runtime.get_mut(session_id)?;
-        if channel_id.is_some() && entry.active_channel_id != channel_id {
-            return entry.active_channel_id;
-        }
-        let previous = entry.active_channel_id.take();
-        logging::event("state.session_runtime", "session_channel.deactivate")
-            .field("session_id", session_id)
-            .maybe_field("channel_id", channel_id)
-            .maybe_field("previous_channel_id", previous)
-            .debug();
-        previous
     }
 
     pub fn session_ids_for_connection(&self, connection_id: &str) -> Vec<String> {
@@ -780,211 +776,30 @@ impl AppState {
         lock(&self.temporary_host_keys).remove(connection_id);
     }
 
-    pub fn sftp_session(&self, session_id: &str) -> Option<SftpSession> {
-        lock(&self.sftp_sessions).get(session_id).cloned()
-    }
-
-    pub fn sftp_session_lock(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
-        lock(&self.sftp_session_locks)
-            .entry(session_id.to_string())
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-            .clone()
-    }
-
-    pub fn bind_sftp_session(&self, session_id: &str, session: SftpSession) {
-        lock(&self.sftp_sessions).insert(session_id.to_string(), session);
-        logging::event("state.sftp", "sftp_session.bind")
-            .field("session_id", session_id)
-            .debug();
+    pub(crate) fn sftp_slot(&self, session_id: &str) -> Result<Arc<SftpSlot>, String> {
+        // 与终端移除互斥，避免结束后重新注册孤立的 SFTP 初始化任务。
+        let sessions = self.sessions();
+        if !sessions
+            .get(session_id)
+            .is_some_and(|session| session.capabilities.sftp)
+        {
+            return Err("SFTP session is closed".into());
+        }
+        let mut slots = lock(&self.sftp_sessions);
+        let slot = slots.entry(session_id.into()).or_default();
+        if slot.closed.is_cancelled() {
+            self.previews.disconnect(session_id);
+            *slot = Arc::default();
+        }
+        Ok(slot.clone())
     }
 
     pub fn remove_sftp_session(&self, session_id: &str) {
-        lock(&self.sftp_session_locks).remove(session_id);
-        self.invalidate_sftp_session(session_id);
-    }
-
-    pub(crate) fn invalidate_sftp_session(&self, session_id: &str) {
-        if let Some(session) = lock(&self.sftp_sessions).remove(session_id) {
-            session.close();
+        let mut slots = lock(&self.sftp_sessions);
+        if let Some(slot) = slots.remove(session_id) {
+            slot.closed.cancel();
             self.previews.disconnect(session_id);
-            logging::event("state.sftp", "sftp_session.invalidate")
-                .field("session_id", session_id)
-                .debug();
         }
-    }
-
-    pub fn reserve_terminal_output_subscription(
-        &self,
-        session_id: &str,
-        channel: Channel<TerminalSessionChannelPayload>,
-    ) -> u64 {
-        let subscription_id = {
-            let mut runtime = lock(&self.terminal.session_runtime);
-            let entry = runtime
-                .entry(session_id.to_string())
-                .or_insert(SessionRuntimeState {
-                    lifecycle_state: "pending".to_string(),
-                    active_channel_id: None,
-                    next_channel_id: 1,
-                    next_subscription_id: 1,
-                });
-            let id = entry.next_subscription_id;
-            entry.next_subscription_id = entry.next_subscription_id.saturating_add(1).max(1);
-            id
-        };
-        logging::event(
-            "state.terminal_output",
-            "terminal_output_subscription.reserve",
-        )
-        .field("session_id", session_id)
-        .field("subscription_id", subscription_id)
-        .debug();
-        lock(&self.terminal.output_subscriptions)
-            .entry(session_id.to_string())
-            .or_default()
-            .insert(
-                subscription_id,
-                TerminalOutputSubscription {
-                    session_id: session_id.to_string(),
-                    channel_id: None,
-                    channel,
-                },
-            );
-        subscription_id
-    }
-
-    pub fn bind_terminal_output_lease(
-        &self,
-        session_id: &str,
-        subscription_id: u64,
-        channel_id: u64,
-    ) -> bool {
-        let assigned = lock(&self.terminal.output_subscriptions)
-            .get_mut(session_id)
-            .and_then(|session_channels| session_channels.get_mut(&subscription_id))
-            .map(|subscription| {
-                subscription.channel_id = Some(channel_id);
-            })
-            .is_some();
-        if assigned {
-            logging::event("state.terminal_output", "terminal_output_lease.bind")
-                .field("session_id", session_id)
-                .field("subscription_id", subscription_id)
-                .field("channel_id", channel_id)
-                .debug();
-        }
-        assigned
-    }
-
-    pub fn release_terminal_output_subscription(&self, session_id: &str, subscription_id: u64) {
-        let mut channels = lock(&self.terminal.output_subscriptions);
-        let removed = channels
-            .get_mut(session_id)
-            .and_then(|session_channels| session_channels.remove(&subscription_id));
-        if channels
-            .get(session_id)
-            .is_some_and(|session_channels| session_channels.is_empty())
-        {
-            channels.remove(session_id);
-        }
-        if removed.is_some() {
-            logging::event(
-                "state.terminal_output",
-                "terminal_output_subscription.release",
-            )
-            .field("session_id", session_id)
-            .field("subscription_id", subscription_id)
-            .debug();
-        }
-    }
-
-    pub fn remove_terminal_output_channels(&self, session_id: &str) {
-        if lock(&self.terminal.output_subscriptions)
-            .remove(session_id)
-            .is_some()
-        {
-            logging::event(
-                "state.terminal_output",
-                "terminal_output_channels.remove_session",
-            )
-            .field("session_id", session_id)
-            .debug();
-        }
-    }
-
-    pub fn send_terminal_output(
-        &self,
-        session_id: &str,
-        payload: TerminalSessionChannelPayload,
-    ) -> usize {
-        let targets = {
-            let channels = lock(&self.terminal.output_subscriptions);
-            channels
-                .get(session_id)
-                .map(|session_channels| {
-                    session_channels
-                        .iter()
-                        .filter(|(_, subscription)| subscription.accepts(&payload))
-                        .map(|(subscription_id, subscription)| {
-                            (*subscription_id, subscription.clone())
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
-        };
-        if targets.is_empty() {
-            return 0;
-        }
-
-        let mut delivered = 0_usize;
-        let mut failed = Vec::new();
-        let mut payload = Some(payload);
-        let target_count = targets.len();
-        for (index, (subscription_id, subscription)) in targets.into_iter().enumerate() {
-            // Channel::send consumes its payload. Move the original into the
-            // final subscriber and clone only for earlier fan-out targets;
-            // the common single-subscriber path is therefore allocation-free
-            // for the large terminal data fields.
-            let outbound = if index + 1 == target_count {
-                payload
-                    .take()
-                    .expect("terminal output payload must remain for final subscriber")
-            } else {
-                payload
-                    .as_ref()
-                    .expect("terminal output payload must remain during fan-out")
-                    .clone()
-            };
-            match subscription.send(outbound) {
-                Ok(()) => {
-                    delivered = delivered.saturating_add(1);
-                }
-                Err(error) => {
-                    logging::event(
-                        "state.terminal_output",
-                        "terminal_output_channel.send_failed",
-                    )
-                    .field("session_id", session_id)
-                    .field("subscription_id", subscription_id)
-                    .field("error", error.to_string())
-                    .warn();
-                    failed.push(subscription_id);
-                }
-            }
-        }
-
-        if !failed.is_empty() {
-            let mut channels = lock(&self.terminal.output_subscriptions);
-            if let Some(session_channels) = channels.get_mut(session_id) {
-                for subscription_id in failed {
-                    session_channels.remove(&subscription_id);
-                }
-                if session_channels.is_empty() {
-                    channels.remove(session_id);
-                }
-            }
-        };
-        delivered
     }
 
     pub fn trzsz_runtime(&self) -> MutexGuard<'_, TrzszRuntime> {
@@ -1004,6 +819,106 @@ mod tests {
         let store = crate::storage::Store::open(&dir).expect("temp store should open");
         let state = AppState::new(store, crate::paths::AppPaths::for_tests(dir.clone()));
         (state, dir)
+    }
+
+    #[test]
+    fn open_requests_are_scoped_to_their_tab_and_generation() {
+        let (state, dir) = temp_app_state();
+        let old = state.begin_connection_open("tab-a", "profile");
+        let other = state.begin_connection_open("tab-b", "profile");
+        let new = state.begin_connection_open("tab-a", "profile");
+        assert!(old.is_cancelled());
+        state.finish_connection_open("tab-a", &old);
+        state.cancel_connection_open("tab-a", "other-profile");
+        assert!(state.connection_open_matches("tab-a", &new));
+        state.cancel_connection_open("tab-a", "profile");
+        assert!(new.is_cancelled());
+        assert!(state.connection_open_matches("tab-b", &other));
+        assert!(state.has_connection_open("profile"));
+        state.finish_connection_open("tab-b", &other);
+        assert!(!state.has_connection_open("profile"));
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn terminal_attach_cancellation_and_dropped_replies_release_the_channel() {
+        use crate::terminal::{
+            domain::ConnectionCapabilities,
+            internal::{SessionCommand, TerminalSession},
+            session_service,
+        };
+        let (state, dir) = temp_app_state();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        state.bind_session_connection("s", "c");
+        state.sessions().insert(
+            "s".into(),
+            TerminalSession {
+                tx,
+                input_budget: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+                capabilities: ConnectionCapabilities::ssh(),
+                resources: Default::default(),
+                worker: std::sync::Arc::new(tokio::spawn(async {})),
+            },
+        );
+        let old = state.sftp_slot("s").unwrap();
+        let mut init = Box::pin(old.get_or_init(std::future::pending));
+        tokio::select! { biased; _ = &mut init => panic!("unexpected completion"), _ = tokio::task::yield_now() => {} }
+        state.remove_sftp_session("s");
+        assert!(init.await.is_err());
+        assert!(old.closed.is_cancelled());
+        let next = state.sftp_slot("s").unwrap();
+        old.closed.cancel();
+        assert!(!next.closed.is_cancelled());
+        let service = session_service();
+        let attach = || service.attach(&state, "s", tauri::ipc::Channel::new(|_| Ok(())));
+        let mut first = Box::pin(attach());
+        let command =
+            tokio::select! { result = &mut first => panic!("{result:?}"), cmd = rx.recv() => cmd };
+        let Some(SessionCommand::Activate { reply, .. }) = command else {
+            panic!()
+        };
+        let mut second = Box::pin(attach());
+        tokio::select! { biased; result = &mut second => panic!("{result:?}"), _ = tokio::task::yield_now() => {} }
+        assert!(rx.try_recv().is_err());
+        drop(first);
+        assert!(reply.send(Ok(())).is_err());
+        let worker = async {
+            let Some(SessionCommand::Activate { reply, .. }) = rx.recv().await else {
+                panic!()
+            };
+            drop(reply);
+        };
+        let (result, ()) = tokio::join!(second, worker);
+        assert!(result.is_err());
+        assert_eq!(state.terminal.active_session_channel("s"), None);
+        let (lease, ()) = tokio::join!(attach(), async {
+            let Some(SessionCommand::Activate { reply, .. }) = rx.recv().await else {
+                panic!()
+            };
+            reply.send(Ok(())).unwrap();
+        });
+        let lease = lease.unwrap();
+        let sibling = attach().await.unwrap();
+        assert!(sibling.already_active);
+        let detach = |id| service.detach(&state, "s", lease.channel_id, id);
+        detach(lease.subscription_id).await.unwrap();
+        detach(lease.subscription_id).await.unwrap();
+        assert!(rx.try_recv().is_err());
+        let (result, ()) = tokio::join!(detach(sibling.subscription_id), async {
+            let Some(SessionCommand::Deactivate { reply, .. }) = rx.recv().await else {
+                panic!()
+            };
+            drop(reply);
+        });
+        assert!(result.is_err());
+        assert_eq!(state.terminal.active_session_channel("s"), None);
+        let session = state.sessions().remove("s");
+        state.release_session_resources("s", session.as_ref());
+        assert!(next.closed.is_cancelled());
+        assert!(state.sftp_slot("s").is_err());
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

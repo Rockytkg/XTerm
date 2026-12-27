@@ -51,7 +51,7 @@ pub(crate) use core::{
 pub(crate) use rdp::RdpConnectionFactory;
 pub(crate) use serial::{remember_baud, SerialConnectionFactory};
 pub(crate) use sftp::cancel_sftp_transfers_for_session;
-pub(crate) use ssh::{discard_pending_ssh_connection, SshConnectionFactory};
+pub(crate) use ssh::{SshConnectionFactory, SshHostKeyPending};
 pub(crate) use ssh_aux::run_runtime_metrics_monitor;
 pub(crate) use telnet::TelnetConnectionFactory;
 pub(crate) use terminal::shutdown_all_sessions;

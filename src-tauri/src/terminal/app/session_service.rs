@@ -4,6 +4,7 @@ use crate::{
     logging,
     state::AppState,
     terminal::{
+        api::dto::{SessionAttachResult, TerminalSessionChannelPayload},
         domain::{ConnectionCapabilities, TerminalApiError},
         internal::{
             core::{SessionInput, INPUT_BUDGET},
@@ -19,10 +20,25 @@ const SESSION_COMMAND_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone, Copy, Default)]
 pub(crate) struct SessionApplicationService;
 
-pub(crate) struct TerminalChannelLease {
-    pub(crate) connection_id: String,
-    pub(crate) channel_id: u64,
-    pub(crate) already_active: bool,
+// IPC 取消、超时和 worker 退出也必须回收订阅。最后一次 detach 要等尾输出发送后再释放。
+struct SubscriptionCleanup<'a> {
+    state: &'a AppState,
+    session_id: &'a str,
+    channel_id: u64,
+    subscription_id: u64,
+    armed: bool,
+}
+
+impl Drop for SubscriptionCleanup<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.state.terminal.release_terminal_output_subscription(
+                self.session_id,
+                self.channel_id,
+                self.subscription_id,
+            );
+        }
+    }
 }
 
 pub(crate) struct SessionResizeRequest {
@@ -85,9 +101,7 @@ impl<'a> SessionCommandBus<'a> {
     }
 
     fn active_channel(&self, session_id: &str) -> Option<u64> {
-        self.state
-            .session_runtime(session_id)
-            .and_then(|runtime| runtime.active_channel_id)
+        self.state.terminal.active_session_channel(session_id)
     }
 
     fn channel_is_active(&self, session_id: &str, channel_id: Option<u64>) -> bool {
@@ -167,118 +181,88 @@ impl SessionApplicationService {
         Self
     }
 
-    pub(crate) async fn activate_with_reserved_subscription(
+    pub(crate) async fn attach(
         &self,
         state: &AppState,
         session_id: &str,
-        subscription_id: Option<u64>,
-    ) -> Result<TerminalChannelLease, TerminalApiError> {
-        let request_log = logging::event("terminal.session_service", "session.activate")
-            .field("session_id", session_id);
+        channel: tauri::ipc::Channel<TerminalSessionChannelPayload>,
+    ) -> Result<SessionAttachResult, TerminalApiError> {
+        let missing = || TerminalApiError::invalid("session not found");
+        let _transition = state
+            .terminal
+            .lock_channel_transition(session_id)
+            .await
+            .ok_or_else(missing)?;
         let connection_id = state
             .connection_id_for_session(session_id)
-            .ok_or_else(|| TerminalApiError::invalid("session not found"))?;
-        let bus = SessionCommandBus::new(state);
-        if let Some(channel_id) = bus.active_channel(session_id) {
-            if let Some(subscription_id) = subscription_id {
-                // The output subscription must own the channel before any flush/replay can run.
-                if !state.bind_terminal_output_lease(session_id, subscription_id, channel_id) {
-                    return Err(TerminalApiError::from(
-                        "terminal output subscription was removed before activation completed"
-                            .to_string(),
-                    ));
-                }
-            }
-            request_log
-                .field("connection_id", &connection_id)
-                .field("channel_id", channel_id)
-                .field("result", "already_active")
-                .debug();
-            return Ok(TerminalChannelLease {
-                connection_id,
-                channel_id,
-                already_active: true,
-            });
-        }
-        let (channel_id, _already_active) = state.activate_session_channel(session_id);
-        if let Some(subscription_id) = subscription_id {
-            // Bind before notifying the worker; Activate may be followed by immediate replay.
-            if !state.bind_terminal_output_lease(session_id, subscription_id, channel_id) {
-                let _ = state.deactivate_session_channel(session_id, Some(channel_id));
-                return Err(TerminalApiError::from(
-                    "terminal output subscription was removed before activation completed"
-                        .to_string(),
-                ));
-            }
-        }
-        request_log
-            .clone()
-            .field("connection_id", &connection_id)
-            .field("channel_id", channel_id)
-            .info();
-        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-        bus.send(
+            .ok_or_else(missing)?;
+        // 必须先绑定订阅，worker 收到 Activate 后即可回放输出。
+        let (channel_id, subscription_id, already_active) = state
+            .terminal
+            .subscribe_terminal_output(session_id, channel)
+            .ok_or_else(missing)?;
+        let mut cleanup = SubscriptionCleanup {
+            state,
             session_id,
-            SessionCommand::Activate {
-                channel_id,
-                reply: reply_tx,
-            },
-        )
-        .inspect_err(|_| {
-            let _ = state.deactivate_session_channel(session_id, Some(channel_id));
-        })?;
-        tokio::time::timeout(SESSION_COMMAND_REPLY_TIMEOUT, reply_rx)
-            .await
-            .map_err(|_| {
-                let _ = state.deactivate_session_channel(session_id, Some(channel_id));
-                TerminalApiError::from("backend session activation timed out".to_string())
-            })?
-            .map_err(|_| {
-                TerminalApiError::from("backend session activation reply dropped".to_string())
-            })?
-            .map_err(|error| {
-                let _ = state.deactivate_session_channel(session_id, Some(channel_id));
-                TerminalApiError::from(error)
-            })?;
-        request_log
-            .field("connection_id", &connection_id)
-            .field("channel_id", channel_id)
-            .debug();
-        Ok(TerminalChannelLease {
+            channel_id,
+            subscription_id,
+            armed: true,
+        };
+        let bus = SessionCommandBus::new(state);
+        if !already_active {
+            let (reply, rx) = tokio::sync::oneshot::channel();
+            bus.send(session_id, SessionCommand::Activate { channel_id, reply })?;
+            tokio::time::timeout(SESSION_COMMAND_REPLY_TIMEOUT, rx)
+                .await
+                .map_err(|_| {
+                    TerminalApiError::from("backend session activation timed out".to_string())
+                })?
+                .map_err(|_| {
+                    TerminalApiError::from("backend session activation reply dropped".to_string())
+                })?
+                .map_err(TerminalApiError::from)?;
+        }
+        if state.terminal.active_session_channel(session_id) != Some(channel_id) {
+            return Err(missing());
+        }
+        cleanup.armed = false;
+        Ok(SessionAttachResult {
+            accepted: true,
+            session_id: session_id.into(),
             connection_id,
             channel_id,
-            already_active: false,
+            already_active,
+            subscription_id,
         })
     }
 
-    pub(crate) async fn deactivate(
+    pub(crate) async fn detach(
         &self,
         state: &AppState,
         session_id: &str,
-        channel_id: Option<u64>,
-    ) -> Result<Option<String>, TerminalApiError> {
-        let request_log = logging::event("terminal.session_service", "session.deactivate")
-            .field("session_id", session_id)
-            .maybe_field("channel_id", channel_id);
-        let connection_id = state.connection_id_for_session(session_id);
-        let bus = SessionCommandBus::new(state);
-        if bus.session(session_id).is_err() {
-            let _ = state.deactivate_session_channel(session_id, channel_id);
-            request_log
-                .clone()
-                .field("result", "session_missing_runtime_only")
-                .warn();
-            return Ok(connection_id);
-        }
-        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-        bus.send(
+        channel_id: u64,
+        subscription_id: u64,
+    ) -> Result<(), TerminalApiError> {
+        let Some(_transition) = state.terminal.lock_channel_transition(session_id).await else {
+            return Ok(());
+        };
+        let _cleanup = SubscriptionCleanup {
+            state,
             session_id,
-            SessionCommand::Deactivate {
-                channel_id,
-                reply: reply_tx,
-            },
-        )?;
-        tokio::time::timeout(SESSION_COMMAND_REPLY_TIMEOUT, reply_rx)
+            channel_id,
+            subscription_id,
+            armed: true,
+        };
+        if !state
+            .terminal
+            .is_last_terminal_subscription(session_id, channel_id, subscription_id)
+        {
+            return Ok(());
+        }
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        SessionCommandBus::new(state)
+            .send(session_id, SessionCommand::Deactivate { channel_id, reply })?;
+        tokio::time::timeout(SESSION_COMMAND_REPLY_TIMEOUT, rx)
             .await
             .map_err(|_| {
                 TerminalApiError::from("backend session deactivation timed out".to_string())
@@ -286,12 +270,7 @@ impl SessionApplicationService {
             .map_err(|_| {
                 TerminalApiError::from("backend session deactivation reply dropped".to_string())
             })?
-            .map_err(TerminalApiError::from)?;
-        let _ = state.deactivate_session_channel(session_id, channel_id);
-        request_log
-            .field("connection_id", connection_id.clone().unwrap_or_default())
-            .debug();
-        Ok(connection_id)
+            .map_err(TerminalApiError::from)
     }
 
     pub(crate) async fn write(
@@ -334,14 +313,6 @@ impl SessionApplicationService {
                 data,
             })
             .map_err(|_| TerminalApiError::invalid("terminal session closed"))
-    }
-
-    pub(crate) fn flush_output(
-        &self,
-        state: &AppState,
-        session_id: &str,
-    ) -> Result<(), TerminalApiError> {
-        SessionCommandBus::new(state).send(session_id, SessionCommand::FlushOutput)
     }
 
     pub(crate) fn resize(

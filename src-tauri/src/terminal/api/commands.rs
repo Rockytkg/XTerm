@@ -14,7 +14,6 @@ use crate::{
             core::{wait_serial_port_release, SessionInput},
             ConnectionOpenRequest, SshRuntimeMetricsRequest,
         },
-        protocol::protocol_registry,
         session_service,
     },
 };
@@ -70,8 +69,8 @@ pub(crate) fn terminal_connection_open_cancel(
             .open_request_id
             .as_deref()
             .unwrap_or(&request.connection_id),
+        &request.connection_id,
     );
-    protocol_registry().discard_pending_connections(&request.connection_id);
     Ok(())
 }
 
@@ -106,7 +105,6 @@ pub(crate) async fn terminal_session_close(
             );
         }
     }
-    state.remove_terminal_output_channels(&request.session_id);
     Ok(())
 }
 
@@ -179,77 +177,26 @@ pub(crate) async fn terminal_attach(
     if session_id.trim().is_empty() {
         return Err("session id is required".to_string());
     }
-    let subscription_id = state.reserve_terminal_output_subscription(&session_id, channel);
-    let lease = session_service()
-        .activate_with_reserved_subscription(state.inner(), &session_id, Some(subscription_id))
+    session_service()
+        .attach(state.inner(), &session_id, channel)
         .await
-        .map_err(|error| {
-            state.release_terminal_output_subscription(&session_id, subscription_id);
-            api_error(error)
-        })?;
-    // Startup replay can be emitted immediately after the worker accepts Activate.
-    // Bind again here for already-active sessions; new channels were bound before activation.
-    if !state.bind_terminal_output_lease(&session_id, subscription_id, lease.channel_id) {
-        cleanup_failed_attach(
-            state.inner(),
-            &session_id,
-            subscription_id,
-            Some(lease.channel_id),
-        )
-        .await;
-        return Err(
-            "terminal output subscription was removed before activation completed".to_string(),
-        );
-    }
-    if let Err(error) = session_service().flush_output(state.inner(), &session_id) {
-        cleanup_failed_attach(
-            state.inner(),
-            &session_id,
-            subscription_id,
-            Some(lease.channel_id),
-        )
-        .await;
-        return Err(api_error(error));
-    }
-    Ok(SessionAttachResult {
-        accepted: true,
-        session_id,
-        connection_id: lease.connection_id,
-        channel_id: lease.channel_id,
-        already_active: lease.already_active,
-        subscription_id,
-    })
+        .map_err(api_error)
 }
 
 #[tauri::command]
 pub(crate) async fn terminal_detach(
-    _app: AppHandle,
     state: tauri::State<'_, AppState>,
     request: SessionDetachCommand,
 ) -> Result<(), String> {
-    let result = session_service()
-        .deactivate(state.inner(), &request.session_id, request.channel_id)
-        .await;
-    // The output subscription must be released even when the worker is already
-    // gone; otherwise a failed deactivate leaks the reserved subscription.
-    if let Some(subscription_id) = request.subscription_id {
-        state.release_terminal_output_subscription(&request.session_id, subscription_id);
-    }
-    result.map(|_| ()).map_err(api_error)
-}
-
-async fn cleanup_failed_attach(
-    state: &AppState,
-    session_id: &str,
-    subscription_id: u64,
-    channel_id: Option<u64>,
-) {
-    state.release_terminal_output_subscription(session_id, subscription_id);
-    if let Some(channel_id) = channel_id {
-        let _ = session_service()
-            .deactivate(state, session_id, Some(channel_id))
-            .await;
-    }
+    session_service()
+        .detach(
+            state.inner(),
+            &request.session_id,
+            request.channel_id,
+            request.subscription_id,
+        )
+        .await
+        .map_err(api_error)
 }
 
 #[tauri::command]

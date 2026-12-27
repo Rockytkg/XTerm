@@ -439,10 +439,7 @@ terminalSessionRuntime = useTerminalSessionRuntime({
   },
   queueResizeSync: syncTerminalGeometry,
   releaseStatus: () => terminalStatusAddon.release(),
-  setActiveSessionChannel: (connectionId, channelId) => {
-    const frontendSessionId = props.activeConnection?.id || "";
-    if (frontendSessionId) sessionRegistry.setActiveSessionChannel(frontendSessionId, channelId);
-  },
+  setActiveSessionChannel: sessionRegistry.setActiveSessionChannel,
   writeStatus: (status) => {
     if (status === "closed" || status === "failed") flushFinalOutput();
     terminalStatusAddon.write(status);

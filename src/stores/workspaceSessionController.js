@@ -38,7 +38,6 @@ export function createWorkspaceSessionController({
   connectionRuntime,
   closeSessionRecording,
   dispatchConnectionEvent,
-  createSessionInstance,
   createPendingSessionInstance,
   bindSessionInstanceToTerminalSession,
   clearSessionInstanceTerminalSession,
@@ -81,31 +80,7 @@ export function createWorkspaceSessionController({
     passwordSavePromptController,
     refreshConnectionList,
     reconnectSession,
-    onAuthenticatedResponse: (connectionId, response, context = {}) => {
-      const frontendSessionId = context.sessionId || connectionId;
-      if (!connectionRuntime.isCurrent(frontendSessionId, context.attemptToken)) {
-        if (response?.sessionId) {
-          closeBackendSession(response.sessionId).catch((error) => {
-            logger.error("Failed to close stale authenticated SSH session", error);
-          });
-        }
-        return;
-      }
-      const sessionId = response?.sessionId
-        ? openFrontendSession(connectionId, response.sessionId, {
-            response,
-            attemptToken: context.attemptToken,
-            sessionId: context.sessionId,
-          })
-        : "";
-      if (!sessionId) return;
-      applyOpenResponseMetadata({
-        dispatchConnectionEvent,
-        response,
-        sessionId,
-        sessionRegistry,
-      });
-    },
+    onAuthenticatedResponse: openFrontendSession,
     requestClose: cancelBackendConnectionOpen,
     sshCredentialPromptController,
   });
@@ -115,8 +90,7 @@ export function createWorkspaceSessionController({
     connectionRuntime,
     dispatchConnectionEvent,
     getConnection,
-    onSessionOpened: (connectionId, sessionId, context) =>
-      openFrontendSession(connectionId, sessionId, context),
+    onSessionOpened: openFrontendSession,
     onOpenError: (connectionId, error, context) =>
       sshFlow.handleOpenError(connectionId, error, context),
     onOpenResponse: (connectionId, response, context) =>
@@ -136,38 +110,42 @@ export function createWorkspaceSessionController({
     return getSessionInstance(sessionId)?.connectionId || "";
   }
 
-  function openFrontendSession(connectionId, sessionId, options = {}) {
+  function openFrontendSession(
+    connectionId,
+    response,
+    { sessionId: frontendSessionId, attemptToken },
+  ) {
+    const sessionId = response?.sessionId;
+    if (!sessionId) return;
     const connection = getConnection(connectionId);
-    if (!connection || !sessionId) return "";
-    const pendingSessionId = options.sessionId || "";
-    const session =
-      pendingSessionId && getSessionInstance(pendingSessionId)
-        ? getSessionInstance(pendingSessionId)
-        : createSessionInstance(connectionId);
-    if (!session) return "";
-    if (!sessionRegistry.bindBackendSession(session.id, sessionId, options.attemptToken)) {
-      clearSessionInstanceTerminalSession?.(session.id);
+    const session = getSessionInstance(frontendSessionId);
+    if (
+      !connection ||
+      session?.connectionId !== connectionId ||
+      !connectionRuntime.isCurrent(frontendSessionId, attemptToken) ||
+      !sessionRegistry.bindBackendSession(frontendSessionId, sessionId, attemptToken)
+    ) {
       closeBackendSession(sessionId).catch((error) => {
         logger.error("Failed to close an unbound backend session", error);
       });
-      return "";
+      return;
     }
-    if (sessionRegistry.getBackendSessionId(session.id) === sessionId) {
-      bindSessionInstanceToTerminalSession?.(session.id, sessionId);
-    } else {
-      // An early failed/closed event was replayed during binding.
-      clearSessionInstanceTerminalSession?.(session.id);
-    }
-    activeSessions.value.add(session.id);
-    activeConnection.value = session.id;
-    activeTab.value = options.preserveActiveTab ? activeTab.value : "shell";
+    // 绑定时会重放先于 IPC 响应到达的事件，短连接可能已经结束。
+    if (sessionRegistry.getBackendSessionId(frontendSessionId) !== sessionId) return;
+    bindSessionInstanceToTerminalSession?.(frontendSessionId, sessionId);
+    applyOpenResponseMetadata({
+      dispatchConnectionEvent,
+      response,
+      sessionId: frontendSessionId,
+      sessionRegistry,
+    });
+    // 标签在发起连接时已选中，异步完成不能抢回用户后来切换的焦点。
     logger.info("session.frontend.opened", {
       connectionId,
       sessionId: session.id,
       connectionName: connection.name,
       protocol: connection.protocol,
     });
-    return session.id;
   }
 
   function prepareFrontendSession(connectionId, options = {}) {
@@ -320,6 +298,7 @@ export function createWorkspaceSessionController({
       const connectionId = closingConnectionId;
       const session = getSessionInstance(id);
       const terminalSessionId = session?.sessionId || "";
+      const openRequestId = sessionRegistry.getOpenRequestId(id);
       connectionRuntime.cancel(id);
       // 本条路径随后会显式 closeBackendSession / cancelBackendConnectionOpen，
       // 跳过 retire 回调里的自动释放，避免重复关闭同一会话。
@@ -341,9 +320,9 @@ export function createWorkspaceSessionController({
       try {
         const closeRequest = terminalSessionId
           ? closeBackendSession(terminalSessionId)
-          : cancelBackendConnectionOpen(connectionId, {
-              openRequestId: sessionRegistry.getOpenRequestId(id) || id,
-            });
+          : openRequestId
+            ? cancelBackendConnectionOpen(connectionId, { openRequestId })
+            : Promise.resolve();
         await closeRequest.catch((error) => {
           if (isExpectedCloseError(error)) {
             logger.debug("session.close.connection_already_inactive", {
@@ -491,6 +470,15 @@ export function createWorkspaceSessionController({
       return false;
     }
     if (isSerial) serialSessionProfiles.set(frontendSessionId, currentSerialProfile);
+    const previousRequest = sessionRegistry.getOpenRequestId(frontendSessionId);
+    if (previousRequest) {
+      hostKeyPromptController.cancelPromptForConnection(connectionId, frontendSessionId);
+      cancelBackendConnectionOpen(connectionId, { openRequestId: previousRequest }).catch(
+        (error) => {
+          logger.warn("connection.open.cancel_failed", error);
+        },
+      );
+    }
     const backendOpenRequestId = `${frontendSessionId}:${attemptToken}`;
     clearSessionInstanceTerminalSession?.(frontendSessionId);
     sessionRegistry.beginSessionAttempt(
@@ -561,8 +549,9 @@ export function createWorkspaceSessionController({
     activeConnection.value = sessionId;
     activeTab.value = "shell";
     redetectSerialAutoBaud(sessionId).catch((error) => {
-      logger.error("Failed to redetect serial auto baud session", error);
-      recordSerialRedetectFailure(connectionId, sessionId, error);
+      if (sessionRegistry.getBackendSessionId(sessionId) === terminalSessionId) {
+        logger.error("Failed to redetect serial auto baud session", error);
+      }
     });
     return true;
   }
@@ -582,19 +571,17 @@ export function createWorkspaceSessionController({
       serialPort: "",
       error: message,
     };
-    return message;
   }
 
   async function redetectSerialAutoBaud(sessionId) {
-    const existing = serialRedetectTasks.get(sessionId);
+    const terminalSessionId = sessionRegistry.getBackendSessionId(sessionId);
+    if (!terminalSessionId) throw new Error(i18n.global.t("scripts.errors.sessionUnavailable"));
+    const existing = serialRedetectTasks.get(terminalSessionId);
     if (existing) return existing;
 
+    const connectionId = connectionIdForSession(sessionId);
+    const isCurrent = () => sessionRegistry.getBackendSessionId(sessionId) === terminalSessionId;
     const task = (async () => {
-      const connectionId = connectionIdForSession(sessionId);
-      const terminalSessionId = getSessionInstance(sessionId)?.sessionId || "";
-      if (!sessionId || !terminalSessionId) {
-        throw new Error("Serial session is not active.");
-      }
       logger.info("serial_auto_baud.redetect.requested", {
         connectionId,
         sessionId,
@@ -602,7 +589,14 @@ export function createWorkspaceSessionController({
       dispatchConnectionEvent(sessionId, {
         type: CONNECTION_EVENT.SERIAL_REDETECT_REQUESTED,
       });
-      const response = await redetectBackendSerialBaud(terminalSessionId);
+      let response;
+      try {
+        response = await redetectBackendSerialBaud(terminalSessionId);
+      } catch (error) {
+        if (isCurrent()) recordSerialRedetectFailure(connectionId, sessionId, error);
+        throw error;
+      }
+      if (!isCurrent()) throw new Error(i18n.global.t("scripts.errors.sessionUnavailable"));
       dispatchConnectionEvent(sessionId, {
         type: CONNECTION_EVENT.SERIAL_REDETECT_SUCCEEDED,
         payload: response,
@@ -617,11 +611,11 @@ export function createWorkspaceSessionController({
       };
       return response;
     })();
-    serialRedetectTasks.set(sessionId, task);
+    serialRedetectTasks.set(terminalSessionId, task);
     try {
       return await task;
     } finally {
-      if (serialRedetectTasks.get(sessionId) === task) serialRedetectTasks.delete(sessionId);
+      serialRedetectTasks.delete(terminalSessionId);
     }
   }
 
@@ -659,12 +653,9 @@ export function createWorkspaceSessionController({
     if (!isSerialProtocol(getConnection(session.connectionId)?.protocol)) {
       throw new Error(i18n.global.t("scripts.errors.redetectBaudRateSerialOnly"));
     }
-    const result = await redetectSerialAutoBaud(frontendSessionId, { requireAuto: false }).catch(
-      (error) => {
-        recordSerialRedetectFailure(session.connectionId, frontendSessionId, error);
-        throw localizeSessionControlError(error);
-      },
-    );
+    const result = await redetectSerialAutoBaud(frontendSessionId).catch((error) => {
+      throw localizeSessionControlError(error);
+    });
     // 只透传可结构化克隆的字段给脚本沙箱。
     return {
       serialPort: result?.serialPort || "",

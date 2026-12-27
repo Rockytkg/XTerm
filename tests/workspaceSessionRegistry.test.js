@@ -22,13 +22,20 @@ test("an early backend failure is buffered until the stable frontend session is 
 
   applyOpenResponseMetadata({
     dispatchConnectionEvent: registry.dispatchConnectionEvent,
-    response: { status: "connected", sessionId: backendSessionId, capabilities: {} },
+    response: {
+      status: "connected",
+      sessionId: backendSessionId,
+      capabilities: { metrics: true },
+      vncBridge: { port: 1234 },
+    },
     sessionId: frontendSessionId,
     sessionRegistry: registry,
   });
 
   assert.equal(registry.getBackendSessionId(frontendSessionId), "");
   assert.equal(registry.getConnectionState(frontendSessionId).status, "failed");
+  assert.equal(registry.getVncBridge(frontendSessionId), null);
+  assert.equal(registry.getCapabilities(frontendSessionId).metrics, false);
 });
 
 test("beginning a new attempt resets runtime metadata and retires the old backend session", () => {
@@ -67,20 +74,23 @@ test("a backend session cannot bind to a superseded connection attempt", () => {
   assert.equal(registry.getFrontendSessionId("backend-current"), frontendSessionId);
 });
 
-test("setActiveSessionChannel clears the channel for null-ish input instead of storing 0", () => {
+test("late panel cleanup cannot clear another lease or recreate a closed tab", () => {
   const registry = createWorkspaceSessionRegistry();
-  const frontendSessionId = "session-1";
-
-  registry.setActiveSessionChannel(frontendSessionId, 7);
-  assert.equal(registry.getActiveSessionChannelId(frontendSessionId), 7);
-
-  // 后端 channel id 从 1 起分配；null/"" 经 Number() 会变 0，必须归一化为 null。
-  registry.setActiveSessionChannel(frontendSessionId, null);
-  assert.equal(registry.getActiveSessionChannelId(frontendSessionId), null);
-
-  registry.setActiveSessionChannel(frontendSessionId, 9);
-  registry.setActiveSessionChannel(frontendSessionId, "");
-  assert.equal(registry.getActiveSessionChannelId(frontendSessionId), null);
+  registry.beginSessionAttempt("tab", "profile", 1, "request");
+  registry.bindBackendSession("tab", "backend", 1);
+  const first = { sessionId: "backend", channelId: 1, subscriptionId: 1 };
+  const next = { ...first, subscriptionId: 2 };
+  registry.setActiveSessionChannel(first, true);
+  registry.setActiveSessionChannel(next, true);
+  registry.setActiveSessionChannel(first, false);
+  assert.equal(registry.getActiveSessionChannelId("tab"), 1);
+  registry.setActiveSessionChannel(next, false);
+  assert.equal(registry.getActiveSessionChannelId("tab"), null);
+  registry.setActiveSessionChannel({ ...next, channelId: null }, true);
+  assert.equal(registry.getActiveSessionChannelId("tab"), null);
+  registry.clearConnectionRuntime("tab");
+  registry.setActiveSessionChannel(next, true);
+  assert.equal(registry.getActiveSessionChannelId("tab"), null);
 });
 
 test("SSH and Telnet connections can bind multiple independent backend sessions", () => {

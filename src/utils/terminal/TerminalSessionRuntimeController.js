@@ -31,6 +31,9 @@ const TERMINAL_STATUS = Object.freeze({
 
 const MAX_PENDING_INPUTS = 256;
 
+// 面板重建时两个控制器可能短暂共用通道。worker 只要求序号递增，允许跳号。
+let nextInputSequence = 1;
+
 class TerminalSessionRuntimeController {
   constructor({
     drainOutput,
@@ -63,7 +66,6 @@ class TerminalSessionRuntimeController {
     this.pendingConnectionStatuses = [];
     this.pendingInputs = [];
     this.detaching = false;
-    this.nextInputSequence = 1;
     this.suspended = false;
   }
 
@@ -136,8 +138,8 @@ class TerminalSessionRuntimeController {
   }
 
   sendInput(target, data, createFrame, errorLabel) {
-    const inputSequence = this.nextInputSequence;
-    this.nextInputSequence += inputSequenceCount(data.length);
+    const inputSequence = nextInputSequence;
+    nextInputSequence += inputSequenceCount(data.length);
     this.transport.send(createFrame({ ...target, inputSequence, data })).catch((error) => {
       this.logger?.error(errorLabel, error);
       this.onInputError?.();
@@ -370,7 +372,7 @@ class TerminalSessionRuntimeController {
 
   async runActivation(sessionId) {
     const activationKey = ++this.activationKey;
-    const pendingOutputPayloads = [];
+    let pendingOutputPayloads = [];
     let outputLease = null;
     const deliver = (payload) => {
       if (activationKey === this.activationKey && leaseOwnsPayload(outputLease, payload)) {
@@ -383,24 +385,17 @@ class TerminalSessionRuntimeController {
           if (frame?.type !== TERMINAL_FRAME_TYPES.OUTPUT || frame.payload?.sessionId !== sessionId)
             return;
           if (outputLease) deliver(frame.payload);
-          else pendingOutputPayloads.push(frame.payload);
+          else pendingOutputPayloads?.push(frame.payload);
         }),
       );
       const nextChannelId = lease?.channelId;
       if (!this.isActivationFresh(activationKey, sessionId) || !Number.isFinite(nextChannelId)) {
-        if (Number.isFinite(nextChannelId) && !lease.alreadyActive) {
+        pendingOutputPayloads = null;
+        if (Number.isFinite(nextChannelId)) {
           await this.transport
             .send(createDetachFrame(sessionId, nextChannelId, lease.subscriptionId))
-            .catch(() => {});
+            .catch((error) => this.logger?.error("Failed to release stale subscription", error));
         }
-        // 无论是否发了 detach，都本地丢弃本次 attach 注册的订阅；
-        // 否则其闭包 channelReady 恒为 false，pendingOutputPayloads 会无限增长。
-        // 按 subscriptionId 精确丢弃，避免误伤同会话的活跃订阅。
-        this.transport.dropSubscription?.(
-          sessionId,
-          Number.isFinite(nextChannelId) ? nextChannelId : null,
-          lease?.subscriptionId ?? null,
-        );
         return false;
       }
 
@@ -409,13 +404,12 @@ class TerminalSessionRuntimeController {
         ...lease,
         connectionId: context.connectionId || "",
       };
-      this.nextInputSequence = 1;
-      this.setActiveSessionChannel?.(this.channel.connectionId, nextChannelId);
+      this.setActiveSessionChannel?.(this.channel, true);
       this.closingChannel = { sessionId: "", channelId: null };
       this.emit(TERMINAL_SESSION_RUNTIME_EVENTS.CHANNEL_CHANGED, this.channel);
       outputLease = lease;
       for (const payload of pendingOutputPayloads) deliver(payload);
-      pendingOutputPayloads.length = 0;
+      pendingOutputPayloads = null;
       // attach 已确认通道归属。输出回放可能持续很久，输入只需保持自身顺序。
       if (!this.isActivationFresh(activationKey, sessionId)) return false;
       this.flushPendingInputs();
@@ -453,7 +447,6 @@ class TerminalSessionRuntimeController {
     const current = this.channel;
     const resolvedSessionId = sessionId || current?.sessionId || context.sessionId || "";
     const resolvedChannelId = channelId ?? current?.channelId ?? null;
-    const connectionId = current?.connectionId || context.connectionId || "";
 
     if (recordClosing) {
       this.closingChannel = {
@@ -463,8 +456,7 @@ class TerminalSessionRuntimeController {
     }
 
     this.channel = null;
-    this.nextInputSequence = 1;
-    this.setActiveSessionChannel?.(connectionId, null);
+    if (current) this.setActiveSessionChannel?.(current, false);
     // 正常 detach 由 transport 的 finally 释放，后端终态只需本地释放。
     if (recordClosing && current) {
       this.transport.dropSubscription?.(
