@@ -197,7 +197,7 @@ function handleChannelChange(value) {
         </div>
         <button
           type="button"
-          class="ui-button-secondary flex items-center gap-[6px] text-[0.8571em]"
+          class="ui-button-secondary flex items-center gap-[6px] text-base"
           :disabled="checkingUpdates"
           @click="checkUpdates(true)"
         >
@@ -220,7 +220,7 @@ function handleChannelChange(value) {
         </div>
         <button
           type="button"
-          class="ui-button-secondary flex items-center gap-[6px] text-[0.8571em]"
+          class="ui-button-secondary flex items-center gap-[6px] text-base"
           @click="openExternalUrl(row.url)"
         >
           <component

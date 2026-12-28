@@ -84,7 +84,7 @@ function goManageScripts() {
         <div class="conn-dialog-body script-picker-body">
           <div
             v-if="!availableScripts.length && !activeRuns.length"
-            class="ui-empty-state px-[16px] py-[28px] text-[0.8571em]"
+            class="ui-empty-state px-[16px] py-[28px] text-base"
           >
             <p>{{ t("scripts.picker.empty") }}</p>
           </div>

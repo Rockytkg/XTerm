@@ -122,7 +122,7 @@ defineEmits([
       />
       <input
         :value="remoteQuery"
-        class="ui-fill-block min-w-0 ui-fill-inline border-0 bg-transparent text-[0.7857em] text-text-primary outline-none"
+        class="ui-fill-block min-w-0 ui-fill-inline border-0 bg-transparent text-sm text-text-primary outline-none"
         type="search"
         :aria-label="searchLabel"
         :placeholder="searchLabel"

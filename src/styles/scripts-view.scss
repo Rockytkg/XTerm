@@ -173,7 +173,7 @@
     border-radius: var(--radius-pill);
     background: color-mix(in oklch, var(--warning) 17%, transparent);
     color: var(--warning);
-    font-size: 0.9167em;
+    font-size: var(--font-size-base);
     flex-shrink: 0;
     text-overflow: ellipsis;
     white-space: nowrap;

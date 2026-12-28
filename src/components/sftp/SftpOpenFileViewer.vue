@@ -563,7 +563,7 @@ function onPreviewKey(event) {
   gap: 4px 12px;
   padding: 6px 10px;
   border-bottom: 1px solid var(--border-light);
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
   font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
 

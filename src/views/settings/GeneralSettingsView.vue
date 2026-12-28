@@ -188,7 +188,7 @@ async function confirmMigration() {
         </div>
         <button
           type="button"
-          class="ui-button-secondary flex items-center gap-[6px] text-[0.8571em]"
+          class="ui-button-secondary flex items-center gap-[6px] text-base"
           @click="logViewerOpen = true"
         >
           <ScrollText
@@ -205,7 +205,7 @@ async function confirmMigration() {
         </div>
         <button
           type="button"
-          class="ui-button-secondary flex items-center gap-[6px] text-[0.8571em]"
+          class="ui-button-secondary flex items-center gap-[6px] text-base"
           @click="openDeveloperTools"
         >
           <Bug
@@ -280,7 +280,7 @@ async function confirmMigration() {
         </div>
         <button
           type="button"
-          class="ui-button-secondary flex items-center gap-[6px] text-[0.8571em]"
+          class="ui-button-secondary flex items-center gap-[6px] text-base"
           :disabled="migrating"
           @click="migrationOpen = true"
         >

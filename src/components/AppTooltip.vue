@@ -49,7 +49,7 @@ function updateOpen(value) {
       <TooltipContent
         :side="side"
         :side-offset="sideOffset"
-        class="tooltip-content z-50 rounded-[12px] border border-border bg-bg-secondary px-[12px] py-[8px] text-[0.8571em] text-text-primary shadow-md"
+        class="tooltip-content z-50 rounded-[12px] border border-border bg-bg-secondary px-[12px] py-[8px] text-base text-text-primary shadow-md"
       >
         {{ content }}
       </TooltipContent>

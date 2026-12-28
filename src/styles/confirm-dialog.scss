@@ -70,7 +70,7 @@
   .confirm-dialog-title {
     margin: 0;
     color: var(--text-primary);
-    font-size: 1.1071em;
+    font-size: var(--font-size-xl);
     font-weight: 680;
     line-height: 1.35;
   }
@@ -99,7 +99,7 @@
     block-size: 34px;
     border-radius: 7px;
     cursor: pointer;
-    font-size: 0.8214em;
+    font-size: var(--font-size-base);
     font-weight: 650;
     line-height: 1;
     padding-inline: 14px;

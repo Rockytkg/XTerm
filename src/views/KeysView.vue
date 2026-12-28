@@ -487,7 +487,7 @@ onBeforeUnmount(() => {
 
         <div
           v-if="!credentials.length && !addingType"
-          class="ui-empty-state px-[24px] py-[60px] text-[0.9286em]"
+          class="ui-empty-state px-[24px] py-[60px] text-md"
         >
           <ShieldCheck
             :size="32"

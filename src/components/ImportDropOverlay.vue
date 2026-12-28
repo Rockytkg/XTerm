@@ -56,7 +56,7 @@ const { t } = useI18n();
   border-radius: 12px;
   background: var(--bg-secondary);
   color: var(--text-primary);
-  font-size: 13px;
+  font-size: var(--font-size-md);
   box-shadow: 0 8px 32px rgb(0 0 0 / 14%);
 }
 
@@ -66,6 +66,6 @@ const { t } = useI18n();
 
 .import-drop-card span {
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--font-size-base);
 }
 </style>

@@ -338,7 +338,7 @@ const { importRoot, preview } = useImportDrop(
       <div class="scripts-directory">
         <div
           v-if="!scripts.length"
-          class="ui-empty-state px-[24px] py-[60px] text-[0.9286em]"
+          class="ui-empty-state px-[24px] py-[60px] text-md"
         >
           <FileCode
             :size="32"

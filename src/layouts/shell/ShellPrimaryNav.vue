@@ -98,7 +98,7 @@ function openWorkspaceTab(tabId) {
           </svg>
           <span
             v-if="navExpanded"
-            class="overflow-hidden text-ellipsis text-[0.8929em] font-500"
+            class="overflow-hidden text-ellipsis text-md font-500"
           >
             {{ t("nav.collapseSidebar") }}
           </span>
@@ -124,7 +124,7 @@ function openWorkspaceTab(tabId) {
           />
           <span
             v-if="navExpanded"
-            class="overflow-hidden text-ellipsis text-[0.8929em] font-500"
+            class="overflow-hidden text-ellipsis text-md font-500"
           >
             {{ t("settings.sections.sessions") }}
           </span>
@@ -156,7 +156,7 @@ function openWorkspaceTab(tabId) {
           />
           <span
             v-if="navExpanded"
-            class="overflow-hidden text-ellipsis text-[0.8929em] font-500"
+            class="overflow-hidden text-ellipsis text-md font-500"
           >
             {{ t(item.labelKey) }}
           </span>
@@ -185,7 +185,7 @@ function openWorkspaceTab(tabId) {
           />
           <span
             v-if="navExpanded"
-            class="overflow-hidden text-ellipsis text-[0.8929em] font-500"
+            class="overflow-hidden text-ellipsis text-md font-500"
           >
             {{ t("nav.scripts") }}
           </span>
@@ -208,7 +208,7 @@ function openWorkspaceTab(tabId) {
           />
           <span
             v-if="navExpanded"
-            class="overflow-hidden text-ellipsis text-[0.8929em] font-500"
+            class="overflow-hidden text-ellipsis text-md font-500"
           >
             {{ t("nav.keys") }}
           </span>
@@ -231,7 +231,7 @@ function openWorkspaceTab(tabId) {
           />
           <span
             v-if="navExpanded"
-            class="overflow-hidden text-ellipsis text-[0.8929em] font-500"
+            class="overflow-hidden text-ellipsis text-md font-500"
           >
             {{ t("nav.settings") }}
           </span>

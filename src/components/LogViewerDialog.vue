@@ -206,7 +206,7 @@ watch(
             />
             <button
               type="button"
-              class="ui-button-secondary flex items-center gap-[6px] text-[0.8571em]"
+              class="ui-button-secondary flex items-center gap-[6px] text-base"
               :disabled="loading || !selectedFile"
               @click="loadTail(selectedFile)"
             >
@@ -219,13 +219,13 @@ watch(
           </div>
           <div
             v-if="selectedFileMeta?.modifiedAt"
-            class="text-[0.7857em] text-[var(--text-secondary)]"
+            class="text-sm text-[var(--text-secondary)]"
           >
             {{ selectedFileMeta.modifiedAt }} · {{ formatBytes(selectedFileMeta.sizeBytes) }}
           </div>
           <div
             v-if="!files.length"
-            class="ui-empty-state px-[16px] py-[28px] text-[0.8571em]"
+            class="ui-empty-state px-[16px] py-[28px] text-base"
           >
             <p>{{ t("settings.general.logViewer.empty") }}</p>
           </div>

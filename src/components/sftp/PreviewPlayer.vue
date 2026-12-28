@@ -246,7 +246,7 @@ video {
   background: var(--bg-secondary);
   border-top: 1px solid var(--border-light);
   color: var(--text-secondary);
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 

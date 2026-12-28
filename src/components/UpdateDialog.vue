@@ -108,7 +108,7 @@ async function handleDownload() {
         </header>
 
         <div class="conn-dialog-body flex flex-col gap-[10px] min-h-0">
-          <div class="flex flex-wrap items-center justify-between gap-2 text-[0.8571em] font-medium">
+          <div class="flex flex-wrap items-center justify-between gap-2 text-base font-medium">
             <span>{{ t("settings.about.update.dialog.notes") }}</span>
             <button
               v-if="status?.releaseUrl"
@@ -120,7 +120,7 @@ async function handleDownload() {
               <ExternalLink :size="13" />
             </button>
           </div>
-          <div class="min-h-[120px] max-h-[46vh] overflow-auto rounded-[6px] bg-[var(--bg-secondary)] px-[16px] py-[14px] text-[0.9286em] leading-[1.7] text-[var(--text-secondary)] select-text">
+          <div class="min-h-[120px] max-h-[46vh] overflow-auto rounded-[6px] bg-[var(--bg-secondary)] px-[16px] py-[14px] text-md leading-[1.7] text-[var(--text-secondary)] select-text">
             <span
               v-if="loadingNotes"
               role="status"

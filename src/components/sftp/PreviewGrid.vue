@@ -289,7 +289,7 @@ defineExpose({ find, pane });
   inset: 0;
   display: grid;
   grid-template: 30px 24px minmax(0, 1fr) / 64px minmax(0, 1fr);
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
   font-variant-numeric: tabular-nums;
 }
 

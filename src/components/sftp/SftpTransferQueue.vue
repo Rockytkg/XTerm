@@ -77,8 +77,8 @@ function isControllable(status) {
         </button>
       </CollapsibleTrigger>
       <div class="min-w-0 flex items-baseline gap-[8px]">
-        <strong class="text-[0.8571em]">{{ title }}</strong>
-        <span class="text-[0.7857em] text-text-tertiary">
+        <strong class="text-base">{{ title }}</strong>
+        <span class="text-sm text-text-tertiary">
           {{ activeTransfers }} {{ runningLabel }} / {{ completedTransfers }} {{ completedLabel }}
         </span>
       </div>

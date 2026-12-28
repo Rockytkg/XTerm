@@ -17,7 +17,7 @@
 
   .settings-section-title {
     margin: 4px 0 0;
-    font-size: 1em;
+    font-size: var(--font-size-lg);
     font-weight: 600;
   }
 
@@ -80,7 +80,7 @@
   .settings-hint {
     display: block;
     margin-top: 3px;
-    font-size: 0.8214em;
+    font-size: var(--font-size-base);
     color: var(--text-secondary);
   }
 

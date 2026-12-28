@@ -211,7 +211,7 @@ function onKeydown(event) {
 .editor-search {
   container-type: inline-size;
   padding: 8px;
-  font-size: 12px;
+  font-size: var(--font-size-base);
 }
 
 .search-message {
@@ -269,7 +269,7 @@ input {
   outline: none;
   background: transparent;
   color: var(--text-primary);
-  font: 13px var(--sftp-editor-font-family);
+  font: var(--font-size-md) var(--sftp-editor-font-family);
 }
 
 button {

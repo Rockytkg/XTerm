@@ -134,7 +134,7 @@ const stopLabel = computed(() => t(queued.value ? "scripts.picker.cancelQueue" :
 .run-info {
   flex: 1;
   min-width: 0;
-  font-size: 0.8929em;
+  font-size: var(--font-size-md);
   line-height: 1.45;
 }
 
@@ -155,7 +155,7 @@ const stopLabel = computed(() => t(queued.value ? "scripts.picker.cancelQueue" :
 
 .run-detail {
   color: color-mix(in srgb, var(--run-color) 55%, var(--text-primary));
-  font-size: 0.9em;
+  font-size: var(--font-size-base);
   white-space: nowrap;
 }
 

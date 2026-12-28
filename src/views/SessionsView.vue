@@ -187,7 +187,7 @@ watch(
       >
         <button
           type="button"
-          class="ui-button-primary flex items-center gap-[6px] text-[0.8571em]"
+          class="ui-button-primary flex items-center gap-[6px] text-base"
         >
           <Plus
             :size="13"
@@ -214,7 +214,7 @@ watch(
     >
       <div
         v-if="!connectionProfiles.length"
-        class="ui-empty-state col-[1/-1] px-[24px] py-[60px] text-[0.9286em]"
+        class="ui-empty-state col-[1/-1] px-[24px] py-[60px] text-md"
       >
         <Network
           :size="32"

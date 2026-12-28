@@ -171,7 +171,7 @@ function runButton(button) {
 
 <template>
   <footer
-    class="row-start-3 flex h-[var(--shell-statusbar-height)] select-none items-center justify-between border-t border-border bg-bg-secondary px-[12px] text-[0.7857em] text-text-tertiary"
+    class="row-start-3 flex h-[var(--shell-statusbar-height)] select-none items-center justify-between border-t border-border bg-bg-secondary px-[12px] text-sm text-text-tertiary"
     @contextmenu="buttonMenu"
   >
     <div class="flex items-center gap-[6px]">
@@ -181,23 +181,23 @@ function runButton(button) {
           :data-status="activeConnectionInfo.status"
           aria-hidden="true"
         />
-        <span class="text-[0.7857em] text-text-tertiary">{{ activeEndpoint }}</span>
+        <span class="text-sm text-text-tertiary">{{ activeEndpoint }}</span>
         <span class="h-[10px] w-[1px] bg-border-light" />
       </template>
       <span
         v-else
-        class="text-[0.7857em] text-text-tertiary"
+        class="text-sm text-text-tertiary"
       >
         {{ t("workspace.noActiveSessions") }}
       </span>
-      <span class="text-[0.7857em] text-text-tertiary">{{ activeDirectoryText }}</span>
+      <span class="text-sm text-text-tertiary">{{ activeDirectoryText }}</span>
       <span
         v-if="preferences.showLatency && activeConnectionInfo"
         class="h-[10px] w-[1px] bg-border-light"
       />
       <span
         v-if="preferences.showLatency && activeConnectionInfo"
-        class="text-[0.7857em]"
+        class="text-sm"
         :class="activeLatencyClass"
       >
         {{ activeLatencyText }}
@@ -237,7 +237,7 @@ function runButton(button) {
           side="top"
         >
           <span
-            class="max-w-[180px] overflow-hidden text-ellipsis whitespace-nowrap text-[0.7857em] text-text-secondary"
+            class="max-w-[180px] overflow-hidden text-ellipsis whitespace-nowrap text-sm text-text-secondary"
           >
             {{ runningScriptsText }}
           </span>
@@ -250,7 +250,7 @@ function runButton(button) {
           side="top"
         >
           <span
-            class="text-[0.7857em] text-warning"
+            class="text-sm text-warning"
           >
             {{ t("statusBar.scriptsPaused", { count: pausedScripts.length }) }}
           </span>
@@ -263,7 +263,7 @@ function runButton(button) {
           side="top"
         >
           <span
-            class="text-[0.7857em] text-text-secondary"
+            class="text-sm text-text-secondary"
           >
             {{ queuedScriptsText }}
           </span>
@@ -271,14 +271,14 @@ function runButton(button) {
         <span class="h-[10px] w-[1px] bg-border-light" />
       </template>
       <template v-if="activeConnectionInfo && activeTerminalSize.cols > 0">
-        <span class="text-[0.7857em] text-text-tertiary">
+        <span class="text-sm text-text-tertiary">
           {{ activeTerminalSize.cols }}×{{ activeTerminalSize.rows }}
         </span>
         <span class="h-[10px] w-[1px] bg-border-light" />
-        <span class="text-[0.7857em] text-text-tertiary">{{ preferences.terminalFontSize }}px</span>
+        <span class="text-sm text-text-tertiary">{{ preferences.terminalFontSize }}px</span>
         <span class="h-[10px] w-[1px] bg-border-light" />
       </template>
-      <span class="text-[0.7857em] text-text-tertiary">
+      <span class="text-sm text-text-tertiary">
         {{ t("workspace.activeConnections", { count: openSessions.length }) }}
       </span>
     </div>

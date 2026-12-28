@@ -86,6 +86,22 @@ deep-link 支持 `ssh://` 与 `telnet://`（scheme 大小写不敏感）。
   - `uno.config.js`：token 映射与 `ui-*` 原语 shortcut（如 `ui-button`、`ui-button-primary`、`ui-button-secondary`、`ui-input`、`ui-fill-inline`），以及同功能内复用的 feature shortcut。
   - 全局基础层：`@unocss/reset/tailwind.css` 与 `@xterm/xterm/css/xterm.css`。
 - 样式决策顺序：现有 token → 现有 `ui-*` 原语 → 多处重复时提升为 shortcut → 仅伪元素、第三方覆盖或原子类无法表达时才写局部 `<style>` / SCSS。单页一次性结构不新增全局 class。
+
+字号体系（全局唯一标尺，根字号 `--ui-font-size` 默认 14px）：
+
+- `--font-size-*` 一律用 `rem` 锚定根字号，跟随「外观 → 界面字号」缩放，不受父容器字号影响（禁用 `em` 型 token，防止嵌套引用复利缩小）。
+- UI 文本的字号只能用 `--font-size-*` token 或模板/shortcut 中的 `text-xs`–`text-xl` 语义类（`uno.config.js` shortcuts 定义，仅输出 `font-size`、不带 `line-height`）：
+
+  | Token / 类名后缀 | 值 | @14px | 用途 |
+  | --- | --- | --- | --- |
+  | `xs` | `0.7143rem` | 10px | 仅限紧凑计数/角标徽章，不用于正文 |
+  | `sm` | `0.7857rem` | 11px | 辅助说明、提示、表头、快捷键、状态标签 |
+  | `base` | `0.8571rem` | 12px | 正文、按钮、输入控件、标签（同尺寸正文优先靠容器继承，不重复声明） |
+  | `md` | `0.9286rem` | 13px | 主标签、菜单与下拉选项、强调数值 |
+  | `lg` | `1rem` | 14px | 区块标题、强调正文 |
+  | `xl` | `1.0714rem` | 15px | 对话框标题、页面大标题 |
+
+- UI 层禁止裸 `em`（如 `0.8214em`）和 `text-[...em]` 任意值。仅允许例外：富文本/Markdown 文档流内部相对正文的比例（`markdownPreview.scss` 的标题/表格/正文 `code`、`ReleaseNotes.vue` 与富文本弹窗内 `code`）、CodeMirror 编辑器专属字号、启动兜底 `fatalErrorOverlay.js` 固定 px、受行高变量约束的 `PreviewGrid` 单元格。
 - 级联顺序：严格使用声明的层序 `@layer reset, tokens, base, utilities, components, overlays`（声明见 `src/styles.scss`）。
 - 主题：`:root[data-theme="dark"]` / `:root[data-theme="light"]` 属性选择器切换 token，色值用 `oklch()`；主题与外观不依赖 `@media (prefers-color-scheme)` 分支。
 - 最小窗口基准：`tauri.conf.json` 窗口 `minWidth: 960`、`minHeight: 600`（初始 1180×720）；全局最小画布用 `--viewport-min-inline` / `--viewport-min-block`。填充容器宽度用 logical size shortcut（如 `ui-fill-inline`），不用百分比宽度工具类或内联百分比宽度。
