@@ -3,7 +3,6 @@ use tauri::AppHandle;
 use crate::{
     state::AppState,
     terminal::{
-        domain::ConnectionCapabilities,
         internal::{
             ConnectionError, ConnectionOpenResult, ConnectionResult, ResolvedConnection,
             TelnetConnectionFactory,
@@ -17,10 +16,6 @@ pub(crate) struct TelnetProtocolDriver;
 impl ProtocolDriver for TelnetProtocolDriver {
     fn kind(&self) -> crate::terminal::domain::ProtocolKind {
         crate::terminal::domain::ProtocolKind::Telnet
-    }
-
-    fn capabilities(&self) -> ConnectionCapabilities {
-        ConnectionCapabilities::telnet()
     }
 
     fn validate(&self, request: &ResolvedConnection) -> ConnectionResult<()> {

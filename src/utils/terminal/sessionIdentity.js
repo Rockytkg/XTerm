@@ -7,17 +7,9 @@ function normalizeTerminalChannelId(value) {
   return Number.isSafeInteger(channelId) && channelId > 0 ? channelId : null;
 }
 
-export function createTerminalChannelLease({
-  sessionId,
-  channelId,
-  subscriptionId = null,
-  connectionId = "",
-  alreadyActive = false,
-} = {}) {
+export function createTerminalChannelLease({ sessionId, channelId, subscriptionId = null } = {}) {
   return {
-    alreadyActive: alreadyActive === true,
     channelId: normalizeTerminalChannelId(channelId),
-    connectionId: typeof connectionId === "string" ? connectionId : "",
     sessionId: normalizeBackendSessionId(sessionId),
     subscriptionId,
   };

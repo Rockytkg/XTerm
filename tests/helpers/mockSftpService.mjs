@@ -23,10 +23,6 @@ function invokeMock(name, args, fallback) {
   return handler ? handler(...args) : fallback(...args);
 }
 
-export async function closeSftpSession(...args) {
-  return invokeMock("closeSftpSession", args, () => undefined);
-}
-
 export async function listRemoteSftp(...args) {
   return invokeMock("listRemoteSftp", args, () => ({ entries: [], parent: null, path: "/" }));
 }
@@ -54,7 +50,6 @@ export async function cancelSftpTransfer(...args) {
 export async function chooseSftpDownloadPath(...args) {
   return invokeMock("chooseSftpDownloadPath", args, () => null);
 }
-
 
 export async function chooseSftpUploadFiles(...args) {
   return invokeMock("chooseSftpUploadFiles", args, () => []);

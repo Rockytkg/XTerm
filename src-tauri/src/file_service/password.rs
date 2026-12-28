@@ -48,8 +48,9 @@ impl PasswordVault for KeyringPasswordVault {
     }
 }
 
-/// Resolves the effective file service password at startup: the keyring
-/// entry when present, otherwise the built-in default.
+/// Resolves the effective file service password: the keyring entry when
+/// present, otherwise the built-in default. Blocking D-Bus call; run via
+/// `spawn_blocking` on first use rather than on the window-creation thread.
 pub(crate) fn resolve_password(vault: &impl PasswordVault) -> String {
     match vault.read() {
         Ok(Some(password)) => password,

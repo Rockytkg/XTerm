@@ -56,6 +56,9 @@ pub(crate) fn window_background_color_set(window: tauri::WebviewWindow, r: u8, g
 }
 
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    glib::set_prgname(Some(linux_desktop_app_id()));
+
     #[cfg(windows)]
     if crate::single_instance::ensure_single_instance() {
         std::process::exit(0);
@@ -171,6 +174,52 @@ pub fn run() {
             begin_application_shutdown(app.clone());
         }
     });
+}
+
+/// deb/rpm/AppImage 的桌面文件由 bundler 固定命名为 `<productName>.desktop`
+/// （XTerm.desktop）；Arch 包为避免覆盖 X11 `xterm` 将二进制与桌面文件命名为
+/// `xterm-workspace`。GDK Wayland 在 map 时用 `g_get_prgname()` 作为 `app_id`，
+/// 并在 `gdk_init`/窗口创建时从 prgname 派生 `WM_CLASS`，因此必须在
+/// `tauri::Builder::build` 之前设置。不开 `enableGTKAppId`：那会让 GTK 在会话
+/// D-Bus 上注册 `identifier` 应用名，干扰现有第二实例转发与单实例插件。
+#[cfg(target_os = "linux")]
+fn linux_desktop_app_id() -> &'static str {
+    linux_desktop_app_id_for_exe(std::env::current_exe().ok().as_deref())
+}
+
+#[cfg(target_os = "linux")]
+fn linux_desktop_app_id_for_exe(exe_path: Option<&Path>) -> &'static str {
+    if exe_path
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == "xterm-workspace")
+    {
+        "xterm-workspace"
+    } else {
+        "XTerm"
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_desktop_tests {
+    use super::linux_desktop_app_id_for_exe;
+    use std::path::Path;
+
+    #[test]
+    fn desktop_app_id_matches_package_desktop_file_names() {
+        assert_eq!(
+            linux_desktop_app_id_for_exe(Some(Path::new("/usr/bin/xterm"))),
+            "XTerm"
+        );
+        assert_eq!(
+            linux_desktop_app_id_for_exe(Some(Path::new("/tmp/.mount_XTerm_abc/usr/bin/xterm"))),
+            "XTerm"
+        );
+        assert_eq!(
+            linux_desktop_app_id_for_exe(Some(Path::new("/usr/bin/xterm-workspace"))),
+            "xterm-workspace"
+        );
+        assert_eq!(linux_desktop_app_id_for_exe(None), "XTerm");
+    }
 }
 
 /// Handles a startup failure that prevents the Tauri app from being built.

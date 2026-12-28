@@ -65,8 +65,5 @@ export function useScriptExecution() {
     return runScriptOnSession(script, workspace.activeConnection || "");
   }
 
-  return {
-    runScriptOnActiveSession,
-    runScriptOnSession,
-  };
+  return { runScriptOnActiveSession };
 }

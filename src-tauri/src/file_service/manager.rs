@@ -24,6 +24,7 @@ pub(crate) struct FileServiceManager {
     config: FileServiceConfig,
     runtime: Option<Runtime>,
     password_handle: SharedPassword,
+    password_init: Arc<tokio::sync::OnceCell<()>>,
 }
 
 impl FileServiceManager {
@@ -34,6 +35,7 @@ impl FileServiceManager {
             config,
             runtime: None,
             password_handle,
+            password_init: Arc::new(tokio::sync::OnceCell::new()),
         }
     }
 
@@ -67,6 +69,30 @@ impl<'a> FileServiceService<'a> {
         self.state.file_service().snapshot()
     }
 
+    pub(crate) async fn loaded_config(&self) -> FileServiceConfig {
+        self.ensure_password_loaded().await;
+        self.config()
+    }
+
+    // 独立 OnceCell 不占用 file_service_operation_lock，避免与持有该锁的
+    // start/update_* 调用互等。所有会覆盖或落盘口令的方法都先 await 它完成，
+    // 确保后台读到的旧口令不会回写到用户刚写入的新口令之上。
+    async fn ensure_password_loaded(&self) {
+        let password_init = { self.state.file_service().password_init.clone() };
+        password_init
+            .get_or_init(|| async {
+                let resolved = tokio::task::spawn_blocking(|| {
+                    password::resolve_password(&password::KeyringPasswordVault)
+                })
+                .await
+                .unwrap_or_else(|_| password::DEFAULT_FILE_SERVICE_PASSWORD.to_string());
+                let mut manager = self.state.file_service();
+                manager.config.password = resolved.clone();
+                *manager.password_handle.write() = resolved;
+            })
+            .await;
+    }
+
     pub(crate) async fn start(
         &self,
         protocol: String,
@@ -76,6 +102,7 @@ impl<'a> FileServiceService<'a> {
         let protocol = FileServiceProtocol::parse(&protocol)?;
         let operation_lock = self.state.file_service_operation_lock();
         let _guard = operation_lock.lock().await;
+        self.ensure_password_loaded().await;
         let mut config = self.config();
         config.protocol = protocol.as_str().to_string();
         config.bind_ip = bind_ip;
@@ -88,6 +115,7 @@ impl<'a> FileServiceService<'a> {
     pub(crate) async fn stop(&self) -> Result<FileServiceConfig, String> {
         let operation_lock = self.state.file_service_operation_lock();
         let _guard = operation_lock.lock().await;
+        self.ensure_password_loaded().await;
         stop_runtime(self.state).await?;
         Ok(self.config())
     }
@@ -98,6 +126,7 @@ impl<'a> FileServiceService<'a> {
     ) -> Result<FileServiceConfig, String> {
         let operation_lock = self.state.file_service_operation_lock();
         let _guard = operation_lock.lock().await;
+        self.ensure_password_loaded().await;
         let mut config = self.config();
         config.bind_ip = bind_ip;
         self.apply_or_save(config).await
@@ -109,6 +138,7 @@ impl<'a> FileServiceService<'a> {
     ) -> Result<FileServiceConfig, String> {
         let operation_lock = self.state.file_service_operation_lock();
         let _guard = operation_lock.lock().await;
+        self.ensure_password_loaded().await;
         let mut config = self.config();
         config.shared_dir = shared_dir;
         self.apply_or_save(config).await
@@ -121,6 +151,7 @@ impl<'a> FileServiceService<'a> {
     ) -> Result<FileServiceConfig, String> {
         let operation_lock = self.state.file_service_operation_lock();
         let _guard = operation_lock.lock().await;
+        self.ensure_password_loaded().await;
         let mut config = self.config();
         config.username = username;
         // An empty password keeps the current one; a non-empty password is
@@ -140,6 +171,7 @@ impl<'a> FileServiceService<'a> {
     ) -> Result<FileServiceConfig, String> {
         let operation_lock = self.state.file_service_operation_lock();
         let _guard = operation_lock.lock().await;
+        self.ensure_password_loaded().await;
         let resolved = password::store(new_password).await?;
         let mut manager = self.state.file_service();
         manager.config.password = resolved.clone();

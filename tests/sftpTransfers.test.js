@@ -8,6 +8,7 @@ const { createRenderer, nextTick, reactive, ref } = await import("vue");
 const { mockSftpState, resetMockSftpState } = await import("./helpers/mockSftpService.mjs");
 const {
   emitSftpTransferProgress,
+  flushSftpTransferDebounces,
   flushSftpTransferFrames,
   resetSftpTransfersTestState,
   sftpTransfersTestState,
@@ -370,6 +371,50 @@ test("failed/canceled 更新最终字节，终态 remove/clear 仅本地删除",
     api.transfers.value.map((item) => item.id),
     [active.id],
   );
+});
+
+test("upload done 的增量目录刷新经 debounce 合并，卸载时取消未触发刷新", async () => {
+  let refreshCalls = 0;
+  const mounted = await mountTransfers({
+    refreshCurrentDirectoryIncremental: () => {
+      refreshCalls += 1;
+    },
+  });
+  const { api } = mounted;
+  await api.uploadLocalPaths(["/local/a.txt", "/local/b.txt"]);
+  const uploadIds = api.transfers.value.map((item) => item.id);
+  assert.equal(uploadIds.length, 2);
+
+  for (const transferId of uploadIds) {
+    emitSftpTransferProgress({
+      transferId,
+      transferred: 10,
+      total: 10,
+      done: true,
+      status: "done",
+    });
+  }
+  flushSftpTransferFrames();
+
+  assert.equal(refreshCalls, 0);
+  assert.equal(sftpTransfersTestState.debouncedFlushes.size, 1);
+  flushSftpTransferDebounces();
+  assert.equal(refreshCalls, 1);
+  assert.equal(sftpTransfersTestState.debouncedFlushes.size, 0);
+
+  emitSftpTransferProgress({
+    transferId: uploadIds[0],
+    transferred: 10,
+    total: 10,
+    done: true,
+    status: "done",
+  });
+  flushSftpTransferFrames();
+  assert.equal(sftpTransfersTestState.debouncedFlushes.size, 1);
+  mounted.app.unmount();
+  mountedApps.delete(mounted.app);
+  flushSftpTransferDebounces();
+  assert.equal(refreshCalls, 1);
 });
 
 test("cancel 成功后等待 canceled 事件，不提前丢弃最终字节", async () => {

@@ -6,21 +6,18 @@ use tokio::net::TcpStream;
 
 use crate::{
     state::AppState,
-    terminal::{
-        domain::ProtocolKind,
-        internal::{
-            core::{
-                ConnectionError, ConnectionOpenResult, ConnectionResult, ResolvedConnection,
-                SessionTransportRuntime, SessionWorkerEvent, TelnetConfig, TelnetEnvVarKind,
-                TerminalSessionResources, TerminalSize, TransportCommand, CONNECT_TIMEOUT_MS,
-                WRITE_STALL_TIMEOUT,
-            },
-            startup_auth::{self, resolve_startup_password_auth},
-            terminal::{spawn_bound_session, BoundSessionOptions},
-            transport_events::write_all_transport,
-            util::required,
-            util::{cancelable_open, ensure_open_current, ensure_open_not_cancelled},
+    terminal::internal::{
+        core::{
+            ConnectionError, ConnectionOpenResult, ConnectionResult, ResolvedConnection,
+            SessionTransportRuntime, SessionWorkerEvent, TelnetConfig, TelnetEnvVarKind,
+            TerminalSessionResources, TerminalSize, TransportCommand, CONNECT_TIMEOUT_MS,
+            WRITE_STALL_TIMEOUT,
         },
+        startup_auth::{self, resolve_startup_password_auth},
+        terminal::{spawn_bound_session, BoundSessionOptions},
+        transport_events::write_all_transport,
+        util::required,
+        util::{cancelable_open, ensure_open_current, ensure_open_not_cancelled},
     },
 };
 
@@ -186,6 +183,7 @@ impl TelnetConnectionFactory {
 
         ensure_open_not_cancelled(&request)?;
         ensure_open_current(state, &request)?;
+        let capabilities = crate::terminal::domain::ConnectionCapabilities::telnet();
         let session_id = spawn_bound_session(
             app,
             state,
@@ -196,7 +194,7 @@ impl TelnetConnectionFactory {
                     runtime: Box::new(runtime),
                     initial_size,
                 }),
-                capabilities: crate::terminal::domain::ConnectionCapabilities::telnet(),
+                capabilities: capabilities.clone(),
                 codec: open_context.codec,
                 initial_data: None,
                 startup_auth,
@@ -205,8 +203,7 @@ impl TelnetConnectionFactory {
         );
         Ok(ConnectionOpenResult::connected_shell(
             session_id,
-            ProtocolKind::Telnet,
-            open_context.encoding_label,
+            capabilities,
         ))
     }
 }

@@ -2,7 +2,7 @@ use tauri::AppHandle;
 
 use crate::{
     logging,
-    state::{AppState, ConnectionOpenScope, ConnectionStatus},
+    state::{AppState, ConnectionOpenScope},
     terminal::{
         api::dto::{
             ConnectionAuthenticateCommand, ConnectionHostKeyChallengePayload,
@@ -100,25 +100,17 @@ impl ConnectionApplicationService {
         if !state.connection_open_matches(open_request_id, scope) {
             return Err(TerminalApiError::invalid("connection open was superseded"));
         }
-        set_connection_state(
-            state,
-            &resolved.id,
-            protocol,
-            ConnectionStatus::Connecting,
-            None,
-        );
-
         match driver.open(app.clone(), state, resolved.clone()).await {
             Ok(ConnectionOpenResult::Connected {
                 session_id,
+                capabilities,
                 serial_port,
                 baud_rate,
                 vnc_bridge,
                 rdp_bridge,
-                ..
             }) => {
                 if !state.connection_open_matches(open_request_id, scope) {
-                    let _ = session_service().close(state, &session_id);
+                    session_service().close(state, &session_id);
                     log.clone()
                         .field("session_id", &session_id)
                         .field("result", "stale_connected_discarded")
@@ -130,20 +122,9 @@ impl ConnectionApplicationService {
                     .maybe_field("serial_port", serial_port.clone())
                     .maybe_field("baud_rate", baud_rate)
                     .info();
-                set_connection_state(
-                    state,
-                    &resolved.id,
-                    protocol,
-                    ConnectionStatus::Connected,
-                    None,
-                );
-                // 会话选项可裁剪能力（如关闭运行时指标），响应必须返回该会话的
-                // 实际能力；用协议默认值会让前端发起后端已禁用的探测。
-                let capabilities = state
-                    .sessions()
-                    .get(&session_id)
-                    .map(|session| session.capabilities.clone())
-                    .unwrap_or_else(|| driver.capabilities());
+                if !state.session_ids_for_connection(&resolved.id).is_empty() {
+                    state.set_connection_protocol(&resolved.id, protocol);
+                }
                 Ok(ConnectionOpenResponse::Connected {
                     connection_id: resolved.id.clone(),
                     session_id,
@@ -188,15 +169,7 @@ impl ConnectionApplicationService {
                     // The frontend never saw the challenge, so it can neither
                     // answer the pending connection nor recover the open
                     // attempt: tear it down like a cancelled open instead of
-                    // leaking the open scope and parking the runtime state on
-                    // "connecting" forever.
-                    set_connection_state(
-                        state,
-                        &resolved.id,
-                        protocol,
-                        ConnectionStatus::Failed,
-                        Some(error.clone()),
-                    );
+                    // leaking the open scope.
                     log.clone()
                         .field("result", "host_key_challenge_emit_failed")
                         .field("error", &error)
@@ -230,13 +203,6 @@ impl ConnectionApplicationService {
                     .field("error_code", error.code)
                     .field("detail", error.detail.clone())
                     .error();
-                set_connection_state(
-                    state,
-                    &resolved.id,
-                    protocol,
-                    ConnectionStatus::Failed,
-                    Some(error.detail.clone()),
-                );
                 Err(error.into())
             }
         }
@@ -301,14 +267,12 @@ impl ConnectionApplicationService {
         state: &AppState,
         request: SshRuntimeMetricsRequest,
     ) -> Result<(), TerminalApiError> {
-        let connection_id = request.connection_id.clone();
         logging::event("terminal.connection_service", "metrics.start")
-            .field("connection_id", &connection_id)
+            .field("connection_id", &request.connection_id)
             .field("session_id", &request.session_id)
             .info();
         let protocol = state
-            .connection_runtime(&connection_id)
-            .and_then(|r| ProtocolKind::from_str(&r.protocol))
+            .connection_protocol(&request.connection_id)
             .ok_or_else(|| {
                 TerminalApiError::from(ConnectionError::connection_not_active(
                     "connection is not active",
@@ -326,15 +290,11 @@ impl ConnectionApplicationService {
         state: &AppState,
         request: SshRuntimeMetricsRequest,
     ) -> Result<(), TerminalApiError> {
-        let connection_id = request.connection_id.clone();
         logging::event("terminal.connection_service", "metrics.stop")
-            .field("connection_id", &connection_id)
+            .field("connection_id", &request.connection_id)
             .field("session_id", &request.session_id)
             .info();
-        let Some(protocol) = state
-            .connection_runtime(&connection_id)
-            .and_then(|r| ProtocolKind::from_str(&r.protocol))
-        else {
+        let Some(protocol) = state.connection_protocol(&request.connection_id) else {
             state.remove_monitor_task(&request.session_id);
             return Ok(());
         };
@@ -343,19 +303,4 @@ impl ConnectionApplicationService {
             .stop_metrics(state, request)
             .map_err(TerminalApiError::from)
     }
-}
-
-fn set_connection_state(
-    state: &AppState,
-    connection_id: &str,
-    protocol: ProtocolKind,
-    status: ConnectionStatus,
-    last_error: Option<String>,
-) {
-    state.set_connection_runtime(
-        connection_id,
-        protocol.as_str().to_string(),
-        status,
-        last_error,
-    );
 }

@@ -6,6 +6,7 @@ export const sftpTransfersTestState = {
   listeners: new Set(),
   observeCalls: 0,
   rafFlushes: new Set(),
+  debouncedFlushes: new Set(),
   toasts: [],
 };
 
@@ -13,6 +14,7 @@ export function resetSftpTransfersTestState() {
   sftpTransfersTestState.listeners.clear();
   sftpTransfersTestState.observeCalls = 0;
   sftpTransfersTestState.rafFlushes.clear();
+  sftpTransfersTestState.debouncedFlushes.clear();
   sftpTransfersTestState.toasts.length = 0;
 }
 
@@ -59,20 +61,23 @@ export function createRafThrottle(callback) {
   return schedule;
 }
 
-export function createDebounced(callback) {
-  let lastArgs = null;
+export function flushSftpTransferDebounces() {
+  for (const flush of [...sftpTransfersTestState.debouncedFlushes]) flush();
+}
 
-  function schedule(...args) {
-    lastArgs = args;
+export function createDebounced(callback) {
+  function flush() {
+    sftpTransfersTestState.debouncedFlushes.delete(flush);
+    callback();
+  }
+
+  function schedule() {
+    sftpTransfersTestState.debouncedFlushes.delete(flush);
+    sftpTransfersTestState.debouncedFlushes.add(flush);
   }
 
   schedule.cancel = () => {
-    lastArgs = null;
-  };
-  schedule.flush = () => {
-    if (!lastArgs) return;
-    callback(...lastArgs);
-    lastArgs = null;
+    sftpTransfersTestState.debouncedFlushes.delete(flush);
   };
   return schedule;
 }

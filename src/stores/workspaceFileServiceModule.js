@@ -32,16 +32,8 @@ function transferMetrics(existing, payload) {
       : previousSpeed > 0
         ? Math.round(previousSpeed * 0.65 + instantSpeed * 0.35)
         : instantSpeed;
-  const total = numeric(payload.total);
-  const remainingBytes = total > 0 ? Math.max(0, total - transferred) : 0;
-  const etaSeconds =
-    payload.done || payload.error || speedBytesPerSec <= 0 || remainingBytes <= 0
-      ? null
-      : Math.ceil(remainingBytes / speedBytesPerSec);
   return {
-    etaSeconds,
     lastAt: now,
-    remainingBytes,
     speedBytesPerSec,
   };
 }

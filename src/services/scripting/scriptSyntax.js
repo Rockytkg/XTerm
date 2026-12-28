@@ -1,5 +1,3 @@
-let formatterPromise = null;
-
 // 沙盒屏蔽清单：这些全局名会注入"访问即抛错"的占位值，把网络、宿主桥
 // （Tauri IPC）、DOM、本地存储、代码执行等能力从脚本作用域
 // 中摘除；脚本只能用 xterm.* 专用函数申请这些能力（会弹窗请求用户授权）。
@@ -125,19 +123,4 @@ export function compileScript(code = "", scopeNames = []) {
     const blockedValues = values.slice(runtimeValueCount);
     return createScript(createScope(["xterm", ...scopeNames], runtimeValues))(...blockedValues);
   };
-}
-
-function loadFormatter() {
-  formatterPromise ??= import("./scriptFormatter.js").catch((error) => {
-    // 开发服务器依赖更新可能让懒加载请求短暂失效；清除缓存后允许用户重试。
-    formatterPromise = null;
-    throw error;
-  });
-  return formatterPromise;
-}
-
-/** Format a script on demand so the formatter does not inflate the initial editor chunk. */
-export async function formatScriptWithCursor(code, cursorOffset, options = {}) {
-  const formatter = await loadFormatter();
-  return formatter.formatScriptWithCursor(code, cursorOffset, options);
 }

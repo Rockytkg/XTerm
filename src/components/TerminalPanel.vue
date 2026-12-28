@@ -328,10 +328,10 @@ function resetTerminalOutputCursor() {
 }
 
 function terminalOutputPayloadState() {
-  return sessionRuntimeController.outputPayloadState({
+  return sessionRuntimeController.outputPayloadState(
     terminalOutputCursor,
     terminalOutputCursorSessionId,
-  });
+  );
 }
 
 function rememberTerminalOffset(endOffset) {

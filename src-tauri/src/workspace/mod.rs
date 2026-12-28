@@ -500,14 +500,7 @@ pub(crate) fn connection_delete(
     Ok(())
 }
 
-pub(crate) fn workspace_connection_by_id(
-    state: &AppState,
-    connection_id: &str,
-) -> Result<Option<ConnectionProfile>, String> {
-    connection_profile_by_id(state, connection_id)
-}
-
-fn connection_profile_by_id(
+pub(crate) fn connection_profile_by_id(
     state: &AppState,
     connection_id: &str,
 ) -> Result<Option<ConnectionProfile>, String> {

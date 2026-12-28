@@ -184,7 +184,7 @@ settings:
 patchedDependencies:
   '@xterm/addon-search@0.17.0-beta.334': 83901bb706a64bdbec51bd6d6989f771f085d078f375a0eb1cedc62d63f7082b
   '@xterm/addon-webgl@0.20.0-beta.333': 2974847a9718e3606421a61b6b755dfd9c148d20c6061ea7eeea225bd3024930
-  '@xterm/xterm@6.1.0-beta.340': 9c33fe4e1152da4efcce2f3a31ca8bdd0bf22ba945045e40cb78700ecdaab017
+  '@xterm/xterm@6.1.0-beta.340': 6edb8da5af858e05d7b391d9de0d0a88db5a175b1d52d82a847d4b6b93a73b6c
 
 importers:
 
@@ -222,7 +222,7 @@ importers:
         version: 1.2.5
       '@lucide/vue':
         specifier: ^1.94.0
-        version: 1.94.0(vue@3.5.48(typescript@5.9.3))
+        version: 1.94.0(vue@3.5.48)
       '@novnc/novnc':
         specifier: ^1.7.0
         version: 1.7.0
@@ -252,25 +252,25 @@ importers:
         version: 66.14.0
       '@xterm/addon-image':
         specifier: 0.10.0-beta.335
-        version: 0.10.0-beta.335(@xterm/xterm@6.1.0-beta.340(patch_hash=9c33fe4e1152da4efcce2f3a31ca8bdd0bf22ba945045e40cb78700ecdaab017))
+        version: 0.10.0-beta.335(@xterm/xterm@6.1.0-beta.340(patch_hash=6edb8da5af858e05d7b391d9de0d0a88db5a175b1d52d82a847d4b6b93a73b6c))
       '@xterm/addon-progress':
         specifier: 0.3.0-beta.334
-        version: 0.3.0-beta.334(@xterm/xterm@6.1.0-beta.340(patch_hash=9c33fe4e1152da4efcce2f3a31ca8bdd0bf22ba945045e40cb78700ecdaab017))
+        version: 0.3.0-beta.334(@xterm/xterm@6.1.0-beta.340(patch_hash=6edb8da5af858e05d7b391d9de0d0a88db5a175b1d52d82a847d4b6b93a73b6c))
       '@xterm/addon-search':
         specifier: 0.17.0-beta.334
-        version: 0.17.0-beta.334(patch_hash=83901bb706a64bdbec51bd6d6989f771f085d078f375a0eb1cedc62d63f7082b)(@xterm/xterm@6.1.0-beta.340(patch_hash=9c33fe4e1152da4efcce2f3a31ca8bdd0bf22ba945045e40cb78700ecdaab017))
+        version: 0.17.0-beta.334(patch_hash=83901bb706a64bdbec51bd6d6989f771f085d078f375a0eb1cedc62d63f7082b)(@xterm/xterm@6.1.0-beta.340(patch_hash=6edb8da5af858e05d7b391d9de0d0a88db5a175b1d52d82a847d4b6b93a73b6c))
       '@xterm/addon-unicode11':
         specifier: 0.10.0-beta.334
-        version: 0.10.0-beta.334(@xterm/xterm@6.1.0-beta.340(patch_hash=9c33fe4e1152da4efcce2f3a31ca8bdd0bf22ba945045e40cb78700ecdaab017))
+        version: 0.10.0-beta.334(@xterm/xterm@6.1.0-beta.340(patch_hash=6edb8da5af858e05d7b391d9de0d0a88db5a175b1d52d82a847d4b6b93a73b6c))
       '@xterm/addon-web-links':
         specifier: 0.13.0-beta.334
-        version: 0.13.0-beta.334(@xterm/xterm@6.1.0-beta.340(patch_hash=9c33fe4e1152da4efcce2f3a31ca8bdd0bf22ba945045e40cb78700ecdaab017))
+        version: 0.13.0-beta.334(@xterm/xterm@6.1.0-beta.340(patch_hash=6edb8da5af858e05d7b391d9de0d0a88db5a175b1d52d82a847d4b6b93a73b6c))
       '@xterm/addon-webgl':
         specifier: 0.20.0-beta.333
-        version: 0.20.0-beta.333(patch_hash=2974847a9718e3606421a61b6b755dfd9c148d20c6061ea7eeea225bd3024930)(@xterm/xterm@6.1.0-beta.340(patch_hash=9c33fe4e1152da4efcce2f3a31ca8bdd0bf22ba945045e40cb78700ecdaab017))
+        version: 0.20.0-beta.333(patch_hash=2974847a9718e3606421a61b6b755dfd9c148d20c6061ea7eeea225bd3024930)(@xterm/xterm@6.1.0-beta.340(patch_hash=6edb8da5af858e05d7b391d9de0d0a88db5a175b1d52d82a847d4b6b93a73b6c))
       '@xterm/xterm':
         specifier: 6.1.0-beta.340
-        version: 6.1.0-beta.340(patch_hash=9c33fe4e1152da4efcce2f3a31ca8bdd0bf22ba945045e40cb78700ecdaab017)
+        version: 6.1.0-beta.340(patch_hash=6edb8da5af858e05d7b391d9de0d0a88db5a175b1d52d82a847d4b6b93a73b6c)
       cytoscape:
         specifier: ^3.35.1
         version: 3.35.1
@@ -280,9 +280,6 @@ importers:
       dompurify:
         specifier: ^3.5.1
         version: 3.5.1
-      eslint-linter-browserify:
-        specifier: ^10.17.0
-        version: 10.17.0
       katex:
         specifier: ^0.19.1
         version: 0.19.1
@@ -297,28 +294,25 @@ importers:
         version: 6.5.438
       pinia:
         specifier: ^4.1.1
-        version: 4.1.1(@vue/devtools-api@8.2.1)(typescript@5.9.3)(vue@3.5.48(typescript@5.9.3))
+        version: 4.1.1(@vue/devtools-api@8.2.1)(vue@3.5.48)
       prettier:
         specifier: ^3.10.3
         version: 3.10.3
       reka-ui:
         specifier: ^2.12.0
-        version: 2.12.0(vue@3.5.48(typescript@5.9.3))
+        version: 2.12.0(vue@3.5.48)
       sortablejs:
         specifier: ^1.15.7
         version: 1.15.7
-      typescript:
-        specifier: 5.9.3
-        version: 5.9.3
       vue:
         specifier: ^3.5.48
-        version: 3.5.48(typescript@5.9.3)
+        version: 3.5.48
       vue-i18n:
         specifier: ^11.5.2
-        version: 11.5.2(vue@3.5.48(typescript@5.9.3))
+        version: 11.5.2(vue@3.5.48)
       vue-router:
         specifier: ^5.7.6
-        version: 5.7.6(@vue/compiler-sfc@3.5.48)(pinia@4.1.1(@vue/devtools-api@8.2.1)(typescript@5.9.3)(vue@3.5.48(typescript@5.9.3)))(rolldown@1.5.1)(vite@8.4.4(jiti@2.7.0)(sass@2.2.0))(vue@3.5.48(typescript@5.9.3))
+        version: 5.7.6(@vue/compiler-sfc@3.5.48)(pinia@4.1.1(@vue/devtools-api@8.2.1)(vue@3.5.48))(rolldown@1.5.1)(vite@8.4.4(jiti@2.7.0)(sass@2.2.0))(vue@3.5.48)
     devDependencies:
       '@eslint/js':
         specifier: ^10.0.1
@@ -328,7 +322,7 @@ importers:
         version: 2.13.1
       '@vitejs/plugin-vue':
         specifier: ^6.1.2
-        version: 6.1.2(vite@8.4.4(jiti@2.7.0)(sass@2.2.0))(vue@3.5.48(typescript@5.9.3))
+        version: 6.1.2(vite@8.4.4(jiti@2.7.0)(sass@2.2.0))(vue@3.5.48)
       eslint:
         specifier: ^10.17.0
         version: 10.17.0(jiti@2.7.0)
@@ -1632,9 +1626,6 @@ packages:
     resolution: {integrity: sha512-TtpcNJ3XAzx3Gq8sWRzJaVajRs0uVxA2YAkdb1jm2YkPz4G6egUFAyA3n5vtEIZefPk5Wa4UXbKuS5fKkJWdgA==}
     engines: {node: '>=10'}
 
-  eslint-linter-browserify@10.17.0:
-    resolution: {integrity: sha512-0/11wcCftzYHGC/uz/RUVE1RYac0oLtERaGezbiOij6A5Lu6JqQRHSr0l6Il5wp0PuVN1i+9rnHPs4+Ygw0AoQ==}
-
   eslint-plugin-vue@10.13.0:
     resolution: {integrity: sha512-6WJaRHDEhGw+aklA2byYXtlA4Nq6JpZXRfw9OZp8lSGDcNtWcQztNSmJk11/4WyoTj9qL2/gqNZMQPL9t1lbsA==}
     engines: {node: ^18.18.0 || ^20.9.0 || >=21.1.0}
@@ -2271,11 +2262,6 @@ packages:
     resolution: {integrity: sha512-XleUoc9uwGXqjWwXaUTZAmzMcFZ5858QA2vvx1Ur5xIcixXIP+8LnFDgRplU30us6teqdlskFfu+ae4K79Ooew==}
     engines: {node: '>= 0.8.0'}
 
-  typescript@5.9.3:
-    resolution: {integrity: sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==}
-    engines: {node: '>=14.17'}
-    hasBin: true
-
   ufo@1.6.4:
     resolution: {integrity: sha512-JFNbkD1Svwe0KvGi8GOeLcP4kAWQ609twvCdcHxq1oSL8svv39ZuSvajcD8B+5D0eL4+s1Is2D/O6KN3qcTeRA==}
 
@@ -2831,11 +2817,11 @@ snapshots:
 
   '@floating-ui/utils@0.2.13': {}
 
-  '@floating-ui/vue@2.0.2(vue@3.5.48(typescript@5.9.3))':
+  '@floating-ui/vue@2.0.2(vue@3.5.48)':
     dependencies:
       '@floating-ui/dom': 1.8.1
       '@floating-ui/utils': 0.2.13
-      vue: 3.5.48(typescript@5.9.3)
+      vue: 3.5.48
 
   '@humanfs/core@0.19.2':
     dependencies:
@@ -3009,9 +2995,9 @@ snapshots:
       '@lezer/highlight': 1.2.5
       '@lezer/lr': 1.4.14
 
-  '@lucide/vue@1.94.0(vue@3.5.48(typescript@5.9.3))':
+  '@lucide/vue@1.94.0(vue@3.5.48)':
     dependencies:
-      vue: 3.5.48(typescript@5.9.3)
+      vue: 3.5.48
 
   '@marijn/find-cluster-break@1.0.4': {}
 
@@ -3245,10 +3231,10 @@ snapshots:
 
   '@tanstack/virtual-core@3.22.2': {}
 
-  '@tanstack/vue-virtual@3.14.4(vue@3.5.48(typescript@5.9.3))':
+  '@tanstack/vue-virtual@3.14.4(vue@3.5.48)':
     dependencies:
       '@tanstack/virtual-core': 3.22.2
-      vue: 3.5.48(typescript@5.9.3)
+      vue: 3.5.48
 
   '@tauri-apps/api@2.13.0': {}
 
@@ -3515,13 +3501,13 @@ snapshots:
       - ocache
       - srvx
 
-  '@vitejs/plugin-vue@6.1.2(vite@8.4.4(jiti@2.7.0)(sass@2.2.0))(vue@3.5.48(typescript@5.9.3))':
+  '@vitejs/plugin-vue@6.1.2(vite@8.4.4(jiti@2.7.0)(sass@2.2.0))(vue@3.5.48)':
     dependencies:
       '@rolldown/pluginutils': 1.1.2
       vite: 8.4.4(jiti@2.7.0)(sass@2.2.0)
-      vue: 3.5.48(typescript@5.9.3)
+      vue: 3.5.48
 
-  '@vue-macros/common@3.1.4(vue@3.5.48(typescript@5.9.3))':
+  '@vue-macros/common@3.1.4(vue@3.5.48)':
     dependencies:
       '@vue/compiler-sfc': 3.5.48
       ast-kit: 2.2.0
@@ -3529,7 +3515,7 @@ snapshots:
       magic-string-ast: 1.0.3
       unplugin-utils: 0.3.2
     optionalDependencies:
-      vue: 3.5.48(typescript@5.9.3)
+      vue: 3.5.48
 
   '@vue/compiler-core@3.5.48':
     dependencies:
@@ -3600,44 +3586,44 @@ snapshots:
 
   '@vue/shared@3.5.48': {}
 
-  '@vueuse/core@14.4.0(vue@3.5.48(typescript@5.9.3))':
+  '@vueuse/core@14.4.0(vue@3.5.48)':
     dependencies:
       '@types/web-bluetooth': 0.0.21
       '@vueuse/metadata': 14.4.0
-      '@vueuse/shared': 14.4.0(vue@3.5.48(typescript@5.9.3))
-      vue: 3.5.48(typescript@5.9.3)
+      '@vueuse/shared': 14.4.0(vue@3.5.48)
+      vue: 3.5.48
 
   '@vueuse/metadata@14.4.0': {}
 
-  '@vueuse/shared@14.4.0(vue@3.5.48(typescript@5.9.3))':
+  '@vueuse/shared@14.4.0(vue@3.5.48)':
     dependencies:
-      vue: 3.5.48(typescript@5.9.3)
+      vue: 3.5.48
 
-  '@xterm/addon-image@0.10.0-beta.335(@xterm/xterm@6.1.0-beta.340(patch_hash=9c33fe4e1152da4efcce2f3a31ca8bdd0bf22ba945045e40cb78700ecdaab017))':
+  '@xterm/addon-image@0.10.0-beta.335(@xterm/xterm@6.1.0-beta.340(patch_hash=6edb8da5af858e05d7b391d9de0d0a88db5a175b1d52d82a847d4b6b93a73b6c))':
     dependencies:
-      '@xterm/xterm': 6.1.0-beta.340(patch_hash=9c33fe4e1152da4efcce2f3a31ca8bdd0bf22ba945045e40cb78700ecdaab017)
+      '@xterm/xterm': 6.1.0-beta.340(patch_hash=6edb8da5af858e05d7b391d9de0d0a88db5a175b1d52d82a847d4b6b93a73b6c)
 
-  '@xterm/addon-progress@0.3.0-beta.334(@xterm/xterm@6.1.0-beta.340(patch_hash=9c33fe4e1152da4efcce2f3a31ca8bdd0bf22ba945045e40cb78700ecdaab017))':
+  '@xterm/addon-progress@0.3.0-beta.334(@xterm/xterm@6.1.0-beta.340(patch_hash=6edb8da5af858e05d7b391d9de0d0a88db5a175b1d52d82a847d4b6b93a73b6c))':
     dependencies:
-      '@xterm/xterm': 6.1.0-beta.340(patch_hash=9c33fe4e1152da4efcce2f3a31ca8bdd0bf22ba945045e40cb78700ecdaab017)
+      '@xterm/xterm': 6.1.0-beta.340(patch_hash=6edb8da5af858e05d7b391d9de0d0a88db5a175b1d52d82a847d4b6b93a73b6c)
 
-  '@xterm/addon-search@0.17.0-beta.334(patch_hash=83901bb706a64bdbec51bd6d6989f771f085d078f375a0eb1cedc62d63f7082b)(@xterm/xterm@6.1.0-beta.340(patch_hash=9c33fe4e1152da4efcce2f3a31ca8bdd0bf22ba945045e40cb78700ecdaab017))':
+  '@xterm/addon-search@0.17.0-beta.334(patch_hash=83901bb706a64bdbec51bd6d6989f771f085d078f375a0eb1cedc62d63f7082b)(@xterm/xterm@6.1.0-beta.340(patch_hash=6edb8da5af858e05d7b391d9de0d0a88db5a175b1d52d82a847d4b6b93a73b6c))':
     dependencies:
-      '@xterm/xterm': 6.1.0-beta.340(patch_hash=9c33fe4e1152da4efcce2f3a31ca8bdd0bf22ba945045e40cb78700ecdaab017)
+      '@xterm/xterm': 6.1.0-beta.340(patch_hash=6edb8da5af858e05d7b391d9de0d0a88db5a175b1d52d82a847d4b6b93a73b6c)
 
-  '@xterm/addon-unicode11@0.10.0-beta.334(@xterm/xterm@6.1.0-beta.340(patch_hash=9c33fe4e1152da4efcce2f3a31ca8bdd0bf22ba945045e40cb78700ecdaab017))':
+  '@xterm/addon-unicode11@0.10.0-beta.334(@xterm/xterm@6.1.0-beta.340(patch_hash=6edb8da5af858e05d7b391d9de0d0a88db5a175b1d52d82a847d4b6b93a73b6c))':
     dependencies:
-      '@xterm/xterm': 6.1.0-beta.340(patch_hash=9c33fe4e1152da4efcce2f3a31ca8bdd0bf22ba945045e40cb78700ecdaab017)
+      '@xterm/xterm': 6.1.0-beta.340(patch_hash=6edb8da5af858e05d7b391d9de0d0a88db5a175b1d52d82a847d4b6b93a73b6c)
 
-  '@xterm/addon-web-links@0.13.0-beta.334(@xterm/xterm@6.1.0-beta.340(patch_hash=9c33fe4e1152da4efcce2f3a31ca8bdd0bf22ba945045e40cb78700ecdaab017))':
+  '@xterm/addon-web-links@0.13.0-beta.334(@xterm/xterm@6.1.0-beta.340(patch_hash=6edb8da5af858e05d7b391d9de0d0a88db5a175b1d52d82a847d4b6b93a73b6c))':
     dependencies:
-      '@xterm/xterm': 6.1.0-beta.340(patch_hash=9c33fe4e1152da4efcce2f3a31ca8bdd0bf22ba945045e40cb78700ecdaab017)
+      '@xterm/xterm': 6.1.0-beta.340(patch_hash=6edb8da5af858e05d7b391d9de0d0a88db5a175b1d52d82a847d4b6b93a73b6c)
 
-  '@xterm/addon-webgl@0.20.0-beta.333(patch_hash=2974847a9718e3606421a61b6b755dfd9c148d20c6061ea7eeea225bd3024930)(@xterm/xterm@6.1.0-beta.340(patch_hash=9c33fe4e1152da4efcce2f3a31ca8bdd0bf22ba945045e40cb78700ecdaab017))':
+  '@xterm/addon-webgl@0.20.0-beta.333(patch_hash=2974847a9718e3606421a61b6b755dfd9c148d20c6061ea7eeea225bd3024930)(@xterm/xterm@6.1.0-beta.340(patch_hash=6edb8da5af858e05d7b391d9de0d0a88db5a175b1d52d82a847d4b6b93a73b6c))':
     dependencies:
-      '@xterm/xterm': 6.1.0-beta.340(patch_hash=9c33fe4e1152da4efcce2f3a31ca8bdd0bf22ba945045e40cb78700ecdaab017)
+      '@xterm/xterm': 6.1.0-beta.340(patch_hash=6edb8da5af858e05d7b391d9de0d0a88db5a175b1d52d82a847d4b6b93a73b6c)
 
-  '@xterm/xterm@6.1.0-beta.340(patch_hash=9c33fe4e1152da4efcce2f3a31ca8bdd0bf22ba945045e40cb78700ecdaab017)': {}
+  '@xterm/xterm@6.1.0-beta.340(patch_hash=6edb8da5af858e05d7b391d9de0d0a88db5a175b1d52d82a847d4b6b93a73b6c)': {}
 
   acorn-jsx@5.3.2(acorn@8.19.2):
     dependencies:
@@ -3800,8 +3786,6 @@ snapshots:
   env-paths@2.2.1: {}
 
   escape-string-regexp@4.0.0: {}
-
-  eslint-linter-browserify@10.17.0: {}
 
   eslint-plugin-vue@10.13.0(eslint@10.17.0(jiti@2.7.0))(vue-eslint-parser@10.5.1(eslint@10.17.0(jiti@2.7.0))):
     dependencies:
@@ -4202,13 +4186,11 @@ snapshots:
 
   picomatch@4.0.7: {}
 
-  pinia@4.1.1(@vue/devtools-api@8.2.1)(typescript@5.9.3)(vue@3.5.48(typescript@5.9.3)):
+  pinia@4.1.1(@vue/devtools-api@8.2.1)(vue@3.5.48):
     dependencies:
       '@vue/devtools-api': 8.2.1
       nostics: 1.4.0
-      vue: 3.5.48(typescript@5.9.3)
-    optionalDependencies:
-      typescript: 5.9.3
+      vue: 3.5.48
 
   pkg-types@1.3.1:
     dependencies:
@@ -4281,18 +4263,18 @@ snapshots:
 
   readdirp@5.1.1: {}
 
-  reka-ui@2.12.0(vue@3.5.48(typescript@5.9.3)):
+  reka-ui@2.12.0(vue@3.5.48):
     dependencies:
-      '@floating-ui/vue': 2.0.2(vue@3.5.48(typescript@5.9.3))
+      '@floating-ui/vue': 2.0.2(vue@3.5.48)
       '@internationalized/date': 3.12.4
       '@internationalized/number': 3.6.10
-      '@tanstack/vue-virtual': 3.14.4(vue@3.5.48(typescript@5.9.3))
-      '@vueuse/core': 14.4.0(vue@3.5.48(typescript@5.9.3))
-      '@vueuse/shared': 14.4.0(vue@3.5.48(typescript@5.9.3))
+      '@tanstack/vue-virtual': 3.14.4(vue@3.5.48)
+      '@vueuse/core': 14.4.0(vue@3.5.48)
+      '@vueuse/shared': 14.4.0(vue@3.5.48)
       aria-hidden: 1.2.6
       defu: 6.1.7
       ohash: 2.0.12
-      vue: 3.5.48(typescript@5.9.3)
+      vue: 3.5.48
 
   rolldown@1.5.1:
     dependencies:
@@ -4430,8 +4412,6 @@ snapshots:
     dependencies:
       prelude-ls: 1.2.1
 
-  typescript@5.9.3: {}
-
   ufo@1.6.4: {}
 
   unconfig-core@7.5.0:
@@ -4523,17 +4503,17 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  vue-i18n@11.5.2(vue@3.5.48(typescript@5.9.3)):
+  vue-i18n@11.5.2(vue@3.5.48):
     dependencies:
       '@intlify/core-base': 11.5.2
       '@intlify/devtools-types': 11.5.2
       '@intlify/shared': 11.5.2
       '@vue/devtools-api': 6.6.4
-      vue: 3.5.48(typescript@5.9.3)
+      vue: 3.5.48
 
-  vue-router@5.7.6(@vue/compiler-sfc@3.5.48)(pinia@4.1.1(@vue/devtools-api@8.2.1)(typescript@5.9.3)(vue@3.5.48(typescript@5.9.3)))(rolldown@1.5.1)(vite@8.4.4(jiti@2.7.0)(sass@2.2.0))(vue@3.5.48(typescript@5.9.3)):
+  vue-router@5.7.6(@vue/compiler-sfc@3.5.48)(pinia@4.1.1(@vue/devtools-api@8.2.1)(vue@3.5.48))(rolldown@1.5.1)(vite@8.4.4(jiti@2.7.0)(sass@2.2.0))(vue@3.5.48):
     dependencies:
-      '@vue-macros/common': 3.1.4(vue@3.5.48(typescript@5.9.3))
+      '@vue-macros/common': 3.1.4(vue@3.5.48)
       '@vue/devtools-api': 8.2.1
       ast-walker-scope: 0.10.0
       chokidar: 6.0.1
@@ -4548,10 +4528,10 @@ snapshots:
       tinyglobby: 0.2.17
       unplugin: 3.8.0(rolldown@1.5.1)(vite@8.4.4(jiti@2.7.0)(sass@2.2.0))
       unplugin-utils: 0.3.2
-      vue: 3.5.48(typescript@5.9.3)
+      vue: 3.5.48
     optionalDependencies:
       '@vue/compiler-sfc': 3.5.48
-      pinia: 4.1.1(@vue/devtools-api@8.2.1)(typescript@5.9.3)(vue@3.5.48(typescript@5.9.3))
+      pinia: 4.1.1(@vue/devtools-api@8.2.1)(vue@3.5.48)
       vite: 8.4.4(jiti@2.7.0)(sass@2.2.0)
     transitivePeerDependencies:
       - '@farmfe/core'
@@ -4564,15 +4544,13 @@ snapshots:
       - unloader
       - webpack
 
-  vue@3.5.48(typescript@5.9.3):
+  vue@3.5.48:
     dependencies:
       '@vue/compiler-dom': 3.5.48
       '@vue/compiler-sfc': 3.5.48
       '@vue/runtime-dom': 3.5.48
       '@vue/server-renderer': 3.5.48
       '@vue/shared': 3.5.48
-    optionalDependencies:
-      typescript: 5.9.3
 
   w3c-keyname@2.2.8: {}
 

@@ -201,6 +201,7 @@ impl RdpConnectionFactory {
         ensure_open_not_cancelled(&request)?;
         ensure_open_current(state, &request)?;
         let open_context = request.session_open_context();
+        let capabilities = ConnectionCapabilities::rdp();
         let session_id = spawn_bound_session(
             app,
             state,
@@ -213,7 +214,7 @@ impl RdpConnectionFactory {
                     framed,
                     connection_result,
                 }),
-                capabilities: ConnectionCapabilities::rdp(),
+                capabilities: capabilities.clone(),
                 codec: open_context.codec,
                 initial_data: None,
                 startup_auth: None,
@@ -226,7 +227,11 @@ impl RdpConnectionFactory {
             .field("clipboard_sync", clipboard_sync)
             .field("resize_session", resize_session)
             .info();
-        Ok(ConnectionOpenResult::connected_rdp(session_id, bridge_info))
+        Ok(ConnectionOpenResult::connected_rdp(
+            session_id,
+            bridge_info,
+            capabilities,
+        ))
     }
 }
 

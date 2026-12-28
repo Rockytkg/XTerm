@@ -8,7 +8,7 @@ export function isServiceSidebarView(view) {
   return SERVICE_SIDEBAR_VIEWS.has(view);
 }
 
-export function isSidebarViewAllowed(view, hasSession) {
+function isSidebarViewAllowed(view, hasSession) {
   if (isServiceSidebarView(view)) return true;
   return Boolean(hasSession && SESSION_SIDEBAR_VIEWS.has(view));
 }

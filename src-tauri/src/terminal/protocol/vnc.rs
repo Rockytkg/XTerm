@@ -3,7 +3,6 @@ use tauri::AppHandle;
 use crate::{
     state::AppState,
     terminal::{
-        domain::ConnectionCapabilities,
         internal::{
             ConnectionError, ConnectionOpenResult, ConnectionResult, ResolvedConnection,
             VncConnectionFactory,
@@ -17,10 +16,6 @@ pub(crate) struct VncProtocolDriver;
 impl ProtocolDriver for VncProtocolDriver {
     fn kind(&self) -> crate::terminal::domain::ProtocolKind {
         crate::terminal::domain::ProtocolKind::Vnc
-    }
-
-    fn capabilities(&self) -> ConnectionCapabilities {
-        ConnectionCapabilities::vnc()
     }
 
     fn validate(&self, request: &ResolvedConnection) -> ConnectionResult<()> {

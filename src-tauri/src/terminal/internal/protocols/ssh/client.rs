@@ -1,4 +1,8 @@
-use std::sync::Arc;
+use std::{
+    ops::{Deref, DerefMut},
+    sync::Arc,
+    time::Duration,
+};
 
 use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine as _};
 use parking_lot::Mutex;
@@ -10,6 +14,55 @@ use super::{
 };
 
 pub(crate) type SharedSshSession = Arc<russh::client::Handle<RusshClient>>;
+
+/// 通道在进入 stream（ChannelCloseOnDrop 生效）前因错误或超时被丢弃时，
+/// russh 不会自动向远端发送 CHANNEL_CLOSE；共享 SSH 连接上这会留下远端通道。
+pub(crate) struct ChannelCloseGuard(Option<russh::Channel<russh::client::Msg>>);
+
+impl ChannelCloseGuard {
+    pub(crate) fn new(channel: russh::Channel<russh::client::Msg>) -> Self {
+        Self(Some(channel))
+    }
+
+    pub(crate) fn into_inner(mut self) -> russh::Channel<russh::client::Msg> {
+        self.0.take().expect("channel guard holds channel")
+    }
+
+    pub(crate) async fn close_explicitly(mut self) {
+        if let Some(channel) = &self.0 {
+            if matches!(
+                tokio::time::timeout(Duration::from_secs(2), channel.close()).await,
+                Ok(Ok(()))
+            ) {
+                self.0.take();
+            }
+        }
+    }
+}
+
+impl Deref for ChannelCloseGuard {
+    type Target = russh::Channel<russh::client::Msg>;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().expect("channel guard holds channel")
+    }
+}
+
+impl DerefMut for ChannelCloseGuard {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0.as_mut().expect("channel guard holds channel")
+    }
+}
+
+impl Drop for ChannelCloseGuard {
+    fn drop(&mut self) {
+        if let Some(channel) = self.0.take() {
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(2), channel.close()).await;
+            });
+        }
+    }
+}
 
 pub(super) struct SshShellTransport {
     pub(super) session: SharedSshSession,

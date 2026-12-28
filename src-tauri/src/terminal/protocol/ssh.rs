@@ -3,7 +3,6 @@ use tauri::AppHandle;
 use crate::{
     state::AppState,
     terminal::{
-        domain::ConnectionCapabilities,
         internal::{
             run_runtime_metrics_monitor, ConnectionError, ConnectionOpenResult, ConnectionResult,
             ResolvedConnection, SshConnectionFactory, SshRuntimeMetricsRequest,
@@ -17,10 +16,6 @@ pub(crate) struct SshProtocolDriver;
 impl ProtocolDriver for SshProtocolDriver {
     fn kind(&self) -> crate::terminal::domain::ProtocolKind {
         crate::terminal::domain::ProtocolKind::Ssh
-    }
-
-    fn capabilities(&self) -> ConnectionCapabilities {
-        ConnectionCapabilities::ssh()
     }
 
     fn validate(&self, request: &ResolvedConnection) -> ConnectionResult<()> {

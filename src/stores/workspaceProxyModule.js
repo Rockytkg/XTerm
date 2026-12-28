@@ -111,8 +111,6 @@ export function createWorkspaceProxyModule({ proxyConfig, proxyStats }) {
   }
 
   return {
-    applyProxyConfig,
-    applyProxyStats,
     hydrateProxy,
     startObserving,
     startProxyServer,

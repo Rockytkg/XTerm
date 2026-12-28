@@ -110,6 +110,8 @@ libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 iptables = "0.6.0"
+# 仅调用纯内存的 glib::set_prgname 对齐 Wayland app_id，不启用 enableGTKAppId 的 D-Bus 注册。
+glib = "0.22"
 # 第二实例在 Store 文件锁分支按插件协议做 D-Bus 客户端转发
 #（src/single_instance.rs）。
 zbus = { version = "6.8", default-features = false, features = ["default-rt", "proxy"] }

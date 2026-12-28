@@ -2,10 +2,7 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Manager};
 
-use crate::{
-    state::{AppState, ConnectionStatus},
-    terminal::{domain::ProtocolKind, events::SessionLifecycle},
-};
+use crate::{state::AppState, terminal::events::SessionLifecycle};
 
 use super::{
     codec::{decode_backend_bytes_with_raw, encode_for_backend},
@@ -446,7 +443,7 @@ fn finish_session_worker(
     close_transport: bool,
 ) {
     if close_transport {
-        close_transport_silently(&session_loop.transport_tx);
+        let _ = session_loop.transport_tx.send(TransportCommand::Close);
     }
     flush_terminal_output(
         &session_loop.app,
@@ -515,10 +512,6 @@ fn forward_transport_command(
     // 写端退出时 Data/Closed 可能仍在事件队列中。由事件流（含通道关闭）
     // 统一结束会话，避免并发输入或 resize 越过最后一批数据。
     let _ = transport_tx.send(command);
-}
-
-fn close_transport_silently(transport_tx: &tokio::sync::mpsc::UnboundedSender<TransportCommand>) {
-    let _ = transport_tx.send(TransportCommand::Close);
 }
 
 fn should_forward_resize(
@@ -597,72 +590,12 @@ fn emit_session_status(
             );
         }
     }
-    if let Err(error) = cleanup_session_state(app, session_id) {
-        log::warn!(target: "terminal.runtime", "failed to clean backend session state for '{session_id}': {error}");
-    }
-    update_connection_status_after_session_end(app, &connection_id, lifecycle, reason);
-}
-
-fn update_connection_status_after_session_end(
-    app: &AppHandle,
-    connection_id: &str,
-    lifecycle: SessionLifecycle,
-    reason: Option<String>,
-) {
-    if connection_id.is_empty() {
-        return;
-    }
-
-    let state = app.state::<AppState>();
-    let remaining_sessions = state.session_ids_for_connection(connection_id);
-    if !remaining_sessions.is_empty() {
-        return;
-    }
-    // A superseding open may be in flight (force-reconnect): the old session
-    // ending must not clobber the new attempt's connecting/connected state.
-    if state.has_connection_open(connection_id) {
-        return;
-    }
-    // Deep-link (transient) connections have no persisted profile; once their
-    // last session is gone, drop the resolved copy (it may hold inline
-    // passwords) instead of keeping it for the app's whole lifetime. This is
-    // a no-op for workspace profile connections.
-    state.forget_transient_connection(connection_id);
-
-    let Some(protocol) = state
-        .connection_runtime(connection_id)
-        .and_then(|runtime| ProtocolKind::from_str(&runtime.protocol))
-    else {
-        return;
-    };
-    let next_state = if lifecycle == SessionLifecycle::Failed {
-        ConnectionStatus::Failed
-    } else {
-        ConnectionStatus::Disconnected
-    };
-    state.set_connection_runtime(
-        connection_id,
-        protocol.as_str().to_string(),
-        next_state,
-        reason,
-    );
-}
-
-pub(super) fn cleanup_session_state<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    session_id: &str,
-) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    let session = state.sessions().remove(session_id);
-    if let Some(session) = session.as_ref() {
-        session.resources.dispose();
-    }
-    state.release_session_resources(session_id, session.as_ref());
-    Ok(())
+    state.release_session_resources(session_id);
+    state.cleanup_idle_connection(&connection_id);
 }
 
 /// 通知所有会话关闭并返回排空任务的句柄：调用方必须在进程退出前 await，
-/// 否则 2s 优雅排空（含卡死 worker 的 abort 与 cleanup_session_state）
+/// 否则 2s 优雅排空（含卡死 worker 的 abort 与 release_session_resources）
 /// 会被退出截断。
 pub(crate) fn shutdown_all_sessions<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
@@ -719,13 +652,9 @@ pub(crate) fn shutdown_all_sessions<R: tauri::Runtime>(
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
+        let state = app.state::<AppState>();
         for (session_id, _) in &sessions {
-            if let Err(error) = cleanup_session_state(&app, session_id) {
-                log::warn!(
-                    target: "terminal.runtime",
-                    "failed to clean backend session '{session_id}' during shutdown: {error}"
-                );
-            }
+            state.release_session_resources(session_id);
         }
     })
 }

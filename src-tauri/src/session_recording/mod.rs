@@ -1,6 +1,6 @@
 use sanitise_file_name::{sanitize_with_options, Options as SanitizeFileNameOptions};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
@@ -19,6 +19,9 @@ const MAX_RECORDING_BYTES: u64 = 256 * 1024 * 1024;
 /// Writers idle for longer than this are closed so a finished recording never
 /// keeps its file locked.
 const WRITER_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const WRITER_SWEEP_INTERVAL: Duration = Duration::from_secs(10);
+/// 仅允许写入原生保存对话框选出的路径，并限制授权表规模。
+const MAX_AUTHORIZED_PATHS: usize = 128;
 
 pub(crate) fn dialog_label(value: &Option<String>, fallback: &str) -> String {
     let label = value.as_deref().unwrap_or(fallback).trim();
@@ -94,6 +97,7 @@ pub async fn session_recording_choose_file(
 /// batches output into 120 ms / 32 KiB chunks, so each append is a single
 /// zero-copy `write_all` of the request bytes. A file that grows past
 /// [`MAX_RECORDING_BYTES`] is rotated to `<name>.1` before the append.
+/// Disk I/O runs on the blocking pool so slow mounts cannot stall async workers.
 #[tauri::command]
 pub async fn session_recording_append(
     request: SessionRecordingAppendRequest,
@@ -102,8 +106,19 @@ pub async fn session_recording_append(
     if path.as_os_str().is_empty() {
         return Err("recording path is empty".to_string());
     }
+    if !is_recording_path_authorized(&path) {
+        return Err("recording path was not selected by the save dialog".to_string());
+    }
 
-    append_recording(&path, request.data.as_bytes(), MAX_RECORDING_BYTES).map_err(|error| {
+    let data = request.data.into_bytes();
+    let result =
+        tokio::task::spawn_blocking(move || append_recording(&path, &data, MAX_RECORDING_BYTES))
+            .await
+            .map_err(|error| format!("session recording task failed: {error}"))?;
+    if result.is_ok() {
+        ensure_writer_sweeper();
+    }
+    result.map_err(|error| {
         let msg = format!("failed to append session recording: {error}");
         log::warn!(target: "session_recording", "{msg}");
         msg
@@ -118,13 +133,77 @@ struct RecordingWriter {
     last_used: Instant,
 }
 
-static RECORDING_WRITERS: parking_lot::Mutex<Option<HashMap<PathBuf, RecordingWriter>>> =
+#[derive(Default)]
+struct RecordingWriterPool {
+    writers: HashMap<PathBuf, RecordingWriter>,
+    sweeper_running: bool,
+}
+
+static RECORDING_WRITERS: parking_lot::Mutex<Option<RecordingWriterPool>> =
+    parking_lot::Mutex::new(None);
+static AUTHORIZED_PATHS: parking_lot::Mutex<Option<HashSet<PathBuf>>> =
     parking_lot::Mutex::new(None);
 
+fn authorize_recording_path(path: &Path) {
+    // 持锁顺序固定为 RECORDING_WRITERS -> AUTHORIZED_PATHS；其它函数只单独持其中一把锁。
+    let writers = RECORDING_WRITERS.lock();
+    let mut guard = AUTHORIZED_PATHS.lock();
+    let paths = guard.get_or_insert_with(HashSet::new);
+    if paths.len() >= MAX_AUTHORIZED_PATHS && !paths.contains(path) {
+        // 只淘汰没有活跃写入句柄的旧授权，正在录制的路径不会被挤掉。
+        paths.retain(|candidate| {
+            writers
+                .as_ref()
+                .is_some_and(|pool| pool.writers.contains_key(candidate))
+        });
+    }
+    paths.insert(path.to_path_buf());
+}
+
+fn is_recording_path_authorized(path: &Path) -> bool {
+    AUTHORIZED_PATHS
+        .lock()
+        .as_ref()
+        .is_some_and(|paths| paths.contains(path))
+}
+
+fn ensure_writer_sweeper() {
+    let mut guard = RECORDING_WRITERS.lock();
+    let pool = guard.get_or_insert_with(RecordingWriterPool::default);
+    if pool.sweeper_running {
+        return;
+    }
+    pool.sweeper_running = true;
+    tauri::async_runtime::spawn(run_writer_sweeper());
+}
+
+// 录制停止后不会再触发 append，必须由周期清扫器关闭闲置句柄；全部关闭后任务自行退出。
+async fn run_writer_sweeper() {
+    loop {
+        tokio::time::sleep(WRITER_SWEEP_INTERVAL).await;
+        let mut guard = RECORDING_WRITERS.lock();
+        let Some(pool) = guard.as_mut() else {
+            return;
+        };
+        prune_idle_writers_at(&mut pool.writers, Instant::now());
+        if pool.writers.is_empty() {
+            pool.sweeper_running = false;
+            return;
+        }
+    }
+}
+
+fn prune_idle_writers_at(writers: &mut HashMap<PathBuf, RecordingWriter>, now: Instant) {
+    writers.retain(|_path, entry| {
+        now.saturating_duration_since(entry.last_used) < WRITER_IDLE_TIMEOUT
+    });
+}
+
 fn append_recording(path: &Path, data: &[u8], max_bytes: u64) -> std::io::Result<()> {
-    let mut writers = RECORDING_WRITERS.lock();
-    let writers = writers.get_or_insert_with(HashMap::new);
-    close_idle_writers(writers);
+    let mut guard = RECORDING_WRITERS.lock();
+    let writers = &mut guard
+        .get_or_insert_with(RecordingWriterPool::default)
+        .writers;
 
     if !writers.contains_key(path) {
         let file = OpenOptions::new().create(true).append(true).open(path)?;
@@ -180,13 +259,6 @@ fn rotated_path(path: &Path) -> PathBuf {
     path.with_file_name(file_name)
 }
 
-/// Writers idle for longer than [`WRITER_IDLE_TIMEOUT`] are closed (dropped)
-/// so a finished recording never keeps its file locked. Writes are already on
-/// disk by then because appends go straight to the file without buffering.
-fn close_idle_writers(writers: &mut HashMap<PathBuf, RecordingWriter>) {
-    writers.retain(|_path, entry| entry.last_used.elapsed() < WRITER_IDLE_TIMEOUT);
-}
-
 async fn choose_recording_file(
     app: &AppHandle,
     request: &SessionRecordingFileRequest,
@@ -214,9 +286,12 @@ async fn choose_recording_file(
         .await
         .map_err(|_| "session recording save dialog closed before returning a result".to_string())?
         .map(|path| {
-            path.into_path()
-                .map(|path| ensure_txt_extension(&path).to_string_lossy().to_string())
-                .map_err(|error| format!("failed to resolve save path: {error}"))
+            let path = path
+                .into_path()
+                .map_err(|error| format!("failed to resolve save path: {error}"))?;
+            let path = ensure_txt_extension(&path);
+            authorize_recording_path(&path);
+            Ok(path.to_string_lossy().to_string())
         })
         .transpose()
 }
@@ -242,8 +317,75 @@ fn ensure_txt_extension(path: &Path) -> PathBuf {
 mod tests {
     use std::fs;
 
-    use super::{append_recording, rotated_path};
+    use super::{
+        append_recording, authorize_recording_path, is_recording_path_authorized,
+        prune_idle_writers_at, rotated_path, session_recording_append, OpenOptions,
+        RecordingWriter, SessionRecordingAppendRequest, WRITER_IDLE_TIMEOUT,
+    };
     use crate::logging::test_support::temp_test_dir;
+    use std::collections::HashMap;
+    use std::time::{Duration, Instant};
+
+    #[tokio::test]
+    async fn unselected_path_is_rejected_without_creating_file() {
+        let dir = temp_test_dir("unselected");
+        let path = dir.join("never-authorized.txt");
+
+        let result = session_recording_append(SessionRecordingAppendRequest {
+            path: path.to_string_lossy().into_owned(),
+            data: "payload".to_string(),
+        })
+        .await;
+
+        assert!(result.is_err());
+        assert!(!path.exists());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn selected_dialog_path_is_authorized() {
+        let dir = temp_test_dir("selected");
+        let selected = dir.join("selected.txt");
+        authorize_recording_path(&selected);
+        assert!(is_recording_path_authorized(&selected));
+        assert!(!is_recording_path_authorized(&dir.join("other.txt")));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn idle_writers_expire_by_instant_without_waiting_for_next_append() {
+        let dir = temp_test_dir("idle-writers");
+        let stale_path = dir.join("stale.txt");
+        let fresh_path = dir.join("fresh.txt");
+        let mut writers = HashMap::new();
+        let base = Instant::now();
+        for path in [&stale_path, &fresh_path] {
+            let file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .unwrap();
+            writers.insert(
+                path.clone(),
+                RecordingWriter {
+                    file,
+                    size: 0,
+                    last_used: base,
+                },
+            );
+        }
+        // fresh 在 stale 过期前刷新过使用时间。
+        writers.get_mut(&fresh_path).unwrap().last_used = base + Duration::from_secs(20);
+
+        prune_idle_writers_at(
+            &mut writers,
+            base + WRITER_IDLE_TIMEOUT + Duration::from_secs(1),
+        );
+
+        assert!(!writers.contains_key(&stale_path));
+        assert!(writers.contains_key(&fresh_path));
+        fs::remove_dir_all(&dir).ok();
+    }
 
     /// Regression: appends must be visible on disk immediately, without any
     /// flush or close. The old `BufWriter` pool kept chunks smaller than 8 KiB

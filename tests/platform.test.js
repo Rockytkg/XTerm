@@ -123,7 +123,7 @@ test("non-mac handler ignores Cmd shortcuts", () => {
   assert.deepEqual(calls, []);
 });
 
-test("组合中的普通键码不交给 xterm，也不取消输入法默认行为", () => {
+test("组合按键交由 xterm 处理，不触发应用快捷键", () => {
   const calls = [];
   const handler = createTerminalKeyHandler({
     useBsBackspace: () => assert.fail("unexpected backspace"),
@@ -147,9 +147,7 @@ test("组合中的普通键码不交给 xterm，也不取消输入法默认行�
       preventDefault: () => assert.fail("取消了原生输入"),
       stopPropagation: () => assert.fail("阻止了事件传播"),
     };
-    assert.equal(handler(event), false);
-    assert.equal(handler({ ...event, type: "keypress" }), false);
-    assert.equal(handler({ ...event, type: "keyup" }), false);
+    assert.equal(handler(event), true);
     assert.equal(handler({ ...event, keyCode: 229 }), true);
   }
   assert.deepEqual(calls, []);

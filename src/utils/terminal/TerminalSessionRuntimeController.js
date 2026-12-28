@@ -105,14 +105,15 @@ class TerminalSessionRuntimeController {
     );
   }
 
-  outputPayloadState(extra = {}) {
+  outputPayloadState(terminalOutputCursor = 0, terminalOutputCursorSessionId = "") {
     const context = this.currentContext();
     return {
       sessionId: context.sessionId || "",
       sessionChannelId: this.currentChannelId(),
       closingSessionId: this.closingChannel.sessionId,
       closingSessionChannelId: this.closingChannel.channelId,
-      ...extra,
+      terminalOutputCursor,
+      terminalOutputCursorSessionId,
     };
   }
 

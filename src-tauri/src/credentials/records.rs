@@ -13,7 +13,11 @@ pub fn credential_metadata(state: &AppState) -> Result<Vec<CredentialMetadata>, 
     Ok(store
         .credentials()?
         .into_iter()
-        .map(metadata_from_stored_record)
+        .map(|record: StoredCredentialRecord| CredentialMetadata {
+            id: record.id,
+            cred_type: record.credential.cred_type,
+            name: record.credential.name,
+        })
         .collect())
 }
 
@@ -171,10 +175,6 @@ pub(super) fn metadata_for(record: &CredentialRecord) -> CredentialMetadata {
         cred_type: record.cred_type.clone(),
         name: record.name.clone(),
     }
-}
-
-fn metadata_from_stored_record(record: StoredCredentialRecord) -> CredentialMetadata {
-    metadata_from_stored(&record.id, record.credential)
 }
 
 fn metadata_from_stored(id: &str, stored: StoredCredential) -> CredentialMetadata {

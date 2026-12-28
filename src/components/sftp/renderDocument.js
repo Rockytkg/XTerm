@@ -25,7 +25,7 @@ export function isAllowedDocumentClass(localName, classes) {
 
 // DOMPurify 之后执行的白名单规范化：收窄属性适用范围、剥掉外链图片 src（改由本地加载器按需拉取）、
 // 校验链接协议与锚点 id。返回的片段可直接挂到 DOM，不会触发外部请求。
-export function normalizeMarkdownFragment(fragment, formulas = []) {
+function normalizeMarkdownFragment(fragment, formulas = []) {
   const seenIds = new Set();
   // querySelectorAll 返回静态快照：替换公式占位后，不重复访问新插入的节点。
   for (const node of fragment.querySelectorAll(
@@ -106,7 +106,7 @@ export function normalizeMarkdownFragment(fragment, formulas = []) {
   }
 }
 
-export function sanitizeMarkdownHtml(purifier, html, formulas = []) {
+function sanitizeMarkdownHtml(purifier, html, formulas = []) {
   // 原始 HTML 可进入文档结构，但脚本、表单、样式和外部资源属性在清洗与规范化中被剥除。
   const fragment = purifier.sanitize(html, {
     RETURN_DOM_FRAGMENT: true,

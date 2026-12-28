@@ -1,7 +1,6 @@
 use std::{collections::HashMap, future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use parking_lot::{Mutex, MutexGuard};
-use serde::Serialize;
 use tokio::sync::watch;
 
 use crate::{
@@ -10,6 +9,7 @@ use crate::{
     proxy::ProxyManager,
     storage::Store,
     terminal::{
+        domain::ProtocolKind,
         internal::{trzsz::TrzszRuntime, ResolvedConnection, TerminalSession},
         runtime_registry::{MonitorTaskSlot, TerminalRuntimeRegistry},
     },
@@ -125,68 +125,6 @@ impl SftpSession {
     }
 }
 
-/// Typed connection lifecycle. Serialized with the same lowercase wire values
-/// the previous bare strings used ("connecting", "connected", ...).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ConnectionStatus {
-    Connecting,
-    Connected,
-    // Kept for the wire/state-machine contract: the frontend transitions to and
-    // reacts on "disconnecting" locally; no backend path constructs it today.
-    #[allow(dead_code)]
-    Disconnecting,
-    Disconnected,
-    Failed,
-}
-
-impl ConnectionStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Connecting => "connecting",
-            Self::Connected => "connected",
-            Self::Disconnecting => "disconnecting",
-            Self::Disconnected => "disconnected",
-            Self::Failed => "failed",
-        }
-    }
-
-    /// Legal transition table. Illegal transitions are rejected by the caller
-    /// (warn + keep the previous state) so bugs surface in development
-    /// without panicking at runtime.
-    fn can_transition_to(self, next: Self) -> bool {
-        if self == next {
-            return true;
-        }
-        match (self, next) {
-            // A new open attempt may start from any settled state.
-            (_, Self::Connecting) => true,
-            (
-                Self::Connecting,
-                Self::Connected | Self::Failed | Self::Disconnecting | Self::Disconnected,
-            ) => true,
-            (Self::Connected, Self::Disconnecting | Self::Disconnected | Self::Failed) => true,
-            (Self::Disconnecting, Self::Disconnected | Self::Failed) => true,
-            (Self::Disconnected, Self::Disconnecting) => true,
-            (Self::Failed, Self::Disconnecting | Self::Disconnected) => true,
-            _ => false,
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct ConnectionRuntimeState {
-    pub protocol: String,
-    pub state: ConnectionStatus,
-    pub last_error: Option<String>,
-}
-
-/// Acquires a lock on the given mutex. Because `parking_lot::Mutex` never
-/// poisons on panic, this cannot fail.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock()
-}
-
 pub struct AppState {
     store: Arc<Mutex<Store>>,
     paths: Mutex<crate::paths::AppPaths>,
@@ -202,7 +140,7 @@ pub struct AppState {
     file_service_operation_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) terminal: TerminalRuntimeRegistry,
     transient_connections: Mutex<HashMap<String, ResolvedConnection>>,
-    connection_runtime: Mutex<HashMap<String, ConnectionRuntimeState>>,
+    connection_protocols: Mutex<HashMap<String, ProtocolKind>>,
     connection_open_scopes: Mutex<HashMap<String, ConnectionOpenState>>,
     temporary_host_keys: Mutex<HashMap<String, TemporaryHostKeyTrust>>,
     pub(crate) previews: crate::terminal::internal::preview::Registry,
@@ -271,7 +209,7 @@ impl AppState {
             file_service_operation_lock: Arc::new(tokio::sync::Mutex::new(())),
             terminal: TerminalRuntimeRegistry::new(),
             transient_connections: Mutex::new(HashMap::new()),
-            connection_runtime: Mutex::new(HashMap::new()),
+            connection_protocols: Mutex::new(HashMap::new()),
             connection_open_scopes: Mutex::new(HashMap::new()),
             temporary_host_keys: Mutex::new(HashMap::new()),
             previews: Default::default(),
@@ -281,7 +219,7 @@ impl AppState {
     }
 
     pub fn store(&self) -> MutexGuard<'_, Store> {
-        lock(&self.store)
+        self.store.lock()
     }
 
     pub async fn run_store_blocking<R, F>(&self, operation: F) -> Result<R, String>
@@ -299,7 +237,7 @@ impl AppState {
     }
 
     pub fn paths(&self) -> MutexGuard<'_, crate::paths::AppPaths> {
-        lock(&self.paths)
+        self.paths.lock()
     }
 
     /// The paths the store and file logger actually opened at startup. Use
@@ -310,7 +248,7 @@ impl AppState {
     }
 
     pub fn proxy(&self) -> MutexGuard<'_, ProxyManager> {
-        lock(&self.proxy)
+        self.proxy.lock()
     }
 
     pub fn proxy_operation_lock(&self) -> Arc<tokio::sync::Mutex<()>> {
@@ -318,7 +256,7 @@ impl AppState {
     }
 
     pub fn file_service(&self) -> MutexGuard<'_, FileServiceManager> {
-        lock(&self.file_service)
+        self.file_service.lock()
     }
 
     pub fn file_service_operation_lock(&self) -> Arc<tokio::sync::Mutex<()>> {
@@ -326,7 +264,7 @@ impl AppState {
     }
 
     pub fn sessions(&self) -> MutexGuard<'_, HashMap<String, TerminalSession>> {
-        lock(&self.terminal.sessions)
+        self.terminal.sessions.lock()
     }
 
     pub fn remember_transient_connection(&self, connection: ResolvedConnection) {
@@ -340,17 +278,22 @@ impl AppState {
         .maybe_field("port", connection.port)
         .maybe_field("user", connection.user.clone())
         .debug();
-        lock(&self.transient_connections).insert(connection.id.clone(), connection);
+        self.transient_connections
+            .lock()
+            .insert(connection.id.clone(), connection);
     }
 
     pub fn transient_connection(&self, connection_id: &str) -> Option<ResolvedConnection> {
-        lock(&self.transient_connections)
+        self.transient_connections
+            .lock()
             .get(connection_id)
             .cloned()
     }
 
     pub fn forget_transient_connection(&self, connection_id: &str) {
-        if lock(&self.transient_connections)
+        if self
+            .transient_connections
+            .lock()
             .remove(connection_id)
             .is_some()
         {
@@ -361,7 +304,7 @@ impl AppState {
     }
 
     pub fn try_bind_monitor_task(&self, session_id: &str) -> Option<MonitorTaskGuard> {
-        let mut tasks = lock(&self.terminal.monitor_tasks);
+        let mut tasks = self.terminal.monitor_tasks.lock();
         if tasks.contains_key(session_id) {
             return None;
         }
@@ -376,7 +319,7 @@ impl AppState {
 
     // 旧任务可能在停止、重新启动之后才退出，不能按会话 ID 删除新任务。
     pub fn finish_monitor_task(&self, session_id: &str, guard: &MonitorTaskGuard) {
-        let mut tasks = lock(&self.terminal.monitor_tasks);
+        let mut tasks = self.terminal.monitor_tasks.lock();
         if tasks
             .get(session_id)
             .is_some_and(|slot| Arc::ptr_eq(slot, &guard.slot))
@@ -386,7 +329,7 @@ impl AppState {
     }
 
     pub fn remove_monitor_task(&self, session_id: &str) {
-        if let Some(slot) = lock(&self.terminal.monitor_tasks).remove(session_id) {
+        if let Some(slot) = self.terminal.monitor_tasks.lock().remove(session_id) {
             let _ = slot.stop.send(true);
             logging::event("state.monitor_tasks", "monitor_task.remove")
                 .field("session_id", session_id)
@@ -407,73 +350,45 @@ impl AppState {
         self.terminal.connection_id_for_session(session_id)
     }
 
-    pub fn unbind_session_connection(&self, session_id: &str) -> Option<String> {
-        let connection_id = self.terminal.unbind_session_connection(session_id);
-        if let Some(connection_id) = &connection_id {
+    fn unbind_session_connection(&self, session_id: &str) {
+        if let Some(connection_id) = self.terminal.unbind_session_connection(session_id) {
             logging::event("state.session_binding", "session_connection.unbind")
                 .field("session_id", session_id)
                 .field("connection_id", connection_id)
                 .debug();
         }
-        connection_id
     }
 
-    pub fn release_session_resources(
-        &self,
-        session_id: &str,
-        session: Option<&TerminalSession>,
-    ) -> Option<String> {
-        if session.is_some_and(|session| session.capabilities.metrics || session.capabilities.sftp)
+    pub(crate) fn release_session_resources(&self, session_id: &str) {
+        let removed = self.sessions().remove(session_id);
+        if let Some(session) = removed {
+            session.resources.dispose();
+        }
+        self.remove_monitor_task(session_id);
+        crate::terminal::internal::cancel_sftp_transfers_for_session(session_id);
+        self.remove_sftp_session(session_id);
+        self.unbind_session_connection(session_id);
+    }
+
+    pub(crate) fn set_connection_protocol(&self, connection_id: &str, protocol: ProtocolKind) {
+        self.connection_protocols
+            .lock()
+            .insert(connection_id.to_string(), protocol);
+    }
+
+    // Deep-link (transient) connections have no persisted profile; once their
+    // last session and open attempt end, drop resolved copies that may hold
+    // inline passwords, along with connection-scoped temporary host-key trust.
+    pub(crate) fn cleanup_idle_connection(&self, connection_id: &str) {
+        if connection_id.is_empty()
+            || !self.session_ids_for_connection(connection_id).is_empty()
+            || self.has_connection_open(connection_id)
         {
-            self.remove_monitor_task(session_id);
-            crate::terminal::internal::cancel_sftp_transfers_for_session(session_id);
-            self.remove_sftp_session(session_id);
+            return;
         }
-        let connection_id = self.unbind_session_connection(session_id);
-        if let Some(connection_id) = &connection_id {
-            self.remove_temporary_host_key_for_connection(connection_id);
-        }
-        connection_id
-    }
-
-    pub fn set_connection_runtime(
-        &self,
-        connection_id: &str,
-        protocol: impl Into<String>,
-        state: ConnectionStatus,
-        last_error: Option<String>,
-    ) -> Option<ConnectionRuntimeState> {
-        let mut runtime = lock(&self.connection_runtime);
-        if let Some(existing) = runtime.get(connection_id) {
-            if !existing.state.can_transition_to(state) {
-                logging::event(
-                    "state.connection_runtime",
-                    "connection_runtime.transition_rejected",
-                )
-                .field("connection_id", connection_id)
-                .field("from", existing.state.as_str())
-                .field("to", state.as_str())
-                .warn();
-                return Some(existing.clone());
-            }
-        }
-        let previous = runtime.insert(
-            connection_id.to_string(),
-            ConnectionRuntimeState {
-                protocol: protocol.into(),
-                state,
-                last_error,
-            },
-        );
-        if let Some(current) = runtime.get(connection_id) {
-            logging::event("state.connection_runtime", "connection_runtime.set")
-                .field("connection_id", connection_id)
-                .field("protocol", &current.protocol)
-                .field("state", current.state.as_str())
-                .maybe_field("last_error", current.last_error.clone())
-                .debug();
-        }
-        previous
+        self.forget_transient_connection(connection_id);
+        self.remove_temporary_host_key_for_connection(connection_id);
+        self.connection_protocols.lock().remove(connection_id);
     }
 
     pub fn begin_connection_open(
@@ -483,7 +398,7 @@ impl AppState {
     ) -> ConnectionOpenScope {
         let (cancel, receiver) = watch::channel(false);
         let guard = Arc::new(());
-        let previous = lock(&self.connection_open_scopes).insert(
+        let previous = self.connection_open_scopes.lock().insert(
             request_id.to_string(),
             ConnectionOpenState {
                 connection_id: connection_id.into(),
@@ -503,7 +418,8 @@ impl AppState {
     }
 
     pub fn has_connection_open(&self, connection_id: &str) -> bool {
-        lock(&self.connection_open_scopes)
+        self.connection_open_scopes
+            .lock()
             .values()
             .any(|entry| entry.connection_id == connection_id)
     }
@@ -514,7 +430,7 @@ impl AppState {
         scope: &ConnectionOpenScope,
         pending: crate::terminal::internal::SshHostKeyPending,
     ) -> bool {
-        let mut opens = lock(&self.connection_open_scopes);
+        let mut opens = self.connection_open_scopes.lock();
         if let Some(entry) = opens.get_mut(request_id).filter(|entry| {
             scope.matches(&entry.guard) && entry.pending_ssh.is_none() && !entry.authenticating
         }) {
@@ -531,7 +447,8 @@ impl AppState {
         request_id: &str,
         scope: &ConnectionOpenScope,
     ) -> Option<Box<crate::terminal::internal::SshHostKeyPending>> {
-        lock(&self.connection_open_scopes)
+        self.connection_open_scopes
+            .lock()
             .get_mut(request_id)
             .filter(|entry| entry.authenticating && scope.matches(&entry.guard))?
             .pending_ssh
@@ -539,7 +456,7 @@ impl AppState {
     }
 
     pub(crate) fn expire_ssh_challenge(&self, request_id: &str, scope: &ConnectionOpenScope) {
-        let mut opens = lock(&self.connection_open_scopes);
+        let mut opens = self.connection_open_scopes.lock();
         if opens.get(request_id).is_some_and(|entry| {
             scope.matches(&entry.guard) && !entry.authenticating && entry.pending_ssh.is_some()
         }) {
@@ -550,18 +467,17 @@ impl AppState {
     }
 
     pub fn monitor_task_matches(&self, session_id: &str, guard: &MonitorTaskGuard) -> bool {
-        lock(&self.terminal.monitor_tasks)
+        self.terminal
+            .monitor_tasks
+            .lock()
             .get(session_id)
             .is_some_and(|current| Arc::ptr_eq(current, &guard.slot))
     }
 
-    pub fn connection_open_matches(
-        &self,
-        connection_id: &str,
-        scope: &ConnectionOpenScope,
-    ) -> bool {
-        lock(&self.connection_open_scopes)
-            .get(connection_id)
+    pub fn connection_open_matches(&self, request_id: &str, scope: &ConnectionOpenScope) -> bool {
+        self.connection_open_scopes
+            .lock()
+            .get(request_id)
             .is_some_and(|current| !*current.cancel.borrow() && scope.matches(&current.guard))
     }
 
@@ -570,7 +486,7 @@ impl AppState {
         request_id: &str,
         connection_id: &str,
     ) -> Option<ConnectionOpenScope> {
-        let mut opens = lock(&self.connection_open_scopes);
+        let mut opens = self.connection_open_scopes.lock();
         let entry = opens.get_mut(request_id)?;
         if entry.connection_id != connection_id
             || entry.authenticating
@@ -586,7 +502,7 @@ impl AppState {
     }
 
     pub fn finish_connection_open(&self, request_id: &str, scope: &ConnectionOpenScope) {
-        let mut opens = lock(&self.connection_open_scopes);
+        let mut opens = self.connection_open_scopes.lock();
         if opens
             .get(request_id)
             .is_some_and(|entry| scope.matches(&entry.guard))
@@ -598,7 +514,7 @@ impl AppState {
     }
 
     pub fn cancel_connection_open(&self, request_id: &str, connection_id: &str) {
-        let mut opens = lock(&self.connection_open_scopes);
+        let mut opens = self.connection_open_scopes.lock();
         if opens
             .get(request_id)
             .is_some_and(|entry| entry.connection_id == connection_id)
@@ -611,11 +527,11 @@ impl AppState {
         }
     }
 
-    pub fn connection_runtime(&self, connection_id: &str) -> Option<ConnectionRuntimeState> {
-        lock(&self.connection_runtime).get(connection_id).cloned()
+    pub(crate) fn connection_protocol(&self, connection_id: &str) -> Option<ProtocolKind> {
+        self.connection_protocols.lock().get(connection_id).copied()
     }
 
-    pub fn session_ids_for_connection(&self, connection_id: &str) -> Vec<String> {
+    pub(crate) fn session_ids_for_connection(&self, connection_id: &str) -> Vec<String> {
         self.terminal.session_ids_for_connection(connection_id)
     }
 
@@ -629,7 +545,7 @@ impl AppState {
             return Vec::new();
         }
 
-        let sessions = lock(&self.terminal.sessions);
+        let sessions = self.terminal.sessions.lock();
         sessions
             .iter()
             .filter(|(_session_id, session)| {
@@ -654,7 +570,7 @@ impl AppState {
         port: u16,
         fingerprint: &str,
     ) {
-        lock(&self.temporary_host_keys).insert(
+        self.temporary_host_keys.lock().insert(
             connection_id.to_string(),
             TemporaryHostKeyTrust {
                 host: host.to_string(),
@@ -670,7 +586,8 @@ impl AppState {
         host: &str,
         port: u16,
     ) -> bool {
-        lock(&self.temporary_host_keys)
+        self.temporary_host_keys
+            .lock()
             .get(connection_id)
             .is_some_and(|stored| stored.host == host && stored.port == port)
     }
@@ -681,14 +598,15 @@ impl AppState {
         host: &str,
         port: u16,
     ) -> Option<String> {
-        lock(&self.temporary_host_keys)
+        self.temporary_host_keys
+            .lock()
             .get(connection_id)
             .filter(|stored| stored.host == host && stored.port == port)
             .map(|stored| stored.fingerprint.clone())
     }
 
     pub fn remove_temporary_host_key_for_connection(&self, connection_id: &str) {
-        lock(&self.temporary_host_keys).remove(connection_id);
+        self.temporary_host_keys.lock().remove(connection_id);
     }
 
     pub(crate) fn sftp_slot(&self, session_id: &str) -> Result<Arc<SftpSlot>, String> {
@@ -700,7 +618,7 @@ impl AppState {
         {
             return Err("SFTP session is closed".into());
         }
-        let mut slots = lock(&self.sftp_sessions);
+        let mut slots = self.sftp_sessions.lock();
         let slot = slots.entry(session_id.into()).or_default();
         if slot.closed.is_cancelled() {
             self.previews.disconnect(session_id);
@@ -710,7 +628,7 @@ impl AppState {
     }
 
     pub fn remove_sftp_session(&self, session_id: &str) {
-        let mut slots = lock(&self.sftp_sessions);
+        let mut slots = self.sftp_sessions.lock();
         if let Some(slot) = slots.remove(session_id) {
             slot.closed.cancel();
             self.previews.disconnect(session_id);
@@ -718,13 +636,13 @@ impl AppState {
     }
 
     pub fn trzsz_runtime(&self) -> MutexGuard<'_, TrzszRuntime> {
-        lock(&self.trzsz_runtime)
+        self.trzsz_runtime.lock()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{AppState, ConnectionStatus};
+    use super::AppState;
     use crate::terminal::{domain::ProtocolKind, internal::ResolvedConnection};
     use std::path::PathBuf;
 
@@ -874,8 +792,7 @@ mod tests {
         });
         assert!(result.is_err());
         assert_eq!(state.terminal.active_session_channel("s"), None);
-        let session = state.sessions().remove("s");
-        state.release_session_resources("s", session.as_ref());
+        state.release_session_resources("s");
         assert!(next.closed.is_cancelled());
         assert!(state.sftp_slot("s").is_err());
         drop(state);
@@ -978,54 +895,41 @@ mod tests {
     }
 
     #[test]
-    fn connection_status_serializes_to_legacy_wire_values() {
-        for (status, wire) in [
-            (ConnectionStatus::Connecting, "connecting"),
-            (ConnectionStatus::Connected, "connected"),
-            (ConnectionStatus::Disconnecting, "disconnecting"),
-            (ConnectionStatus::Disconnected, "disconnected"),
-            (ConnectionStatus::Failed, "failed"),
-        ] {
-            assert_eq!(status.as_str(), wire);
-            assert_eq!(serde_json::to_value(status).unwrap(), wire);
-        }
+    fn connection_scoped_state_lasts_until_last_session_and_open_end() {
+        let (state, dir) = temp_app_state();
+        state.set_connection_protocol("conn-c", ProtocolKind::Ssh);
+        state.trust_host_key_once_for_connection("conn-c", "example.test", 22, "SHA256:x");
+        state.bind_session_connection("s1", "conn-c");
+        state.bind_session_connection("s2", "conn-c");
+
+        state.cleanup_idle_connection("conn-c");
+        assert_eq!(state.connection_protocol("conn-c"), Some(ProtocolKind::Ssh));
+
+        state.unbind_session_connection("s1");
+        let scope = state.begin_connection_open("open-2", "conn-c");
+        state.cleanup_idle_connection("conn-c");
+        assert!(state.has_host_key_trusted_once_for_connection("conn-c", "example.test", 22));
+        state.finish_connection_open("open-2", &scope);
+        state.unbind_session_connection("s2");
+        assert_eq!(state.connection_protocol("conn-c"), Some(ProtocolKind::Ssh));
+
+        state.cleanup_idle_connection("conn-c");
+        assert_eq!(state.connection_protocol("conn-c"), None);
+        assert!(!state.has_host_key_trusted_once_for_connection("conn-c", "example.test", 22));
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[test]
-    fn happy_path_transitions_are_allowed() {
-        let path = [
-            ConnectionStatus::Connecting,
-            ConnectionStatus::Connected,
-            ConnectionStatus::Disconnecting,
-            ConnectionStatus::Disconnected,
-        ];
-        for pair in path.windows(2) {
-            assert!(pair[0].can_transition_to(pair[1]), "{pair:?}");
-        }
-        assert!(ConnectionStatus::Connecting.can_transition_to(ConnectionStatus::Failed));
-        assert!(ConnectionStatus::Connected.can_transition_to(ConnectionStatus::Failed));
-        assert!(ConnectionStatus::Connected.can_transition_to(ConnectionStatus::Disconnected));
-    }
-
-    #[test]
-    fn reopen_is_allowed_from_any_state() {
-        for status in [
-            ConnectionStatus::Connecting,
-            ConnectionStatus::Connected,
-            ConnectionStatus::Disconnecting,
-            ConnectionStatus::Disconnected,
-            ConnectionStatus::Failed,
-        ] {
-            assert!(status.can_transition_to(ConnectionStatus::Connecting));
-            assert!(status.can_transition_to(status));
-        }
-    }
-
-    #[test]
-    fn backwards_and_skipped_transitions_are_rejected() {
-        assert!(!ConnectionStatus::Disconnected.can_transition_to(ConnectionStatus::Connected));
-        assert!(!ConnectionStatus::Failed.can_transition_to(ConnectionStatus::Connected));
-        assert!(!ConnectionStatus::Disconnecting.can_transition_to(ConnectionStatus::Connected));
-        assert!(!ConnectionStatus::Disconnected.can_transition_to(ConnectionStatus::Failed));
+    #[tokio::test]
+    async fn release_session_resources_cleans_monitor_even_without_metrics_capability() {
+        let (state, dir) = temp_app_state();
+        state.bind_session_connection("s-no-metrics", "c");
+        let guard = state.try_bind_monitor_task("s-no-metrics").unwrap();
+        assert!(state.monitor_task_matches("s-no-metrics", &guard));
+        state.release_session_resources("s-no-metrics");
+        assert!(!state.monitor_task_matches("s-no-metrics", &guard));
+        assert_eq!(state.connection_id_for_session("s-no-metrics"), None);
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

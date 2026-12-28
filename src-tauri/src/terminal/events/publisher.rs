@@ -1,4 +1,3 @@
-use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
 use crate::{
@@ -28,15 +27,6 @@ impl SessionLifecycle {
     }
 }
 
-pub(crate) fn emit_terminal_event<T: Serialize + Clone>(
-    app: &AppHandle,
-    name: &str,
-    payload: T,
-) -> Result<(), String> {
-    app.emit("terminal-event", TerminalEventEnvelope::new(name, payload))
-        .map_err(|error| error.to_string())
-}
-
 pub(crate) fn emit_session_lifecycle(
     app: &AppHandle,
     state: &AppState,
@@ -46,34 +36,37 @@ pub(crate) fn emit_session_lifecycle(
     detail: Option<String>,
     final_output: Option<crate::terminal::api::dto::FinalTerminalOutput>,
 ) -> Result<(), String> {
-    let next_state = lifecycle.as_str();
-    let Some(previous_state) = state.terminal.set_session_lifecycle(session_id, next_state) else {
+    if !state
+        .terminal
+        .update_session_lifecycle(session_id, lifecycle)
+    {
         return Ok(());
-    };
+    }
     let payload = SessionStatusChangedPayload {
         connection_id: connection_id.to_string(),
         session_id: session_id.to_string(),
-        state: next_state.to_string(),
+        state: lifecycle.as_str().to_string(),
         detail,
         final_output,
     };
-    if previous_state != payload.state {
-        // 会话状态可能携带正文，统一定向到承载终端的主窗口。
-        app.emit_to(
-            "main",
-            "terminal-event",
-            TerminalEventEnvelope::new("session.status_changed", payload),
-        )
-        .map_err(|error| error.to_string())?;
-    }
-    Ok(())
+    // 会话状态可能携带正文，统一定向到承载终端的主窗口。
+    app.emit_to(
+        "main",
+        "terminal-event",
+        TerminalEventEnvelope::new("session.status_changed", payload),
+    )
+    .map_err(|error| error.to_string())
 }
 
 pub(crate) fn emit_connection_host_key_challenge(
     app: &AppHandle,
     payload: ConnectionHostKeyChallengePayload,
 ) -> Result<(), String> {
-    emit_terminal_event(app, "connection.host_key_challenge", payload)
+    app.emit(
+        "terminal-event",
+        TerminalEventEnvelope::new("connection.host_key_challenge", payload),
+    )
+    .map_err(|error| error.to_string())
 }
 
 pub(crate) fn emit_sftp_transfer_progress(

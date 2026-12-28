@@ -128,7 +128,7 @@ export function createSshConnectionFlow({
   // 失败或会话销毁时随本次尝试一并丢弃，绝不把未验证的材料递给用户。
   const pendingProvenCredentials = new Map();
 
-  function promoteProvenCredential(connectionId, sessionId) {
+  function promoteProvenCredential(connectionId, sessionId = connectionId) {
     const candidate = pendingProvenCredentials.get(sessionId);
     pendingProvenCredentials.delete(sessionId);
     return (
@@ -185,12 +185,6 @@ export function createSshConnectionFlow({
     if (response?.status === "connected" && !response?.awaiting) {
       promoteProvenCredential(connectionId, frontendSessionId);
     }
-  }
-
-  // VNC 透传模式专属入口：RFB connect 事件（= 认证成功）由 VNC 面板回报，
-  // 此刻才等价于其它协议 open 返回 connected 的语义。
-  function handleVncRfbAuthenticated(connectionId, sessionId = connectionId) {
-    return promoteProvenCredential(connectionId, sessionId);
   }
 
   function handleOpenError(connectionId, error, context = {}) {
@@ -512,7 +506,9 @@ export function createSshConnectionFlow({
     clearConnection,
     handleOpenError,
     handleOpenResponse,
-    handleVncRfbAuthenticated,
+    // VNC 透传模式的 RFB connect（= 认证成功）才等价于 open 返回 connected；
+    // 直接引用目标函数，省去纯转发层。
+    handleVncRfbAuthenticated: promoteProvenCredential,
     keepConnectionCredentialLocal,
     prepareOpenOptions,
     requestCredentialPrompt,

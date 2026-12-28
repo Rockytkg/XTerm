@@ -38,9 +38,5 @@ export function createEventBus({ logger } = {}) {
     return listenerCount;
   }
 
-  function clear() {
-    listeners.clear();
-  }
-
-  return { clear, emit, off, on };
+  return { emit, on };
 }

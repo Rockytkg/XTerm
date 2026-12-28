@@ -50,10 +50,6 @@ export function createShortcutRegistry({ target = null } = {}) {
     return () => entries.delete(id);
   }
 
-  function unregister(id) {
-    return entries.delete(id);
-  }
-
   function enableContext(context) {
     enabledContexts.add(context);
   }
@@ -90,6 +86,5 @@ export function createShortcutRegistry({ target = null } = {}) {
     enableContext,
     handleEvent,
     register,
-    unregister,
   };
 }

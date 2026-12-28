@@ -99,6 +99,9 @@ test("scoped logger children extend the parent scope", () => {
 test("emit in non-DEV without window does not throw or forward", () => {
   const logger = createLogger("frontend.test.emit");
   setGlobalLogLevel("error");
+  assert.equal(isLogLevelEnabled("error"), false);
+  assert.equal(isLogLevelEnabled("warn"), false);
+  assert.equal(isLogLevelEnabled("info"), false);
   logger.error("event.failed", { detail: "x" });
   logger.warn("event.degraded");
   logger.info("event.invisible");

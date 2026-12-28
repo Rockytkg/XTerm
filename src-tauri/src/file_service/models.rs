@@ -124,7 +124,9 @@ impl FileServiceConfig {
         let username = setting_value_or(store, FILE_SERVICE_USERNAME_KEY)
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| "admin".to_string());
-        let password = super::password::resolve_password(&super::password::KeyringPasswordVault);
+        // keyring 读取走 Secret Service D-Bus，窗口创建前的同步阶段不阻塞；
+        // 真实口令由 FileServiceService::ensure_password_loaded 按需加载回填。
+        let password = super::password::DEFAULT_FILE_SERVICE_PASSWORD.to_string();
         let shared_dir = setting_value_or(store, FILE_SERVICE_SHARED_DIR_KEY)
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(default_shared_dir);

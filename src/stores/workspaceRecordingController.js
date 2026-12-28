@@ -274,8 +274,6 @@ export function createWorkspaceRecordingController() {
   return {
     recordTerminalChunk,
     sessionRecordings,
-    startSessionRecording,
-    stopSessionRecording,
     toggleSessionRecording,
     closeSessionRecording,
   };

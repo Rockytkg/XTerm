@@ -127,6 +127,19 @@ test("deleting the query text clears decorations and selection immediately", () 
   assert.equal(harness.state.nextCalls.length, 1);
 });
 
+test("late results cannot restore a cleared or replaced query", () => {
+  const { panel } = createSearchHarness();
+  panel.openSearchPanel();
+  panel.searchTerm.value = "first";
+  panel.runSearch();
+  panel.searchTerm.value = "";
+  panel.setSearchResults({ resultIndex: 0, resultCount: 5 });
+  assert.equal(panel.searchResultLabel.value, "terminal.searchIdle");
+  panel.searchTerm.value = "second";
+  panel.setSearchResults({ resultIndex: 0, resultCount: 5 });
+  assert.equal(panel.searchEmpty.value, true);
+});
+
 test("search preserves whitespace and reports when the addon result limit is reached", () => {
   const harness = createSearchHarness();
   harness.panel.openSearchPanel();

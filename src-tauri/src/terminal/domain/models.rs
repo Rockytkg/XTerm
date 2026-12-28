@@ -82,6 +82,7 @@ impl ConnectionCapabilities {
         }
     }
 
+    #[cfg_attr(not(feature = "rdp"), allow(dead_code))]
     pub fn rdp() -> Self {
         Self {
             video: true,

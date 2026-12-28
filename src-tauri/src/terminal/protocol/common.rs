@@ -5,7 +5,7 @@ use tauri::AppHandle;
 use crate::{
     state::AppState,
     terminal::{
-        domain::{ConnectionCapabilities, ProtocolKind},
+        domain::ProtocolKind,
         internal::{
             ConnectionOpenResult, ConnectionResult, ResolvedConnection, SshRuntimeMetricsRequest,
         },
@@ -21,8 +21,6 @@ pub(crate) type DriverFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a
 
 pub(crate) trait ProtocolDriver: Send + Sync {
     fn kind(&self) -> ProtocolKind;
-
-    fn capabilities(&self) -> ConnectionCapabilities;
 
     fn validate(&self, _request: &ResolvedConnection) -> ConnectionResult<()> {
         Ok(())

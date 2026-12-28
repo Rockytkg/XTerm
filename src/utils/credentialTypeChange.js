@@ -50,7 +50,6 @@ export function buildCredentialTypeChangeImpact({
 
   return {
     affectedUsages,
-    changesType,
     needsConfirmation: affectedUsages.length > 0,
   };
 }

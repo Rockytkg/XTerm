@@ -177,10 +177,10 @@ pub(crate) async fn stop_runtime(runtime: ProxyRuntimeHandle, port: u16) -> Resu
     let _ = runtime.shutdown_tx.send(true);
     await_runtime_task("proxy.accept", runtime.accept_task).await;
     await_runtime_task("proxy.stats", runtime.stats_task).await;
-    firewall::remove_service_port_rule(
+    firewall::remove_service_ports_rule(
         "XTerm Proxy",
         "proxy.firewall.remove",
-        port,
+        vec![port],
         FirewallProtocol::Tcp,
     )
     .await

@@ -193,7 +193,6 @@ export function useCredentialEditor({ t, showToast }) {
     closeEditor,
     credentialDialogOpen,
     credentialDialogTitle,
-    editingCredential,
     editingId,
     formError,
     keyForm,

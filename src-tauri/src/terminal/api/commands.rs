@@ -87,9 +87,7 @@ pub(crate) async fn terminal_session_close(
         .sessions()
         .get(&request.session_id)
         .and_then(|session| session.resources.subscribe_serial_port_release());
-    session_service()
-        .close(state.inner(), &request.session_id)
-        .map_err(api_error)?;
+    session_service().close(state.inner(), &request.session_id);
     if let Some(port_release) = port_release {
         if tokio::time::timeout(
             Duration::from_secs(3),

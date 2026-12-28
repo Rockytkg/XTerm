@@ -17,7 +17,7 @@ const { t } = useI18n();
 const debouncedRunSearch = createDebounced(() => run(false), 120);
 const inputRef = ref(null);
 
-// 面板已打开时重复触发搜索请求只把焦点带回输入框（autofocus 只在挂载时生效）。
+// 面板已打开时重复触发搜索请求只把焦点带回输入框。
 function focusInput() {
   inputRef.value?.focus?.();
 }
@@ -48,13 +48,11 @@ const query = computed({
     if (value === props.term) return;
     emit("update:term", value);
     if (value) debouncedRunSearch();
-    else runNow(false);
+    else debouncedRunSearch.cancel();
   },
 });
 
-onBeforeUnmount(() => {
-  debouncedRunSearch.cancel();
-});
+onBeforeUnmount(debouncedRunSearch.cancel);
 </script>
 
 <template>
@@ -88,7 +86,6 @@ onBeforeUnmount(() => {
             v-model="query"
             class="terminal-search-input"
             :placeholder="t('terminal.searchPlaceholder')"
-            autofocus
             @keydown.enter.stop="shouldCommitEnter($event) && runNow($event.shiftKey)"
           >
         </div>

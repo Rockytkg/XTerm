@@ -217,6 +217,7 @@ impl SerialConnectionFactory {
         ensure_open_current(state, &request)?;
         let (port_release_tx, _) = tokio::sync::watch::channel(false);
         let port_release = std::sync::Arc::new(port_release_tx);
+        let capabilities = crate::terminal::domain::ConnectionCapabilities::serial();
         let session_id = spawn_bound_session(
             app.clone(),
             state,
@@ -228,7 +229,7 @@ impl SerialConnectionFactory {
                     port_name: port_name.clone(),
                     port_release: port_release.clone(),
                 }),
-                capabilities: crate::terminal::domain::ConnectionCapabilities::serial(),
+                capabilities: capabilities.clone(),
                 codec: open_context.codec,
                 initial_data,
                 startup_auth,
@@ -242,9 +243,9 @@ impl SerialConnectionFactory {
 
         Ok(ConnectionOpenResult::connected_serial(
             session_id,
-            open_context.encoding_label,
             port_name,
             baud_rate,
+            capabilities,
         ))
     }
 }

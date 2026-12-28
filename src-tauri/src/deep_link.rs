@@ -31,14 +31,6 @@ fn split_scheme(uri: &str) -> Option<(Scheme, &str)> {
     Some((scheme, rest))
 }
 
-#[test]
-fn unicode_arguments_and_mixed_case_schemes() {
-    assert!(!is_supported_deeplink("a中文路径"));
-    assert!(parse_uri("a中文路径").is_none());
-    assert!(is_supported_deeplink("TeLnEt://主机"));
-    assert_eq!(parse_uri("SsH://用户@主机").unwrap().host, "主机");
-}
-
 /// Compact parser for `ssh://` and `telnet://` URIs.  Single forward scan,
 /// zero-copy slice extraction, lazy percent-decode.
 fn parse_uri(uri: &str) -> Option<ParsedUri> {
@@ -281,7 +273,15 @@ fn format_endpoint_name(user: Option<&str>, host: &str, port: u16) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode, parse_uri};
+    use super::{decode, is_supported_deeplink, parse_uri};
+
+    #[test]
+    fn unicode_arguments_and_mixed_case_schemes() {
+        assert!(!is_supported_deeplink("a中文路径"));
+        assert!(parse_uri("a中文路径").is_none());
+        assert!(is_supported_deeplink("TeLnEt://主机"));
+        assert_eq!(parse_uri("SsH://用户@主机").unwrap().host, "主机");
+    }
 
     #[test]
     fn percent_decoding_reassembles_multibyte_utf8() {

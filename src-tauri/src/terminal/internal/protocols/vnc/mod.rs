@@ -122,6 +122,7 @@ impl VncConnectionFactory {
         ensure_open_not_cancelled(&request)?;
         ensure_open_current(state, &request)?;
         let open_context = request.session_open_context();
+        let capabilities = ConnectionCapabilities::vnc();
         let session_id = spawn_bound_session(
             app,
             state,
@@ -134,7 +135,7 @@ impl VncConnectionFactory {
                     server: stream,
                     handshake,
                 }),
-                capabilities: ConnectionCapabilities::vnc(),
+                capabilities: capabilities.clone(),
                 codec: open_context.codec,
                 initial_data: None,
                 startup_auth: None,
@@ -146,7 +147,11 @@ impl VncConnectionFactory {
             .field("session_id", &session_id)
             .field("auth_passthrough", bridge_info.auth_passthrough)
             .info();
-        Ok(ConnectionOpenResult::connected_vnc(session_id, bridge_info))
+        Ok(ConnectionOpenResult::connected_vnc(
+            session_id,
+            bridge_info,
+            capabilities,
+        ))
     }
 }
 

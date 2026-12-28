@@ -4,8 +4,11 @@ Type=Application
 Name={{name}}
 GenericName=Terminal Workspace
 {{#if comment}}Comment={{comment}}{{/if}}
-Exec={{exec}}
+Exec={{exec}}{{exec_arg}}
 Icon={{icon}}
 Terminal=false
 Categories=Network;RemoteAccess;TerminalEmulator;System;
 StartupWMClass=XTerm
+{{#if mime_type}}
+MimeType={{mime_type}}
+{{/if}}

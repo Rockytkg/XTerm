@@ -403,7 +403,6 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     cancelTerminalPresentationWait: terminalPresentationGate.cancel,
   });
   const {
-    addConnection,
     answerHostKeyPrompt,
     answerSshCredentialPrompt,
     cancelSshCredentialPrompt,
@@ -418,7 +417,6 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     requestCredentialPrompt,
     saveConnectionCredential,
     selectConnection,
-    toggleActiveSessionHighlight,
     updateConnection,
   } = sessionController;
 
@@ -459,7 +457,6 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     activeRuntimeMetrics,
     activeRemoteWorkingDirectory,
     activeTab,
-    addConnection,
     closeSession,
     connectTo,
     connectionProfiles,
@@ -491,7 +488,6 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     sessionRecordings,
     sshCredentialPrompt,
     passwordSavePrompt,
-    toggleActiveSessionHighlight,
     toggleSessionRecording,
     toggleTheme,
     updateConnection,

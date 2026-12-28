@@ -249,7 +249,10 @@ pub(super) fn emit_terminal_data(
         return;
     }
 
-    cache_terminal_data(app, session_id, delivery, data, encoding, raw_bytes);
+    for directory in extract_working_directories(&data) {
+        emit_working_directory(app, session_id, directory);
+    }
+    delivery.push_cached_output(data, encoding, raw_bytes);
     // 输出不攒批：数据进缓存后由会话循环在同一回合内立即冲刷。
 }
 
@@ -296,20 +299,6 @@ pub(super) fn drain_live_output(
     while should_flush_live_output(delivery) {
         flush_output_batch(app, session_id, delivery);
     }
-}
-
-fn cache_terminal_data(
-    app: &AppHandle,
-    session_id: &str,
-    delivery: &mut SessionDeliveryState,
-    data: String,
-    encoding: String,
-    raw_bytes: Option<Vec<u8>>,
-) {
-    for directory in extract_working_directories(&data) {
-        emit_working_directory(app, session_id, directory);
-    }
-    delivery.push_cached_output(data, encoding, raw_bytes);
 }
 
 /// 回放缓存的字节硬上限。裁剪保留最新尾部，让重新挂载的前端看到最近的若干屏；
@@ -392,7 +381,14 @@ fn emit_output_batch(
             end_offset,
         },
     };
-    let emitted = send_terminal_data_payload(app, session_id, payload);
+    let delivered = app
+        .state::<AppState>()
+        .terminal
+        .send_terminal_output(session_id, payload);
+    if delivered == 0 {
+        log::trace!(target: "terminal.delivery", "terminal output for session '{session_id}' had no channel subscribers");
+    }
+    let emitted = delivered > 0;
     if emitted {
         delivery.mark_delivered(end_offset);
     }
@@ -457,7 +453,12 @@ fn plan_text_output_batch(
     start_offset: usize,
     max_bytes: usize,
 ) -> Option<OutputBatch> {
-    let mut payload = String::new();
+    let mut payload = String::with_capacity(
+        delivery
+            .next_offset
+            .saturating_sub(start_offset)
+            .min(max_bytes),
+    );
     let mut end_offset = start_offset;
 
     for chunk in delivery.cache.iter().skip(delivery.delivery_cursor) {
@@ -551,7 +552,14 @@ fn plan_raw_output_batch(
             if raw_len > 0 {
                 break;
             }
-            let buffer = text.get_or_insert_with(String::new);
+            let buffer = text.get_or_insert_with(|| {
+                String::with_capacity(
+                    delivery
+                        .next_offset
+                        .saturating_sub(start_offset)
+                        .min(max_bytes),
+                )
+            });
             let remaining = max_bytes.saturating_sub(buffer.len());
             if remaining == 0 {
                 break;
@@ -599,21 +607,6 @@ fn next_char_boundary(text: &str, mut index: usize) -> usize {
         index += 1;
     }
     index
-}
-
-fn send_terminal_data_payload(
-    app: &AppHandle,
-    session_id: &str,
-    payload: TerminalSessionChannelPayload,
-) -> bool {
-    let delivered = app
-        .state::<AppState>()
-        .terminal
-        .send_terminal_output(session_id, payload);
-    if delivered == 0 {
-        log::trace!(target: "terminal.delivery", "terminal output for session '{session_id}' had no channel subscribers");
-    }
-    delivered > 0
 }
 
 fn emit_working_directory(app: &AppHandle, session_id: &str, directory: RemoteWorkingDirectory) {

@@ -1389,9 +1389,6 @@ export default {
     views: {
       credential: "Credential references",
     },
-    nodeTypes: {
-      connection: "Connection",
-    },
     edges: {
       usesCredential: "Uses credential",
     },
@@ -1407,7 +1404,6 @@ export default {
     actions: {
       zoomIn: "Zoom in",
       zoomOut: "Zoom out",
-      refresh: "Refresh",
       refreshAndReset: "Refresh and reset view",
       stabilize: "Reflow layout",
       relationMode: "Relationship editing",

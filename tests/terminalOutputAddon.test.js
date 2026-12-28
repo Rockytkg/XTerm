@@ -85,6 +85,7 @@ test("a flush writes fixed-size chunks and settles on the last chunk's parse", a
   // 20_000 字符按 4096 分片：4 个整片 + 余量；分片间不 await，一次冲刷内
   // 全部入队。
   assert.equal(terminal.writes.length, 5);
+  assert.equal(terminal.callbacks.length, 1);
   assert.equal(terminal.writes[0].length, 4096);
   assert.equal(terminal.writes.at(-1).length, 20_000 - 4 * 4096);
 

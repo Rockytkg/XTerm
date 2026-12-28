@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { compileScript, formatScriptWithCursor } from "../src/services/scripting/scriptSyntax.js";
+import { compileScript } from "../src/services/scripting/scriptSyntax.js";
+import { formatScriptWithCursor } from "../src/services/scripting/scriptFormatter.js";
 
 test("script compilation rejects invalid syntax before execution", () => {
   assert.throws(() => compileScript("if ("), SyntaxError);

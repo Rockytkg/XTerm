@@ -8659,6 +8659,7 @@ dependencies = [
  "flate2",
  "font-kit",
  "futures-util",
+ "glib",
  "http-body-util",
  "hyper",
  "hyper-util",

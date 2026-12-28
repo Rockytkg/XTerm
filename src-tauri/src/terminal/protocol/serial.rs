@@ -3,7 +3,6 @@ use tauri::AppHandle;
 use crate::{
     state::AppState,
     terminal::{
-        domain::ConnectionCapabilities,
         internal::{
             ConnectionError, ConnectionOpenResult, ConnectionResult, ResolvedConnection,
             SerialConnectionFactory,
@@ -17,10 +16,6 @@ pub(crate) struct SerialProtocolDriver;
 impl ProtocolDriver for SerialProtocolDriver {
     fn kind(&self) -> crate::terminal::domain::ProtocolKind {
         crate::terminal::domain::ProtocolKind::Serial
-    }
-
-    fn capabilities(&self) -> ConnectionCapabilities {
-        ConnectionCapabilities::serial()
     }
 
     fn validate(&self, request: &ResolvedConnection) -> ConnectionResult<()> {

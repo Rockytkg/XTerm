@@ -27,7 +27,7 @@ export function useTerminalFocus({ getTerminal, isForeground, searchOpen, isConn
     restoreOnFocus = false;
   }
 
-  // 等 v-show、终端尺寸和 WebView 焦点更新后再聚焦，避免在隐藏面板上建立输入法上下文。
+  // 等 v-show、终端尺寸和 WebView 焦点更新后再聚焦。
   function scheduleFocus(recover = false) {
     if (frame !== null) return;
     frame = requestAnimationFrame(() => {
@@ -71,17 +71,7 @@ export function useTerminalFocus({ getTerminal, isForeground, searchOpen, isConn
       restoreOnFocus = true;
       return;
     }
-    if (!input.getClientRects().length || input.closest("[inert]")) return;
-    if (current === input) {
-      // WebView 可能保留 activeElement，却未向 xterm 派发恢复焦点事件。
-      // 仅在两者明确失同步时重新建立焦点，避免打断正在进行的组合输入。
-      if (terminal.element.classList.contains("focus")) return;
-      // xterm 的 blur 会清空 textarea，导致稍后提交的组合文本丢失。
-      if (input.parentElement?.querySelector(".composition-view.active")) return;
-      terminal.blur();
-      if (doc.activeElement === body) focus({ recover: true });
-      return;
-    }
+    if (current === input || input.closest("[inert]") || !input.getClientRects().length) return;
     if (current !== body && shouldKeepFocus(current, recover)) return;
     terminal.focus();
   }

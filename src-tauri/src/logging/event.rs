@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use log::Level;
 
 /// Structured log event: one line of `event="action" key="value"` pairs
@@ -7,11 +9,11 @@ use log::Level;
 #[derive(Clone, Debug)]
 pub(crate) struct LogEvent {
     scope: &'static str,
-    action: String,
+    action: Cow<'static, str>,
     fields: Vec<(&'static str, String)>,
 }
 
-pub(crate) fn event(scope: &'static str, action: impl Into<String>) -> LogEvent {
+pub(crate) fn event(scope: &'static str, action: impl Into<Cow<'static, str>>) -> LogEvent {
     LogEvent {
         scope,
         action: action.into(),

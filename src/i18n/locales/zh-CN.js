@@ -1325,9 +1325,6 @@ export default {
     views: {
       credential: "凭证引用关系",
     },
-    nodeTypes: {
-      connection: "连接",
-    },
     edges: {
       usesCredential: "使用凭证",
     },
@@ -1343,7 +1340,6 @@ export default {
     actions: {
       zoomIn: "放大",
       zoomOut: "缩小",
-      refresh: "刷新",
       refreshAndReset: "刷新并重置视图",
       stabilize: "重新布局",
       relationMode: "关系编辑",

@@ -10,7 +10,6 @@ import { useI18n } from "vue-i18n";
 import AppTooltip from "./AppTooltip.vue";
 import EditorSearchPanel from "./EditorSearchPanel.vue";
 import FileEditorHeader from "./FileEditorHeader.vue";
-import { scriptDiagnosticsExtension } from "../utils/editorDiagnostics.js";
 import { activeLineExtension, editorSetup } from "../utils/editorSetup.js";
 import { editorChromeTheme, editorThemeExtension } from "../utils/editorTheme.js";
 import {
@@ -20,7 +19,6 @@ import {
 } from "../utils/editorLanguages.js";
 import { scriptCompletionsExtension } from "../services/scripting/scriptCompletions.js";
 import { isPrimaryModifier } from "../utils/platform";
-import { formatScriptWithCursor } from "../services/scripting/scriptSyntax.js";
 // 编辑器外框（sftp-editor*/sftp-button 类）的样式定义在 sftp.scss，组件自行引入以保证脱离 SFTP 面板时可用。
 import "../styles/sftp.scss";
 
@@ -129,8 +127,7 @@ async function configureLanguage() {
     : detectedLanguage.value;
   const support = await description?.load().catch(() => null);
   if (!view || token !== languageLoadToken) return;
-  const diagnostics = scriptDiagnosticsExtension(description?.name, props.scripting);
-  view.dispatch({ effects: languageCompartment.reconfigure([support ?? [], diagnostics]) });
+  view.dispatch({ effects: languageCompartment.reconfigure(support ?? []) });
 }
 
 async function formatContent() {
@@ -147,11 +144,12 @@ async function formatContent() {
     !props.loading;
   formatting.value = true;
   try {
+    const { formatScriptWithCursor } = await import("../services/scripting/scriptFormatter.js");
+    if (!isCurrent()) return;
     const original = doc.toString();
-    const result = await formatScriptWithCursor(original, view.state.selection.main.head, {
+    const result = formatScriptWithCursor(original, view.state.selection.main.head, {
       tabWidth: props.tabSize,
     });
-    if (!isCurrent()) return;
     const changed = result.formatted !== original;
     if (changed) {
       view.dispatch({

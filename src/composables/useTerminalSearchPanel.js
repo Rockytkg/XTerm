@@ -43,35 +43,19 @@ export function useTerminalSearchPanel({
   );
 
   function setSearchResults(result) {
-    // SearchAddon may finish an incremental highlight after the panel has
-    // already been closed. Such a result belongs to the old query and must
-    // not repopulate the closed panel's state.
-    if (!searchOpen.value || !searchQueryActive || !searchTerm.value) return;
+    // 查询变化后，忽略上次搜索迟到的增量结果。
+    if (!searchQueryActive) return;
     searchResult.value = result;
-  }
-
-  // 清除搜索在终端上留下的全部视觉痕迹：匹配高亮 decoration，以及 addon 为
-  // 当前命中项设置的终端选区（clearDecorations 不清选区，不清就会残留一处
-  // “高亮”）。addon-search 的补丁让 clearDecorations 同时取消内部增量重排
-  // 定时器，关闭后不会再有一次迟到的重排把旧词高亮画回来。
-  function clearSearchPaint() {
-    getSearchAddon()?.clearDecorations();
-    clearTerminalSelection();
-  }
-
-  function resetSearchResult() {
-    searchResult.value = EMPTY_SEARCH_RESULT;
   }
 
   watch(
     searchTerm,
     () => {
-      // 输入词变化后，旧词的高亮与命中选区立即失效。立即清除而不是等
-      // debounced 搜索覆盖：否则在 debounce 窗口内（以及 addon 在终端输出后
-      // 用缓存旧词做增量重排时）屏幕上会残留与输入框不符的中间词高亮。
+      // 输入变化时立即清理旧高亮。clearDecorations 不会清除命中选区。
       searchQueryActive = false;
-      resetSearchResult();
-      clearSearchPaint();
+      searchResult.value = EMPTY_SEARCH_RESULT;
+      getSearchAddon()?.clearDecorations();
+      clearTerminalSelection();
     },
     { flush: "sync" },
   );
@@ -84,8 +68,7 @@ export function useTerminalSearchPanel({
   }
 
   function openSearchPanel() {
-    const searchAddon = getSearchAddon();
-    if (!searchAddon || !isForegroundRuntime()) return false;
+    if (!isForegroundRuntime() || !getSearchAddon()) return false;
     if (searchOpen.value) {
       // 面板已打开时重复触发（再次 Ctrl+F / 菜单）：只把焦点带回输入框，
       // 不清空用户正在使用的查询词。
@@ -108,13 +91,7 @@ export function useTerminalSearchPanel({
 
   function runSearch({ previous = false } = {}) {
     const term = searchTerm.value;
-    if (!term) {
-      // 空查询没有可执行搜索；高亮与选区已由 searchTerm 的 watch 同步清除。
-      searchQueryActive = false;
-      resetSearchResult();
-      return;
-    }
-
+    if (!term || !searchOpen.value) return;
     const searchAddon = getSearchAddon();
     if (!searchAddon) return;
 

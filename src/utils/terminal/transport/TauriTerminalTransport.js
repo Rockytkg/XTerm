@@ -39,9 +39,7 @@ class TauriTerminalTransport {
         },
       );
       const lease = createTerminalChannelLease({
-        alreadyActive: response?.alreadyActive,
         channelId: response?.channelId,
-        connectionId: response?.connectionId,
         sessionId: response?.sessionId || sessionId,
         subscriptionId: response?.subscriptionId,
       });

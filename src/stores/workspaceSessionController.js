@@ -1,6 +1,5 @@
 import { onScopeDispose } from "vue";
 import {
-  createConnection,
   deleteConnection,
   getConnection as getConnectionProfile,
   updateConnectionProfile,
@@ -76,7 +75,7 @@ export function createWorkspaceSessionController({
     getConnection,
     getSessionInstance,
     hostKeyPromptController,
-    isExpectedCloseError,
+    isExpectedCloseError: isConnectionNotActiveError,
     passwordSavePromptController,
     refreshConnectionList,
     reconnectSession,
@@ -165,21 +164,6 @@ export function createWorkspaceSessionController({
       protocol: connection.protocol,
     });
     return { created: !existing, session };
-  }
-
-  async function addConnection(profile) {
-    logger.info("connection.create.requested", {
-      connectionName: profile?.name,
-      protocol: profile?.protocol,
-    });
-    const id = await createConnection(profile);
-    await refreshConnectionList();
-    logger.info("connection.create.completed", {
-      connectionId: id,
-      connectionName: profile?.name,
-      protocol: profile?.protocol,
-    });
-    return connectTo(id);
   }
 
   async function updateConnection(id, patch) {
@@ -283,10 +267,6 @@ export function createWorkspaceSessionController({
     });
   }
 
-  function isExpectedCloseError(error) {
-    return isConnectionNotActiveError(error);
-  }
-
   function closeSession(id) {
     if (!id) return Promise.resolve(false);
     cancelTerminalPresentationWait?.(id);
@@ -324,7 +304,7 @@ export function createWorkspaceSessionController({
             ? cancelBackendConnectionOpen(connectionId, { openRequestId })
             : Promise.resolve();
         await closeRequest.catch((error) => {
-          if (isExpectedCloseError(error)) {
+          if (isConnectionNotActiveError(error)) {
             logger.debug("session.close.connection_already_inactive", {
               connectionId,
               sessionId: terminalSessionId || null,
@@ -669,35 +649,7 @@ export function createWorkspaceSessionController({
   });
   onScopeDispose(disposeSessionControlBridge);
 
-  function toggleActiveSessionHighlight(
-    connectionId = connectionIdForSession(activeConnection.value),
-  ) {
-    const connection = getConnection(connectionId);
-    if (!connection) {
-      logger.warn("terminal_highlight.toggle.missing", {
-        connectionId,
-      });
-      return false;
-    }
-    if (connection.external) {
-      logger.warn("terminal_highlight.toggle.external_ignored", {
-        connectionId,
-      });
-      return false;
-    }
-    const enabled = connection.terminalHighlightEnabled === false;
-    logger.info("terminal_highlight.toggle.requested", {
-      connectionId,
-      enabled,
-    });
-    updateConnection(connectionId, { terminalHighlightEnabled: enabled }).catch((error) => {
-      logger.error("Failed to update terminal highlight setting", error);
-    });
-    return true;
-  }
-
   return {
-    addConnection,
     answerHostKeyPrompt: sshFlow.answerHostKeyPrompt,
     answerSshCredentialPrompt: sshFlow.answerCredentialPrompt,
     cancelSshCredentialPrompt: sshFlow.cancelCredentialPrompt,
@@ -712,7 +664,6 @@ export function createWorkspaceSessionController({
     requestCredentialPrompt: sshFlow.requestCredentialPrompt,
     saveConnectionCredential: sshFlow.saveConnectionCredential,
     selectConnection,
-    toggleActiveSessionHighlight,
     updateConnection,
   };
 }

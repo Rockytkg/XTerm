@@ -17,14 +17,6 @@ function isTerminalOutputChannelAccepted(payload, state = {}) {
   );
 }
 
-function cursorState(state) {
-  const sameSession = state.terminalOutputCursorSessionId === state.sessionId;
-  return {
-    cursor: sameSession ? state.terminalOutputCursor : 0,
-    sameSession,
-  };
-}
-
 function outputRange(payload) {
   const startOffset = payload?.startOffset;
   const endOffset = payload?.endOffset;
@@ -37,12 +29,6 @@ function outputRange(payload) {
     return null;
   }
   return { startOffset, endOffset };
-}
-
-function isStaleRange(range, state) {
-  if (!range) return false;
-  const { cursor, sameSession } = cursorState(state);
-  return sameSession && range.endOffset <= cursor;
 }
 
 const BASE64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -62,6 +48,19 @@ function decodeBase64Bytes(dataBase64) {
     } catch {
       // 兼容旧通道中夹杂无效字符的输出。
     }
+  }
+
+  // 无 Uint8Array.fromBase64 的 WebKitGTK 走原生 atob 解码标准 base64，避免纯 JS 逐字符位移；
+  // atob 遇非空白非法字符抛错时回退下方容错循环。
+  try {
+    const binary = atob(input);
+    const output = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      output[i] = binary.charCodeAt(i);
+    }
+    return output;
+  } catch {
+    // fall through to tolerant manual decoder
   }
 
   const maxOutputLength = Math.floor((inputLength * 3) / 4);
@@ -146,10 +145,8 @@ function sliceUtf8ByByteOffset(text, byteOffset) {
   return "";
 }
 
-function normalizeTextOutput(rawData, range, state) {
-  if (!range) return null;
-  if (isStaleRange(range, state)) return null;
-  const { cursor, sameSession } = cursorState(state);
+function normalizeTextOutput(rawData, range, cursor, sameSession) {
+  if (!range || (sameSession && range.endOffset <= cursor)) return null;
   const trimBytes = sameSession ? Math.max(0, cursor - range.startOffset) : 0;
   return {
     data: sliceUtf8ByByteOffset(rawData, trimBytes),
@@ -162,17 +159,17 @@ function normalizeTextOutput(rawData, range, state) {
 export function remainingTerminalText(output, cursorSessionId, cursor) {
   if (!output?.sessionId || typeof output.data !== "string") return "";
   return (
-    normalizeTextOutput(output.data, outputRange(output), {
-      sessionId: output.sessionId,
-      terminalOutputCursorSessionId: cursorSessionId,
-      terminalOutputCursor: cursor,
-    })?.data ?? ""
+    normalizeTextOutput(
+      output.data,
+      outputRange(output),
+      cursor,
+      output.sessionId === cursorSessionId,
+    )?.data ?? ""
   );
 }
 
-function normalizeBytesOutput(rawBase64, range, state, encoding) {
-  if (!range || isStaleRange(range, state)) return null;
-  const { cursor, sameSession } = cursorState(state);
+function normalizeBytesOutput(rawBase64, range, cursor, sameSession, encoding) {
+  if (!range || (sameSession && range.endOffset <= cursor)) return null;
   const trimBytes = sameSession ? Math.max(0, cursor - range.startOffset) : 0;
   if (trimBytes <= 0) {
     // 无裁剪时直接透传原始 base64：下游的字节解码器会做唯一一次解码，
@@ -215,11 +212,14 @@ function normalizeTerminalOutputPayload(payload, state = {}) {
     return null;
   }
 
+  const sameSession = state.terminalOutputCursorSessionId === state.sessionId;
+  const cursor = sameSession ? state.terminalOutputCursor : 0;
+  const range = outputRange(payload);
   if (!rawData && rawBase64) {
-    return normalizeBytesOutput(rawBase64, outputRange(payload), state, payload?.encoding);
+    return normalizeBytesOutput(rawBase64, range, cursor, sameSession, payload?.encoding);
   }
 
-  return normalizeTextOutput(rawData, outputRange(payload), state);
+  return normalizeTextOutput(rawData, range, cursor, sameSession);
 }
 
 export function classifyTerminalOutputPayload(payload, state = {}) {

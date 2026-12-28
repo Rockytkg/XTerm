@@ -482,18 +482,12 @@ impl SessionApplicationService {
         Ok(result)
     }
 
-    pub(crate) fn close(
-        &self,
-        state: &AppState,
-        session_id: &str,
-    ) -> Result<Option<String>, TerminalApiError> {
+    pub(crate) fn close(&self, state: &AppState, session_id: &str) {
         logging::event("terminal.session_service", "session.close")
             .field("session_id", session_id)
             .info();
-        let connection_id = state.connection_id_for_session(session_id);
         if let Some(session) = state.sessions().get(session_id) {
             let _ = session.tx.send(SessionCommand::Close);
         }
-        Ok(connection_id)
     }
 }

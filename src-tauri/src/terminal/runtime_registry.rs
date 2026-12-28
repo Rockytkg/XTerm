@@ -6,7 +6,10 @@ use tokio::sync::watch;
 
 use crate::{
     logging,
-    terminal::{api::dto::TerminalSessionChannelPayload, internal::TerminalSession},
+    terminal::{
+        api::dto::TerminalSessionChannelPayload, events::SessionLifecycle,
+        internal::TerminalSession,
+    },
 };
 
 /// 进行中的监控任务绑定：注册表持有 slot，监控任务持有
@@ -31,7 +34,7 @@ struct SessionIndex {
 
 struct SessionRuntimeState {
     connection_id: String,
-    lifecycle_state: String,
+    lifecycle: Option<SessionLifecycle>,
     active_channel_id: Option<u64>,
     next_channel_id: u64,
     next_subscription_id: u64,
@@ -43,7 +46,7 @@ impl SessionRuntimeState {
     fn new(connection_id: &str) -> Self {
         Self {
             connection_id: connection_id.into(),
-            lifecycle_state: "pending".into(),
+            lifecycle: None,
             active_channel_id: None,
             next_channel_id: 1,
             next_subscription_id: 1,
@@ -112,17 +115,16 @@ impl TerminalRuntimeRegistry {
             .unwrap_or_default()
     }
 
-    pub(crate) fn set_session_lifecycle(
+    pub(crate) fn update_session_lifecycle(
         &self,
         session_id: &str,
-        lifecycle: &str,
-    ) -> Option<String> {
-        let mut runtime = self.index.lock();
-        let entry = runtime.sessions.get_mut(session_id)?;
-        Some(std::mem::replace(
-            &mut entry.lifecycle_state,
-            lifecycle.into(),
-        ))
+        lifecycle: SessionLifecycle,
+    ) -> bool {
+        let mut index = self.index.lock();
+        let Some(session) = index.sessions.get_mut(session_id) else {
+            return false;
+        };
+        session.lifecycle.replace(lifecycle) != Some(lifecycle)
     }
 
     pub(crate) fn active_session_channel(&self, session_id: &str) -> Option<u64> {
@@ -325,7 +327,17 @@ mod tests {
         registry.unbind_session_connection("s");
         assert_eq!(send("s", next), 0);
         assert!(subscribe().is_none());
-        assert!(registry.set_session_lifecycle("s", "ready").is_none());
+    }
+
+    #[test]
+    fn lifecycle_changes_only_publish_for_live_sessions() {
+        let registry = TerminalRuntimeRegistry::new();
+        registry.bind_session_connection("s", "c");
+        assert!(registry.update_session_lifecycle("s", SessionLifecycle::Ready));
+        assert!(!registry.update_session_lifecycle("s", SessionLifecycle::Ready));
+        assert!(registry.update_session_lifecycle("s", SessionLifecycle::Closed));
+        registry.unbind_session_connection("s");
+        assert!(!registry.update_session_lifecycle("s", SessionLifecycle::Ready));
     }
 
     #[test]

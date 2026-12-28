@@ -2,8 +2,6 @@ import { isCompositionKey } from "../keyboardComposition.js";
 import { isMacPlatform } from "../platform.js";
 import { createShortcutRegistry } from "../shortcutRegistry.js";
 
-// xterm 6 在处理组合输入之前调用此回调。返回 false 只跳过 xterm，
-// 只有应用实际接管的按键才应调用 preventDefault。
 export function createTerminalKeyHandler({
   useBsBackspace,
   copySelection,
@@ -68,18 +66,16 @@ export function createTerminalKeyHandler({
   }
   registry.register({
     id: "terminal.search",
-    shortcut: () => searchShortcut(),
-    when: () => canOpenSearch(),
+    shortcut: searchShortcut,
+    when: canOpenSearch,
     stopPropagation: true,
     run: openSearch,
   });
   return (event) => {
-    // CompositionHelper 需要 229 的 keydown 追踪 textarea 变更。
-    // 其余组合按键交给浏览器，避免普通键码提前提交拼音。
-    if (isCompositionKey(event)) return event.type === "keydown" && event.keyCode === 229;
-    if (event.type !== "keydown") return true;
     if (
+      event.type === "keydown" &&
       event.key === "Backspace" &&
+      !isCompositionKey(event) &&
       !event.altKey &&
       !event.ctrlKey &&
       !event.metaKey &&

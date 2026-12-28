@@ -3,7 +3,6 @@ use tauri::AppHandle;
 use crate::{
     state::AppState,
     terminal::{
-        domain::ConnectionCapabilities,
         internal::{ConnectionError, ConnectionOpenResult, ConnectionResult, ResolvedConnection},
         protocol::common::{DriverFuture, ProtocolDriver},
     },
@@ -14,10 +13,6 @@ pub(crate) struct RdpProtocolDriver;
 impl ProtocolDriver for RdpProtocolDriver {
     fn kind(&self) -> crate::terminal::domain::ProtocolKind {
         crate::terminal::domain::ProtocolKind::Rdp
-    }
-
-    fn capabilities(&self) -> ConnectionCapabilities {
-        ConnectionCapabilities::rdp()
     }
 
     fn validate(&self, request: &ResolvedConnection) -> ConnectionResult<()> {

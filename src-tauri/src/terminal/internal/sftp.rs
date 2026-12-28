@@ -522,12 +522,11 @@ pub(crate) fn cancel_sftp_transfers_for_session(session_id: &str) {
     }
 }
 
-pub(super) async fn list_sftp_transfer_tasks(
-    _state: &AppState,
+pub(super) fn list_sftp_transfer_tasks(
     connection_id: &str,
     session_id: &str,
-) -> Result<Vec<SftpTransferItem>, String> {
-    Ok(sftp_transfer_store().lock().list(connection_id, session_id))
+) -> Vec<SftpTransferItem> {
+    sftp_transfer_store().lock().list(connection_id, session_id)
 }
 
 async fn prepare_sftp_transfer_record(

@@ -2,7 +2,7 @@ use crate::{
     state::{AppState, ConnectionOpenScope},
     terminal::api::dto::SshCredentialOverride,
     terminal::domain::ProtocolKind,
-    workspace::{workspace_connection_by_id, ConnectionProfile, JumpHostHop},
+    workspace::{connection_profile_by_id, ConnectionProfile, JumpHostHop},
 };
 use bytes::Bytes;
 use encoding_rs::Encoding;
@@ -94,17 +94,11 @@ pub struct HostKeyDeleteRequest {
     pub(super) connection_id: String,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    tag = "status"
-)]
-pub enum ConnectionOpenResult {
+#[derive(Debug)]
+pub(crate) enum ConnectionOpenResult {
     Connected {
         session_id: String,
-        protocol: String,
-        encoding: String,
+        capabilities: crate::terminal::domain::ConnectionCapabilities,
         serial_port: Option<String>,
         baud_rate: Option<u32>,
         vnc_bridge: Option<VncBridgeInfo>,
@@ -149,13 +143,11 @@ pub struct RdpBridgeInfo {
 impl ConnectionOpenResult {
     pub(super) fn connected_shell(
         session_id: String,
-        protocol: ProtocolKind,
-        encoding: String,
+        capabilities: crate::terminal::domain::ConnectionCapabilities,
     ) -> Self {
         Self::Connected {
             session_id,
-            protocol: protocol.as_str().to_string(),
-            encoding,
+            capabilities,
             serial_port: None,
             baud_rate: None,
             vnc_bridge: None,
@@ -165,14 +157,13 @@ impl ConnectionOpenResult {
 
     pub(super) fn connected_serial(
         session_id: String,
-        encoding: String,
         serial_port: String,
         baud_rate: u32,
+        capabilities: crate::terminal::domain::ConnectionCapabilities,
     ) -> Self {
         Self::Connected {
             session_id,
-            protocol: ProtocolKind::Serial.as_str().to_string(),
-            encoding,
+            capabilities,
             serial_port: Some(serial_port),
             baud_rate: Some(baud_rate),
             vnc_bridge: None,
@@ -180,11 +171,14 @@ impl ConnectionOpenResult {
         }
     }
 
-    pub(super) fn connected_vnc(session_id: String, bridge: VncBridgeInfo) -> Self {
+    pub(super) fn connected_vnc(
+        session_id: String,
+        bridge: VncBridgeInfo,
+        capabilities: crate::terminal::domain::ConnectionCapabilities,
+    ) -> Self {
         Self::Connected {
             session_id,
-            protocol: ProtocolKind::Vnc.as_str().to_string(),
-            encoding: "binary".to_string(),
+            capabilities,
             serial_port: None,
             baud_rate: None,
             vnc_bridge: Some(bridge),
@@ -193,11 +187,14 @@ impl ConnectionOpenResult {
     }
 
     #[cfg_attr(not(feature = "rdp"), allow(dead_code))]
-    pub(super) fn connected_rdp(session_id: String, bridge: RdpBridgeInfo) -> Self {
+    pub(super) fn connected_rdp(
+        session_id: String,
+        bridge: RdpBridgeInfo,
+        capabilities: crate::terminal::domain::ConnectionCapabilities,
+    ) -> Self {
         Self::Connected {
             session_id,
-            protocol: ProtocolKind::Rdp.as_str().to_string(),
-            encoding: "binary".to_string(),
+            capabilities,
             serial_port: None,
             baud_rate: None,
             vnc_bridge: None,
@@ -921,7 +918,6 @@ pub(crate) struct ResolvedConnection {
 
 pub(crate) struct SessionOpenContext {
     pub(crate) connection_id: String,
-    pub(crate) encoding_label: String,
     pub(crate) codec: CodecState,
 }
 
@@ -930,7 +926,6 @@ impl ResolvedConnection {
         let encoding = self.encoding.clone();
         SessionOpenContext {
             connection_id: self.id.clone(),
-            encoding_label: encoding.clone().unwrap_or_else(|| "auto".to_string()),
             codec: CodecState::new(encoding, self.realtime_encoding_detection.unwrap_or(true)),
         }
     }
@@ -1110,7 +1105,7 @@ fn resolve_workspace_connection(
             "connection id is required",
         ));
     }
-    let profile = workspace_connection_by_id(state, connection_id)?.ok_or_else(|| {
+    let profile = connection_profile_by_id(state, connection_id)?.ok_or_else(|| {
         ConnectionError::validation(
             "connection_profile_not_found",
             "connection profile was not found",

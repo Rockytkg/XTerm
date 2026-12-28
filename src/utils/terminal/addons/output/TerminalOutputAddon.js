@@ -106,11 +106,16 @@ export class TerminalOutputAddon {
       !this._isDisposed()
     ) {
       const end = clampWriteEnd(output, offset, offset + this._writeChunkChars);
-      lastChunkParsed = new Promise((resolve) => {
-        this._pendingWriteResolve = resolve;
-        this._terminal.write(output.slice(offset, end), resolve);
-      });
+      const slice = output.slice(offset, end);
       offset = end;
+      if (offset < output.length) {
+        this._terminal.write(slice);
+      } else {
+        lastChunkParsed = new Promise((resolve) => {
+          this._pendingWriteResolve = resolve;
+          this._terminal.write(slice, resolve);
+        });
+      }
     }
     try {
       if (lastChunkParsed) await lastChunkParsed;

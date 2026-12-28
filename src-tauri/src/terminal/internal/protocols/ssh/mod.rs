@@ -16,13 +16,16 @@ use crate::{
                 TerminalSessionResources, TerminalSize, CONNECT_TIMEOUT_MS,
             },
             ssh_auth::{auth_from_secret, resolve_ssh_auth, SshAuth},
-            ssh_client::{RusshClient, SharedSshSession, SshSessionTransport, SshShellTransport},
+            ssh_client::{
+                ChannelCloseGuard, RusshClient, SharedSshSession, SshSessionTransport,
+                SshShellTransport,
+            },
             telnet::normalize_terminal_type,
             terminal::{spawn_bound_session, BoundSessionOptions},
             util::{cancelable_open, ensure_open_current, required},
         },
     },
-    workspace::{workspace_connection_by_id, ConnectionProfile, JumpHostHop},
+    workspace::{connection_profile_by_id, ConnectionProfile, JumpHostHop},
 };
 
 /// 挂起的 host key 确认无人应答时，已完成握手的连接不能无限期挂起：
@@ -167,7 +170,7 @@ fn resolve_connection_jump_chain(
         ));
     }
 
-    let profile = workspace_connection_by_id(state, connection_id)
+    let profile = connection_profile_by_id(state, connection_id)
         .map_err(|error| {
             ConnectionError::with_args(
                 "jump_host_lookup_failed",
@@ -725,13 +728,15 @@ async fn open_authenticated_shell_channel(
     rows: u32,
 ) -> ConnectionResult<(ShellChannel, Vec<u8>)> {
     let mut early_data = Vec::new();
-    let mut channel = ssh_stage(async {
-        session
-            .channel_open_session()
-            .await
-            .map_err(|e| ConnectionError::new("ssh_channel_open_failed", e.to_string(), false))
-    })
-    .await?;
+    let mut channel = ChannelCloseGuard::new(
+        ssh_stage(async {
+            session
+                .channel_open_session()
+                .await
+                .map_err(|e| ConnectionError::new("ssh_channel_open_failed", e.to_string(), false))
+        })
+        .await?,
+    );
     ssh_stage(async {
         channel
             .request_pty(true, term, cols, rows, 0, 0, &[])
@@ -748,7 +753,7 @@ async fn open_authenticated_shell_channel(
         await_shell_reply(&mut channel, &mut early_data, "ssh_shell_request_failed").await
     })
     .await?;
-    Ok((channel, early_data))
+    Ok((channel.into_inner(), early_data))
 }
 
 async fn ssh_stage<T>(
@@ -1075,7 +1080,7 @@ impl SshConnectionFactory {
                     },
                     initial_size: TerminalSize { cols, rows },
                 }),
-                capabilities,
+                capabilities: capabilities.clone(),
                 codec: open_context.codec,
                 initial_data: None,
                 startup_auth: None,
@@ -1091,8 +1096,7 @@ impl SshConnectionFactory {
         );
         Ok(ConnectionOpenResult::connected_shell(
             session_id,
-            ProtocolKind::Ssh,
-            open_context.encoding_label,
+            capabilities,
         ))
     }
 }

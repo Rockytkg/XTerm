@@ -245,15 +245,6 @@ pub(crate) async fn allow_service_ports(
     run_firewall_task(action, FirewallOperation::Allow, rule, take_previous()).await
 }
 
-pub(crate) async fn remove_service_port_rule(
-    prefix: &'static str,
-    action: &'static str,
-    port: u16,
-    protocol: FirewallProtocol,
-) -> Result<(), FirewallCommandError> {
-    remove_service_ports_rule(prefix, action, vec![port], protocol).await
-}
-
 pub(crate) async fn remove_service_ports_rule(
     prefix: &'static str,
     action: &'static str,

@@ -65,7 +65,7 @@ test("xterm 按键入口实时读取退格设置，组合输入和修饰键不�
     preventDefault: assert.fail,
     stopPropagation: assert.fail,
   };
-  assert.equal(handler({ ...event, isComposing: true }), false);
+  assert.equal(handler({ ...event, isComposing: true }), true);
   assert.equal(handler({ ...event, keyCode: 229 }), true);
   for (const modifier of ["altKey", "ctrlKey", "metaKey"]) {
     assert.equal(handler({ ...event, [modifier]: true }), true);

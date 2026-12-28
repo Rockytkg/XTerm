@@ -8,12 +8,15 @@ use crate::{
 };
 
 #[tauri::command]
-pub(crate) fn get_config(
+pub(crate) async fn get_config(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<FileServicePublicConfig, String> {
     logging::event("file_service.commands", "file_service.config.get").trace();
-    Ok(FileServiceService::new(app, state.inner()).config().into())
+    Ok(FileServiceService::new(app, state.inner())
+        .loaded_config()
+        .await
+        .into())
 }
 
 #[tauri::command]

@@ -1,7 +1,7 @@
 use super::ssh_runtime_metrics_script::{
     runtime_metrics_script_version, runtime_metrics_stream_command, SAMPLE_BLOCK_DELIMITER,
 };
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use russh_sftp::client::SftpSession as RusshSftpSession;
 use tauri::{AppHandle, Manager};
@@ -12,7 +12,7 @@ use crate::{
         events::emit_ssh_runtime_metrics,
         internal::{
             core::SshRuntimeMetrics,
-            ssh_client::SharedSshSession,
+            ssh_client::{ChannelCloseGuard, SharedSshSession},
             ssh_metrics::{empty_runtime_metrics, parse_runtime_metrics},
         },
     },
@@ -60,11 +60,12 @@ async fn open_sftp_session(session: SharedSshSession) -> Result<RusshSftpSession
         .channel_open_session()
         .await
         .map_err(|error| format!("failed to open SFTP channel: {error}"))?;
+    let channel = ChannelCloseGuard::new(channel);
     channel
         .request_subsystem(true, "sftp")
         .await
         .map_err(|error| format!("failed to request SFTP subsystem: {error}"))?;
-    RusshSftpSession::new(channel.into_stream())
+    RusshSftpSession::new(channel.into_inner().into_stream())
         .await
         .map_err(|error| format!("failed to initialize SFTP subsystem: {error}"))
 }
@@ -182,7 +183,7 @@ impl MetricsMonitorContext<'_> {
         let mut metrics = empty_runtime_metrics();
         metrics.connection_id = self.connection_id.to_string();
         metrics.session_id = self.session_id.to_string();
-        metrics.sample_timestamp_ms = unix_timestamp_ms();
+        metrics.sample_timestamp_ms = crate::unix_timestamp_millis() as u64;
         metrics.unavailable = true;
         emit_ssh_runtime_metrics(self.app, metrics);
     }
@@ -192,12 +193,13 @@ impl MetricsMonitorContext<'_> {
 /// 块不完整时返回 None，残余数据留在缓冲里等待后续分片。
 fn take_sample_block(buffer: &mut String) -> Option<String> {
     let end = buffer.find(SAMPLE_BLOCK_DELIMITER)?;
-    let mut block: String = buffer.drain(..end + SAMPLE_BLOCK_DELIMITER.len()).collect();
-    block.truncate(end);
-    if buffer.starts_with('\n') {
-        buffer.drain(..1);
+    let mut tail = buffer.split_off(end);
+    let mut skip = SAMPLE_BLOCK_DELIMITER.len();
+    if tail[skip..].starts_with('\n') {
+        skip += 1;
     }
-    Some(block)
+    tail.drain(..skip);
+    Some(std::mem::replace(buffer, tail))
 }
 
 async fn open_metrics_stream(
@@ -210,16 +212,20 @@ async fn open_metrics_stream(
         result = session.channel_open_session() => result
             .map_err(|error| format!("failed to open runtime metrics channel: {error}"))?,
     };
+    let channel = ChannelCloseGuard::new(channel);
     let result = tokio::select! {
         biased;
         _ = guard.stopped() => None,
         result = channel.exec(true, runtime_metrics_stream_command()) => Some(result),
     };
     match result {
-        Some(Ok(())) => Ok(Some(channel)),
-        Some(Err(error)) => Err(format!("failed to start runtime metrics stream: {error}")),
+        Some(Ok(())) => Ok(Some(channel.into_inner())),
+        Some(Err(error)) => {
+            channel.close_explicitly().await;
+            Err(format!("failed to start runtime metrics stream: {error}"))
+        }
         None => {
-            let _ = tokio::time::timeout(Duration::from_secs(2), channel.close()).await;
+            channel.close_explicitly().await;
             Ok(None)
         }
     }
@@ -251,7 +257,7 @@ fn process_sample(
     if !ctx.is_active() {
         return false;
     }
-    metrics.sample_timestamp_ms = unix_timestamp_ms();
+    metrics.sample_timestamp_ms = crate::unix_timestamp_millis() as u64;
     emit_ssh_runtime_metrics(ctx.app, metrics);
     true
 }
@@ -384,17 +390,28 @@ async fn monitor_session(
     Ok(())
 }
 
-fn unix_timestamp_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
-}
-
 fn cpu_delta_percent(current: Option<u64>, previous: Option<u64>, total_delta: u64) -> Option<f32> {
     if total_delta == 0 {
         return None;
     }
     Some((current?.saturating_sub(previous?) as f32 * 100.0) / total_delta as f32)
         .map(|value| value.clamp(0.0, 100.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{take_sample_block, SAMPLE_BLOCK_DELIMITER};
+
+    #[test]
+    fn sample_blocks_split_on_delimiter_and_keep_partial_tail() {
+        let delimiter = SAMPLE_BLOCK_DELIMITER;
+        let mut buffer = format!("第一块{delimiter}\n第二块{delimiter}残余");
+        assert_eq!(take_sample_block(&mut buffer).as_deref(), Some("第一块"));
+        assert_eq!(take_sample_block(&mut buffer).as_deref(), Some("第二块"));
+        assert_eq!(take_sample_block(&mut buffer), None);
+        assert_eq!(buffer, "残余");
+        buffer.push_str(delimiter);
+        assert_eq!(take_sample_block(&mut buffer).as_deref(), Some("残余"));
+        assert_eq!(buffer, "");
+    }
 }

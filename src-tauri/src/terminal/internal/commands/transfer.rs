@@ -63,9 +63,11 @@ pub(crate) async fn sftp_transfer_cancel(
 }
 
 #[tauri::command]
-pub(crate) async fn sftp_transfer_list(
-    state: tauri::State<'_, AppState>,
+pub(crate) fn sftp_transfer_list(
     request: SftpCloseSessionRequest,
 ) -> Result<Vec<SftpTransferItem>, String> {
-    list_sftp_transfer_tasks(state.inner(), &request.connection_id, &request.session_id).await
+    Ok(list_sftp_transfer_tasks(
+        &request.connection_id,
+        &request.session_id,
+    ))
 }

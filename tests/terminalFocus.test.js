@@ -66,17 +66,9 @@ function createFocusHarness(t, active = false) {
     closest: () => null,
   };
   const events = [];
-  let focused = false;
   const terminal = {
     textarea,
-    element: { classList: { contains: (name) => name === "focus" && focused } },
-    blur: () => {
-      events.push("blur");
-      focused = false;
-      doc.activeElement = body;
-    },
     focus: () => {
-      focused = true;
       events.push("focus");
       doc.activeElement = textarea;
     },
@@ -276,7 +268,7 @@ test("点击标签栏空白、标题栏或分隔条释放终端，终端内选�
   assert.equal(field.blur.mock.callCount(), 0);
 });
 
-test("窗口未激活时保留的 activeElement 不代表 xterm 已恢复输入焦点", async (t) => {
+test("窗口恢复时保留已聚焦的终端输入框", async (t) => {
   const { doc, textarea, events, focus } = createFocusHarness(t, true);
   textarea.isConnected = true;
   doc.activeElement = textarea;
@@ -288,7 +280,7 @@ test("窗口未激活时保留的 activeElement 不代表 xterm 已恢复输入�
   assert.deepEqual(events, []);
   await flushActivation();
   focus();
-  assert.deepEqual(events, ["blur", "focus"]);
+  assert.deepEqual(events, []);
 });
 
 test("首帧前打开搜索框时取消自动聚焦", async (t) => {
@@ -314,20 +306,6 @@ test("切回应用时仅恢复离开前持有焦点的终端", async (t) => {
     assert.equal(doc.activeElement, active);
   }
   assert.deepEqual(events, ["focus", "focus"]);
-});
-
-test("焦点标记失同步时不以 blur 清除组合中的文本", async (t) => {
-  const { doc, textarea, events, focus } = createFocusHarness(t, true);
-  textarea.isConnected = true;
-  doc.activeElement = textarea;
-  textarea.parentElement = {
-    querySelector: (selector) => selector === ".composition-view.active",
-  };
-  await flushActivation();
-  assert.deepEqual(events, []);
-  textarea.parentElement.querySelector = () => null;
-  focus();
-  assert.deepEqual(events, ["blur", "focus"]);
 });
 
 test("点击标签不提前打断输入，只有离开的会话释放焦点", (t) => {

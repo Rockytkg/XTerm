@@ -7,4 +7,4 @@ Exec=xterm-workspace
 Icon=xterm-workspace
 Terminal=false
 Categories=Network;RemoteAccess;TerminalEmulator;System;
-StartupWMClass=XTerm
+StartupWMClass=xterm-workspace
