@@ -197,7 +197,7 @@ async fn accept_loop(
                                 .field("error", &message)
                                 .field("packet", packet_preview(&packet[..size]))
                                 .warn();
-                            let _ = send_error(&socket, peer, code, &message).await;
+                            let _ = send_error(&socket, peer, code).await;
                         }
                         continue;
                     }
@@ -423,6 +423,19 @@ mod tests {
         let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let mut buffer = [0u8; 2048];
 
+        for (name, expected) in [
+            ("missing.img", &b"\0\x05\0\x01File not found\0"[..]),
+            ("bad\t.img", &b"\0\x05\0\x04Illegal TFTP operation\0"[..]),
+            ("../outside", &b"\0\x05\0\x02Access violation\0"[..]),
+        ] {
+            client
+                .send_to(&request_packet(1, name), listen_addr)
+                .await
+                .unwrap();
+            let (size, _) = recv_packet(&client, &mut buffer).await;
+            assert_eq!(&buffer[..size], expected);
+        }
+
         // --- WRQ upload ---
         client
             .send_to(&request_packet(2, "upload.bin"), listen_addr)
@@ -473,7 +486,7 @@ mod tests {
 
         // --- RRQ download ---
         client
-            .send_to(&request_packet(1, "seed.bin"), listen_addr)
+            .send_to(&request_packet(1, "seed.bin\r\n"), listen_addr)
             .await
             .unwrap();
         let mut received = Vec::new();

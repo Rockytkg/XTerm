@@ -75,19 +75,30 @@ pub(super) fn parse_request(packet: &[u8]) -> Result<Request, TransferError> {
     // NUL-separated fields, allow empty option values, stop at the first
     // empty option name, and silently ignore any trailing bytes.
     let mut fields = packet[2..].split(|byte| *byte == 0);
-    let filename = ascii_field(fields.next().unwrap_or_default(), "filename")?;
-    let mode = match ascii_field(fields.next().unwrap_or_default(), "mode")?
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "octet" => TransferMode::Octet,
-        "netascii" => TransferMode::Netascii,
-        "mail" => {
-            return Err(TransferError::illegal(
-                "mail transfer mode is obsolete and unsupported",
-            ))
-        }
-        _ => return Err(TransferError::illegal("unsupported transfer mode")),
+    let raw = fields.next().unwrap_or_default();
+    log::debug!(
+        target: "tftp.protocol",
+        "tftp.request.filename opcode={opcode:?} raw={raw:02X?} escaped={}",
+        raw.escape_ascii()
+    );
+    // Some CLI clients include the command terminator. Preserve spaces in real names.
+    let filename = std::str::from_utf8(raw)
+        .map_err(|_| TransferError::illegal("invalid filename"))?
+        .trim_end_matches(['\r', '\n']);
+    if filename.is_empty() || !filename.bytes().all(|byte| matches!(byte, b' '..=b'~')) {
+        return Err(TransferError::illegal("invalid filename"));
+    }
+    let mode = fields.next().unwrap_or_default();
+    let mode = if mode.eq_ignore_ascii_case(b"octet") {
+        TransferMode::Octet
+    } else if mode.eq_ignore_ascii_case(b"netascii") {
+        TransferMode::Netascii
+    } else if mode.eq_ignore_ascii_case(b"mail") {
+        return Err(TransferError::illegal(
+            "mail transfer mode is obsolete and unsupported",
+        ));
+    } else {
+        return Err(TransferError::illegal("unsupported transfer mode"));
     };
     let mut options: Vec<(String, String)> = Vec::new();
     while let Some(name) = fields.next() {
@@ -106,7 +117,7 @@ pub(super) fn parse_request(packet: &[u8]) -> Result<Request, TransferError> {
     }
     Ok(Request {
         opcode,
-        filename,
+        filename: filename.to_owned(),
         mode,
         options,
     })
@@ -223,21 +234,21 @@ pub(super) fn oack_packet(options: &[(String, String)]) -> Vec<u8> {
     packet
 }
 
-pub(super) fn error_packet(code: u16, message: &str) -> Vec<u8> {
+pub(super) fn error_packet(code: u16) -> Vec<u8> {
+    // Keep local paths and localized OS errors in the server log only.
+    let message = match code {
+        1 => "File not found",
+        2 => "Access violation",
+        3 => "Disk full",
+        4 => "Illegal TFTP operation",
+        5 => "Unknown transfer ID",
+        _ => "Transfer failed",
+    };
     let mut packet = vec![0, 5];
     packet.extend_from_slice(&code.to_be_bytes());
     packet.extend_from_slice(message.as_bytes());
     packet.push(0);
     packet
-}
-
-fn ascii_field(bytes: &[u8], name: &str) -> Result<String, TransferError> {
-    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii) {
-        return Err(TransferError::illegal(format!(
-            "{name} is not a non-empty netascii string"
-        )));
-    }
-    Ok(String::from_utf8_lossy(bytes).into_owned())
 }
 
 /// Converts the local file to netascii (RFC 764): LF -> CRLF, CR -> CR NUL.
@@ -281,6 +292,24 @@ mod tests {
         decode_transfer_packet, encode_netascii, negotiate, parse_request, Opcode, TransferPacket,
         TFTP_MAX_BLOCK_SIZE,
     };
+
+    #[test]
+    fn filename_only_tolerates_trailing_line_endings() {
+        for ending in ["", "\r", "\n", "\r\n"] {
+            let packet = format!("\0\x01 CS6200-28X-Pro.img {ending}\0octet\0");
+            assert_eq!(
+                parse_request(packet.as_bytes()).unwrap().filename,
+                " CS6200-28X-Pro.img "
+            );
+        }
+        for name in ["\r\n", "a\rb", "a\nb", "a\t", "\x08b", "a\x7f", "é"] {
+            let packet = format!("\0\x02{name}\0octet\0");
+            assert!(matches!(
+                parse_request(packet.as_bytes()),
+                Err(super::TransferError::Send(4, _))
+            ));
+        }
+    }
 
     #[test]
     fn parses_rfc1350_wrq_and_rfc2349_options() {

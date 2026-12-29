@@ -66,7 +66,7 @@ deep-link 支持 `ssh://` 与 `telnet://`（scheme 大小写不敏感）。
 ### 内置文件服务器（TFTP / FTP / SFTP）
 
 - 分层：`FileServiceService` 管配置持久化、适配器选择与单一 runtime 生命周期；`src-tauri/src/file_service/` 下 `tftp/`、`ftp/`、`sftp/` 各自封装协议细节，不读前端状态。
-- TFTP：Tokio 原生 UDP socket 实现 RFC 1350/2347/2348/2349，独立传输 TID、ACK/DATA 重传与 OACK 选项协商。
+- TFTP：Tokio 原生 UDP socket 实现 RFC 1350/2347/2348/2349，独立传输 TID、ACK/DATA 重传与 OACK 选项协商。请求文件名允许末尾 CR/LF，去除后须为非空可打印 ASCII，保留空格。仅上传目标不存在时回溯校验已有父目录。错误包使用固定英文消息，本地日志保留系统错误，Debug 级别的 tftp.request.filename 记录原始文件名字节与转义文本。
 - FTP：`libunftp` + 自定义 `FtpStorage`（`ftp/storage.rs` 实现 `StorageBackend<DefaultUser>`）：负责 120s 数据停滞超时、`.part` 原子落盘、REST/ABOR 支持；`passive.rs` 管主动/被动模式与被动端口范围。
 - SFTP：`russh` + `russh-sftp`，支持 password auth、目录列表、stat、断点 offset 读写与持久化 host key。
 - 共享目录隔离：三种协议都以 `shared_dir` 为根；FTP `FtpStorage` 对 canonicalize 后的路径校验 `starts_with(root)` 防符号链接/父目录逃逸。

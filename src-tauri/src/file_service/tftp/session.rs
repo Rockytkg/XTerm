@@ -142,8 +142,8 @@ pub(super) async fn serve_session(
         .info();
 
     let result = serve_transfer(&context, &socket, peer, request, &mut shutdown_rx).await;
-    if let Err(TransferError::Send(code, message)) = &result {
-        let _ = send_error(&socket, peer, *code, message).await;
+    if let Err(TransferError::Send(code, _)) = &result {
+        let _ = send_error(&socket, peer, *code).await;
     }
     result
 }
@@ -155,7 +155,8 @@ async fn serve_transfer(
     request: Request,
     shutdown_rx: &mut watch::Receiver<bool>,
 ) -> Result<(), TransferError> {
-    let path = secure_transfer_path(&context.root, Path::new(&request.filename)).await?;
+    let path =
+        secure_transfer_path(&context.root, Path::new(&request.filename), request.opcode).await?;
     let name = Path::new(&request.filename)
         .file_name()
         .and_then(|name| name.to_str())
@@ -188,16 +189,7 @@ async fn serve_read(
     } = transfer;
     let mut file = File::open(&path)
         .await
-        .map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound => {
-                TransferError::not_found(format!("file not found '{}': {error}", path.display()))
-            }
-            io::ErrorKind::PermissionDenied => TransferError::access_violation(format!(
-                "Access violation reading '{}': {error}",
-                path.display()
-            )),
-            _ => TransferError::undefined(format!("failed to open '{}': {error}", path.display())),
-        })?;
+        .map_err(|error| path_error("open", &path, error))?;
     let metadata = file
         .metadata()
         .await
@@ -694,7 +686,7 @@ async fn recv_packet(
             }
             result = timeout_at(deadline, socket.recv_from(packet)) => match result {
                 Ok(Ok((size, sender))) if sender == peer => return Ok(Some(size)),
-                Ok(Ok((_, sender))) => { let _ = send_error(socket, sender, 5, "Unknown transfer ID").await; }
+                Ok(Ok((_, sender))) => { let _ = send_error(socket, sender, 5).await; }
                 Ok(Err(error)) => {
                     return Err(TransferError::undefined(format!("socket receive failed: {error}")))
                 }
@@ -722,11 +714,24 @@ pub(super) async fn send_error(
     socket: &UdpSocket,
     peer: SocketAddr,
     code: u16,
-    message: &str,
 ) -> Result<usize, io::Error> {
     socket
-        .send_to(&super::packet::error_packet(code, message), peer)
+        .send_to(&super::packet::error_packet(code), peer)
         .await
+}
+
+fn path_error(action: &str, path: &Path, error: io::Error) -> TransferError {
+    let detail = format!("failed to {action} '{}': {error}", path.display());
+    match error.kind() {
+        io::ErrorKind::NotFound => TransferError::not_found(detail),
+        io::ErrorKind::PermissionDenied => TransferError::access_violation(detail),
+        io::ErrorKind::InvalidInput | io::ErrorKind::NotADirectory => {
+            TransferError::illegal(detail)
+        }
+        #[cfg(windows)]
+        _ if error.raw_os_error() == Some(123) => TransferError::illegal(detail),
+        _ => TransferError::undefined(detail),
+    }
 }
 
 /// Maps a client-supplied filename onto the shared root, rejecting any
@@ -737,32 +742,32 @@ pub(super) async fn send_error(
 /// existing prefix can contain symlinks, so validating it against the root
 /// keeps the escape guard intact while still allowing `create_dir_all` in
 /// `serve_write` to materialize the remaining components.
-async fn secure_transfer_path(root: &Path, requested: &Path) -> Result<PathBuf, TransferError> {
+async fn secure_transfer_path(
+    root: &Path,
+    requested: &Path,
+    opcode: Opcode,
+) -> Result<PathBuf, TransferError> {
     let candidate = root.join(secure_transfer_path_components(requested)?);
-    let canonical = match tokio::fs::canonicalize(&candidate).await {
-        Ok(path) => path,
-        Err(_) => {
-            let mut pending = Vec::new();
-            let mut existing = candidate.clone();
-            let resolved_prefix = loop {
-                let name = existing
-                    .file_name()
-                    .ok_or_else(|| TransferError::access_violation("Access violation"))?;
-                pending.insert(0, name.to_os_string());
-                existing = existing
-                    .parent()
-                    .ok_or_else(|| TransferError::access_violation("Access violation"))?
-                    .to_path_buf();
-                match tokio::fs::canonicalize(&existing).await {
-                    Ok(prefix) => break prefix,
-                    Err(_) => continue,
-                }
-            };
-            pending
-                .iter()
-                .fold(resolved_prefix, |path, name| path.join(name))
+    let mut existing = candidate.as_path();
+    let mut pending = Vec::new();
+    let mut canonical = loop {
+        match tokio::fs::canonicalize(existing).await {
+            Ok(path) => break path,
+            Err(error)
+                if opcode == Opcode::Write
+                    && error.kind() == io::ErrorKind::NotFound
+                    && existing != root =>
+            {
+                let (Some(name), Some(parent)) = (existing.file_name(), existing.parent()) else {
+                    return Err(path_error("resolve", existing, error));
+                };
+                pending.push(name);
+                existing = parent;
+            }
+            Err(error) => return Err(path_error("resolve", existing, error)),
         }
     };
+    canonical.extend(pending.into_iter().rev());
     if canonical.starts_with(root) {
         Ok(canonical)
     } else {
@@ -816,6 +821,17 @@ mod tests {
         recv_packet, secure_transfer_path, send_window, wait_for_ack, AckOutcome, PendingUpload,
         Window,
     };
+
+    #[cfg(windows)]
+    #[test]
+    fn invalid_windows_name_is_a_request_error() {
+        let error = super::path_error(
+            "resolve",
+            Path::new("bad?.img"),
+            std::io::Error::from_raw_os_error(123),
+        );
+        assert!(matches!(error, super::TransferError::Send(4, _)));
+    }
 
     #[tokio::test]
     async fn streamed_download_preserves_bytes_and_bounds_read_ahead() {
@@ -973,18 +989,20 @@ mod tests {
         // canonicalize returns verbatim \\?\ paths).
         let root = fs::canonicalize(&root_raw).unwrap();
 
-        let resolved = secure_transfer_path(&root, Path::new("sub/dir/upload.bin"))
-            .await
-            .expect("a new nested target inside the root must be accepted");
+        let resolved =
+            secure_transfer_path(&root, Path::new("sub/dir/upload.bin"), super::Opcode::Write)
+                .await
+                .expect("a new nested target inside the root must be accepted");
         assert_eq!(resolved, root.join("sub").join("dir").join("upload.bin"));
 
         // An existing single-level file keeps resolving to itself.
         let existing_dir = root.join("plain");
         fs::create_dir(&existing_dir).unwrap();
         fs::write(existing_dir.join("file.bin"), b"x").unwrap();
-        let resolved = secure_transfer_path(&root, Path::new("plain/file.bin"))
-            .await
-            .unwrap();
+        let resolved =
+            secure_transfer_path(&root, Path::new("plain/file.bin"), super::Opcode::Write)
+                .await
+                .unwrap();
         assert_eq!(resolved, existing_dir.join("file.bin"));
 
         fs::remove_dir_all(&root_raw).unwrap();
@@ -1011,7 +1029,8 @@ mod tests {
             return;
         }
 
-        let result = secure_transfer_path(&root, Path::new("link/evil.bin")).await;
+        let result =
+            secure_transfer_path(&root, Path::new("link/evil.bin"), super::Opcode::Write).await;
         assert!(
             result.is_err(),
             "a symlink escaping the root must be rejected"
