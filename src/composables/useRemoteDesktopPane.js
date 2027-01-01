@@ -176,7 +176,7 @@ export function useRemoteDesktopPane({
     getElement: getInputElement,
     isForeground: () => props.foreground !== false,
     isBlocked: () => Boolean(overlayKind.value),
-    isConnected: connected,
+    isConnected: () => connected.value,
     onWindowBlur: onWindowBlurInputs || undefined,
     sessionId: () => props.frontendSessionId,
   });

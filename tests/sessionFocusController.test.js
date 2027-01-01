@@ -1,0 +1,87 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createSessionFocusController } from "../src/services/sessionFocusController.js";
+
+function makeHarness({ foreground = true, modalOpen = false } = {}) {
+  const doc = { body: {}, activeElement: null, hasFocus: () => true };
+  doc.activeElement = doc.body;
+  const input = {
+    isConnected: true,
+    focused: 0,
+    blurred: 0,
+    ownerDocument: doc,
+    getClientRects: () => [1],
+    closest: () => null,
+    matches: () => false,
+    contains: (n) => n === input,
+    focus() {
+      this.focused += 1;
+      doc.activeElement = this;
+    },
+    blur() {
+      this.blurred += 1;
+      if (doc.activeElement === this) doc.activeElement = doc.body;
+    },
+  };
+  let fg = foreground;
+  let modal = modalOpen;
+  const ctrl = createSessionFocusController({
+    getElement: () => input,
+    isForeground: () => fg,
+    isModalOpen: () => modal,
+  });
+  return {
+    input,
+    ctrl,
+    setForeground: (v) => {
+      fg = v;
+    },
+    setModal: (v) => {
+      modal = v;
+    },
+  };
+}
+
+test("KeepAlive deactivate/activate 幂等切换并恢复前台输入面焦点", () => {
+  const h = makeHarness({ foreground: true });
+  h.ctrl.activate(); // 已处于 active 的重复调用不触发首次聚焦（首聚焦由挂载 sync 负责）
+  assert.equal(h.input.focused, 0);
+
+  h.ctrl.sync();
+  assert.equal(h.input.focused, 1);
+  assert.equal(h.input.ownerDocument.activeElement, h.input);
+
+  h.ctrl.deactivate();
+  assert.equal(h.input.blurred, 1);
+  h.ctrl.deactivate(); // 幂等：不重复 blur
+  assert.equal(h.input.blurred, 1);
+
+  h.ctrl.activate();
+  assert.equal(h.input.focused, 2);
+});
+
+test("模态打开时不聚焦，后台时松开自身焦点且取消挂起的窗口恢复", () => {
+  const h = makeHarness({ foreground: true });
+  h.ctrl.sync();
+  assert.equal(h.input.focused, 1);
+
+  h.setForeground(false);
+  h.ctrl.sync();
+  assert.equal(h.input.blurred, 1);
+
+  h.setForeground(true);
+  h.setModal(true);
+  assert.equal(h.ctrl.focus(), false);
+  h.setModal(false);
+  assert.equal(h.ctrl.focus(), true);
+});
+
+test("dispose 后忽略所有事件与聚焦请求", () => {
+  const h = makeHarness({ foreground: true });
+  h.ctrl.dispose();
+  assert.equal(h.ctrl.focus(), false);
+  h.ctrl.windowFocus();
+  h.ctrl.activate();
+  h.ctrl.sync();
+  assert.equal(h.input.focused, 0);
+});

@@ -44,7 +44,7 @@ function withStableBody(alertMode = false) {
 
       function onCloseAutoFocus(event) {
         invokeHandler(attrs.onCloseAutoFocus, event);
-        // 关闭后的焦点交接由 modalFocusManager 在 post-flush 统一执行，阻止 Reka 自带 setTimeout 回焦。
+        // 关闭后的焦点交接由 modalStack 在 post-flush 统一执行，阻止 Reka 自带 setTimeout 回焦。
         event.preventDefault();
       }
 
@@ -59,8 +59,13 @@ function withStableBody(alertMode = false) {
 
       // AlertDialog 不用 Reka AlertDialogContent：其内部 nextTick 无视 preventDefault 强抢焦点到
       // Cancel。统一用 DialogContent 内核，仅保留 alertdialog 角色与禁止外部点击关闭语义。
-      function onOutsideDismiss(event, handlerName) {
-        invokeHandler(attrs[handlerName], event);
+      function onPointerDownOutside(event) {
+        invokeHandler(attrs.onPointerDownOutside, event);
+        if (alertMode) event.preventDefault();
+      }
+
+      function onInteractOutside(event) {
+        invokeHandler(attrs.onInteractOutside, event);
         if (alertMode) event.preventDefault();
       }
 
@@ -75,8 +80,8 @@ function withStableBody(alertMode = false) {
             onOpenAutoFocus,
             onCloseAutoFocus,
             onEscapeKeyDown,
-            onPointerDownOutside: (e) => onOutsideDismiss(e, "onPointerDownOutside"),
-            onInteractOutside: (e) => onOutsideDismiss(e, "onInteractOutside"),
+            onPointerDownOutside,
+            onInteractOutside,
           },
           () => h(ModalBody, null, slots),
         );

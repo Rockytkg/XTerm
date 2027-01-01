@@ -585,8 +585,6 @@ function setupTerminal() {
   terminal = new Terminal(createXtermOptions(props, isForegroundRuntime()));
   installStableTerminalAddons();
   terminal.open(terminalMount.value);
-  // xterm textarea 已挂载，首次聚焦直接在此处同步发起（弱恢复不抢输入框）。
-  focusTerminal({ force: false });
   loadTerminalAddon("scrollbar-auto-hide", () => new TerminalScrollbarAutoHideAddon());
   syncSearchOpenRequest();
   syncTerminalRuntimeResources();

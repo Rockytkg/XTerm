@@ -58,8 +58,10 @@ function mountRemotePane(overrides = {}) {
     input,
     released,
     async cleanup() {
-      app.unmount();
       modalStack.remove("test-rdp-modal", false);
+      await nextTick();
+      app.unmount();
+      await nextTick();
       if (previousDoc) globalThis.document = previousDoc;
       else delete globalThis.document;
     },
