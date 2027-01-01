@@ -1,38 +1,13 @@
-use crate::logging;
+use crate::{elevated, logging};
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 use std::process::Command;
-
-#[cfg(any(windows, unix))]
-use std::ffi::OsStr;
 
 use std::{
     io::{BufRead, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     time::Duration,
 };
-
-#[cfg(target_os = "linux")]
-fn stage_elevated_executable() -> Result<std::path::PathBuf, std::io::Error> {
-    let source = std::env::current_exe()?;
-    let target = std::env::temp_dir().join(format!(
-        "xterm-elevated-{}-{:016x}",
-        std::process::id(),
-        rand::random::<u64>()
-    ));
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut input = std::fs::File::open(source)?;
-    let mut output = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o700)
-        .open(&target)?;
-    if let Err(error) = std::io::copy(&mut input, &mut output) {
-        let _ = std::fs::remove_file(&target);
-        return Err(error);
-    }
-    Ok(target)
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -72,6 +47,10 @@ impl FirewallCommandError {
             detail: detail.into(),
             requires_elevation: false,
         }
+    }
+
+    pub(crate) fn with_cause(user_message: &'static str, cause: impl std::fmt::Display) -> Self {
+        Self::new(user_message, cause.to_string())
     }
 
     fn permission_denied(message: &'static str, detail: impl Into<String>) -> Self {
@@ -278,9 +257,9 @@ async fn run_firewall_task(
         })
         .await
         .unwrap_or_else(|error| {
-            Err(FirewallCommandError::new(
+            Err(FirewallCommandError::with_cause(
                 "The firewall operation did not complete.",
-                error.to_string(),
+                error,
             ))
         });
     let event = logging::event("firewall", action)
@@ -376,55 +355,29 @@ struct ElevatedFirewallReplyEndpoint {
 }
 
 #[cfg(any(windows, unix))]
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ElevatedFirewallResponse {
-    nonce: String,
-    ok: bool,
-    user_message: Option<String>,
-    detail: Option<String>,
-}
+type ElevatedFirewallResponse = elevated::ElevatedResponseHeader;
 
 #[cfg(any(windows, unix))]
 pub(crate) fn handle_elevated_helper() -> bool {
-    use std::process;
-
-    let mut args = std::env::args_os();
-    let _ = args.next();
-
-    let Some(flag) = args.next() else {
+    let Some(args) = elevated::helper_args(ELEVATED_FIREWALL_FLAG) else {
         return false;
     };
-    if flag != OsStr::new(ELEVATED_FIREWALL_FLAG) {
-        return false;
-    }
 
-    let Some(request) = parse_elevated_request(args).and_then(validate_elevated_request) else {
-        process::exit(2);
+    let Some(request) = elevated::decode_elevated_token(args).and_then(validate_elevated_request)
+    else {
+        std::process::exit(2);
     };
 
     let rule = &request.rule;
     let result = request.operation.execute(rule, request.previous.as_ref());
-    let ok = result.is_ok();
-    let response = ElevatedFirewallResponse {
-        nonce: request.reply.nonce.clone(),
-        ok,
-        user_message: result
-            .as_ref()
-            .err()
-            .map(|error| error.user_message.clone()),
-        detail: result.err().map(|error| error.detail),
-    };
-    if send_elevated_response(&request.reply, &response).is_err() {
-        if ok
-            && request.operation == FirewallOperation::Allow
+    let response =
+        elevated::ElevatedResponseHeader::from_error(request.reply.nonce.clone(), result.err());
+    let ok = response.ok;
+    let sent = send_elevated_response(&request.reply, &response).is_ok();
+    elevated::exit_after_reply(sent, ok, || {
+        request.operation == FirewallOperation::Allow
             && remove_ports_rule_impl(&rule.prefix, &rule.ports, rule.protocol).is_err()
-        {
-            process::exit(4);
-        }
-        process::exit(3);
-    }
-    process::exit(if ok { 0 } else { 1 });
+    })
 }
 
 fn run_elevated_firewall_task(
@@ -434,16 +387,16 @@ fn run_elevated_firewall_task(
 ) -> Result<(), FirewallCommandError> {
     let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).map_err(
         |error| {
-            FirewallCommandError::new(
+            FirewallCommandError::with_cause(
                 "Unable to prepare the firewall approval response channel.",
-                error.to_string(),
+                error,
             )
         },
     )?;
     let local_addr = listener.local_addr().map_err(|error| {
-        FirewallCommandError::new(
+        FirewallCommandError::with_cause(
             "Unable to prepare the firewall approval response channel.",
-            error.to_string(),
+            error,
         )
     })?;
     let nonce = elevated_nonce();
@@ -457,23 +410,15 @@ fn run_elevated_firewall_task(
             nonce: nonce.clone(),
         },
     };
-    launch_firewall_helper(&encode_elevated_request(&request))?;
+    launch_firewall_helper(&elevated::encode_elevated_token(&request))?;
     let response = wait_for_elevated_response(listener, &nonce)?;
-    if response.ok {
-        return Ok(());
-    }
-
-    Err(FirewallCommandError::new(
-        response.user_message.unwrap_or_else(|| {
-            format!(
-                "Unable to {} the firewall rule after administrator approval.",
-                operation.user_action()
-            )
-        }),
-        response
-            .detail
-            .unwrap_or_else(|| "elevated helper did not return an error detail".to_string()),
-    ))
+    response.into_result(
+        format!(
+            "Unable to {} the firewall rule after administrator approval.",
+            operation.user_action()
+        ),
+        "elevated helper did not return an error detail",
+    )
 }
 
 #[cfg(windows)]
@@ -491,7 +436,7 @@ fn launch_firewall_helper(token: &str) -> Result<(), FirewallCommandError> {
     };
 
     let exe = std::env::current_exe().map_err(|error| {
-        FirewallCommandError::new("Unable to locate the firewall helper.", error.to_string())
+        FirewallCommandError::with_cause("Unable to locate the firewall helper.", error)
     })?;
     let file = HSTRING::from(exe.as_os_str());
     // URL-safe base64 token 不含空白或引号，可直接拼入命令行参数而无需转义。
@@ -506,9 +451,9 @@ fn launch_firewall_helper(token: &str) -> Result<(), FirewallCommandError> {
     };
     // ShellExecuteExW 只能确认进程已启动；保留进程句柄等待退出，避免 helper 崩溃或被拒绝时被误判为 IPC 超时。
     unsafe { ShellExecuteExW(&mut info) }.map_err(|error| {
-        FirewallCommandError::new(
+        FirewallCommandError::with_cause(
             "Administrator approval was cancelled or the firewall helper could not start.",
-            error.to_string(),
+            error,
         )
     })?;
     let process = info.hProcess;
@@ -537,27 +482,9 @@ fn launch_firewall_helper(token: &str) -> Result<(), FirewallCommandError> {
     }
     let mut code = 0;
     unsafe { GetExitCodeProcess(process, &mut code) }.map_err(|error| {
-        FirewallCommandError::new(
-            "Unable to read the firewall helper status.",
-            error.to_string(),
-        )
+        FirewallCommandError::with_cause("Unable to read the firewall helper status.", error)
     })?;
-    check_helper_exit(code)
-}
-
-fn check_helper_exit(code: u32) -> Result<(), FirewallCommandError> {
-    // 退出码 0（成功）和 1（防火墙操作失败）都会回传带 nonce 的详细响应，其余退出码说明未能完成回复。
-    let message = match code {
-        0 | 1 => return Ok(()),
-        2 => "The service helper rejected the request.",
-        3 => "The service helper could not return the result.",
-        4 => "The service helper could not return the result or remove the firewall rules.",
-        _ => "The service helper exited unexpectedly.",
-    };
-    Err(FirewallCommandError::new(
-        message,
-        format!("service helper exit code {code:#010x}"),
-    ))
+    elevated::check_helper_exit(code)
 }
 
 #[cfg(target_os = "macos")]
@@ -569,10 +496,7 @@ fn launch_firewall_helper(token: &str) -> Result<(), FirewallCommandError> {
         return do shell script (cmd & " >/dev/null 2>&1; echo $?") with administrator privileges
     end run"#;
     let launch_error = |error: std::io::Error| {
-        FirewallCommandError::new(
-            "Unable to start the macOS firewall helper.",
-            error.to_string(),
-        )
+        FirewallCommandError::with_cause("Unable to start the macOS firewall helper.", error)
     };
     let output = Command::new("/usr/bin/osascript")
         .args(["-e", script])
@@ -590,89 +514,14 @@ fn launch_firewall_helper(token: &str) -> Result<(), FirewallCommandError> {
         .trim()
         .parse()
         .map_err(|error: std::num::ParseIntError| {
-            FirewallCommandError::new("Invalid macOS helper status.", error.to_string())
+            FirewallCommandError::with_cause("Invalid macOS helper status.", error)
         })?;
-    check_helper_exit(code)
+    elevated::check_helper_exit(code)
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn launch_firewall_helper(token: &str) -> Result<(), FirewallCommandError> {
-    launch_service_helper(ELEVATED_FIREWALL_FLAG, token)
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
-pub(crate) fn launch_service_helper(flag: &str, token: &str) -> Result<(), FirewallCommandError> {
-    #[cfg(not(target_os = "linux"))]
-    let exe_path = std::env::current_exe().map_err(|error| {
-        FirewallCommandError::new("Unable to locate the firewall helper.", error.to_string())
-    })?;
-    #[cfg(target_os = "linux")]
-    let exe_path = stage_elevated_executable().map_err(|error| {
-        FirewallCommandError::new(
-            "Unable to prepare the administrator approval helper.",
-            error.to_string(),
-        )
-    })?;
-    #[cfg(target_os = "linux")]
-    let cleanup_path = exe_path.clone();
-    let mut command = Command::new(exe_path);
-    command.arg(flag).arg(token);
-
-    let output = elevated_command::Command::new(command).output();
-    #[cfg(target_os = "linux")]
-    let _ = std::fs::remove_file(cleanup_path);
-    let output = output.map_err(|error| {
-        FirewallCommandError::new(
-            "Unable to request administrator approval for the firewall change.",
-            error.to_string(),
-        )
-    })?;
-    if let Some(code @ 0..=4) = output.status.code() {
-        return check_helper_exit(code as u32);
-    }
-    Err(FirewallCommandError::new(
-        "Administrator approval was cancelled or the service helper could not start.",
-        elevated_status_detail(&output),
-    ))
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
-fn elevated_status_detail(output: &std::process::Output) -> String {
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    format!(
-        "elevated command launch status {}; stdout: {}; stderr: {}",
-        output.status,
-        if stdout.is_empty() {
-            "<empty>"
-        } else {
-            &stdout
-        },
-        if stderr.is_empty() {
-            "<empty>"
-        } else {
-            &stderr
-        },
-    )
-}
-
-#[cfg(any(windows, unix))]
-fn encode_elevated_request(request: &ElevatedFirewallRequest) -> String {
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-
-    let payload = serde_json::to_vec(request).unwrap_or_default();
-    URL_SAFE_NO_PAD.encode(payload)
-}
-
-#[cfg(any(windows, unix))]
-fn parse_elevated_request(
-    mut args: impl Iterator<Item = std::ffi::OsString>,
-) -> Option<ElevatedFirewallRequest> {
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-
-    let first = args.next()?;
-    let decoded = URL_SAFE_NO_PAD.decode(first.to_str()?).ok()?;
-    serde_json::from_slice::<ElevatedFirewallRequest>(&decoded).ok()
+    elevated::launch_service_helper(ELEVATED_FIREWALL_FLAG, token)
 }
 
 #[cfg(any(windows, unix))]
@@ -722,36 +571,27 @@ fn send_elevated_response(
     let addr = SocketAddr::new(endpoint.host, endpoint.port);
     let mut stream =
         TcpStream::connect_timeout(&addr, ELEVATED_FIREWALL_IPC_TIMEOUT).map_err(|error| {
-            FirewallCommandError::new(
+            FirewallCommandError::with_cause(
                 "Unable to return the firewall approval result.",
-                error.to_string(),
+                error,
             )
         })?;
     stream
         .set_write_timeout(Some(ELEVATED_FIREWALL_IPC_TIMEOUT))
         .map_err(|error| {
-            FirewallCommandError::new(
+            FirewallCommandError::with_cause(
                 "Unable to return the firewall approval result.",
-                error.to_string(),
+                error,
             )
         })?;
     let payload = serde_json::to_vec(response).map_err(|error| {
-        FirewallCommandError::new(
-            "Unable to serialize the firewall approval result.",
-            error.to_string(),
-        )
+        FirewallCommandError::with_cause("Unable to serialize the firewall approval result.", error)
     })?;
     stream.write_all(&payload).map_err(|error| {
-        FirewallCommandError::new(
-            "Unable to return the firewall approval result.",
-            error.to_string(),
-        )
+        FirewallCommandError::with_cause("Unable to return the firewall approval result.", error)
     })?;
     stream.write_all(b"\n").map_err(|error| {
-        FirewallCommandError::new(
-            "Unable to return the firewall approval result.",
-            error.to_string(),
-        )
+        FirewallCommandError::with_cause("Unable to return the firewall approval result.", error)
     })
 }
 
@@ -765,10 +605,7 @@ fn wait_for_elevated_response(
         .set_nonblocking(true)
         .and_then(|()| listener.accept())
         .map_err(|error| {
-            FirewallCommandError::new(
-                "The firewall helper exited without a reply.",
-                error.to_string(),
-            )
+            FirewallCommandError::with_cause("The firewall helper exited without a reply.", error)
         })?;
     if !peer_addr.ip().is_loopback() {
         return Err(FirewallCommandError::new(
@@ -779,19 +616,16 @@ fn wait_for_elevated_response(
     stream
         .set_read_timeout(Some(ELEVATED_FIREWALL_IPC_TIMEOUT))
         .map_err(|error| {
-            FirewallCommandError::new(
+            FirewallCommandError::with_cause(
                 "Unable to wait for the firewall approval result.",
-                error.to_string(),
+                error,
             )
         })?;
     use std::io::Read;
     let mut reader = std::io::BufReader::new(stream.take(64 * 1024));
     let mut line = String::new();
     reader.read_line(&mut line).map_err(|error| {
-        FirewallCommandError::new(
-            "Unable to read the firewall approval result.",
-            error.to_string(),
-        )
+        FirewallCommandError::with_cause("Unable to read the firewall approval result.", error)
     })?;
     if !line.ends_with('\n') {
         return Err(FirewallCommandError::new(
@@ -800,17 +634,13 @@ fn wait_for_elevated_response(
         ));
     }
     let response = serde_json::from_str::<ElevatedFirewallResponse>(&line).map_err(|error| {
-        FirewallCommandError::new(
-            "The firewall approval result was invalid.",
-            error.to_string(),
-        )
+        FirewallCommandError::with_cause("The firewall approval result was invalid.", error)
     })?;
-    if response.nonce != nonce {
-        return Err(FirewallCommandError::new(
-            "The firewall approval result failed validation.",
-            "response nonce did not match the request",
-        ));
-    }
+    elevated::verify_nonce(
+        &response.nonce,
+        nonce,
+        "The firewall approval result failed validation.",
+    )?;
     Ok(response)
 }
 
@@ -949,9 +779,9 @@ fn linux_table(prefix: &str) -> Result<iptables::IPTables, FirewallCommandError>
         ));
     }
     iptables::new(prefix.ends_with(" IPv6")).map_err(|error| {
-        FirewallCommandError::new(
+        FirewallCommandError::with_cause(
             "Unable to initialize the Linux firewall integration.",
-            error.to_string(),
+            error,
         )
     })
 }
@@ -975,47 +805,35 @@ fn install_linux_rules(
     protocol: FirewallProtocol,
 ) -> Result<(), FirewallCommandError> {
     let chain_exists = ipt.chain_exists("filter", chain).map_err(|error| {
-        FirewallCommandError::new(
-            "Unable to inspect the Linux firewall chain.",
-            error.to_string(),
-        )
+        FirewallCommandError::with_cause("Unable to inspect the Linux firewall chain.", error)
     })?;
     if chain_exists {
         // 上次停止若中途失败，链内可能残留旧端口，写入前先清空。
         ipt.flush_chain("filter", chain).map_err(|error| {
-            FirewallCommandError::new(
-                "Unable to clear the Linux firewall chain.",
-                error.to_string(),
-            )
+            FirewallCommandError::with_cause("Unable to clear the Linux firewall chain.", error)
         })?;
     } else {
         ipt.new_chain("filter", chain).map_err(|error| {
-            FirewallCommandError::new(
-                "Unable to create the Linux firewall chain.",
-                error.to_string(),
-            )
+            FirewallCommandError::with_cause("Unable to create the Linux firewall chain.", error)
         })?;
     }
 
     for (start, end) in port_ranges(ports) {
         let rule = accept_rule(prefix, start, end, protocol);
         ipt.append("filter", chain, &rule).map_err(|error| {
-            FirewallCommandError::new("Unable to add the Linux firewall rule.", error.to_string())
+            FirewallCommandError::with_cause("Unable to add the Linux firewall rule.", error)
         })?;
     }
 
     let jump_rule = linux_jump_rule(chain, protocol);
     let jump_exists = ipt.exists("filter", "INPUT", &jump_rule).map_err(|error| {
-        FirewallCommandError::new(
-            "Unable to inspect the Linux firewall hook.",
-            error.to_string(),
-        )
+        FirewallCommandError::with_cause("Unable to inspect the Linux firewall hook.", error)
     })?;
     if !jump_exists {
         ipt.append("filter", "INPUT", &jump_rule).map_err(|error| {
-            FirewallCommandError::new(
+            FirewallCommandError::with_cause(
                 "Unable to hook the Linux firewall chain into INPUT.",
-                error.to_string(),
+                error,
             )
         })?;
     }
@@ -1031,36 +849,24 @@ fn cleanup_linux_chain(
 ) -> Result<(), FirewallCommandError> {
     let jump_rule = linux_jump_rule(chain, protocol);
     if ipt.exists("filter", "INPUT", &jump_rule).map_err(|error| {
-        FirewallCommandError::new(
-            "Unable to inspect the Linux firewall hook.",
-            error.to_string(),
-        )
+        FirewallCommandError::with_cause("Unable to inspect the Linux firewall hook.", error)
     })? {
         ipt.delete("filter", "INPUT", &jump_rule).map_err(|error| {
-            FirewallCommandError::new(
+            FirewallCommandError::with_cause(
                 "Unable to detach the Linux firewall chain from INPUT.",
-                error.to_string(),
+                error,
             )
         })?;
     }
 
     if ipt.chain_exists("filter", chain).map_err(|error| {
-        FirewallCommandError::new(
-            "Unable to inspect the Linux firewall chain.",
-            error.to_string(),
-        )
+        FirewallCommandError::with_cause("Unable to inspect the Linux firewall chain.", error)
     })? {
         ipt.flush_chain("filter", chain).map_err(|error| {
-            FirewallCommandError::new(
-                "Unable to clear the Linux firewall chain.",
-                error.to_string(),
-            )
+            FirewallCommandError::with_cause("Unable to clear the Linux firewall chain.", error)
         })?;
         ipt.delete_chain("filter", chain).map_err(|error| {
-            FirewallCommandError::new(
-                "Unable to remove the Linux firewall chain.",
-                error.to_string(),
-            )
+            FirewallCommandError::with_cause("Unable to remove the Linux firewall chain.", error)
         })?;
     }
 
@@ -1157,9 +963,9 @@ fn allow_ports_impl(
             .label(rule_name(prefix, start))
             .build()
             .map_err(|error| {
-                FirewallCommandError::new(
+                FirewallCommandError::with_cause(
                     "Unable to prepare the macOS firewall rule.",
-                    error.to_string(),
+                    error,
                 )
             })?;
 
@@ -1333,10 +1139,10 @@ mod tests {
     #[test]
     fn only_completed_operations_have_a_reply() {
         for code in [0, 1] {
-            check_helper_exit(code).unwrap();
+            elevated::check_helper_exit(code).unwrap();
         }
         for code in [2, 3, 4, 0xc0000005] {
-            assert!(check_helper_exit(code).is_err());
+            assert!(elevated::check_helper_exit(code).is_err());
         }
     }
 
@@ -1372,10 +1178,11 @@ mod tests {
             },
         };
 
-        let token = encode_elevated_request(&request);
+        let token = elevated::encode_elevated_token(&request);
         assert!(!token.contains([' ', '"', '\\']));
 
-        let parsed = parse_elevated_request(std::iter::once(token.into())).expect("request");
+        let parsed: ElevatedFirewallRequest =
+            elevated::decode_elevated_token(std::iter::once(token.into())).expect("request");
         assert!(matches!(parsed.operation, FirewallOperation::Allow));
         assert_eq!(parsed.rule.prefix, "XTerm Proxy");
         assert_eq!(parsed.rule.ports, vec![3128]);
@@ -1408,6 +1215,10 @@ mod tests {
             detail: None,
         };
 
+        let json: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&response).unwrap()).unwrap();
+        assert!(json.get("userMessage").is_some());
+        assert!(json.get("user_message").is_none());
         send_elevated_response(&endpoint, &response).unwrap();
         let received = wait_for_elevated_response(listener, &nonce).expect("response");
 

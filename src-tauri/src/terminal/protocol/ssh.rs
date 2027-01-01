@@ -4,8 +4,8 @@ use crate::{
     state::AppState,
     terminal::{
         internal::{
-            run_runtime_metrics_monitor, ConnectionError, ConnectionOpenResult, ConnectionResult,
-            ResolvedConnection, SshConnectionFactory, SshRuntimeMetricsRequest,
+            open_ssh_connection, run_runtime_metrics_monitor, ConnectionError,
+            ConnectionOpenResult, ConnectionResult, ResolvedConnection, SshRuntimeMetricsRequest,
         },
         protocol::common::{DriverFuture, ProtocolDriver},
     },
@@ -14,10 +14,6 @@ use crate::{
 pub(crate) struct SshProtocolDriver;
 
 impl ProtocolDriver for SshProtocolDriver {
-    fn kind(&self) -> crate::terminal::domain::ProtocolKind {
-        crate::terminal::domain::ProtocolKind::Ssh
-    }
-
     fn validate(&self, request: &ResolvedConnection) -> ConnectionResult<()> {
         if request
             .host
@@ -48,48 +44,43 @@ impl ProtocolDriver for SshProtocolDriver {
         state: &'a AppState,
         request: ResolvedConnection,
     ) -> DriverFuture<'a, ConnectionResult<ConnectionOpenResult>> {
-        Box::pin(async move { SshConnectionFactory.open(app, state, request).await })
+        Box::pin(open_ssh_connection(app, state, request))
     }
+}
 
-    fn start_metrics<'a>(
-        &'a self,
-        app: AppHandle,
-        state: &'a AppState,
-        request: SshRuntimeMetricsRequest,
-    ) -> DriverFuture<'a, Result<(), String>> {
-        Box::pin(async move {
-            let session_id = request.session_id.clone();
-            let connection_id = request.connection_id.clone();
-            // 会话选项可关闭运行时指标：仅支持单通道 shell 的设备（部分交换机）
-            // 会在 exec 探测时被远端断开整个会话，此处直接忽略启动请求。
-            let sessions = state.sessions();
-            if !sessions
-                .get(&session_id)
-                .is_some_and(|s| s.capabilities.metrics)
-            {
-                return Ok(());
-            }
-            let Some(guard) = state.try_bind_monitor_task(&session_id) else {
-                return Ok(());
-            };
-            drop(sessions);
-            tauri::async_runtime::spawn(async move {
-                if let Err(error) =
-                    run_runtime_metrics_monitor(app, connection_id, session_id, guard).await
-                {
-                    log::debug!(target: "terminal.ssh", "runtime metrics monitor stopped: {error}");
-                }
-            });
-            Ok(())
-        })
+pub(crate) async fn start_metrics(
+    app: AppHandle,
+    state: &AppState,
+    request: SshRuntimeMetricsRequest,
+) -> Result<(), String> {
+    let session_id = request.session_id.clone();
+    let connection_id = request.connection_id.clone();
+    // 会话选项可关闭运行时指标：仅支持单通道 shell 的设备（部分交换机）
+    // 会在 exec 探测时被远端断开整个会话，此处直接忽略启动请求。
+    let sessions = state.sessions();
+    if !sessions
+        .get(&session_id)
+        .is_some_and(|s| s.capabilities.metrics)
+    {
+        return Ok(());
     }
+    let Some(guard) = state.try_bind_monitor_task(&session_id) else {
+        return Ok(());
+    };
+    drop(sessions);
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = run_runtime_metrics_monitor(app, connection_id, session_id, guard).await
+        {
+            log::debug!(target: "terminal.ssh", "runtime metrics monitor stopped: {error}");
+        }
+    });
+    Ok(())
+}
 
-    fn stop_metrics(
-        &self,
-        state: &AppState,
-        request: SshRuntimeMetricsRequest,
-    ) -> Result<(), String> {
-        state.remove_monitor_task(&request.session_id);
-        Ok(())
-    }
+pub(crate) fn stop_metrics(
+    state: &AppState,
+    request: SshRuntimeMetricsRequest,
+) -> Result<(), String> {
+    state.remove_monitor_task(&request.session_id);
+    Ok(())
 }

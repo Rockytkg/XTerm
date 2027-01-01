@@ -1,5 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { invokeDetailedIpc } from "../../../services/ipc/core";
+import { invokeIpc } from "../../../services/ipc/core";
 import { TERMINAL_FRAME_TYPES, normalizeOutputFrame } from "../protocol/frames";
 import { createTerminalChannelLease, leaseKey } from "../sessionIdentity";
 import { createFrameSender } from "./frameSender";
@@ -21,7 +21,7 @@ class TauriTerminalTransport {
       handler(normalizeOutputFrame(payload));
     };
     try {
-      const response = await invokeDetailedIpc(
+      const response = await invokeIpc(
         "terminal_attach",
         { sessionId, channel },
         {
@@ -81,7 +81,7 @@ class TauriTerminalTransport {
   }
 
   invokeDetach({ sessionId, channelId = null, subscriptionId = null }) {
-    return invokeDetailedIpc(
+    return invokeIpc(
       "terminal_detach",
       {
         request: {

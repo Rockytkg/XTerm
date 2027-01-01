@@ -1,12 +1,15 @@
 use serde::{Deserialize, Serialize};
 
 use crate::credentials::{
-    credential_metadata_by_id_in_store, decrypt_secret, encrypt_secret, CredentialMetadata,
+    credential_metadata_by_id, decrypt_secret, encrypt_secret, CredentialMetadata,
 };
 use crate::ids;
 use crate::logging;
 use crate::state::AppState;
-use crate::storage::{ConnectionOptions, Store, StoredConnection, StoredConnectionRecord};
+use crate::storage::{
+    set_connection_saved_credential_id, ConnectionDetails, ConnectionOptions, Store,
+    StoredConnection, StoredConnectionRecord,
+};
 use crate::terminal::domain::ProtocolKind;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -343,15 +346,19 @@ pub struct ConnectionCredentialLinkInput {
 }
 
 #[tauri::command]
-pub(crate) fn workspace_bootstrap(
+pub(crate) async fn workspace_bootstrap(
     state: tauri::State<'_, AppState>,
 ) -> Result<WorkspaceBootstrap, String> {
     let connections: Vec<ConnectionListItem> = state
-        .store()
-        .connections()?
-        .into_iter()
-        .map(ConnectionListItem::from)
-        .collect();
+        .inner()
+        .run_store_blocking(|store| {
+            Ok(store
+                .connections()?
+                .into_iter()
+                .map(ConnectionListItem::from)
+                .collect())
+        })
+        .await?;
     logging::event("workspace.commands", "workspace.bootstrap")
         .field("connections", connections.len())
         .debug();
@@ -363,18 +370,21 @@ pub(crate) fn workspace_bootstrap(
 }
 
 #[tauri::command]
-pub(crate) fn connection_get(
+pub(crate) async fn connection_get(
     state: tauri::State<'_, AppState>,
     id: String,
 ) -> Result<Option<ConnectionProfile>, String> {
     logging::event("workspace.commands", "connection.get")
         .field("connection_id", &id)
         .trace();
-    connection_profile_by_id(state.inner(), &id)
+    state
+        .inner()
+        .run_store_blocking(move |store| connection_profile_by_id_in_store(store, &id))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn connection_create(
+pub(crate) async fn connection_create(
     state: tauri::State<'_, AppState>,
     mut profile: ConnectionProfile,
 ) -> Result<String, String> {
@@ -383,22 +393,27 @@ pub(crate) fn connection_create(
         .field("name", &profile.name)
         .info();
     profile.id = profile.id.trim().to_string();
-    let mut store = state.store();
-    normalize_connection_profile(&store, &mut profile)?;
-    if profile.id.is_empty() || store.connection_by_id(&profile.id)?.is_some() {
-        profile.id = ids::new_id();
-    }
-    let stored = StoredConnection::try_from(&profile)?;
-    store.insert_connection(&profile.id, &stored)?;
-    logging::event("workspace.commands", "connection.create.success")
-        .field("connection_id", &profile.id)
-        .field("protocol", &profile.protocol)
-        .info();
-    Ok(profile.id)
+    let profile_id = state
+        .inner()
+        .run_store_blocking(move |store| {
+            normalize_connection_profile(store, &mut profile)?;
+            if profile.id.is_empty() || store.connection_by_id(&profile.id)?.is_some() {
+                profile.id = ids::new_id();
+            }
+            let stored = StoredConnection::try_from(&profile)?;
+            store.insert_connection(&profile.id, &stored)?;
+            logging::event("workspace.commands", "connection.create.success")
+                .field("connection_id", &profile.id)
+                .field("protocol", &profile.protocol)
+                .info();
+            Ok(profile.id)
+        })
+        .await?;
+    Ok(profile_id)
 }
 
 #[tauri::command]
-pub(crate) fn connection_update(
+pub(crate) async fn connection_update(
     state: tauri::State<'_, AppState>,
     id: String,
     mut profile: ConnectionProfile,
@@ -407,30 +422,34 @@ pub(crate) fn connection_update(
         .field("connection_id", &id)
         .field("requested_protocol", &profile.protocol)
         .info();
-    profile.id = id;
-    let requested_protocol = normalize_connection_protocol(&profile.protocol)?;
-    let store = state.store();
-    let existing = store
-        .connection_by_id(&profile.id)?
-        .ok_or_else(|| format!("connection '{}' not found", profile.id))?;
-    let current_protocol = normalize_connection_protocol(&existing.protocol)?;
-    if requested_protocol != current_protocol {
-        return Err("connection protocol cannot be changed".to_string());
-    }
-    profile.protocol = requested_protocol;
-    let previous = connection_profile_from_stored(profile.id.clone(), existing)?;
-    merge_connection_password_update(&mut profile, &previous);
-    normalize_connection_profile(&store, &mut profile)?;
-    let stored = StoredConnection::try_from(&profile)?;
-    let found = store.update_connection(&profile.id, &stored)?;
-    if !found {
-        return Err(format!("connection '{}' not found", profile.id));
-    }
-    logging::event("workspace.commands", "connection.update.success")
-        .field("connection_id", &profile.id)
-        .field("protocol", &profile.protocol)
-        .info();
-    Ok(())
+    state
+        .inner()
+        .run_store_blocking(move |store| {
+            profile.id = id;
+            let requested_protocol = normalize_connection_protocol(&profile.protocol)?;
+            let existing = store
+                .connection_by_id(&profile.id)?
+                .ok_or_else(|| format!("connection '{}' not found", profile.id))?;
+            let current_protocol = normalize_connection_protocol(&existing.protocol)?;
+            if requested_protocol != current_protocol {
+                return Err("connection protocol cannot be changed".to_string());
+            }
+            profile.protocol = requested_protocol;
+            let previous = connection_profile_from_stored(profile.id.clone(), existing)?;
+            merge_connection_password_update(&mut profile, &previous);
+            normalize_connection_profile(store, &mut profile)?;
+            let stored = StoredConnection::try_from(&profile)?;
+            let found = store.update_connection(&profile.id, &stored)?;
+            if !found {
+                return Err(format!("connection '{}' not found", profile.id));
+            }
+            logging::event("workspace.commands", "connection.update.success")
+                .field("connection_id", &profile.id)
+                .field("protocol", &profile.protocol)
+                .info();
+            Ok(())
+        })
+        .await
 }
 
 #[tauri::command]
@@ -472,83 +491,97 @@ pub(crate) async fn connection_clear_saved_credential(
 }
 
 #[tauri::command]
-pub(crate) fn connection_reorder(
+pub(crate) async fn connection_reorder(
     state: tauri::State<'_, AppState>,
     order: Vec<String>,
 ) -> Result<(), String> {
-    let mut store = state.store();
-    store.reorder_connections(&order)?;
+    let count = order.len();
+    state
+        .inner()
+        .run_store_blocking(move |store| store.reorder_connections(&order))
+        .await?;
     logging::event("workspace.commands", "connection.reorder")
-        .field("count", order.len())
+        .field("count", count)
         .info();
     Ok(())
 }
 
 #[tauri::command]
-pub(crate) fn connection_delete(
+pub(crate) async fn connection_delete(
     state: tauri::State<'_, AppState>,
     id: String,
 ) -> Result<(), String> {
-    let store = state.store();
-    store.delete_connection(&id)?;
-    store.delete_host_key(&id)?;
+    let id_for_store = id.clone();
+    state
+        .inner()
+        .run_store_blocking(move |store| store.delete_connection_and_host_key(&id_for_store))
+        .await?;
     logging::event("workspace.commands", "connection.delete")
         .field("connection_id", &id)
         .warn();
     Ok(())
 }
 
+// terminal 内部同步打开路径按原签名调用；异步命令走 run_store_blocking 调纯 &Store 版本。
 pub(crate) fn connection_profile_by_id(
     state: &AppState,
     connection_id: &str,
 ) -> Result<Option<ConnectionProfile>, String> {
-    let store = state.store();
+    connection_profile_by_id_in_store(&state.store(), connection_id)
+}
+
+fn connection_profile_by_id_in_store(
+    store: &Store,
+    connection_id: &str,
+) -> Result<Option<ConnectionProfile>, String> {
     let stored = store.connection_by_id(connection_id)?;
     stored
         .map(|stored| {
             let mut profile = connection_profile_from_stored(connection_id.to_string(), stored)?;
-            normalize_connection_profile(&store, &mut profile)?;
+            normalize_connection_profile(store, &mut profile)?;
             Ok(profile)
         })
         .transpose()
 }
 
 fn update_connection_credential_in_store(
-    store: &mut Store,
+    store: &Store,
     connection_id: &str,
     credential_id: Option<&str>,
 ) -> Result<(), String> {
-    let stored = store
+    let mut stored = store
         .connection_by_id(connection_id)?
         .ok_or_else(|| format!("connection '{connection_id}' not found"))?;
-    let mut profile = connection_profile_from_stored(connection_id.to_string(), stored)?;
-    if ProtocolKind::from_str(&profile.protocol).is_none() {
-        return Err(
-            "only SSH, Telnet, serial, VNC, and RDP connections can use saved credentials"
-                .to_string(),
-        );
-    }
-    match &mut profile.details {
-        ConnectionProfileDetails::Ssh(details) => {
-            details.saved_credential_id = credential_id.map(str::to_string);
-        }
-        ConnectionProfileDetails::Telnet(details) => {
-            details.saved_credential_id = credential_id.map(str::to_string);
-        }
-        ConnectionProfileDetails::Serial(details) => {
-            details.saved_credential_id = credential_id.map(str::to_string);
-        }
-        ConnectionProfileDetails::Vnc(details) => {
-            details.saved_credential_id = credential_id.map(str::to_string);
-        }
-        ConnectionProfileDetails::Rdp(details) => {
-            details.saved_credential_id = credential_id.map(str::to_string);
+    let protocol = ProtocolKind::from_str(&stored.protocol).ok_or_else(|| {
+        "only SSH, Telnet, serial, VNC, and RDP connections can use saved credentials".to_string()
+    })?;
+    let credential = connection_credential_metadata(store, &stored.protocol, credential_id)?;
+    let auth_method = credential
+        .as_ref()
+        .map(|value| value.cred_type().to_string())
+        .or_else(|| {
+            protocol
+                .requires_password_credential()
+                .then(|| "password".to_string())
+        });
+    set_connection_saved_credential_id(&mut stored, credential_id.map(str::to_string));
+    if let Some(auth_method) = auth_method {
+        match &mut stored.details {
+            ConnectionDetails::Ssh(details) => details.auth_method = Some(auth_method),
+            ConnectionDetails::Telnet(details) => details.auth_method = Some(auth_method),
+            ConnectionDetails::Serial(details) => details.auth_method = Some(auth_method),
+            ConnectionDetails::Vnc(details) => details.auth_method = Some(auth_method),
+            ConnectionDetails::Rdp(details) => details.auth_method = Some(auth_method),
         }
     }
-    normalize_connection_profile(store, &mut profile)?;
-    let stored = StoredConnection::try_from(&profile)?;
-    if !store.update_connection(&profile.id, &stored)? {
-        return Err(format!("connection '{}' not found", profile.id));
+    if credential_id.is_some() {
+        stored.password = None;
+    }
+    if protocol == ProtocolKind::Ssh && stored.user.trim().is_empty() {
+        return Err("SSH username is required".to_string());
+    }
+    if !store.update_connection(connection_id, &stored)? {
+        return Err(format!("connection '{connection_id}' not found"));
     }
     Ok(())
 }
@@ -577,7 +610,11 @@ fn normalize_connection_profile(
     let protocol = normalize_connection_protocol_kind(&connection.protocol)?;
     connection.protocol = protocol.as_str().to_string();
     clear_protocol_scoped_fields(connection);
-    let credential = connection_credential_metadata(store, connection)?;
+    let credential = connection_credential_metadata(
+        store,
+        &connection.protocol,
+        connection.saved_credential_id(),
+    )?;
     apply_connection_defaults(
         connection,
         credential.as_ref().map(|value| value.cred_type()),
@@ -595,19 +632,19 @@ fn normalize_connection_profile(
 
 fn connection_credential_metadata(
     store: &Store,
-    connection: &ConnectionProfile,
+    protocol: &str,
+    saved_credential_id: Option<&str>,
 ) -> Result<Option<CredentialMetadata>, String> {
-    match connection.saved_credential_id() {
+    match saved_credential_id {
         Some(credential_id) if !credential_id.trim().is_empty() => {
-            let credential = credential_metadata_by_id_in_store(store, credential_id)?
+            let credential = credential_metadata_by_id(store, credential_id)?
                 .ok_or_else(|| format!("selected credential '{credential_id}' does not exist"))?;
-            let protocol = ProtocolKind::from_str(&connection.protocol).ok_or_else(|| {
-                format!("unsupported connection protocol '{}'", connection.protocol)
-            })?;
-            if protocol.requires_password_credential() && credential.cred_type() != "password" {
+            let protocol_kind = ProtocolKind::from_str(protocol)
+                .ok_or_else(|| format!("unsupported connection protocol '{protocol}'"))?;
+            if protocol_kind.requires_password_credential() && credential.cred_type() != "password"
+            {
                 return Err(format!(
-                    "{} connections can only use saved password credentials",
-                    connection.protocol
+                    "{protocol} connections can only use saved password credentials"
                 ));
             }
             Ok(Some(credential))
@@ -984,11 +1021,44 @@ fn flatten_stored_connection(id: String, c: StoredConnection) -> ConnectionListI
     }
 }
 
+impl From<&ConnectionOptions> for ConnectionProfileOptions {
+    fn from(options: &ConnectionOptions) -> Self {
+        Self {
+            terminal_type: options.terminal_type.clone(),
+            encoding: options.encoding.clone(),
+            backspace_sends: options.backspace_sends.clone(),
+            telnet_enter_sends: options.telnet_enter_sends.clone(),
+            ssh_allow_legacy_algorithms: options.ssh_allow_legacy_algorithms,
+            realtime_encoding_detection: options.realtime_encoding_detection,
+            terminal_highlight_enabled: options.terminal_highlight_enabled,
+            terminal_more_prompt_cleanup: options.terminal_more_prompt_cleanup,
+            runtime_metrics: options.runtime_metrics,
+            password_prompt_dismissed: options.password_prompt_dismissed,
+        }
+    }
+}
+
+impl From<&ConnectionProfileOptions> for ConnectionOptions {
+    fn from(options: &ConnectionProfileOptions) -> Self {
+        Self {
+            terminal_type: options.terminal_type.clone(),
+            encoding: options.encoding.clone(),
+            backspace_sends: options.backspace_sends.clone(),
+            telnet_enter_sends: options.telnet_enter_sends.clone(),
+            ssh_allow_legacy_algorithms: options.ssh_allow_legacy_algorithms,
+            realtime_encoding_detection: options.realtime_encoding_detection,
+            terminal_highlight_enabled: options.terminal_highlight_enabled,
+            terminal_more_prompt_cleanup: options.terminal_more_prompt_cleanup,
+            runtime_metrics: options.runtime_metrics,
+            password_prompt_dismissed: options.password_prompt_dismissed,
+        }
+    }
+}
+
 fn connection_profile_from_stored(
     id: String,
     c: StoredConnection,
 ) -> Result<ConnectionProfile, String> {
-    let item = flatten_stored_connection(id, c.clone());
     // 密文损坏按"未设置密码"降级并告警：连接仍可用，重新编辑即可修复。
     let password = match decrypt_secret(c.password.as_deref()) {
         Ok(value) => value,
@@ -997,67 +1067,70 @@ fn connection_profile_from_stored(
             None
         }
     };
-    let options = ConnectionProfileOptions {
-        terminal_type: item.terminal_type,
-        encoding: item.encoding,
-        backspace_sends: item.backspace_sends,
-        telnet_enter_sends: item.telnet_enter_sends,
-        ssh_allow_legacy_algorithms: item.ssh_allow_legacy_algorithms,
-        realtime_encoding_detection: item.realtime_encoding_detection,
-        terminal_highlight_enabled: item.terminal_highlight_enabled,
-        terminal_more_prompt_cleanup: item.terminal_more_prompt_cleanup,
-        runtime_metrics: item.runtime_metrics,
-        password_prompt_dismissed: item.password_prompt_dismissed,
-    };
-    let details = match item.protocol.as_str() {
-        "ssh" => ConnectionProfileDetails::Ssh(ConnectionProfileSshDetails {
-            auth_method: item.auth_method,
-            saved_credential_id: item.saved_credential_id,
-            jump_hosts: item.jump_hosts,
-        }),
-        "serial" => ConnectionProfileDetails::Serial(ConnectionProfileSerialDetails {
-            auth_method: item.auth_method,
-            saved_credential_id: item.saved_credential_id,
-            baud_rate: item.baud_rate,
-            serial_quick_auto_baud: item.serial_quick_auto_baud,
-            data_bits: item.data_bits,
-            flow_control: item.flow_control,
-            parity: item.parity,
-            stop_bits: item.stop_bits,
-        }),
-        "vnc" => ConnectionProfileDetails::Vnc(ConnectionProfileVncDetails {
-            auth_method: item.auth_method,
-            saved_credential_id: item.saved_credential_id,
-            view_only: item.vnc_view_only,
-            shared: item.vnc_shared,
-            quality: item.vnc_quality,
-            compression: item.vnc_compression,
-            scale_mode: item.vnc_scale_mode,
-            clipboard_sync: item.vnc_clipboard_sync,
-            resize_session: item.vnc_resize_session,
-        }),
-        // 必须显式列出 Rdp 臂：落到 `_`（Telnet）会静默丢失 domain/scale 等字段。
-        "rdp" => ConnectionProfileDetails::Rdp(ConnectionProfileRdpDetails {
-            auth_method: item.auth_method,
-            saved_credential_id: item.saved_credential_id,
-            domain: item.rdp_domain,
-            scale_mode: item.rdp_scale_mode,
-            clipboard_sync: item.rdp_clipboard_sync,
-            resize_session: item.rdp_resize_session,
-        }),
-        _ => ConnectionProfileDetails::Telnet(ConnectionProfileTelnetDetails {
-            auth_method: item.auth_method,
-            saved_credential_id: item.saved_credential_id,
-        }),
+    let details = match c.details {
+        ConnectionDetails::Ssh(details) => {
+            ConnectionProfileDetails::Ssh(ConnectionProfileSshDetails {
+                auth_method: details.auth_method,
+                saved_credential_id: details.saved_credential_id,
+                jump_hosts: parse_jump_hosts(details.jump_hosts),
+            })
+        }
+        ConnectionDetails::Telnet(details) => {
+            ConnectionProfileDetails::Telnet(ConnectionProfileTelnetDetails {
+                auth_method: details.auth_method,
+                saved_credential_id: details.saved_credential_id,
+            })
+        }
+        ConnectionDetails::Serial(details) => {
+            ConnectionProfileDetails::Serial(ConnectionProfileSerialDetails {
+                auth_method: details.auth_method,
+                saved_credential_id: details.saved_credential_id,
+                baud_rate: details.baud_rate.map(|v| {
+                    if v > 0 {
+                        ConnectionBaudRate::Rate(u32::try_from(v).unwrap_or(9600))
+                    } else {
+                        ConnectionBaudRate::Auto("auto".to_string())
+                    }
+                }),
+                serial_quick_auto_baud: details.serial_quick_auto_baud,
+                data_bits: details.data_bits.and_then(|v| u8::try_from(v).ok()),
+                flow_control: details.flow_control,
+                parity: details.parity,
+                stop_bits: details.stop_bits.and_then(|v| u8::try_from(v).ok()),
+            })
+        }
+        ConnectionDetails::Vnc(details) => {
+            ConnectionProfileDetails::Vnc(ConnectionProfileVncDetails {
+                auth_method: details.auth_method,
+                saved_credential_id: details.saved_credential_id,
+                view_only: details.view_only,
+                shared: details.shared,
+                quality: details.quality,
+                compression: details.compression,
+                scale_mode: details.scale_mode,
+                clipboard_sync: details.clipboard_sync,
+                resize_session: details.resize_session,
+            })
+        }
+        ConnectionDetails::Rdp(details) => {
+            ConnectionProfileDetails::Rdp(ConnectionProfileRdpDetails {
+                auth_method: details.auth_method,
+                saved_credential_id: details.saved_credential_id,
+                domain: details.domain,
+                scale_mode: details.scale_mode,
+                clipboard_sync: details.clipboard_sync,
+                resize_session: details.resize_session,
+            })
+        }
     };
     Ok(ConnectionProfile {
-        id: item.id,
-        protocol: item.protocol,
-        port: item.port,
-        name: item.name,
-        host: item.host,
-        user: item.user,
-        options,
+        id,
+        protocol: c.protocol,
+        port: c.port,
+        name: c.name,
+        host: c.host,
+        user: c.user,
+        options: ConnectionProfileOptions::from(&c.options),
         details,
         clear_password: false,
         password,
@@ -1068,87 +1141,72 @@ impl TryFrom<&ConnectionProfile> for StoredConnection {
     type Error = String;
 
     fn try_from(c: &ConnectionProfile) -> Result<Self, String> {
-        let options = ConnectionOptions {
-            terminal_type: c.options.terminal_type.clone(),
-            encoding: c.options.encoding.clone(),
-            backspace_sends: c.options.backspace_sends.clone(),
-            telnet_enter_sends: c.options.telnet_enter_sends.clone(),
-            ssh_allow_legacy_algorithms: c.options.ssh_allow_legacy_algorithms,
-            realtime_encoding_detection: c.options.realtime_encoding_detection,
-            terminal_highlight_enabled: c.options.terminal_highlight_enabled,
-            terminal_more_prompt_cleanup: c.options.terminal_more_prompt_cleanup,
-            runtime_metrics: c.options.runtime_metrics,
-            password_prompt_dismissed: c.options.password_prompt_dismissed,
-        };
-
-        let details = match c.protocol.as_str() {
-            "ssh" => crate::storage::ConnectionDetails::Ssh(crate::storage::SshConnectionDetails {
-                auth_method: c.auth_method().map(str::to_string),
-                saved_credential_id: c.saved_credential_id().map(str::to_string),
-                jump_hosts: serialize_jump_hosts(c.jump_hosts())?,
-            }),
-            "telnet" => {
-                crate::storage::ConnectionDetails::Telnet(crate::storage::TelnetConnectionDetails {
-                    auth_method: c.auth_method().map(str::to_string),
-                    saved_credential_id: c.saved_credential_id().map(str::to_string),
-                })
-            }
-            "serial" => {
-                crate::storage::ConnectionDetails::Serial(crate::storage::SerialConnectionDetails {
-                    auth_method: c.auth_method().map(str::to_string),
-                    saved_credential_id: c.saved_credential_id().map(str::to_string),
-                    baud_rate: c.baud_rate().map(|v| match v {
+        let (protocol, details) = match &c.details {
+            ConnectionProfileDetails::Ssh(details) => (
+                "ssh",
+                ConnectionDetails::Ssh(crate::storage::SshConnectionDetails {
+                    auth_method: details.auth_method.clone(),
+                    saved_credential_id: details.saved_credential_id.clone(),
+                    jump_hosts: serialize_jump_hosts(details.jump_hosts.as_ref())?,
+                }),
+            ),
+            ConnectionProfileDetails::Telnet(details) => (
+                "telnet",
+                ConnectionDetails::Telnet(crate::storage::TelnetConnectionDetails {
+                    auth_method: details.auth_method.clone(),
+                    saved_credential_id: details.saved_credential_id.clone(),
+                }),
+            ),
+            ConnectionProfileDetails::Serial(details) => (
+                "serial",
+                ConnectionDetails::Serial(crate::storage::SerialConnectionDetails {
+                    auth_method: details.auth_method.clone(),
+                    saved_credential_id: details.saved_credential_id.clone(),
+                    baud_rate: details.baud_rate.as_ref().map(|v| match v {
                         ConnectionBaudRate::Rate(r) => i64::from(*r),
                         ConnectionBaudRate::Auto(_) => 0,
                     }),
-                    serial_quick_auto_baud: c.serial_quick_auto_baud(),
-                    data_bits: c.data_bits().map(i64::from),
-                    flow_control: c.flow_control().map(str::to_string),
-                    parity: c.parity().map(str::to_string),
-                    stop_bits: c.stop_bits().map(i64::from),
-                })
-            }
-            "vnc" => {
-                let vnc = c.vnc_details();
-                crate::storage::ConnectionDetails::Vnc(crate::storage::VncConnectionDetails {
-                    auth_method: c.auth_method().map(str::to_string),
-                    saved_credential_id: c.saved_credential_id().map(str::to_string),
-                    view_only: vnc.and_then(|details| details.view_only),
-                    shared: vnc.and_then(|details| details.shared),
-                    quality: vnc.and_then(|details| details.quality),
-                    compression: vnc.and_then(|details| details.compression),
-                    scale_mode: vnc.and_then(|details| details.scale_mode.clone()),
-                    clipboard_sync: vnc.and_then(|details| details.clipboard_sync),
-                    resize_session: vnc.and_then(|details| details.resize_session),
-                })
-            }
-            // 必须显式列出 Rdp 臂：`_` 会静默把 RDP 配置写成 Telnet details。
-            "rdp" => {
-                let rdp = c.rdp_details();
-                crate::storage::ConnectionDetails::Rdp(crate::storage::RdpConnectionDetails {
-                    auth_method: c.auth_method().map(str::to_string),
-                    saved_credential_id: c.saved_credential_id().map(str::to_string),
-                    domain: rdp.and_then(|details| details.domain.clone()),
-                    scale_mode: rdp.and_then(|details| details.scale_mode.clone()),
-                    clipboard_sync: rdp.and_then(|details| details.clipboard_sync),
-                    resize_session: rdp.and_then(|details| details.resize_session),
-                })
-            }
-            _ => {
-                crate::storage::ConnectionDetails::Telnet(crate::storage::TelnetConnectionDetails {
-                    auth_method: None,
-                    saved_credential_id: None,
-                })
-            }
+                    serial_quick_auto_baud: details.serial_quick_auto_baud,
+                    data_bits: details.data_bits.map(i64::from),
+                    flow_control: details.flow_control.clone(),
+                    parity: details.parity.clone(),
+                    stop_bits: details.stop_bits.map(i64::from),
+                }),
+            ),
+            ConnectionProfileDetails::Vnc(details) => (
+                "vnc",
+                ConnectionDetails::Vnc(crate::storage::VncConnectionDetails {
+                    auth_method: details.auth_method.clone(),
+                    saved_credential_id: details.saved_credential_id.clone(),
+                    view_only: details.view_only,
+                    shared: details.shared,
+                    quality: details.quality,
+                    compression: details.compression,
+                    scale_mode: details.scale_mode.clone(),
+                    clipboard_sync: details.clipboard_sync,
+                    resize_session: details.resize_session,
+                }),
+            ),
+            ConnectionProfileDetails::Rdp(details) => (
+                "rdp",
+                ConnectionDetails::Rdp(crate::storage::RdpConnectionDetails {
+                    auth_method: details.auth_method.clone(),
+                    saved_credential_id: details.saved_credential_id.clone(),
+                    domain: details.domain.clone(),
+                    scale_mode: details.scale_mode.clone(),
+                    clipboard_sync: details.clipboard_sync,
+                    resize_session: details.resize_session,
+                }),
+            ),
         };
 
         Ok(Self {
-            protocol: c.protocol.clone(),
+            protocol: protocol.to_string(),
             port: c.port.clone(),
             name: c.name.clone(),
             host: c.host.clone(),
             user: c.user.clone(),
-            options,
+            options: ConnectionOptions::from(&c.options),
             details,
             password: c.password.as_deref().map(encrypt_secret).transpose()?,
         })

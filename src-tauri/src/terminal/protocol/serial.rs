@@ -4,8 +4,8 @@ use crate::{
     state::AppState,
     terminal::{
         internal::{
-            ConnectionError, ConnectionOpenResult, ConnectionResult, ResolvedConnection,
-            SerialConnectionFactory,
+            open_serial_connection, ConnectionError, ConnectionOpenResult, ConnectionResult,
+            ResolvedConnection,
         },
         protocol::common::{DriverFuture, ProtocolDriver},
     },
@@ -14,10 +14,6 @@ use crate::{
 pub(crate) struct SerialProtocolDriver;
 
 impl ProtocolDriver for SerialProtocolDriver {
-    fn kind(&self) -> crate::terminal::domain::ProtocolKind {
-        crate::terminal::domain::ProtocolKind::Serial
-    }
-
     fn validate(&self, request: &ResolvedConnection) -> ConnectionResult<()> {
         let port = request.serial_port.as_deref().or(request.host.as_deref());
         if port.is_none_or(|value| value.trim().is_empty()) {
@@ -36,6 +32,6 @@ impl ProtocolDriver for SerialProtocolDriver {
         state: &'a AppState,
         request: ResolvedConnection,
     ) -> DriverFuture<'a, ConnectionResult<ConnectionOpenResult>> {
-        Box::pin(async move { SerialConnectionFactory.open(app, state, request).await })
+        Box::pin(open_serial_connection(app, state, request))
     }
 }

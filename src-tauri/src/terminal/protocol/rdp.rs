@@ -11,10 +11,6 @@ use crate::{
 pub(crate) struct RdpProtocolDriver;
 
 impl ProtocolDriver for RdpProtocolDriver {
-    fn kind(&self) -> crate::terminal::domain::ProtocolKind {
-        crate::terminal::domain::ProtocolKind::Rdp
-    }
-
     fn validate(&self, request: &ResolvedConnection) -> ConnectionResult<()> {
         if request
             .host
@@ -35,32 +31,22 @@ impl ProtocolDriver for RdpProtocolDriver {
         state: &'a AppState,
         request: ResolvedConnection,
     ) -> DriverFuture<'a, ConnectionResult<ConnectionOpenResult>> {
-        Box::pin(open_rdp(app, state, request))
+        #[cfg(feature = "rdp")]
+        {
+            Box::pin(crate::terminal::internal::open_rdp_connection(
+                app, state, request,
+            ))
+        }
+        #[cfg(not(feature = "rdp"))]
+        {
+            let _ = (app, state, request);
+            Box::pin(async {
+                Err(ConnectionError::new(
+                    "rdp_not_supported",
+                    "RDP support is not compiled into this build (cargo feature `rdp` is disabled)",
+                    false,
+                ))
+            })
+        }
     }
-}
-
-#[cfg(feature = "rdp")]
-async fn open_rdp(
-    app: AppHandle,
-    state: &AppState,
-    request: ResolvedConnection,
-) -> ConnectionResult<ConnectionOpenResult> {
-    crate::terminal::internal::RdpConnectionFactory
-        .open(app, state, request)
-        .await
-}
-
-/// 未启用 `rdp` cargo feature 的构建不包含 IronRDP 依赖；驱动仍注册以便
-/// 前端得到明确的错误码，而不是"未知协议"。
-#[cfg(not(feature = "rdp"))]
-async fn open_rdp(
-    _app: AppHandle,
-    _state: &AppState,
-    _request: ResolvedConnection,
-) -> ConnectionResult<ConnectionOpenResult> {
-    Err(ConnectionError::new(
-        "rdp_not_supported",
-        "RDP support is not compiled into this build (cargo feature `rdp` is disabled)",
-        false,
-    ))
 }

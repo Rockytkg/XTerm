@@ -143,108 +143,97 @@ impl SerialProbePhase {
     }
 }
 
-pub(crate) struct SerialConnectionFactory;
+pub(crate) async fn open_serial_connection(
+    app: AppHandle,
+    state: &AppState,
+    request: ResolvedConnection,
+) -> ConnectionResult<ConnectionOpenResult> {
+    let requested_port = request
+        .serial_port
+        .as_deref()
+        .or(request.host.as_deref())
+        .ok_or_else(|| {
+            ConnectionError::new("serial_port_required", "serial port is required", false)
+        })?
+        .to_string();
+    let auto_baud = request.baud_rate.is_none();
+    let auto_port = requested_port.eq_ignore_ascii_case("auto");
+    let port_candidates = cancelable_open(
+        &request,
+        resolve_serial_candidates_for_open(state, &requested_port, auto_baud, &request.id),
+    )
+    .await?;
+    let serial_settings = SerialLineSettings::from_open_request(&request)?;
+    let open_context = request.session_open_context();
+    let startup_encoding = request.encoding.clone();
+    let quick_auto_baud = request.serial_quick_auto_baud.unwrap_or(true);
 
-impl SerialConnectionFactory {
-    pub(crate) async fn open(
-        &self,
-        app: AppHandle,
-        state: &AppState,
-        request: ResolvedConnection,
-    ) -> ConnectionResult<ConnectionOpenResult> {
-        let requested_port = request
-            .serial_port
-            .as_deref()
-            .or(request.host.as_deref())
-            .ok_or_else(|| {
-                ConnectionError::new("serial_port_required", "serial port is required", false)
-            })?
-            .to_string();
-        let auto_baud = request.baud_rate.is_none();
-        let auto_port = requested_port.eq_ignore_ascii_case("auto");
-        let port_candidates = cancelable_open(
-            &request,
-            resolve_serial_candidates_for_open(state, &requested_port, auto_baud, &request.id),
-        )
-        .await?;
-        let serial_settings = SerialLineSettings::from_open_request(&request)?;
-        let open_context = request.session_open_context();
-        let startup_encoding = request.encoding.clone();
-        let quick_auto_baud = request.serial_quick_auto_baud.unwrap_or(true);
-
-        let result = cancelable_open(&request, async {
-            match request.baud_rate {
-                Some(rate) => {
-                    resolve_fixed_baud(&requested_port, port_candidates, rate, serial_settings)
-                        .await
-                }
-                None => {
-                    resolve_auto_baud(
-                        state,
-                        &requested_port,
-                        port_candidates,
-                        quick_auto_baud,
-                        request.encoding.as_deref(),
-                        serial_settings,
-                    )
-                    .await
-                }
+    let result = cancelable_open(&request, async {
+        match request.baud_rate {
+            Some(rate) => {
+                resolve_fixed_baud(&requested_port, port_candidates, rate, serial_settings).await
             }
-        })
-        .await?;
+            None => {
+                resolve_auto_baud(
+                    state,
+                    &requested_port,
+                    port_candidates,
+                    quick_auto_baud,
+                    request.encoding.as_deref(),
+                    serial_settings,
+                )
+                .await
+            }
+        }
+    })
+    .await?;
 
-        let SerialOpenSelection {
-            identity,
-            port_name,
-            baud_rate,
-            initial_sample,
-            port,
-        } = result;
-        let startup_auth =
-            resolve_startup_password_auth(state, &request, "serial_startup_auth_failed")?;
-        // 固定波特率直接交给会话持续读取，避免等待首包或截断跨包字符。
-        let initial_data =
-            decode_serial_startup_sample(&initial_sample, startup_encoding.as_deref());
-        let initial_data = (!initial_data.is_empty()).then_some(initial_data);
-        log::info!(
-            target: "terminal.serial",
-            "opening async serial session on {port_name} at {baud_rate} baud auto_port={auto_port} auto_baud={auto_baud}"
-        );
-        ensure_open_not_cancelled(&request)?;
-        ensure_open_current(state, &request)?;
-        let (port_release_tx, _) = tokio::sync::watch::channel(false);
-        let port_release = std::sync::Arc::new(port_release_tx);
-        let capabilities = crate::terminal::domain::ConnectionCapabilities::serial();
-        let session_id = spawn_bound_session(
-            app.clone(),
-            state,
-            BoundSessionOptions {
-                session_prefix: "serial",
-                connection_id: open_context.connection_id,
-                transport: Box::new(SerialSessionTransport {
-                    port,
-                    port_name: port_name.clone(),
-                    port_release: port_release.clone(),
-                }),
-                capabilities: capabilities.clone(),
-                codec: open_context.codec,
-                initial_data,
-                startup_auth,
-                resources: TerminalSessionResources::serial(
-                    port_name.clone(),
-                    identity,
-                    port_release,
-                ),
-            },
-        );
+    let SerialOpenSelection {
+        identity,
+        port_name,
+        baud_rate,
+        initial_sample,
+        port,
+    } = result;
+    let startup_auth =
+        resolve_startup_password_auth(state, &request, "serial_startup_auth_failed")?;
+    // 固定波特率直接交给会话持续读取，避免等待首包或截断跨包字符。
+    let initial_data = decode_serial_startup_sample(&initial_sample, startup_encoding.as_deref());
+    let initial_data = (!initial_data.is_empty()).then_some(initial_data);
+    log::info!(
+        target: "terminal.serial",
+        "opening async serial session on {port_name} at {baud_rate} baud auto_port={auto_port} auto_baud={auto_baud}"
+    );
+    ensure_open_not_cancelled(&request)?;
+    ensure_open_current(state, &request)?;
+    let (port_release_tx, _) = tokio::sync::watch::channel(false);
+    let port_release = std::sync::Arc::new(port_release_tx);
+    let capabilities = crate::terminal::domain::ConnectionCapabilities::serial();
+    let session_id = spawn_bound_session(
+        app.clone(),
+        state,
+        BoundSessionOptions {
+            session_prefix: "serial",
+            connection_id: open_context.connection_id,
+            transport: Box::new(SerialSessionTransport {
+                port,
+                port_name: port_name.clone(),
+                port_release: port_release.clone(),
+            }),
+            capabilities: capabilities.clone(),
+            codec: open_context.codec,
+            initial_data,
+            startup_auth,
+            resources: TerminalSessionResources::serial(port_name.clone(), identity, port_release),
+        },
+    );
 
-        Ok(ConnectionOpenResult::connected_serial(
-            session_id,
-            port_name,
-            baud_rate,
-            capabilities,
-        ))
-    }
+    Ok(ConnectionOpenResult::connected_serial(
+        session_id,
+        port_name,
+        baud_rate,
+        capabilities,
+    ))
 }
 
 // 认证结束即丢弃明文。只在重检确认后重新读取，配置已删除或改指其他设备时跳过。
@@ -732,7 +721,7 @@ async fn resolve_auto_baud(
 
     let history = if port_candidates.iter().any(|port| port.identity.is_some()) {
         state
-            .run_store_blocking(|store| load_history(store))
+            .run_store_blocking(load_history)
             .await
             .unwrap_or_else(|error| {
                 log::warn!(target: "terminal.serial", "failed to read baud history: {error}");

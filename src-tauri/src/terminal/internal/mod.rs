@@ -42,17 +42,16 @@ mod util;
 mod vnc;
 
 pub(crate) use core::{
-    resolve_connection_request, ConnectionError, ConnectionOpenRequest, ConnectionOpenResult,
-    ConnectionResult, RdpBridgeInfo, ResolvedConnection, SerialRedetectResult,
-    SessionCapabilityCommand, SessionCommand, SshRuntimeMetricsRequest, TerminalSession,
-    VncBridgeInfo,
+    resolve_connection_request, ConnectionError, ConnectionOpenResult, ConnectionResult,
+    RdpBridgeInfo, ResolvedConnection, SerialRedetectResult, SessionCapabilityCommand,
+    SessionCommand, SshRuntimeMetricsRequest, TerminalSession, VncBridgeInfo,
 };
 #[cfg(feature = "rdp")]
-pub(crate) use rdp::RdpConnectionFactory;
-pub(crate) use serial::{remember_baud, SerialConnectionFactory};
+pub(crate) use rdp::open_rdp_connection;
+pub(crate) use serial::{open_serial_connection, remember_baud};
 pub(crate) use sftp::cancel_sftp_transfers_for_session;
-pub(crate) use ssh::{SshConnectionFactory, SshHostKeyPending};
+pub(crate) use ssh::{open_ssh_connection, SshHostKeyPending};
 pub(crate) use ssh_aux::run_runtime_metrics_monitor;
-pub(crate) use telnet::TelnetConnectionFactory;
+pub(crate) use telnet::open_telnet_connection;
 pub(crate) use terminal::shutdown_all_sessions;
-pub(crate) use vnc::VncConnectionFactory;
+pub(crate) use vnc::open_vnc_connection;

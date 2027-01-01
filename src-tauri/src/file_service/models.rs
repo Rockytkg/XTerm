@@ -3,9 +3,7 @@ use std::{net::SocketAddr, path::PathBuf};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
-use crate::{
-    logging, network_interface::validate_bind_ip, storage::repository::SettingsRepository,
-};
+use crate::{logging, network_interface::validate_bind_ip, storage::Store};
 
 pub(crate) const FILE_TRANSFER_EVENT: &str = "file-transfer";
 pub(crate) const FILE_SERVICE_CONFIG_EVENT: &str = "file-service-config";
@@ -98,7 +96,7 @@ pub(crate) struct FileTransferEvent {
 }
 
 /// 读取单个配置项；读取失败时记录警告日志（只记键名、绝不记值）并返回 `None`，由调用方回退到默认值。
-fn setting_value_or(store: &impl SettingsRepository, key: &str) -> Option<String> {
+fn setting_value_or(store: &Store, key: &str) -> Option<String> {
     match store.setting_value(key) {
         Ok(value) => value,
         Err(error) => {
@@ -112,7 +110,7 @@ fn setting_value_or(store: &impl SettingsRepository, key: &str) -> Option<String
 }
 
 impl FileServiceConfig {
-    pub(crate) fn from_store(store: &impl SettingsRepository) -> Self {
+    pub(crate) fn from_store(store: &Store) -> Self {
         let bind_ip = crate::network_interface::load_bind_ip(store, FILE_SERVICE_BIND_IP_KEY);
         let protocol = setting_value_or(store, FILE_SERVICE_PROTOCOL_KEY)
             .filter(|value| value == "tftp" || value == "ftp" || value == "sftp")
@@ -138,7 +136,7 @@ impl FileServiceConfig {
         }
     }
 
-    pub(super) fn persist(&self, store: &impl SettingsRepository) -> Result<(), String> {
+    pub(super) fn persist(&self, store: &Store) -> Result<(), String> {
         store.set_settings(&[
             (FILE_SERVICE_BIND_IP_KEY, &self.bind_ip),
             (FILE_SERVICE_PROTOCOL_KEY, &self.protocol),

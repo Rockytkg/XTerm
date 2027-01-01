@@ -83,40 +83,56 @@ test("never prompts for serial/telnet or unproven ssh key-auth connections", () 
   }
 });
 
-test("ssh key-auth connections prompt once key material has been proven", () => {
-  const controller = controllerFor(connectionRecord({ authMethod: "key" }));
-  const keyMaterial = { authMethod: "key", username: "root", privateKey: "KEY", passphrase: "p" };
-  controller.noteProvenCredential("conn-1", keyMaterial);
-  assert.equal(controller.maybePromptOnConnected("conn-1"), true);
+test("ssh key-auth temporary credentials prompt once verified by open success", async () => {
+  const { controller, credentialPrompts, flow } = flowFor(
+    connectionRecord({ authMethod: "key", passwordSet: false }),
+  );
+  await answerTemporaryCredential(credentialPrompts, flow, {
+    authMethod: "key",
+    username: "root",
+    privateKey: "KEY",
+    passphrase: "p",
+  });
+  assert.equal(controller.passwordSavePrompt.value, null);
+  connectSucceeded(flow);
   const prompt = controller.passwordSavePrompt.value;
-  assert.equal(prompt.credType, "key");
-  assert.deepEqual(prompt.proven, keyMaterial);
-});
-
-test("a proven temporary password prompts even without a connection password", () => {
-  const controller = controllerFor(connectionRecord({ passwordSet: false }));
-  // 连接未存密码时，纯临时输入的成功同样值得询问。
+  assert.equal(prompt?.credType, "key");
+  assert.deepEqual(prompt?.proven, {
+    authMethod: "key",
+    username: "root",
+    privateKey: "KEY",
+    passphrase: "p",
+  });
+  // 弹窗期间同连接重连不重复入队。
   assert.equal(controller.maybePromptOnConnected("conn-1"), false);
-  controller.noteProvenCredential("conn-1", {
-    authMethod: "password",
-    username: "root",
-    password: "pw",
-  });
-  assert.equal(controller.maybePromptOnConnected("conn-1"), true);
-  assert.equal(controller.passwordSavePrompt.value?.credType, "password");
+  controller.answerPrompt();
+
+  // 已消费的材料不会在随后的普通重连里再次触发保存询问。
+  connectSucceeded(flow);
+  assert.equal(controller.passwordSavePrompt.value, null);
 });
 
-test("answering the prompt consumes the proven material", () => {
+test("a proven temporary password prompts via explicit candidate even without connection password", () => {
   const controller = controllerFor(connectionRecord({ passwordSet: false }));
-  controller.noteProvenCredential("conn-1", {
-    authMethod: "password",
-    username: "root",
-    password: "pw",
-  });
-  controller.maybePromptOnConnected("conn-1");
-  // 作答即消费：无论保存还是放弃，材料都不跨弹窗残留。
+  const candidate = { authMethod: "password", username: "root", password: "pw" };
+  assert.equal(controller.maybePromptOnConnected("conn-1"), false);
+  assert.equal(controller.maybePromptOnConnected("conn-1", "conn-1", candidate), true);
+  assert.equal(controller.passwordSavePrompt.value?.credType, "password");
   assert.equal(controller.answerPrompt()?.proven?.password, "pw");
   assert.equal(controller.maybePromptOnConnected("conn-1"), false);
+});
+
+test("temporary candidate is dropped when the next attempt does not use an override", async () => {
+  const { controller, credentialPrompts, flow } = flowFor(connectionRecord({ passwordSet: false }));
+  await answerTemporaryCredential(credentialPrompts, flow, {
+    authMethod: "password",
+    username: "root",
+    password: "pw",
+  });
+  // 下一次未携带凭证覆盖的新尝试作废候选材料，open 成功也不再弹保存。
+  flow.prepareOpenOptions("conn-1", { sessionId: "front-1" });
+  connectSucceeded(flow);
+  assert.equal(controller.passwordSavePrompt.value, null);
 });
 
 test("answerPrompt clears the pending prompt", () => {
@@ -322,7 +338,7 @@ test("VNC passthrough defers the prompt until the RFB connect report", () => {
   );
   assert.equal(controller.passwordSavePrompt.value, null);
   // VNC 面板在 RFB connect（认证成功）后回报，此刻才弹。
-  assert.equal(flow.handleVncRfbAuthenticated("conn-1", "front-1"), true);
+  assert.equal(flow.promoteProvenCredential("conn-1", "front-1"), true);
   assert.equal(controller.passwordSavePrompt.value?.connectionId, "conn-1");
 });
 
@@ -534,7 +550,7 @@ test("VNC passthrough offers the password typed into the RFB session", async () 
     true,
   );
   // RFB connect（认证成功）后才弹，材料就是面板里验证过的密码。
-  assert.equal(flow.handleVncRfbAuthenticated("conn-1", "front-1"), true);
+  assert.equal(flow.promoteProvenCredential("conn-1", "front-1"), true);
   assert.equal(controller.passwordSavePrompt.value?.credType, "password");
 
   const answering = flow.saveConnectionCredential("");

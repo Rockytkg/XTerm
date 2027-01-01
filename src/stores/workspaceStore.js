@@ -55,7 +55,6 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   const activeTab = ref("shell");
   const activeSessions = ref(new Set());
   const sessionInstances = shallowReactive(new Map());
-  const lastSerialBaudEvent = ref(null);
   const activeTerminalSize = ref({ cols: 0, rows: 0 });
   const connectionRuntime = createConnectionRuntime();
   const hostKeyPromptController = createHostKeyPromptController();
@@ -84,9 +83,6 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   const terminalPresentationGate = createTerminalPresentationGate();
   const proxyConfig = ref({ bindIp: "0.0.0.0", port: 3128, running: false });
   const proxyStats = ref({
-    bindIp: "0.0.0.0",
-    port: 3128,
-    running: false,
     uploadBytesTotal: 0,
     downloadBytesTotal: 0,
     uploadBytesPerSec: 0,
@@ -107,21 +103,12 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   const {
     hydrateProxy,
     startObserving: observeProxy,
-    startProxyServer,
-    stopProxyServer,
-    updateProxyServerBindIp,
-    updateProxyServerPort,
+    ...proxyActions
   } = createWorkspaceProxyModule({ proxyConfig, proxyStats });
   const {
-    clearFileTransfers,
     hydrateFileService,
     startObserving: observeFileService,
-    startFileServiceServer,
-    stopFileServiceServer,
-    updateFileServiceBindIp,
-    updateFileServiceSharedDir,
-    updateFileServiceUsername,
-    updateFileServicePassword,
+    ...fileServiceActions
   } = createWorkspaceFileServiceModule({ fileServiceConfig, fileServiceTransfers });
   let initializationPromise = null;
   let disposed = false;
@@ -365,8 +352,6 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       activeConnection.value
         ? sessionRegistry.getActiveSessionChannelId(activeConnection.value)
         : null,
-    getConnectionProtocol: (sessionId) =>
-      getConnection(sessionInstances.get(sessionId)?.connectionId)?.protocol,
   });
 
   const { recordTerminalChunk, sessionRecordings, toggleSessionRecording, closeSessionRecording } =
@@ -388,7 +373,6 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     hostKeyPromptController,
     passwordSavePromptController,
     sshCredentialPromptController,
-    lastSerialBaudEvent,
     preferences: computed(() => preferences),
     patchConnection,
     refreshConnectionList,
@@ -402,23 +386,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     waitForTerminalPresentation: terminalPresentationGate.wait,
     cancelTerminalPresentationWait: terminalPresentationGate.cancel,
   });
-  const {
-    answerHostKeyPrompt,
-    answerSshCredentialPrompt,
-    cancelSshCredentialPrompt,
-    closeSession,
-    connectTo,
-    handleBackendSessionEnded,
-    keepConnectionCredentialLocal,
-    notifyVncAuthenticated,
-    reconnectSerialAutoBaud,
-    reconnectSession,
-    removeConnection,
-    requestCredentialPrompt,
-    saveConnectionCredential,
-    selectConnection,
-    updateConnection,
-  } = sessionController;
+  // 展开只搬运 sessionController 自有属性（含 ref 本体），Pinia 仍按原方式解包 ref。
+  const { connectTo, handleBackendSessionEnded, ...sessionActions } = sessionController;
 
   const externalSessions = createWorkspaceExternalSessionController({
     connectTo,
@@ -450,6 +419,9 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   }
 
   return {
+    ...proxyActions,
+    ...fileServiceActions,
+    ...sessionActions,
     activeTerminalSize,
     activeConnection,
     activeConnectionInfo,
@@ -457,14 +429,12 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     activeRuntimeMetrics,
     activeRemoteWorkingDirectory,
     activeTab,
-    closeSession,
     connectTo,
     connectionProfiles,
     connections,
     hostKeyPrompt,
     init,
     isDark,
-    lastSerialBaudEvent,
     openSessions,
     preferences,
     resolvedTheme,
@@ -473,15 +443,10 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     fileServiceConfig,
     fileServiceTransfers,
     recordTerminalChunk,
-    reconnectSerialAutoBaud,
-    reconnectSession,
     reorderConnections,
     refreshConnectionList,
-    removeConnection,
-    requestCredentialPrompt,
     resetPreferences,
     reorderSessionTabs,
-    selectConnection,
     selectTab,
     sessionRegistry,
     markTerminalPresentationReady: terminalPresentationGate.ready,
@@ -490,23 +455,5 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     passwordSavePrompt,
     toggleSessionRecording,
     toggleTheme,
-    updateConnection,
-    startProxyServer,
-    stopProxyServer,
-    updateProxyServerBindIp,
-    updateProxyServerPort,
-    clearFileTransfers,
-    startFileServiceServer,
-    stopFileServiceServer,
-    updateFileServiceBindIp,
-    updateFileServiceSharedDir,
-    updateFileServiceUsername,
-    updateFileServicePassword,
-    answerHostKeyPrompt,
-    answerSshCredentialPrompt,
-    cancelSshCredentialPrompt,
-    keepConnectionCredentialLocal,
-    notifyVncAuthenticated,
-    saveConnectionCredential,
   };
 });

@@ -1,14 +1,13 @@
+pub(crate) use crate::terminal::{api::dto::ConnectionOpenRequest, domain::ConnectionError};
 use crate::{
     state::{AppState, ConnectionOpenScope},
-    terminal::api::dto::SshCredentialOverride,
-    terminal::domain::ProtocolKind,
+    terminal::{api::dto::SshCredentialOverride, domain::ProtocolKind},
     workspace::{connection_profile_by_id, ConnectionProfile, JumpHostHop},
 };
 use bytes::Bytes;
 use encoding_rs::Encoding;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
-use thiserror::Error;
 use tokio_serial::{SerialPort, SerialPortBuilderExt};
 
 use super::ssh_client::SharedSshSession;
@@ -67,24 +66,6 @@ pub(super) const REPLAY_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const WRITE_STALL_TIMEOUT: Duration = Duration::from_secs(8);
 
 pub(crate) type ConnectionResult<T> = Result<T, ConnectionError>;
-
-#[derive(Clone, Debug, Default)]
-pub struct ConnectionOpenRequest {
-    pub(crate) connection_id: String,
-    pub(crate) open_request_id: Option<String>,
-    pub(crate) trust_host_key: Option<bool>,
-    pub(crate) accept_host_key_once: Option<bool>,
-    pub(crate) terminal_type: Option<String>,
-    pub(crate) encoding: Option<String>,
-    pub(crate) realtime_encoding_detection: Option<bool>,
-    pub(crate) cols: Option<u32>,
-    pub(crate) rows: Option<u32>,
-    pub(crate) ssh_credential: Option<SshCredentialOverride>,
-    /// VNC 认证重试提供的密码；作为 `inline_password` 应用。
-    pub(crate) vnc_password: Option<String>,
-    /// RDP 认证重试提供的密码；作为 `inline_password` 应用。
-    pub(crate) rdp_password: Option<String>,
-}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -196,98 +177,6 @@ impl ConnectionOpenResult {
             vnc_bridge: None,
             rdp_bridge: Some(bridge),
         }
-    }
-}
-
-#[derive(Clone, Debug, Error, Serialize)]
-#[error("{code}: {detail}")]
-#[serde(rename_all = "camelCase")]
-pub struct ConnectionError {
-    pub(crate) code: &'static str,
-    pub(crate) detail: String,
-    pub(crate) retryable: bool,
-    /// 前端用于本地化错误消息的结构化参数。与 `detail` 分开存放，
-    /// 避免英文调试细节混入翻译后的用户可见文案。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) args: Option<serde_json::Value>,
-}
-
-impl ConnectionError {
-    pub(crate) fn new(code: &'static str, detail: impl Into<String>, retryable: bool) -> Self {
-        Self {
-            code,
-            detail: detail.into(),
-            retryable,
-            args: None,
-        }
-    }
-
-    pub(crate) fn with_args(
-        code: &'static str,
-        detail: impl Into<String>,
-        args: impl Into<serde_json::Value>,
-        retryable: bool,
-    ) -> Self {
-        Self {
-            code,
-            detail: detail.into(),
-            retryable,
-            args: Some(args.into()),
-        }
-    }
-
-    pub(crate) fn validation(code: &'static str, detail: impl Into<String>) -> Self {
-        Self::new(code, detail, false)
-    }
-
-    pub(crate) fn cancelled() -> Self {
-        Self::new(
-            "connection_open_cancelled",
-            "connection open was cancelled",
-            false,
-        )
-    }
-
-    pub(crate) fn connection_not_active(detail: impl Into<String>) -> Self {
-        Self::new("connection_not_active", detail, false)
-    }
-
-    pub(crate) fn is_cancelled(&self) -> bool {
-        self.code == "connection_open_cancelled"
-    }
-
-    pub(crate) fn serial_port_not_found(port_name: &str, detail: String) -> Self {
-        Self::with_args(
-            "serial_port_not_found",
-            format!("port={port_name}; {detail}"),
-            serde_json::json!({ "portName": port_name, "detail": detail }),
-            true,
-        )
-    }
-
-    pub(crate) fn serial_port_unavailable(port_name: &str, detail: String) -> Self {
-        Self::with_args(
-            "serial_port_unavailable",
-            format!("port={port_name}; {detail}"),
-            serde_json::json!({ "portName": port_name, "detail": detail }),
-            true,
-        )
-    }
-
-    pub(crate) fn internal(error: String) -> Self {
-        Self::new("internal_error", error, true)
-    }
-}
-
-impl From<String> for ConnectionError {
-    fn from(value: String) -> Self {
-        Self::internal(value)
-    }
-}
-
-impl From<&str> for ConnectionError {
-    fn from(value: &str) -> Self {
-        Self::internal(value.to_string())
     }
 }
 

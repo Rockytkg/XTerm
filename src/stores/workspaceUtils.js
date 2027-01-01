@@ -1,6 +1,3 @@
-// 错误解析已迁移到 src/services/ipc/errors.js，这里保留导出兼容。
-export { formatConnectionError } from "../services/ipc/errors";
-
 export function toFiniteOrNull(...values) {
   for (const v of values) {
     if (v === null || v === undefined) continue;

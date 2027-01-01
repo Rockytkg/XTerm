@@ -30,127 +30,122 @@ mod handshake;
 use bridge::VncSessionTransport;
 use handshake::{probe_server_handshake, ServerHandshake};
 
-pub(crate) struct VncConnectionFactory;
-
-impl VncConnectionFactory {
-    pub(crate) async fn open(
-        &self,
-        app: AppHandle,
-        state: &AppState,
-        request: ResolvedConnection,
-    ) -> ConnectionResult<ConnectionOpenResult> {
-        let host = required(request.host.as_deref(), "host")
-            .map_err(|error| {
-                ConnectionError::with_args(
-                    "vnc_host_required",
-                    error.clone(),
-                    serde_json::json!({ "detail": error }),
-                    false,
-                )
-            })?
-            .to_string();
-        let port = request.port.unwrap_or(5900);
-        let target = format!("{host}:{port}");
-        crate::logging::event("terminal.vnc", "vnc.open.start")
-            .field("target", &target)
-            .info();
-
-        let mut stream = cancelable_open(&request, async {
-            tokio::time::timeout(
-                Duration::from_millis(CONNECT_TIMEOUT_MS),
-                tokio::net::TcpStream::connect((host.as_str(), port)),
+pub(crate) async fn open_vnc_connection(
+    app: AppHandle,
+    state: &AppState,
+    request: ResolvedConnection,
+) -> ConnectionResult<ConnectionOpenResult> {
+    let host = required(request.host.as_deref(), "host")
+        .map_err(|error| {
+            ConnectionError::with_args(
+                "vnc_host_required",
+                error.clone(),
+                serde_json::json!({ "detail": error }),
+                false,
             )
-            .await
-            .map_err(|_| {
-                ConnectionError::with_args(
-                    "vnc_connect_timeout",
-                    format!("target={target}; connect timeout"),
-                    serde_json::json!({ "host": host, "port": port }),
-                    true,
-                )
-            })?
-            .map_err(|error| connect_failed_error(&target, &host, port, &error))
-        })
-        .await?;
-        stream
-            .set_nodelay(true)
-            .map_err(|error| connect_failed_error(&target, &host, port, &error))?;
-        super::util::configure_tcp_keepalive(&stream, 30);
+        })?
+        .to_string();
+    let port = request.port.unwrap_or(5900);
+    let target = format!("{host}:{port}");
+    crate::logging::event("terminal.vnc", "vnc.open.start")
+        .field("target", &target)
+        .info();
 
-        let password = resolve_vnc_password(state, &request)?;
-        let shared = request.vnc_shared.unwrap_or(true);
-        let handshake = cancelable_open(&request, async {
-            tokio::time::timeout(
-                Duration::from_millis(CONNECT_TIMEOUT_MS),
-                probe_server_handshake(&mut stream, password.as_deref(), shared, &target),
+    let mut stream = cancelable_open(&request, async {
+        tokio::time::timeout(
+            Duration::from_millis(CONNECT_TIMEOUT_MS),
+            tokio::net::TcpStream::connect((host.as_str(), port)),
+        )
+        .await
+        .map_err(|_| {
+            ConnectionError::with_args(
+                "vnc_connect_timeout",
+                format!("target={target}; connect timeout"),
+                serde_json::json!({ "host": host, "port": port }),
+                true,
             )
-            .await
-            .map_err(|_| {
-                ConnectionError::with_args(
-                    "vnc_handshake_failed",
-                    format!("target={target}; handshake timeout"),
-                    serde_json::json!({ "host": host, "port": port }),
-                    true,
-                )
-            })?
-        })
-        .await?;
+        })?
+        .map_err(|error| connect_failed_error(&target, &host, port, &error))
+    })
+    .await?;
+    stream
+        .set_nodelay(true)
+        .map_err(|error| connect_failed_error(&target, &host, port, &error))?;
+    super::util::configure_tcp_keepalive(&stream, 30);
 
-        let bridge = bind_loopback_bridge("vnc")
-            .await
-            .map_err(|error| bridge_failed_error(&error))?;
+    let password = resolve_vnc_password(state, &request)?;
+    let shared = request.vnc_shared.unwrap_or(true);
+    let handshake = cancelable_open(&request, async {
+        tokio::time::timeout(
+            Duration::from_millis(CONNECT_TIMEOUT_MS),
+            probe_server_handshake(&mut stream, password.as_deref(), shared, &target),
+        )
+        .await
+        .map_err(|_| {
+            ConnectionError::with_args(
+                "vnc_handshake_failed",
+                format!("target={target}; handshake timeout"),
+                serde_json::json!({ "host": host, "port": port }),
+                true,
+            )
+        })?
+    })
+    .await?;
 
-        let bridge_info = match &handshake {
-            ServerHandshake::Terminated(terminated) => VncBridgeInfo {
-                url: bridge.url.clone(),
-                desktop_name: Some(terminated.desktop_name.clone()),
-                width: u32::from(terminated.width),
-                height: u32::from(terminated.height),
-                auth_passthrough: false,
-            },
-            ServerHandshake::Passthrough(_) => VncBridgeInfo {
-                url: bridge.url.clone(),
-                desktop_name: None,
-                width: 0,
-                height: 0,
-                auth_passthrough: true,
-            },
-        };
+    let bridge = bind_loopback_bridge("vnc")
+        .await
+        .map_err(|error| bridge_failed_error(&error))?;
 
-        ensure_open_not_cancelled(&request)?;
-        ensure_open_current(state, &request)?;
-        let open_context = request.session_open_context();
-        let capabilities = ConnectionCapabilities::vnc();
-        let session_id = spawn_bound_session(
-            app,
-            state,
-            BoundSessionOptions {
-                session_prefix: "vnc",
-                connection_id: open_context.connection_id,
-                transport: Box::new(VncSessionTransport {
-                    listener: bridge.listener,
-                    token: bridge.token,
-                    server: stream,
-                    handshake,
-                }),
-                capabilities: capabilities.clone(),
-                codec: open_context.codec,
-                initial_data: None,
-                startup_auth: None,
-                resources: TerminalSessionResources::default(),
-            },
-        );
-        crate::logging::event("terminal.vnc", "vnc.open.success")
-            .field("target", &target)
-            .field("session_id", &session_id)
-            .field("auth_passthrough", bridge_info.auth_passthrough)
-            .info();
-        Ok(ConnectionOpenResult::connected_vnc(
-            session_id,
-            bridge_info,
-            capabilities,
-        ))
-    }
+    let bridge_info = match &handshake {
+        ServerHandshake::Terminated(terminated) => VncBridgeInfo {
+            url: bridge.url.clone(),
+            desktop_name: Some(terminated.desktop_name.clone()),
+            width: u32::from(terminated.width),
+            height: u32::from(terminated.height),
+            auth_passthrough: false,
+        },
+        ServerHandshake::Passthrough(_) => VncBridgeInfo {
+            url: bridge.url.clone(),
+            desktop_name: None,
+            width: 0,
+            height: 0,
+            auth_passthrough: true,
+        },
+    };
+
+    ensure_open_not_cancelled(&request)?;
+    ensure_open_current(state, &request)?;
+    let open_context = request.session_open_context();
+    let capabilities = ConnectionCapabilities::vnc();
+    let session_id = spawn_bound_session(
+        app,
+        state,
+        BoundSessionOptions {
+            session_prefix: "vnc",
+            connection_id: open_context.connection_id,
+            transport: Box::new(VncSessionTransport {
+                listener: bridge.listener,
+                token: bridge.token,
+                server: stream,
+                handshake,
+            }),
+            capabilities: capabilities.clone(),
+            codec: open_context.codec,
+            initial_data: None,
+            startup_auth: None,
+            resources: TerminalSessionResources::default(),
+        },
+    );
+    crate::logging::event("terminal.vnc", "vnc.open.success")
+        .field("target", &target)
+        .field("session_id", &session_id)
+        .field("auth_passthrough", bridge_info.auth_passthrough)
+        .info();
+    Ok(ConnectionOpenResult::connected_vnc(
+        session_id,
+        bridge_info,
+        capabilities,
+    ))
 }
 
 /// 解析 VNC 密码：内联密码（deep-link 或认证重试）优先于已存凭据。空密码保留为

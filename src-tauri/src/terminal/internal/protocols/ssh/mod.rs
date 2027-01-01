@@ -931,174 +931,167 @@ async fn authenticate_inner(
     ))
 }
 
-pub(crate) struct SshConnectionFactory;
-
-impl SshConnectionFactory {
-    pub(crate) async fn open(
-        &self,
-        app: AppHandle,
-        state: &AppState,
-        request: ResolvedConnection,
-    ) -> ConnectionResult<ConnectionOpenResult> {
-        let host = required(request.host.as_deref(), "host")
-            .map_err(|error| {
-                ConnectionError::with_args(
-                    "ssh_host_required",
-                    error.clone(),
-                    serde_json::json!({ "detail": error }),
-                    false,
-                )
-            })?
-            .to_string();
-        let port = request.port.unwrap_or(22);
-        log::info!(target: "ssh.connect", "opening async ssh connection to {host}:{port}");
-
-        let username = request
-            .user
-            .as_deref()
-            .filter(|v| !v.trim().is_empty())
-            .ok_or_else(|| {
-                ConnectionError::new("ssh_user_required", "SSH user is required", false)
-            })?
-            .to_string();
-        if request.auth_method.as_deref() == Some("key")
-            && !request
-                .inline_private_key
-                .as_deref()
-                .is_some_and(|key| !key.is_empty())
-            && !request
-                .saved_credential_id
-                .as_deref()
-                .is_some_and(|id| !id.trim().is_empty())
-        {
-            return Err(ConnectionError::new(
-                "ssh_credential_required",
-                "SSH key authentication requires a private key",
+pub(crate) async fn open_ssh_connection(
+    app: AppHandle,
+    state: &AppState,
+    request: ResolvedConnection,
+) -> ConnectionResult<ConnectionOpenResult> {
+    let host = required(request.host.as_deref(), "host")
+        .map_err(|error| {
+            ConnectionError::with_args(
+                "ssh_host_required",
+                error.clone(),
+                serde_json::json!({ "detail": error }),
                 false,
-            ));
+            )
+        })?
+        .to_string();
+    let port = request.port.unwrap_or(22);
+    log::info!(target: "ssh.connect", "opening async ssh connection to {host}:{port}");
+
+    let username = request
+        .user
+        .as_deref()
+        .filter(|v| !v.trim().is_empty())
+        .ok_or_else(|| ConnectionError::new("ssh_user_required", "SSH user is required", false))?
+        .to_string();
+    if request.auth_method.as_deref() == Some("key")
+        && !request
+            .inline_private_key
+            .as_deref()
+            .is_some_and(|key| !key.is_empty())
+        && !request
+            .saved_credential_id
+            .as_deref()
+            .is_some_and(|id| !id.trim().is_empty())
+    {
+        return Err(ConnectionError::new(
+            "ssh_credential_required",
+            "SSH key authentication requires a private key",
+            false,
+        ));
+    }
+    let auth = resolve_ssh_auth(state, &request)?;
+    let trusted_fingerprint = state.store().host_key(&request.id).ok().flatten();
+    let accept_once_trusted =
+        state.has_host_key_trusted_once_for_connection(&request.id, &host, port);
+    let trusted_fp_for_task = if accept_once_trusted {
+        state
+            .trusted_once_fingerprint_for_connection(&request.id, &host, port)
+            .or(trusted_fingerprint)
+    } else {
+        trusted_fingerprint
+    };
+
+    let trust_host_key = request.trust_host_key.unwrap_or(false);
+    let accept_host_key_once = request.accept_host_key_once.unwrap_or(false);
+    let term = normalize_terminal_type(request.terminal_type.as_deref());
+    let cols = request.cols.unwrap_or(80).clamp(1, 1_000);
+    let rows = request.rows.unwrap_or(24).clamp(1, 1_000);
+
+    // 确认只对展示该指纹的握手有效。过期后必须重新发起连接和确认。
+    let connected = if trust_host_key || accept_host_key_once {
+        let request_id = request.open_request_id.as_deref().unwrap_or(&request.id);
+        let pending = request
+            .open_scope
+            .as_ref()
+            .and_then(|scope| state.take_ssh_challenge(request_id, scope))
+            .ok_or_else(|| {
+                ConnectionError::connection_not_active("SSH host key challenge expired")
+            })?;
+        if pending.host != host || pending.port != port {
+            pending.disconnect("host key decision did not match");
+            return Err(ConnectionError::connection_not_active("SSH target changed"));
         }
-        let auth = resolve_ssh_auth(state, &request)?;
-        let trusted_fingerprint = state.store().host_key(&request.id).ok().flatten();
-        let accept_once_trusted =
-            state.has_host_key_trusted_once_for_connection(&request.id, &host, port);
-        let trusted_fp_for_task = if accept_once_trusted {
-            state
-                .trusted_once_fingerprint_for_connection(&request.id, &host, port)
-                .or(trusted_fingerprint)
-        } else {
-            trusted_fingerprint
-        };
-
-        let trust_host_key = request.trust_host_key.unwrap_or(false);
-        let accept_host_key_once = request.accept_host_key_once.unwrap_or(false);
-        let term = normalize_terminal_type(request.terminal_type.as_deref());
-        let cols = request.cols.unwrap_or(80).clamp(1, 1_000);
-        let rows = request.rows.unwrap_or(24).clamp(1, 1_000);
-
-        // 确认只对展示该指纹的握手有效。过期后必须重新发起连接和确认。
-        let connected = if trust_host_key || accept_host_key_once {
-            let request_id = request.open_request_id.as_deref().unwrap_or(&request.id);
-            let pending = request
-                .open_scope
-                .as_ref()
-                .and_then(|scope| state.take_ssh_challenge(request_id, scope))
-                .ok_or_else(|| {
-                    ConnectionError::connection_not_active("SSH host key challenge expired")
-                })?;
-            if pending.host != host || pending.port != port {
-                pending.disconnect("host key decision did not match");
-                return Err(ConnectionError::connection_not_active("SSH target changed"));
-            }
-            cancelable_open(
+        cancelable_open(
+            &request,
+            connect_pending_ssh_async(*pending, &username, auth, &term, cols, rows),
+        )
+        .await?
+    } else {
+        let allow_legacy_algorithms = request.ssh_allow_legacy_algorithms.unwrap_or(false);
+        match cancelable_open(
+            &request,
+            connect_new_ssh_session(
+                &app,
+                state,
                 &request,
-                connect_pending_ssh_async(*pending, &username, auth, &term, cols, rows),
-            )
-            .await?
-        } else {
-            let allow_legacy_algorithms = request.ssh_allow_legacy_algorithms.unwrap_or(false);
-            match cancelable_open(
-                &request,
-                connect_new_ssh_session(
-                    &app,
-                    state,
-                    &request,
-                    SshConnectParams {
-                        host,
-                        port,
-                        username,
-                        auth,
-                        term,
-                        cols,
-                        rows,
-                        trusted_fingerprint: trusted_fp_for_task,
-                        allow_legacy_algorithms,
-                    },
-                ),
-            )
-            .await?
-            {
-                SshOpenResolution::Connected(connected) => connected,
-                SshOpenResolution::HostKeyPrompt(prompt) => return Ok(prompt),
-            }
-        };
+                SshConnectParams {
+                    host,
+                    port,
+                    username,
+                    auth,
+                    term,
+                    cols,
+                    rows,
+                    trusted_fingerprint: trusted_fp_for_task,
+                    allow_legacy_algorithms,
+                },
+            ),
+        )
+        .await?
+        {
+            SshOpenResolution::Connected(connected) => connected,
+            SshOpenResolution::HostKeyPrompt(prompt) => return Ok(prompt),
+        }
+    };
 
-        if trust_host_key {
-            if let Err(error) = save_host_key(state, &request.id, &connected.fingerprint) {
-                log::error!(
-                    target: "ssh.connect",
-                    "failed to persist trusted SSH host key for connection {}: {error}",
-                    request.id
-                );
-            }
-        } else if accept_host_key_once {
-            state.trust_host_key_once_for_connection(
-                &request.id,
-                &connected.host,
-                connected.port,
-                &connected.fingerprint,
+    if trust_host_key {
+        if let Err(error) = save_host_key(state, &request.id, &connected.fingerprint) {
+            log::error!(
+                target: "ssh.connect",
+                "failed to persist trusted SSH host key for connection {}: {error}",
+                request.id
             );
         }
-
-        let open_context = request.session_open_context();
-        ensure_open_current(state, &request)?;
-        // 运行时指标默认开启；会话选项可关闭——仅支持单通道 shell 的设备
-        //（部分交换机）会在 exec 探测时被远端断开整个会话。
-        let mut capabilities = ConnectionCapabilities::ssh();
-        capabilities.metrics = request.runtime_metrics.unwrap_or(true);
-        let shared_session = Arc::new(connected.session);
-        let session_id = spawn_bound_session(
-            app.clone(),
-            state,
-            BoundSessionOptions {
-                session_prefix: "ssh",
-                connection_id: open_context.connection_id,
-                transport: Box::new(SshSessionTransport {
-                    transport: SshShellTransport {
-                        session: shared_session.clone(),
-                        channel: connected.channel,
-                        early_data: connected.early_data,
-                    },
-                    initial_size: TerminalSize { cols, rows },
-                }),
-                capabilities: capabilities.clone(),
-                codec: open_context.codec,
-                initial_data: None,
-                startup_auth: None,
-                resources: TerminalSessionResources::ssh(shared_session, connected.chain_sessions),
-            },
+    } else if accept_host_key_once {
+        state.trust_host_key_once_for_connection(
+            &request.id,
+            &connected.host,
+            connected.port,
+            &connected.fingerprint,
         );
-        log::info!(
-            target: "ssh.connect",
-            "validated async SSH connection '{}' to {}:{}",
-            session_id,
-            connected.host,
-            connected.port
-        );
-        Ok(ConnectionOpenResult::connected_shell(
-            session_id,
-            capabilities,
-        ))
     }
+
+    let open_context = request.session_open_context();
+    ensure_open_current(state, &request)?;
+    // 运行时指标默认开启；会话选项可关闭——仅支持单通道 shell 的设备
+    //（部分交换机）会在 exec 探测时被远端断开整个会话。
+    let mut capabilities = ConnectionCapabilities::ssh();
+    capabilities.metrics = request.runtime_metrics.unwrap_or(true);
+    let shared_session = Arc::new(connected.session);
+    let session_id = spawn_bound_session(
+        app.clone(),
+        state,
+        BoundSessionOptions {
+            session_prefix: "ssh",
+            connection_id: open_context.connection_id,
+            transport: Box::new(SshSessionTransport {
+                transport: SshShellTransport {
+                    session: shared_session.clone(),
+                    channel: connected.channel,
+                    early_data: connected.early_data,
+                },
+                initial_size: TerminalSize { cols, rows },
+            }),
+            capabilities: capabilities.clone(),
+            codec: open_context.codec,
+            initial_data: None,
+            startup_auth: None,
+            resources: TerminalSessionResources::ssh(shared_session, connected.chain_sessions),
+        },
+    );
+    log::info!(
+        target: "ssh.connect",
+        "validated async SSH connection '{}' to {}:{}",
+        session_id,
+        connected.host,
+        connected.port
+    );
+    Ok(ConnectionOpenResult::connected_shell(
+        session_id,
+        capabilities,
+    ))
 }
 
 #[cfg(test)]

@@ -34,7 +34,7 @@ use tokio::{
 };
 
 use crate::{
-    elevated::{self, BindSpec, BoundSocket, ServiceRule},
+    elevated::{self, BindSpec, ServiceRule},
     firewall::{self, FirewallProtocol},
     logging,
     proxy::models::{emit_proxy_stats, ProxyConfig, ProxySharedState},
@@ -69,39 +69,14 @@ impl ProxyRuntimeHandle {
     }
 }
 
-struct ProxyRequestHandler {
+#[derive(Clone)]
+struct ProxyConnContext {
     peer_addr: SocketAddr,
-    request: Request<Incoming>,
     client: Client<HttpConnector, ProxyBody>,
     shared: Arc<ProxySharedState>,
     shutdown_rx: watch::Receiver<bool>,
     task_tx: mpsc::Sender<ProxyTask>,
     connection_slot: Arc<OwnedSemaphorePermit>,
-}
-
-impl ProxyRequestHandler {
-    async fn handle(self) -> Response<ProxyBody> {
-        if self.request.method() == Method::CONNECT {
-            return handle_connect_request(
-                self.peer_addr,
-                self.request,
-                self.shared,
-                self.shutdown_rx,
-                self.task_tx,
-                self.connection_slot,
-            )
-            .await;
-        }
-
-        forward_http_request(
-            self.peer_addr,
-            self.request,
-            self.client,
-            self.shared,
-            self.shutdown_rx,
-        )
-        .await
-    }
 }
 
 pub(crate) async fn start_runtime(
@@ -110,7 +85,7 @@ pub(crate) async fn start_runtime(
     bind_ip: String,
 ) -> Result<ProxyRuntimeHandle, String> {
     let bind_addr = parse_bind_address(&bind_ip, port)?;
-    let listener = match elevated::bind_service_sockets(
+    let std_listener = elevated::bind_service_sockets(
         ServiceRule {
             prefix: "XTerm Proxy",
             action: "proxy.firewall.allow",
@@ -124,12 +99,9 @@ pub(crate) async fn start_runtime(
     .into_iter()
     .next()
     .ok_or_else(|| "The proxy listener was not created.".to_string())?
-    {
-        BoundSocket::Tcp(listener) => {
-            TcpListener::from_std(listener).map_err(|error| format_bind_error(bind_addr, error))?
-        }
-        BoundSocket::Udp(_) => return Err("The proxy listener protocol was invalid.".to_string()),
-    };
+    .into_tcp()?;
+    let listener = TcpListener::from_std(std_listener)
+        .map_err(|error| elevated::format_bind_error(bind_addr, &error, "proxy"))?;
 
     let shared = ProxySharedState::new();
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -175,8 +147,23 @@ pub(crate) async fn start_runtime(
 
 pub(crate) async fn stop_runtime(runtime: ProxyRuntimeHandle, port: u16) -> Result<(), String> {
     let _ = runtime.shutdown_tx.send(true);
-    await_runtime_task("proxy.accept", runtime.accept_task).await;
-    await_runtime_task("proxy.stats", runtime.stats_task).await;
+    for (name, task) in [
+        ("proxy.accept", runtime.accept_task),
+        ("proxy.stats", runtime.stats_task),
+    ] {
+        let error =
+            match crate::runtime_task::await_runtime_task(task, PROXY_TASK_DRAIN_TIMEOUT).await {
+                crate::runtime_task::RuntimeTaskOutcome::Completed => continue,
+                crate::runtime_task::RuntimeTaskOutcome::JoinFailed(error) => error.to_string(),
+                crate::runtime_task::RuntimeTaskOutcome::TimedOut => {
+                    "timed out waiting for runtime task".to_string()
+                }
+            };
+        logging::event("proxy.runtime", "proxy.task.join_failed")
+            .field("task", name)
+            .field("error", error)
+            .warn();
+    }
     firewall::remove_service_ports_rule(
         "XTerm Proxy",
         "proxy.firewall.remove",
@@ -335,17 +322,25 @@ async fn serve_client(
     task_tx: mpsc::Sender<ProxyTask>,
     connection_slot: Arc<OwnedSemaphorePermit>,
 ) -> Result<(), String> {
-    let mut connection_shutdown = shutdown_rx.clone();
+    let context = ProxyConnContext {
+        peer_addr,
+        client,
+        shared,
+        shutdown_rx,
+        task_tx,
+        connection_slot,
+    };
+    let mut connection_shutdown = context.shutdown_rx.clone();
     let service = service_fn(move |request| {
-        handle_proxy_request(
-            peer_addr,
-            request,
-            client.clone(),
-            shared.clone(),
-            shutdown_rx.clone(),
-            task_tx.clone(),
-            connection_slot.clone(),
-        )
+        let context = context.clone();
+        async move {
+            let response = if request.method() == Method::CONNECT {
+                handle_connect_request(context, request).await
+            } else {
+                forward_http_request(context, request).await
+            };
+            Ok::<_, Infallible>(response)
+        }
     });
 
     let connection = hyper::server::conn::http1::Builder::new()
@@ -368,36 +363,18 @@ async fn serve_client(
     }
 }
 
-async fn handle_proxy_request(
-    peer_addr: SocketAddr,
+async fn handle_connect_request(
+    context: ProxyConnContext,
     request: Request<Incoming>,
-    client: Client<HttpConnector, ProxyBody>,
-    shared: Arc<ProxySharedState>,
-    shutdown_rx: watch::Receiver<bool>,
-    task_tx: mpsc::Sender<ProxyTask>,
-    connection_slot: Arc<OwnedSemaphorePermit>,
-) -> Result<Response<ProxyBody>, Infallible> {
-    Ok(ProxyRequestHandler {
+) -> Response<ProxyBody> {
+    let ProxyConnContext {
         peer_addr,
-        request,
-        client,
         shared,
         shutdown_rx,
         task_tx,
         connection_slot,
-    }
-    .handle()
-    .await)
-}
-
-async fn handle_connect_request(
-    peer_addr: SocketAddr,
-    request: Request<Incoming>,
-    shared: Arc<ProxySharedState>,
-    shutdown_rx: watch::Receiver<bool>,
-    task_tx: mpsc::Sender<ProxyTask>,
-    connection_slot: Arc<OwnedSemaphorePermit>,
-) -> Response<ProxyBody> {
+        ..
+    } = context;
     let Some(authority) = request.uri().authority().cloned() else {
         return text_response(StatusCode::BAD_REQUEST, "CONNECT target is missing.");
     };
@@ -481,12 +458,16 @@ async fn tunnel_connect(
 }
 
 async fn forward_http_request(
-    peer_addr: SocketAddr,
+    context: ProxyConnContext,
     request: Request<Incoming>,
-    client: Client<HttpConnector, ProxyBody>,
-    shared: Arc<ProxySharedState>,
-    mut shutdown_rx: watch::Receiver<bool>,
 ) -> Response<ProxyBody> {
+    let ProxyConnContext {
+        peer_addr,
+        client,
+        shared,
+        mut shutdown_rx,
+        ..
+    } = context;
     let forward_uri = match resolve_forward_uri(&request) {
         Ok(uri) => uri,
         Err(error) => return text_response(StatusCode::BAD_REQUEST, &error),
@@ -740,20 +721,6 @@ async fn drain_proxy_tasks(mut tasks: JoinSet<()>, mut task_rx: mpsc::Receiver<P
     }
 }
 
-async fn await_runtime_task(name: &'static str, task: tauri::async_runtime::JoinHandle<()>) {
-    use crate::runtime_task::RuntimeTaskOutcome;
-    let error = match crate::runtime_task::await_runtime_task(task, PROXY_TASK_DRAIN_TIMEOUT).await
-    {
-        RuntimeTaskOutcome::Completed => return,
-        RuntimeTaskOutcome::JoinFailed(error) => error.to_string(),
-        RuntimeTaskOutcome::TimedOut => "timed out waiting for runtime task".to_string(),
-    };
-    logging::event("proxy.runtime", "proxy.task.join_failed")
-        .field("task", name)
-        .field("error", error)
-        .warn();
-}
-
 fn log_proxy_task_result(task: &'static str, result: Result<(), tokio::task::JoinError>) {
     if let Err(error) = result {
         logging::event("proxy.runtime", "proxy.task.join_failed")
@@ -826,26 +793,10 @@ async fn copy_tunnel(
 }
 
 fn parse_bind_address(bind_ip: &str, port: u16) -> Result<SocketAddr, String> {
-    let ip = bind_ip
-        .parse()
-        .map_err(|_| format!("invalid bind IP address '{bind_ip}'"))?;
-    Ok(SocketAddr::new(ip, port))
-}
-
-fn format_bind_error(bind_addr: SocketAddr, error: std::io::Error) -> String {
-    match error.kind() {
-        std::io::ErrorKind::AddrInUse => {
-            format!(
-                "Port {} is already in use on {}.",
-                bind_addr.port(),
-                bind_addr.ip()
-            )
-        }
-        std::io::ErrorKind::PermissionDenied => {
-            format!("The proxy could not bind to {bind_addr} because access was denied.")
-        }
-        _ => format!("Failed to bind the proxy to {bind_addr}: {error}"),
-    }
+    Ok(SocketAddr::new(
+        crate::network_interface::validate_bind_ip(bind_ip)?,
+        port,
+    ))
 }
 
 fn box_error(

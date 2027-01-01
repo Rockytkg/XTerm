@@ -17,6 +17,7 @@ import { useWorkspaceSidebar } from "./useWorkspaceSidebar";
 import { useWorkspaceUiStore } from "../stores/workspaceUiStore";
 import { createLogger } from "../utils/logger";
 import { connectionCan } from "../utils/connectionCapabilities";
+import { formatConnectionError } from "../services/ipc/errors.js";
 import { openScriptRunPicker } from "../services/scripting/scriptRunPicker";
 import { focusTerminal } from "../services/scripting/bridges";
 
@@ -60,7 +61,6 @@ export function useWorkspaceShellController({
   activeConnection,
   activeConnectionInfo,
   activeTab,
-  lastSerialBaudEvent,
   preferences,
   sessionRecordings,
   sessionTabs,
@@ -164,35 +164,6 @@ export function useWorkspaceShellController({
     },
   );
 
-  watch(
-    () => lastSerialBaudEvent.value,
-    (event) => {
-      const pending = pendingSerialRedetect.value;
-      if (!pending || !event || pending.connectionId !== event.connectionId) return;
-
-      if (event.error) {
-        updateToast(pending.toastId, {
-          type: "error",
-          title: t("notifications.serialBaudFailed"),
-          message: event.error,
-        });
-      } else if (event.confirmed) {
-        updateToast(pending.toastId, {
-          type: "success",
-          title: t("notifications.serialBaudSucceeded"),
-          message: "",
-        });
-      } else {
-        updateToast(pending.toastId, {
-          type: "warning",
-          title: t("notifications.serialBaudUnconfirmed"),
-          message: t("notifications.serialBaudUnconfirmedDesc", { baud: event.baudRate }),
-        });
-      }
-      pendingSerialRedetect.value = null;
-    },
-  );
-
   function onConnectTo(id) {
     logger.info("connection.open.requested", { connectionId: id });
     connectTo(id, { preserveActiveTab: activeTab.value === "sftp" });
@@ -233,17 +204,11 @@ export function useWorkspaceShellController({
     return focusTerminal(sessionId);
   }
 
-  function redetectActiveSerialBaud() {
-    // 已有待确认的检测：再次触发会覆盖 pending 记录，使旧 loading toast 悬挂到兜底超时。
+  async function redetectActiveSerialBaud() {
+    // 首个 await 前同步占位，阻止并发重入覆盖 loading toast；结果直接由 Promise 收敛。
     if (pendingSerialRedetect.value) return;
     const sessionId = activeConnectionInfo.value?.id || activeConnection.value;
     const connectionId = activeConnectionInfo.value?.connectionId || activeConnection.value;
-    const started = reconnectSerialAutoBaud(connectionId);
-    if (!started) {
-      showToast({ type: "error", title: t("notifications.serialBaudUnavailable") });
-      return;
-    }
-
     const toastId = showToast({
       type: "loading",
       title: t("notifications.serialBaudDetecting"),
@@ -251,9 +216,40 @@ export function useWorkspaceShellController({
     });
     pendingSerialRedetect.value = { connectionId, toastId };
 
-    // 状态栏按钮会抢走焦点；通知渲染和 pending 状态更新完成后，焦点最终交还
-    // 给点击时捕获的终端，避免异步检测期间切换会话后误聚焦另一个终端。
+    // 状态栏按钮会抢走焦点；先立即交还一次，结束后在 finally 再兜底恢复。
     restoreTerminalFocus(sessionId);
+    try {
+      const result = await reconnectSerialAutoBaud(connectionId);
+      if (!result) {
+        updateToast(toastId, {
+          type: "error",
+          title: t("notifications.serialBaudUnavailable"),
+          message: "",
+        });
+      } else if (result.confirmed) {
+        updateToast(toastId, {
+          type: "success",
+          title: t("notifications.serialBaudSucceeded"),
+          message: "",
+        });
+      } else {
+        updateToast(toastId, {
+          type: "warning",
+          title: t("notifications.serialBaudUnconfirmed"),
+          message: t("notifications.serialBaudUnconfirmedDesc", { baud: result.baudRate }),
+        });
+      }
+    } catch (error) {
+      const details = formatConnectionError(error);
+      updateToast(toastId, {
+        type: "error",
+        title: t("notifications.serialBaudFailed"),
+        message: details.detail || details.message || String(error),
+      });
+    } finally {
+      pendingSerialRedetect.value = null;
+      restoreTerminalFocus(sessionId);
+    }
   }
 
   async function toggleActiveSessionRecording() {
@@ -301,7 +297,7 @@ export function useWorkspaceShellController({
       toggleRightSidebarView(PANEL_VIEW_BY_ACTION[actionId]);
       return;
     }
-    quickActions[actionId]?.();
+    return quickActions[actionId]?.();
   }
 
   return {

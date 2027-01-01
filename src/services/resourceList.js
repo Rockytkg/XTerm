@@ -1,5 +1,5 @@
 import { computed, ref } from "vue";
-import { invokeDetailedIpc } from "./ipc/core.js";
+import { invokeIpc } from "./ipc/core.js";
 
 const PERSIST_DEBOUNCE_MS = 300;
 
@@ -22,7 +22,7 @@ export function createResourceList({
 
   async function loadOnce() {
     try {
-      const raw = await invokeDetailedIpc(
+      const raw = await invokeIpc(
         "resource_get",
         { resource },
         {
@@ -63,11 +63,7 @@ export function createResourceList({
     const request = persistChain
       .catch(() => {})
       .then(() =>
-        invokeDetailedIpc(
-          "resource_save",
-          { resource, value },
-          { summarizePayload: () => ({ resource }) },
-        ),
+        invokeIpc("resource_save", { resource, value }, { summarizePayload: () => ({ resource }) }),
       );
     persistChain = request;
     return request;

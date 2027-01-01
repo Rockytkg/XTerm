@@ -9,6 +9,7 @@ import {
 } from "../services/fileService";
 import { observeFileServiceConfig, observeFileTransfers } from "../events/fileServiceEventBus";
 import { createLogger } from "../utils/logger";
+import { createConfigMutator } from "./configMutationRunner";
 
 const logger = createLogger("frontend.workspace.file_service");
 
@@ -39,16 +40,18 @@ function transferMetrics(existing, payload) {
 }
 
 export function createWorkspaceFileServiceModule({ fileServiceConfig, fileServiceTransfers }) {
-  let configRevision = 0;
-  let mutationChain = Promise.resolve();
-  let pendingMutations = 0;
+  const { beginExternalUpdate, currentRevision, isStale, mutate } = createConfigMutator({
+    applyConfig: applyFileServiceConfig,
+    reconcile: async () => applyFileServiceConfig(await getFileServiceConfig()),
+    scope: "file_service",
+  });
 
   async function hydrateFileService() {
     logger.debug("file_service.hydrate.start");
-    const revision = configRevision;
+    const revision = currentRevision();
     try {
       const config = await getFileServiceConfig();
-      if (revision !== configRevision || pendingMutations > 0) return;
+      if (isStale(revision)) return;
       applyFileServiceConfig(config);
       logger.info("file_service.hydrate.success", {
         running: fileServiceConfig.value.running,
@@ -65,29 +68,7 @@ export function createWorkspaceFileServiceModule({ fileServiceConfig, fileServic
     // 防御性剥离 password 字段，确保明文永远不进入 Pinia。
     const { password: _password, ...snapshot } = config || {};
     fileServiceConfig.value = snapshot;
-    return config;
-  }
-
-  function mutateFileService(operation) {
-    configRevision += 1;
-    pendingMutations += 1;
-    const run = async () => {
-      try {
-        return applyFileServiceConfig(await operation());
-      } catch (error) {
-        try {
-          applyFileServiceConfig(await getFileServiceConfig());
-        } catch (refreshError) {
-          logger.error("file_service.reconcile.failed", refreshError);
-        }
-        throw error;
-      } finally {
-        pendingMutations -= 1;
-      }
-    };
-    const result = mutationChain.then(run, run);
-    mutationChain = result.catch(() => undefined);
-    return result;
+    return snapshot;
   }
 
   function startFileServiceServer(protocol) {
@@ -96,29 +77,29 @@ export function createWorkspaceFileServiceModule({ fileServiceConfig, fileServic
       bindIp: fileServiceConfig.value.bindIp,
       sharedDir: fileServiceConfig.value.sharedDir,
     };
-    return mutateFileService(() => startFileService(request));
+    return mutate(() => startFileService(request));
   }
 
   function stopFileServiceServer() {
-    return mutateFileService(stopFileService);
+    return mutate(stopFileService);
   }
 
   function updateFileServiceBindIp(bindIp) {
-    return mutateFileService(() => setFileServiceBindIp(bindIp));
+    return mutate(() => setFileServiceBindIp(bindIp));
   }
 
   function updateFileServiceSharedDir(sharedDir) {
-    return mutateFileService(() => setFileServiceSharedDir(sharedDir));
+    return mutate(() => setFileServiceSharedDir(sharedDir));
   }
 
   function updateFileServiceUsername(username) {
-    return mutateFileService(() => setFileServiceCredentials(username));
+    return mutate(() => setFileServiceCredentials(username));
   }
 
   function updateFileServicePassword(password) {
     // file_service_set_password 直接返回 FileServicePublicConfig 快照（含 passwordSet），
-    // 与 mutateFileService 的其他操作一样无需再拉取。
-    return mutateFileService(() => setFileServicePassword(password));
+    // 与其他配置写操作一样无需再拉取。
+    return mutate(() => setFileServicePassword(password));
   }
 
   function applyTransfer(payload) {
@@ -166,9 +147,7 @@ export function createWorkspaceFileServiceModule({ fileServiceConfig, fileServic
     const results = await Promise.allSettled([
       observeFileTransfers(applyTransfer),
       observeFileServiceConfig((config) => {
-        if (pendingMutations > 0) return;
-        configRevision += 1;
-        applyFileServiceConfig(config);
+        if (beginExternalUpdate()) applyFileServiceConfig(config);
       }),
     ]);
     const failed = results.find((result) => result.status === "rejected");

@@ -1,45 +1,29 @@
 use std::str::FromStr;
 
-use redb::{ReadableDatabase, ReadableTable};
+use redb::ReadableTable;
 
 use super::schema::SETTINGS;
 use super::Store;
 
 impl Store {
-    pub fn log_level(&self) -> Result<Option<String>, String> {
-        self.setting_value("logLevel")
-    }
-
-    pub fn set_log_level(&self, level: &str) -> Result<(), String> {
-        self.set_setting("logLevel", level)
-    }
-
     pub fn setting_value(&self, key: &str) -> Result<Option<String>, String> {
-        let read_txn = self
-            .database
-            .begin_read()
-            .map_err(|error| format!("failed to start settings read transaction: {error}"))?;
-        let table = read_txn
-            .open_table(SETTINGS)
-            .map_err(|error| format!("failed to open settings table: {error}"))?;
-        table
-            .get(key)
-            .map(|value| value.map(|guard| guard.value().to_string()))
-            .map_err(|error| format!("failed to read setting '{key}': {error}"))
+        self.with_read_table(SETTINGS, "settings", |table| {
+            table
+                .get(key)
+                .map(|value| value.map(|guard| guard.value().to_string()))
+                .map_err(|error| format!("failed to read setting '{key}': {error}"))
+        })
     }
 
     pub fn reset_preferences(&self) -> Result<AppPreferences, String> {
-        let txn = self.database.begin_write().map_err(|e| e.to_string())?;
-        {
-            let mut table = txn.open_table(SETTINGS).map_err(|e| e.to_string())?;
+        self.with_write_table(SETTINGS, "preferences reset", |table| {
             for &key in PREFERENCE_KEYS {
                 table
                     .remove(key)
                     .map_err(|e| format!("failed to reset '{key}': {e}"))?;
             }
-        }
-        txn.commit()
-            .map_err(|e| format!("failed to reset preferences: {e}"))?;
+            Ok(())
+        })?;
         Ok(AppPreferences::default())
     }
 
@@ -50,23 +34,14 @@ impl Store {
     /// 在单个事务中写入多个设置，避免中途失败或崩溃留下只生效一半的配置组合
     /// （例如新代理端口搭配旧绑定 IP）。
     pub fn set_settings(&self, entries: &[(&str, &str)]) -> Result<(), String> {
-        let write_txn = self
-            .database
-            .begin_write()
-            .map_err(|error| format!("failed to start settings write transaction: {error}"))?;
-        {
-            let mut table = write_txn
-                .open_table(SETTINGS)
-                .map_err(|error| format!("failed to open settings table: {error}"))?;
+        self.with_write_table(SETTINGS, "settings", |table| {
             for (key, value) in entries {
                 table
                     .insert(*key, *value)
                     .map_err(|error| format!("failed to save setting '{key}': {error}"))?;
             }
-        }
-        write_txn
-            .commit()
-            .map_err(|error| format!("failed to commit settings: {error}"))
+            Ok(())
+        })
     }
 }
 
@@ -95,15 +70,15 @@ macro_rules! define_preference_mappings {
 
         impl Store {
             pub fn preferences(&self) -> Result<AppPreferences, String> {
-                let txn = self.database.begin_read().map_err(|e| e.to_string())?;
-                let table = txn.open_table(SETTINGS).map_err(|e| e.to_string())?;
-                let mut prefs = AppPreferences::default();
-                $(
-                    if let Some(value) = table.get($key).map_err(|e| format!("failed to read '{}': {e}", $key))? {
-                        prefs.$field = parse_setting($key, value.value(), prefs.$field);
-                    }
-                )*
-                Ok(prefs)
+                self.with_read_table(SETTINGS, "settings", |table| {
+                    let mut prefs = AppPreferences::default();
+                    $(
+                        if let Some(value) = table.get($key).map_err(|e| format!("failed to read '{}': {e}", $key))? {
+                            prefs.$field = parse_setting($key, value.value(), prefs.$field);
+                        }
+                    )*
+                    Ok(prefs)
+                })
             }
         }
     };
@@ -192,6 +167,9 @@ mod tests {
         assert_eq!(changed.ui_font_size, prefs.ui_font_size);
         store.reset_preferences().unwrap();
         assert!(store.preferences().unwrap().proxy_toolbar_enabled);
-        assert_eq!(store.log_level().unwrap().as_deref(), Some("debug"));
+        assert_eq!(
+            store.setting_value("logLevel").unwrap().as_deref(),
+            Some("debug")
+        );
     }
 }

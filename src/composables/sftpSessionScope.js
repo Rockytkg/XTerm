@@ -1,6 +1,6 @@
 import { connectionCan } from "../utils/connectionCapabilities";
 
-// SFTP 会话标识与失效守卫，browser 与 open-files 共用：
+// SFTP 会话标识与失效守卫，由 SftpPanel 创建一次后传给各 SFTP composable 共用：
 // 异步响应回来时据此丢弃已切换/已销毁会话的结果，避免串会话写入。
 export function createSftpSessionScope(props) {
   let disposed = false;

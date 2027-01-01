@@ -7,7 +7,8 @@ const sftpMockUrl = `data:text/javascript,${encodeURIComponent(`
   export function resetMockSftpState() {
     mockSftpState.calls.length = 0;
   }
-  export async function listRemoteSftp() {
+  export async function listRemoteSftp(...args) {
+    mockSftpState.calls.push({ name: "listRemoteSftp", args });
     return { entries: [] };
   }
   export async function renameRemoteSftp(...args) {
@@ -201,15 +202,17 @@ function mountMoveDrag(options) {
 function createHarness() {
   const entry = { name: "file.txt", path: "/a/file.txt", kind: "file", size: 1 };
   const row = sourceRow(entry);
-  const props = { visible: true, connection: { id: "c1" }, sessionId: "s1" };
-  const remoteFileMapForPath = mock.fn(async () => new Map());
+  const props = {
+    visible: true,
+    connection: { id: "c1", capabilities: { sftp: true } },
+    sessionId: "s1",
+  };
   const options = {
     props,
     remotePath: ref("/a"),
     remoteParent: ref("/"),
     remoteFiles: ref([entry]),
     remoteFileByName: ref(new Map()),
-    remoteFileMapForPath,
     refreshCurrentDirectoryIncremental: mock.fn(async () => undefined),
     selectedNames: ref(new Set()),
     inlineEdit: ref({ active: false }),
@@ -221,7 +224,7 @@ function createHarness() {
   };
   const api = mountMoveDrag(options);
   api.tableBodyRef.value = { contains: (candidate) => candidate === row };
-  return { api, entry, props, remoteFileMapForPath, row };
+  return { api, entry, props, row };
 }
 
 function beginDrag(api, row) {
@@ -260,8 +263,12 @@ test.after(() => {
   else globalThis.document = originalDocument;
 });
 
+function listRemoteCalls() {
+  return mockSftpState.calls.filter((call) => call.name === "listRemoteSftp");
+}
+
 test("mouseup 在 flush 前采用最终坐标提交并抑制同次合成 click", async () => {
-  const { api, remoteFileMapForPath, row } = createHarness();
+  const { api, row } = createHarness();
   const staleTarget = directoryRow("/stale");
   const finalTarget = directoryRow("/final");
   pointResolver = (x) => (x === 10 ? staleTarget : finalTarget);
@@ -273,7 +280,8 @@ test("mouseup 在 flush 前采用最终坐标提交并抑制同次合成 click",
   await settle();
 
   assert.equal(windowStub.frames.size, 0);
-  assert.equal(remoteFileMapForPath.mock.calls[0].arguments[0], "/final");
+  assert.equal(listRemoteCalls().length, 1);
+  assert.deepEqual(listRemoteCalls()[0].args, ["c1", "s1", "/final"]);
   const rename = mockSftpState.calls.find((call) => call.name === "renameRemoteSftp");
   assert.deepEqual(rename.args, ["c1", "s1", "/a/file.txt", "/final", "file.txt", "create"]);
 
@@ -303,7 +311,7 @@ test("长按等待期间重连不会激活旧条目的拖动", () => {
 });
 
 test("拖放开始后的重连不会把旧移动提交到新 session", async () => {
-  const { api, props, remoteFileMapForPath, row } = createHarness();
+  const { api, props, row } = createHarness();
   pointResolver = () => directoryRow("/final");
   beginDrag(api, row);
 
@@ -311,7 +319,7 @@ test("拖放开始后的重连不会把旧移动提交到新 session", async () 
   windowStub.dispatch("mouseup", mouseEvent({ clientX: 20, clientY: 20 }));
   await settle();
 
-  assert.equal(remoteFileMapForPath.mock.calls.length, 0);
+  assert.equal(listRemoteCalls().length, 0);
   assert.equal(
     mockSftpState.calls.some((call) => call.name === "renameRemoteSftp"),
     false,

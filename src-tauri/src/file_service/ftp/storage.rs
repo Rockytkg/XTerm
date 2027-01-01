@@ -5,6 +5,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use super::super::staged_upload::StagedUpload;
 use async_trait::async_trait;
 use tokio::{
     fs,
@@ -208,13 +209,7 @@ impl StorageBackend<DefaultUser> for FtpStorage {
                 .write(true)
                 .create_new(true)
                 .open(&temp)?;
-            Ok::<_, io::Error>((
-                TempUpload {
-                    path: temp,
-                    committed: false,
-                },
-                fs::File::from_std(file),
-            ))
+            Ok::<_, io::Error>((TempUpload::new(temp), fs::File::from_std(file)))
         })
         .await
         .map_err(io::Error::other)?
@@ -234,7 +229,7 @@ impl StorageBackend<DefaultUser> for FtpStorage {
         drop(file);
         // 同目录原子替换失败时保留原文件，避免备份和回滚之间被取消。
         fs::rename(&cleanup.path, target).await.map_err(io_error)?;
-        cleanup.committed = true;
+        cleanup.mark_committed();
         Ok(bytes)
     }
 
@@ -334,18 +329,7 @@ where
     Ok(total)
 }
 
-struct TempUpload {
-    path: PathBuf,
-    committed: bool,
-}
-
-impl Drop for TempUpload {
-    fn drop(&mut self) {
-        if !self.committed {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
-}
+type TempUpload = StagedUpload;
 
 fn lexical_relative(path: &Path) -> PathBuf {
     let mut relative = PathBuf::new();

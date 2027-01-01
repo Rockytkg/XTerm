@@ -13,6 +13,7 @@ import SftpToolbar from "./sftp/SftpToolbar.vue";
 import SftpTransferSplit from "./sftp/SftpTransferSplit.vue";
 import SftpTransferQueue from "./sftp/SftpTransferQueue.vue";
 import { useSftpBrowser } from "../composables/useSftpBrowser";
+import { createSftpSessionScope } from "../composables/sftpSessionScope";
 import { useSftpDialogStates } from "../composables/useSftpDialogStates";
 import { useSftpDragDrop } from "../composables/useSftpDragDrop";
 import { useSftpMoveDrag } from "../composables/useSftpMoveDrag";
@@ -105,6 +106,8 @@ const {
   resolveDirtyEditorAction,
 } = useSftpDialogStates({ t });
 
+const sessionScope = createSftpSessionScope(props);
+
 const {
   canDownload,
   cancelInlineEdit,
@@ -130,7 +133,6 @@ const {
   refreshCurrentDirectoryIncremental,
   remoteFiles,
   remoteFileByName,
-  remoteFileMapForPath,
   remoteParent,
   remotePath,
   remoteQuery,
@@ -146,6 +148,7 @@ const {
   submitPathEdit,
 } = useSftpBrowser({
   props,
+  sessionScope,
   t,
   closeContextMenu: dismissContextMenu,
   requestRenameConflictAction,
@@ -443,24 +446,31 @@ const { resetUploadDrag, dragActive, dropTargetPath, onTableDomDragLeave, onTabl
     t,
   });
 
-const { cancelDrag, moveDestination, moveDropTargetPath, onMoveMouseDown, suppressMoveClick, tableBodyRef } =
-  useSftpMoveDrag({
-    props,
-    remotePath,
-    remoteParent,
-    remoteFiles,
-    remoteFileByName,
-    remoteFileMapForPath,
-    refreshCurrentDirectoryIncremental,
-    selectedNames,
-    inlineEdit,
-    loading,
-    errorMessage,
-    refreshRemote,
-    closeContextMenu: dismissContextMenu,
-    requestRenameConflictAction,
-    t,
-  });
+const {
+  cancelDrag,
+  moveDestination,
+  moveDragActive,
+  moveDropTargetPath,
+  onMoveMouseDown,
+  suppressMoveClick,
+  tableBodyRef,
+} = useSftpMoveDrag({
+  props,
+  sessionScope,
+  remotePath,
+  remoteParent,
+  remoteFiles,
+  remoteFileByName,
+  refreshCurrentDirectoryIncremental,
+  selectedNames,
+  inlineEdit,
+  loading,
+  errorMessage,
+  refreshRemote,
+  closeContextMenu: dismissContextMenu,
+  requestRenameConflictAction,
+  t,
+});
 
 const {
   activeTransfers,
@@ -477,6 +487,7 @@ const {
   uploadLocalPaths,
 } = useSftpTransfers({
   props,
+  sessionScope,
   remotePath,
   clearDropTarget: () => {
     dropTargetPath.value = "";
@@ -499,6 +510,7 @@ const {
   updateEditorContent,
 } = useSftpOpenFiles({
   props,
+  sessionScope,
   t,
   refreshCurrentDirectoryIncremental,
   requestDirtyAction: requestDirtyEditorAction,
@@ -594,7 +606,7 @@ function setTableBodyRef(element) {
   <div
     class="sftp-root"
     :class="{
-      'is-dragging': dragActive || !!moveDestination,
+      'is-dragging': dragActive || moveDragActive,
       'sftp-root-editor-mode': hasOpenFile,
     }"
     @contextmenu="provideContextMenu"

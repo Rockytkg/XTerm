@@ -1,4 +1,4 @@
-import { invokeDebugIpc, invokeIpc } from "./ipc/core";
+import { invokeIpc } from "./ipc/core";
 
 export function openDevTools() {
   return invokeIpc("open_devtools");
@@ -13,5 +13,5 @@ export function revealMainWindow() {
 }
 
 export function listSerialPorts() {
-  return invokeDebugIpc("serial_list_ports");
+  return invokeIpc("serial_list_ports", undefined, { level: "debug" });
 }

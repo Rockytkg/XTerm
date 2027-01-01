@@ -13,7 +13,7 @@ import {
 import { CONNECTION_EVENT } from "./connectionStateMachine";
 import { isCredentialPromptError } from "./sshCredentialPromptController";
 import { resolveTerminalGeometry } from "./terminalGeometry";
-import { formatConnectionError } from "./workspaceUtils";
+import { formatConnectionError } from "../services/ipc/errors";
 
 const logger = createLogger("frontend.workspace.ssh_flow");
 
@@ -68,8 +68,10 @@ function resolvePersistence(input, prompt) {
   if (input.credentialPersistence === CREDENTIAL_TYPE_CHANGE_ACTION.CREATE_NEW) {
     return "createNew";
   }
-  if (input.credentialPersistence === "createNew") return "createNew";
-  if (input.credentialPersistence === "updateExisting" && prompt.currentCredentialId) {
+  if (
+    input.credentialPersistence === CREDENTIAL_TYPE_CHANGE_ACTION.UPDATE_EXISTING &&
+    prompt.currentCredentialId
+  ) {
     return "updateExisting";
   }
   return "temporary";
@@ -85,7 +87,7 @@ async function loadCredentialChangeContext(credentialId) {
   };
 }
 
-export function connectionPatchForCredential(profile, input, credentialId) {
+function connectionPatchForCredential(profile, input, credentialId) {
   return {
     ...profile,
     password: undefined,
@@ -179,7 +181,8 @@ export function createSshConnectionFlow({
     }
     // VNC 透传模式下 open 返回 connected 只代表回环桥就绪，RFB 认证尚未发生
     // （凭证由 noVNC 在前端应答）；保存询问改由 VNC 面板在 RFB connect 后
-    // 经 handleVncRfbAuthenticated 触发，避免在认证成败未知时提前弹出。
+    // 由 sessionController.notifyVncAuthenticated 调 promoteProvenCredential 触发，
+    // 避免在认证成败未知时提前弹出。
     if (response?.vncBridge?.authPassthrough) return;
     // 连接成功后询问是否把材料提升到凭证管理（未保存则每次都问）。
     if (response?.status === "connected" && !response?.awaiting) {
@@ -506,10 +509,8 @@ export function createSshConnectionFlow({
     clearConnection,
     handleOpenError,
     handleOpenResponse,
-    // VNC 透传模式的 RFB connect（= 认证成功）才等价于 open 返回 connected；
-    // 直接引用目标函数，省去纯转发层。
-    handleVncRfbAuthenticated: promoteProvenCredential,
     keepConnectionCredentialLocal,
+    promoteProvenCredential,
     prepareOpenOptions,
     requestCredentialPrompt,
     saveConnectionCredential,

@@ -10,8 +10,7 @@ import {
   deleteSshHostKey,
   redetectBackendSerialBaud,
 } from "../services/terminalSessions";
-import { isConnectionNotActiveError } from "../services/ipc/errors";
-import { formatConnectionError } from "./workspaceUtils";
+import { formatConnectionError, isConnectionNotActiveError } from "../services/ipc/errors";
 import { createWorkspaceConnectionOpener } from "./workspaceConnectionOpener";
 import { applyOpenResponseMetadata } from "./workspaceRuntimeSync";
 import { createLogger } from "../utils/logger";
@@ -46,7 +45,6 @@ export function createWorkspaceSessionController({
   hostKeyPromptController,
   passwordSavePromptController,
   sshCredentialPromptController,
-  lastSerialBaudEvent,
   patchConnection,
   preferences,
   refreshConnectionList,
@@ -342,7 +340,7 @@ export function createWorkspaceSessionController({
     if (!sessionRegistry.getVncBridge(sessionId)?.authPassthrough) return false;
     const connectionId = connectionIdForSession(sessionId);
     if (!connectionId) return false;
-    return sshFlow.handleVncRfbAuthenticated(connectionId, sessionId);
+    return sshFlow.promoteProvenCredential(connectionId, sessionId);
   }
 
   function handleBackendSessionEnded(frontendSessionId) {
@@ -503,7 +501,9 @@ export function createWorkspaceSessionController({
     });
   }
 
-  function reconnectSerialAutoBaud(
+  // 返回 Promise：无法发起时 resolve false，发起后 resolve 后端检测结果或 reject 错误，
+  // 调用方据此收尾 toast/pending，不再依赖全局事件镜像。
+  async function reconnectSerialAutoBaud(
     connectionId = connectionIdForSession(activeConnection.value),
     { requireAuto = true } = {},
   ) {
@@ -526,29 +526,15 @@ export function createWorkspaceSessionController({
     activeSessions.value.add(sessionId);
     activeConnection.value = sessionId;
     activeTab.value = "shell";
-    redetectSerialAutoBaud(sessionId).catch((error) => {
-      if (sessionRegistry.getBackendSessionId(sessionId) === terminalSessionId) {
-        logger.error("Failed to redetect serial auto baud session", error);
-      }
-    });
-    return true;
+    return redetectSerialAutoBaud(sessionId);
   }
 
-  function recordSerialRedetectFailure(connectionId, sessionId, error) {
+  function recordSerialRedetectFailure(sessionId, error) {
     const details = formatConnectionError(error);
-    const message = details.detail || details.message || String(error);
     dispatchConnectionEvent(sessionId, {
       type: CONNECTION_EVENT.SERIAL_REDETECT_FAILED,
-      payload: { errorMessage: message },
+      payload: { errorMessage: details.detail || details.message || String(error) },
     });
-    lastSerialBaudEvent.value = {
-      connectionId,
-      sessionId,
-      baudRate: 0,
-      confirmed: false,
-      serialPort: "",
-      error: message,
-    };
   }
 
   async function redetectSerialAutoBaud(sessionId) {
@@ -571,7 +557,7 @@ export function createWorkspaceSessionController({
       try {
         response = await redetectBackendSerialBaud(terminalSessionId);
       } catch (error) {
-        if (isCurrent()) recordSerialRedetectFailure(connectionId, sessionId, error);
+        if (isCurrent()) recordSerialRedetectFailure(sessionId, error);
         throw error;
       }
       if (!isCurrent()) throw new Error(i18n.global.t("scripts.errors.sessionUnavailable"));
@@ -579,14 +565,6 @@ export function createWorkspaceSessionController({
         type: CONNECTION_EVENT.SERIAL_REDETECT_SUCCEEDED,
         payload: response,
       });
-      lastSerialBaudEvent.value = {
-        connectionId,
-        sessionId,
-        baudRate: response?.baudRate || 0,
-        confirmed: response?.confirmed === true,
-        serialPort: response?.serialPort || "",
-        error: "",
-      };
       return response;
     })();
     serialRedetectTasks.set(terminalSessionId, task);
@@ -647,20 +625,29 @@ export function createWorkspaceSessionController({
   });
   onScopeDispose(disposeSessionControlBridge);
 
+  const {
+    answerCredentialPrompt: answerSshCredentialPrompt,
+    answerHostKeyPrompt,
+    cancelCredentialPrompt: cancelSshCredentialPrompt,
+    keepConnectionCredentialLocal,
+    requestCredentialPrompt,
+    saveConnectionCredential,
+  } = sshFlow;
+
   return {
-    answerHostKeyPrompt: sshFlow.answerHostKeyPrompt,
-    answerSshCredentialPrompt: sshFlow.answerCredentialPrompt,
-    cancelSshCredentialPrompt: sshFlow.cancelCredentialPrompt,
+    answerHostKeyPrompt,
+    answerSshCredentialPrompt,
+    cancelSshCredentialPrompt,
     closeSession,
     connectTo,
     handleBackendSessionEnded,
-    keepConnectionCredentialLocal: sshFlow.keepConnectionCredentialLocal,
+    keepConnectionCredentialLocal,
     notifyVncAuthenticated,
     reconnectSerialAutoBaud,
     reconnectSession,
     removeConnection,
-    requestCredentialPrompt: sshFlow.requestCredentialPrompt,
-    saveConnectionCredential: sshFlow.saveConnectionCredential,
+    requestCredentialPrompt,
+    saveConnectionCredential,
     selectConnection,
     updateConnection,
   };

@@ -4,7 +4,12 @@ import {
   isSameOrChildPath,
   normalizeRemotePath,
 } from "./sftpDragNavigation";
-import { NAME_CONFLICT_ACTION, resolveNameConflict } from "./sftpRemoteOperations";
+import {
+  loadRemoteEntriesByName,
+  NAME_CONFLICT_ACTION,
+  resolveNameConflict,
+} from "./sftpRemoteOperations";
+import { createSftpSessionScope } from "./sftpSessionScope";
 import { renameRemoteSftp } from "../services/sftp";
 import { createRafThrottle } from "../utils/schedulers";
 
@@ -23,7 +28,7 @@ export function useSftpMoveDrag({
   remoteParent,
   remoteFiles,
   remoteFileByName,
-  remoteFileMapForPath,
+  sessionScope = null,
   refreshCurrentDirectoryIncremental = () => {},
   selectedNames,
   inlineEdit,
@@ -44,7 +49,7 @@ export function useSftpMoveDrag({
   let longPressTimer = 0;
   let ghostEl = null;
   let suppressClick = false;
-  let disposed = false;
+  const scope = sessionScope || createSftpSessionScope(props);
 
   const updateActiveDragFromPointer = createRafThrottle((x, y, final = false) => {
     if (!activeDrag) return;
@@ -131,22 +136,9 @@ export function useSftpMoveDrag({
     document.body.classList.remove("sftp-move-dragging");
   }
 
-  function sessionSnapshot() {
-    return {
-      connectionId: props.connection?.id || "",
-      sessionId: props.sessionId || "",
-    };
-  }
-
   function isStaleSession(session) {
-    return (
-      disposed ||
-      !props.visible ||
-      !session.connectionId ||
-      !session.sessionId ||
-      props.connection?.id !== session.connectionId ||
-      props.sessionId !== session.sessionId
-    );
+    // scope 不含面板可见性：隐藏标签页期间同样视为过期会话。
+    return !props.visible || scope.isStaleSession(session);
   }
 
   function onDragKey(event) {
@@ -182,8 +174,12 @@ export function useSftpMoveDrag({
     try {
       const targetEntries =
         normalizeRemotePath(destinationDirectory) === normalizeRemotePath(remotePath.value)
-          ? remoteFileByName.value || new Map()
-          : await remoteFileMapForPath(destinationDirectory);
+          ? remoteFileByName.value
+          : await loadRemoteEntriesByName({
+              connectionId: session.connectionId,
+              sessionId: session.sessionId,
+              path: destinationDirectory,
+            });
       if (isStaleSession(session)) return;
       const conflict = await resolveNameConflict({
         sourcePath: drag.entry.path,
@@ -293,7 +289,7 @@ export function useSftpMoveDrag({
     pendingPress = {
       entry: { ...entry },
       row,
-      session: sessionSnapshot(),
+      session: scope.currentSession(),
       sourceDirectory: remotePath.value,
       startX: event.clientX,
       startY: event.clientY,
@@ -316,7 +312,7 @@ export function useSftpMoveDrag({
   }
 
   onBeforeUnmount(() => {
-    disposed = true;
+    scope.setDisposed(true);
     resetDragState();
   });
 

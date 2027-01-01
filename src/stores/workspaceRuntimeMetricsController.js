@@ -1,12 +1,11 @@
 import { onScopeDispose, watch } from "vue";
 import { stopSshRuntimeMetrics, startSshRuntimeMetrics } from "../services/terminalSessions";
-import { formatConnectionError } from "./workspaceUtils";
+import { isConnectionNotActiveError } from "../services/ipc/errors";
 import { createLogger } from "../utils/logger";
 import { connectionCan } from "../utils/connectionCapabilities";
 
 const logger = createLogger("frontend.workspace.runtime_metrics");
-
-const MAX_PENDING_STOPS = 32;
+const METRICS_START_SETTLE_MS = 250;
 
 export function createWorkspaceRuntimeMetricsController({
   activeConnection,
@@ -20,65 +19,31 @@ export function createWorkspaceRuntimeMetricsController({
   // start/stop IPC 必须按发出顺序串行执行：否则 start 未返回就发 stop、再切回发新 start
   // 时，慢 IPC 后到会留下无人跟踪的后端采集任务。队列任务吞掉自身异常，不阻塞后续任务。
   let lifecycleChain = Promise.resolve();
-  const pendingStops = new Map();
-  const METRICS_START_SETTLE_MS = 250;
 
   function enqueueLifecycle(task) {
     const next = lifecycleChain.then(task, task);
     lifecycleChain = next.catch((error) => {
       logger.error("runtime_metrics.lifecycle.failed", error);
     });
-    return next;
+    return lifecycleChain;
   }
 
-  function metricsStopKey(connectionId, sessionId) {
-    return `${connectionId}:${sessionId}`;
-  }
-
-  function isExpectedMetricsStopError(error) {
-    const normalized = formatConnectionError(error);
-    const code = String(normalized?.code || "").toUpperCase();
-    const detail = String(normalized?.detail || normalized?.message || "");
-    return code === "INVALID_REQUEST" && detail.includes("connection is not active");
-  }
-
-  function stopRuntimeMetricsSession(
-    connectionId,
-    sessionId,
-    failureMessage = "runtime_metrics.stop.failed",
-  ) {
-    if (!connectionId || !sessionId) {
-      return Promise.resolve(false);
-    }
-    const key = metricsStopKey(connectionId, sessionId);
-    const pending = pendingStops.get(key);
-    if (pending) return pending;
-    // 防止快速切换会话时 pendingStops 无限增长。
-    if (pendingStops.size >= MAX_PENDING_STOPS) {
-      const oldest = pendingStops.keys().next().value;
-      pendingStops.delete(oldest);
-    }
-
-    const stopPromise = stopSshRuntimeMetrics(connectionId, sessionId)
-      .then(() => true)
-      .catch((error) => {
-        if (isExpectedMetricsStopError(error)) {
-          logger.debug("runtime_metrics.stop.ignored", {
-            connectionId,
-            sessionId,
-            reason: formatConnectionError(error).detail || "connection is not active",
-          });
-          return false;
+  function stopRuntimeMetricsSession(connectionId, sessionId, shouldStop = () => true) {
+    if (!connectionId || !sessionId) return Promise.resolve(false);
+    return enqueueLifecycle(async () => {
+      // shouldStop 在链上执行时才求值：若此前的 start 已失败或取消，不空发 stop。
+      if (!shouldStop()) return false;
+      try {
+        await stopSshRuntimeMetrics(connectionId, sessionId);
+        return true;
+      } catch (error) {
+        // 连接不存在时后端幂等成功；其余非活跃会话竞态按 code 静默容错。
+        if (!isConnectionNotActiveError(error)) {
+          logger.error("runtime_metrics.stop.failed", error);
         }
-        logger.error(failureMessage, error);
         return false;
-      })
-      .finally(() => {
-        if (pendingStops.get(key) === stopPromise) pendingStops.delete(key);
-      });
-
-    pendingStops.set(key, stopPromise);
-    return stopPromise;
+      }
+    });
   }
 
   function forgetRuntimeMetricsSession(connectionId, sessionId) {
@@ -112,12 +77,7 @@ export function createWorkspaceRuntimeMetricsController({
     activeMetricsSession = null;
     entry.cancelled = true;
     if (backendOwnsCleanup) return;
-    enqueueLifecycle(async () => {
-      // 排队期间 start 尚未执行或已失败时 entry.started 为 false，无需空发一次 stop。
-      if (entry.started) {
-        await stopRuntimeMetricsSession(entry.connectionId, entry.sessionId);
-      }
-    });
+    void stopRuntimeMetricsSession(entry.connectionId, entry.sessionId, () => entry.started);
   }
 
   function syncActiveMetricsSession() {
@@ -184,7 +144,6 @@ export function createWorkspaceRuntimeMetricsController({
 
   onScopeDispose(() => {
     stopActiveMetricsSession();
-    pendingStops.clear();
   });
 
   return {

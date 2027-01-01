@@ -1,4 +1,5 @@
-import { resolveConnectionFromUri, startDeepLinkHandler } from "../composables/useDeepLinkHandler";
+import { startDeepLinkHandler } from "../composables/useDeepLinkHandler";
+import { resolveConnectionFromUri } from "../services/deepLink";
 import { router } from "../router";
 import { createLogger } from "../utils/logger";
 

@@ -1,3 +1,4 @@
+import { formatConnectionError } from "../services/ipc/errors.js";
 import { createSessionPromptQueue } from "./sessionPromptQueue.js";
 
 const CREDENTIAL_PROMPT_CODES = {
@@ -30,7 +31,7 @@ const NEW_CREDENTIAL_ONLY_CODES = new Set([
 const DEFAULT_PORTS = { ssh: "22", vnc: "5900", rdp: "3389" };
 
 export function isCredentialPromptError(error, protocol) {
-  const code = String(error?.code || error?.errorCode || "").toLowerCase();
+  const { code } = formatConnectionError(error);
   return CREDENTIAL_PROMPT_CODES[protocol]?.has(code) ?? false;
 }
 
@@ -41,7 +42,7 @@ export function createSshCredentialPromptController({ getConnection }) {
     const connection = getConnection?.(connectionId);
     const protocol = connection?.protocol || "";
     if (!connection) return null;
-    const code = String(error?.code || error?.errorCode || "").toLowerCase();
+    const { code } = formatConnectionError(error);
     if (!isCredentialPromptError({ code }, protocol)) return null;
     const saveAllowed = !connection.external && connection.source !== "transient";
     const currentCredentialId = connection.savedCredentialId || "";

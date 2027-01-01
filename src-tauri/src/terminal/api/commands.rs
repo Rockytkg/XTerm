@@ -7,14 +7,12 @@ use crate::{
     state::AppState,
     terminal::{
         api::dto::*,
-        app::SessionResizeRequest,
-        connection_service,
-        domain::TerminalApiError,
+        app::{connection_service, session_service},
+        domain::ConnectionError,
         internal::{
             core::{wait_serial_port_release, SessionInput},
-            ConnectionOpenRequest, SshRuntimeMetricsRequest,
+            SshRuntimeMetricsRequest,
         },
-        session_service,
     },
 };
 
@@ -22,27 +20,9 @@ use crate::{
 pub(crate) async fn terminal_connection_open(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
-    request: ConnectionOpenCommand,
+    request: ConnectionOpenRequest,
 ) -> Result<ConnectionOpenResponse, String> {
-    connection_service()
-        .open(
-            app,
-            state.inner(),
-            ConnectionOpenRequest {
-                connection_id: request.connection_id,
-                open_request_id: request.open_request_id,
-                trust_host_key: request.trust_host_key,
-                accept_host_key_once: request.accept_host_key_once,
-                terminal_type: request.terminal_type,
-                encoding: request.encoding,
-                realtime_encoding_detection: request.realtime_encoding_detection,
-                cols: request.cols,
-                rows: request.rows,
-                ssh_credential: request.ssh_credential,
-                vnc_password: request.vnc_password,
-                rdp_password: request.rdp_password,
-            },
-        )
+    connection_service::open(app, state.inner(), request)
         .await
         .map_err(api_error)
 }
@@ -53,8 +33,7 @@ pub(crate) async fn terminal_connection_authenticate(
     state: tauri::State<'_, AppState>,
     request: ConnectionAuthenticateCommand,
 ) -> Result<ConnectionOpenResponse, String> {
-    connection_service()
-        .authenticate(app, state.inner(), request)
+    connection_service::authenticate(app, state.inner(), request)
         .await
         .map_err(api_error)
 }
@@ -76,7 +55,6 @@ pub(crate) fn terminal_connection_open_cancel(
 
 #[tauri::command]
 pub(crate) async fn terminal_session_close(
-    _app: AppHandle,
     state: tauri::State<'_, AppState>,
     request: SessionCloseCommand,
 ) -> Result<(), String> {
@@ -86,7 +64,7 @@ pub(crate) async fn terminal_session_close(
         .sessions()
         .get(&request.session_id)
         .and_then(|session| session.resources.subscribe_serial_port_release());
-    session_service().close(state.inner(), &request.session_id);
+    session_service::close(state.inner(), &request.session_id);
     if let Some(port_release) = port_release {
         if tokio::time::timeout(
             Duration::from_secs(3),
@@ -110,15 +88,14 @@ pub(crate) fn terminal_session_set_encoding_detection(
     state: tauri::State<'_, AppState>,
     request: SessionEncodingDetectionCommand,
 ) -> Result<(), String> {
-    session_service()
-        .set_encoding_detection(
-            state.inner(),
-            &request.session_id,
-            request.channel_id,
-            request.enabled,
-            request.encoding,
-        )
-        .map_err(api_error)
+    session_service::set_encoding_detection(
+        state.inner(),
+        &request.session_id,
+        request.channel_id,
+        request.enabled,
+        request.encoding,
+    )
+    .map_err(api_error)
 }
 
 #[tauri::command]
@@ -126,8 +103,7 @@ pub(crate) async fn terminal_serial_redetect_baud(
     state: tauri::State<'_, AppState>,
     request: SessionSerialRedetectCommand,
 ) -> Result<crate::terminal::internal::SerialRedetectResult, String> {
-    session_service()
-        .redetect_serial_baud(state.inner(), &request.session_id)
+    session_service::redetect_serial_baud(state.inner(), &request.session_id)
         .await
         .map_err(api_error)
 }
@@ -138,8 +114,7 @@ pub(crate) async fn terminal_metrics_start(
     state: tauri::State<'_, AppState>,
     request: SshRuntimeMetricsRequest,
 ) -> Result<(), String> {
-    connection_service()
-        .start_metrics(app, state.inner(), request)
+    connection_service::start_metrics(app, state.inner(), request)
         .await
         .map_err(api_error)
 }
@@ -149,9 +124,7 @@ pub(crate) fn terminal_metrics_stop(
     state: tauri::State<'_, AppState>,
     request: SshRuntimeMetricsRequest,
 ) -> Result<(), String> {
-    connection_service()
-        .stop_metrics(state.inner(), request)
-        .map_err(api_error)
+    connection_service::stop_metrics(state.inner(), request).map_err(api_error)
 }
 
 #[tauri::command]
@@ -159,14 +132,12 @@ pub(crate) fn terminal_session_set_metrics_enabled(
     state: tauri::State<'_, AppState>,
     request: SessionMetricsEnabledCommand,
 ) -> Result<(), String> {
-    session_service()
-        .set_metrics_enabled(state.inner(), &request.session_id, request.enabled)
+    session_service::set_metrics_enabled(state.inner(), &request.session_id, request.enabled)
         .map_err(api_error)
 }
 
 #[tauri::command]
 pub(crate) async fn terminal_attach(
-    _app: AppHandle,
     state: tauri::State<'_, AppState>,
     session_id: String,
     channel: Channel<TerminalSessionChannelPayload>,
@@ -174,8 +145,7 @@ pub(crate) async fn terminal_attach(
     if session_id.trim().is_empty() {
         return Err("session id is required".to_string());
     }
-    session_service()
-        .attach(state.inner(), &session_id, channel)
+    session_service::attach(state.inner(), &session_id, channel)
         .await
         .map_err(api_error)
 }
@@ -185,15 +155,14 @@ pub(crate) async fn terminal_detach(
     state: tauri::State<'_, AppState>,
     request: SessionDetachCommand,
 ) -> Result<(), String> {
-    session_service()
-        .detach(
-            state.inner(),
-            &request.session_id,
-            request.channel_id,
-            request.subscription_id,
-        )
-        .await
-        .map_err(api_error)
+    session_service::detach(
+        state.inner(),
+        &request.session_id,
+        request.channel_id,
+        request.subscription_id,
+    )
+    .await
+    .map_err(api_error)
 }
 
 #[tauri::command]
@@ -223,7 +192,7 @@ pub(crate) async fn terminal_send_batch(
 async fn handle_terminal_client_frame(
     state: &AppState,
     frame: TerminalClientFrame,
-) -> Result<(), TerminalApiError> {
+) -> Result<(), ConnectionError> {
     match frame {
         TerminalClientFrame::InputText {
             session_id,
@@ -231,15 +200,14 @@ async fn handle_terminal_client_frame(
             input_sequence,
             data,
         } => {
-            session_service()
-                .write(
-                    state,
-                    &session_id,
-                    channel_id,
-                    input_sequence,
-                    SessionInput::Text(data),
-                )
-                .await
+            session_service::write(
+                state,
+                &session_id,
+                channel_id,
+                input_sequence,
+                SessionInput::Text(data),
+            )
+            .await
         }
         TerminalClientFrame::InputBytes {
             session_id,
@@ -249,16 +217,15 @@ async fn handle_terminal_client_frame(
         } => {
             let data = STANDARD_NO_PAD
                 .decode(data_base64.as_bytes())
-                .map_err(|e| TerminalApiError::invalid(format!("invalid base64 data: {e}")))?;
-            session_service()
-                .write(
-                    state,
-                    &session_id,
-                    channel_id,
-                    input_sequence,
-                    SessionInput::Bytes(data),
-                )
-                .await
+                .map_err(|e| ConnectionError::invalid(format!("invalid base64 data: {e}")))?;
+            session_service::write(
+                state,
+                &session_id,
+                channel_id,
+                input_sequence,
+                SessionInput::Bytes(data),
+            )
+            .await
         }
         TerminalClientFrame::Resize {
             session_id,
@@ -267,38 +234,28 @@ async fn handle_terminal_client_frame(
             rows,
             width_px,
             height_px,
-        } => session_service().resize(
+        } => session_service::resize(
             state,
             &session_id,
-            SessionResizeRequest {
-                channel_id,
-                cols,
-                rows,
-                width_px,
-                height_px,
-            },
+            channel_id,
+            cols,
+            rows,
+            width_px,
+            height_px,
         ),
         TerminalClientFrame::RawOutput {
             session_id,
             channel_id,
             enabled,
-        } => session_service().set_raw_output(state, &session_id, channel_id, enabled),
+        } => session_service::set_raw_output(state, &session_id, channel_id, enabled),
     }
 }
 
-fn api_error(error: TerminalApiError) -> String {
+fn api_error(error: ConnectionError) -> String {
     logging::event("terminal.api", "terminal.request.failed")
-        .field("error_code", error.error_code.clone())
-        .field("recoverable", error.recoverable)
-        .field("message", error.message.clone())
-        .maybe_field("detail", error.detail.clone())
+        .field("code", error.code)
+        .field("retryable", error.retryable)
+        .field("detail", &error.detail)
         .warn();
-    serde_json::to_string(&error).unwrap_or_else(|serialize_error| {
-        serde_json::json!({
-            "errorCode": "INTERNAL_ERROR",
-            "recoverable": true,
-            "detail": format!("failed to serialize terminal API error: {serialize_error}"),
-        })
-        .to_string()
-    })
+    serde_json::to_string(&error).expect("ConnectionError serialization cannot fail")
 }

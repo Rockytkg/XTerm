@@ -86,8 +86,10 @@ export function useSftpTransfers({
   selectedNames,
   refreshCurrentDirectoryIncremental = () => {},
   t,
+  sessionScope = null,
 }) {
-  const { currentSession, isStaleSession, setDisposed } = createSftpSessionScope(props);
+  const { currentSession, isDisposed, isStaleSession, setDisposed } =
+    sessionScope || createSftpSessionScope(props);
   const transfers = ref([]);
   const activeTransfers = computed(
     () => transfers.value.filter((item) => ACTIVE_TRANSFER_STATUSES.has(item.status)).length,
@@ -97,7 +99,6 @@ export function useSftpTransfers({
   );
 
   let unlistenProgress;
-  let disposed = false;
   let pendingTransferListRequests = 0;
   let progressEventRevision = 0;
   // 新任务在启动前已入列；只有恢复任务在列表快照前到达的事件需要暂存。
@@ -175,7 +176,7 @@ export function useSftpTransfers({
     uploadConflictAction = NAME_CONFLICT_ACTION.CREATE,
   }) {
     const session = currentSession();
-    if (disposed || !session) return;
+    if (isDisposed() || !session) return;
     logger.info(
       "transfer.run.started",
       item.direction,
@@ -201,7 +202,7 @@ export function useSftpTransfers({
     try {
       await transferSftp(request);
     } catch (error) {
-      if (disposed) return;
+      if (isDisposed()) return;
       const current = transfers.value.find((transfer) => transfer.id === item.id);
       if (current && !TERMINAL_TRANSFER_STATUSES.has(current.status)) {
         removeTransferItem(item.id);
@@ -239,7 +240,7 @@ export function useSftpTransfers({
     pendingTransferListRequests += 1;
     try {
       const backendTransfers = await listSftpTransfers(connectionId, sessionId);
-      if (disposed || props.connection?.id !== connectionId || props.sessionId !== sessionId) {
+      if (isDisposed() || props.connection?.id !== connectionId || props.sessionId !== sessionId) {
         return;
       }
       flushProgressPayloads.flush();
@@ -287,7 +288,7 @@ export function useSftpTransfers({
   }
 
   async function pauseTransfer(id) {
-    if (disposed) return;
+    if (isDisposed()) return;
     const item = transfers.value.find((transfer) => transfer.id === id);
     if (!item || !ACTIVE_TRANSFER_STATUSES.has(item.status)) return;
     updateTransferItem(id, { status: "pausing", speed: t("sftp.pausing") });
@@ -295,13 +296,13 @@ export function useSftpTransfers({
     try {
       await pauseSftpTransfer(id);
     } catch (error) {
-      if (disposed) return;
+      if (isDisposed()) return;
       restoreTransferControl(id, pendingItem, { status: item.status, speed: item.speed }, error);
     }
   }
 
   async function resumeTransfer(id) {
-    if (disposed) return;
+    if (isDisposed()) return;
     const item = transfers.value.find((transfer) => transfer.id === id);
     if (!item || item.status !== "paused") return;
     updateTransferItem(id, {
@@ -315,7 +316,7 @@ export function useSftpTransfers({
     try {
       await resumeSftpTransfer(id);
     } catch (error) {
-      if (disposed) return;
+      if (isDisposed()) return;
       restoreTransferControl(
         id,
         pendingItem,
@@ -331,13 +332,13 @@ export function useSftpTransfers({
   }
 
   async function cancelTransfer(id) {
-    if (disposed) return;
+    if (isDisposed()) return;
     const item = transfers.value.find((transfer) => transfer.id === id);
     if (!item || TERMINAL_TRANSFER_STATUSES.has(item.status)) return;
     try {
       await cancelSftpTransfer(id);
     } catch (error) {
-      if (disposed) return;
+      if (isDisposed()) return;
       restoreTransferControl(id, item, { status: item.status, speed: item.speed }, error);
     }
   }
@@ -354,10 +355,10 @@ export function useSftpTransfers({
         title: t("sftp.chooseDownloadTitle"),
       });
     } catch (error) {
-      if (!disposed && !isStaleSession(session)) showTransferError(error, entry.name);
+      if (!isDisposed() && !isStaleSession(session)) showTransferError(error, entry.name);
       return;
     }
-    if (disposed || !localPath || isStaleSession(session)) return;
+    if (isDisposed() || !localPath || isStaleSession(session)) return;
 
     await runTransfer({
       item: makeTransferItem({ name: entry.name, direction: "download" }),
@@ -373,18 +374,29 @@ export function useSftpTransfers({
   ) {
     const normalized = (Array.isArray(paths) ? paths : []).filter(Boolean);
     if (!session || !normalized.length) return;
-    if (disposed || isStaleSession(session)) {
+    if (isDisposed() || isStaleSession(session)) {
       clearDropTarget();
       return;
     }
 
     const currentDirectory = remotePath.value;
-    const canCheckTargetDirectory = targetDirectory === currentDirectory;
-    const targetFileByName = await remoteFileMapForUploadTarget(
-      targetDirectory,
-      canCheckTargetDirectory,
-      session,
-    );
+    let targetFileByName;
+    try {
+      targetFileByName =
+        targetDirectory === currentDirectory
+          ? remoteFileByName.value
+          : await loadRemoteEntriesByName({
+              connectionId: session.connectionId,
+              sessionId: session.sessionId,
+              path: targetDirectory,
+            });
+    } catch (error) {
+      // 拉取目录失败不能当作无同名文件直接覆盖上传：提示错误并中止本次上传。
+      logger.debug("upload-target.remote-files.load.failed", error);
+      if (!isDisposed() && !isStaleSession(session)) showTransferError(error);
+      clearDropTarget();
+      return;
+    }
     if (isStaleSession(session)) {
       clearDropTarget();
       return;
@@ -443,23 +455,7 @@ export function useSftpTransfers({
         });
       }),
     );
-    if (!disposed) clearDropTarget();
-  }
-
-  async function remoteFileMapForUploadTarget(targetDirectory, canUseCurrentDirectory, session) {
-    if (canUseCurrentDirectory) {
-      return remoteFileByName.value || new Map();
-    }
-    try {
-      return await loadRemoteEntriesByName({
-        connectionId: session.connectionId,
-        sessionId: session.sessionId,
-        path: targetDirectory,
-      });
-    } catch (error) {
-      logger.debug("upload-target.remote-files.load.failed", error);
-      return new Map();
-    }
+    if (!isDisposed()) clearDropTarget();
   }
 
   async function chooseAndUpload() {
@@ -474,7 +470,7 @@ export function useSftpTransfers({
         allFilesLabel: t("recordingDialog.allFiles"),
       });
     } catch (error) {
-      if (!disposed && !isStaleSession(session)) showTransferError(error);
+      if (!isDisposed() && !isStaleSession(session)) showTransferError(error);
       return;
     }
     await uploadLocalPaths(paths, targetDirectory, session);
@@ -538,7 +534,7 @@ export function useSftpTransfers({
   }
 
   async function removeTransfer(id) {
-    if (disposed) return;
+    if (isDisposed()) return;
     const item = transfers.value.find((transfer) => transfer.id === id);
     if (!item) return;
     if (!TERMINAL_TRANSFER_STATUSES.has(item.status)) {
@@ -549,7 +545,7 @@ export function useSftpTransfers({
   }
 
   function clearCompletedTransfers() {
-    if (disposed) return;
+    if (isDisposed()) return;
     const next = transfers.value.filter((item) => !TERMINAL_TRANSFER_STATUSES.has(item.status));
     if (next.length === transfers.value.length) return;
     for (const item of transfers.value) {
@@ -566,7 +562,7 @@ export function useSftpTransfers({
       logger.debug("transfer-progress.observe.failed", error);
       return null;
     });
-    if (disposed) {
+    if (isDisposed()) {
       unlisten?.();
       return;
     }
@@ -582,7 +578,6 @@ export function useSftpTransfers({
   );
 
   onBeforeUnmount(() => {
-    disposed = true;
     setDisposed(true);
     flushProgressPayloads.cancel();
     scheduleIncrementalRefresh.cancel();

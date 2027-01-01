@@ -9,9 +9,7 @@ use std::{
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
-use crate::{
-    logging, network_interface::DEFAULT_WILDCARD_BIND_IP, storage::repository::SettingsRepository,
-};
+use crate::{logging, network_interface::DEFAULT_WILDCARD_BIND_IP, storage::Store};
 
 pub(crate) const PROXY_STATS_EVENT: &str = "proxy-stats";
 pub(crate) const DEFAULT_PROXY_BIND_IP: &str = DEFAULT_WILDCARD_BIND_IP;
@@ -69,7 +67,7 @@ pub(crate) struct ProxyManager {
 }
 
 impl ProxyManager {
-    pub(crate) fn from_store(store: &impl SettingsRepository) -> Self {
+    pub(crate) fn from_store(store: &Store) -> Self {
         let bind_ip = crate::network_interface::load_bind_ip(store, PROXY_BIND_IP_KEY);
         let port = store
             .setting_value(PROXY_PORT_KEY)

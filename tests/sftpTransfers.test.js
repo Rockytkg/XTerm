@@ -619,3 +619,30 @@ test("恢复 queued 记录保持活动、可取消且不会被终态清理", asy
   assert.equal(calls("cancelSftpTransfer").length, 1);
   assert.equal(api.transfers.value[0].status, "queued");
 });
+
+test("拉取目标目录预检列表失败时中止上传并 toast，不发送覆盖请求", async () => {
+  mockSftpState.handlers.listRemoteSftp = () => Promise.reject(new Error("list denied"));
+  const { api } = await mountTransfers({
+    remotePath: ref("/remote"),
+  });
+
+  await api.uploadLocalPaths(["/local/new.txt"], "/other-dir");
+
+  assert.equal(calls("listRemoteSftp").length, 1);
+  assert.equal(calls("transferSftp").length, 0);
+  assert.equal(api.transfers.value.length, 0);
+  assert.ok(
+    sftpTransfersTestState.toasts.some(
+      (toast) => toast.type === "error" && String(toast.message).includes("list denied"),
+    ),
+  );
+});
+
+test("当前目录上传冲突预检直接读已加载列表，不发额外 listRemoteSftp", async () => {
+  const { api } = await mountTransfers();
+
+  await api.uploadLocalPaths(["/local/fresh.txt"]);
+
+  assert.equal(calls("listRemoteSftp").length, 0);
+  assert.equal(calls("transferSftp").length, 1);
+});

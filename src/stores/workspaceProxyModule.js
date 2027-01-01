@@ -8,6 +8,7 @@ import {
 } from "../services/proxy";
 import { observeProxyStats } from "../events/proxyEventBus";
 import { createLogger } from "../utils/logger";
+import { createConfigMutator } from "./configMutationRunner";
 
 const logger = createLogger("frontend.workspace.proxy");
 
@@ -16,16 +17,24 @@ const logger = createLogger("frontend.workspace.proxy");
  * 保持普通模块而非独立 Pinia store，使迁移可增量进行且不改变 workspaceStore 的接口面。
  */
 export function createWorkspaceProxyModule({ proxyConfig, proxyStats }) {
-  let configRevision = 0;
-  let mutationChain = Promise.resolve();
-  let pendingMutations = 0;
+  const { beginExternalUpdate, currentRevision, isStale, mutate } = createConfigMutator({
+    applyConfig: applyProxyConfig,
+    reconcile: reconcileProxy,
+    scope: "proxy",
+  });
+
+  async function reconcileProxy() {
+    const [config, stats] = await Promise.all([getProxyConfig(), getProxyStats()]);
+    applyProxyConfig(config);
+    applyProxyStats(stats);
+  }
 
   async function hydrateProxy() {
     logger.debug("proxy.hydrate.start");
-    const revision = configRevision;
+    const revision = currentRevision();
     try {
       const [config, stats] = await Promise.all([getProxyConfig(), getProxyStats()]);
-      if (revision !== configRevision || pendingMutations > 0) return;
+      if (isStale(revision)) return;
       applyProxyConfig(config);
       applyProxyStats(stats);
       logger.info("proxy.hydrate.success", {
@@ -45,65 +54,38 @@ export function createWorkspaceProxyModule({ proxyConfig, proxyStats }) {
       port: config.port,
       running: config.running === true,
     };
-    proxyStats.value = {
-      ...proxyStats.value,
-      bindIp: config.bindIp,
-      port: config.port,
-      running: config.running === true,
-    };
     return proxyConfig.value;
   }
 
   function applyProxyStats(stats) {
-    proxyStats.value = stats;
-    return stats;
-  }
-
-  function mutateProxy(operation) {
-    configRevision += 1;
-    pendingMutations += 1;
-    const run = async () => {
-      try {
-        return applyProxyConfig(await operation());
-      } catch (error) {
-        try {
-          const [config, stats] = await Promise.all([getProxyConfig(), getProxyStats()]);
-          applyProxyConfig(config);
-          applyProxyStats(stats);
-        } catch (refreshError) {
-          logger.error("proxy.reconcile.failed", refreshError);
-        }
-        throw error;
-      } finally {
-        pendingMutations -= 1;
-      }
+    proxyStats.value = {
+      uploadBytesTotal: Number(stats?.uploadBytesTotal) || 0,
+      downloadBytesTotal: Number(stats?.downloadBytesTotal) || 0,
+      uploadBytesPerSec: Number(stats?.uploadBytesPerSec) || 0,
+      downloadBytesPerSec: Number(stats?.downloadBytesPerSec) || 0,
     };
-    const result = mutationChain.then(run, run);
-    mutationChain = result.catch(() => undefined);
-    return result;
+    return proxyStats.value;
   }
 
   function startProxyServer(port = proxyConfig.value.port, bindIp = proxyConfig.value.bindIp) {
-    return mutateProxy(() => startProxy(port, bindIp));
+    return mutate(() => startProxy(port, bindIp));
   }
 
   function stopProxyServer() {
-    return mutateProxy(stopProxy);
+    return mutate(stopProxy);
   }
 
   function updateProxyServerPort(port) {
-    return mutateProxy(() => updateProxyPort(port));
+    return mutate(() => updateProxyPort(port));
   }
 
   function updateProxyServerBindIp(bindIp) {
-    return mutateProxy(() => setProxyBindIp(bindIp));
+    return mutate(() => setProxyBindIp(bindIp));
   }
 
   async function startObserving() {
     return observeProxyStats((payload) => {
-      if (!payload) return;
-      if (pendingMutations > 0) return;
-      configRevision += 1;
+      if (!payload || !beginExternalUpdate()) return;
       applyProxyStats(payload);
       applyProxyConfig(payload);
     });

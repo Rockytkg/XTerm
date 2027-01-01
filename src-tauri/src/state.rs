@@ -223,12 +223,12 @@ impl AppState {
     pub async fn run_store_blocking<R, F>(&self, operation: F) -> Result<R, String>
     where
         R: Send + 'static,
-        F: FnOnce(&mut Store) -> Result<R, String> + Send + 'static,
+        F: FnOnce(&Store) -> Result<R, String> + Send + 'static,
     {
         let store = self.store.clone();
         tokio::task::spawn_blocking(move || {
-            let mut store = store.lock();
-            operation(&mut store)
+            let store = store.lock();
+            operation(&store)
         })
         .await
         .map_err(|error| format!("store operation task failed: {error}"))?
@@ -719,9 +719,9 @@ mod tests {
     #[tokio::test]
     async fn terminal_attach_cancellation_and_dropped_replies_release_the_channel() {
         use crate::terminal::{
+            app::session_service,
             domain::ConnectionCapabilities,
             internal::{SessionCommand, TerminalSession},
-            session_service,
         };
         let (state, dir) = temp_app_state();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -745,8 +745,7 @@ mod tests {
         let next = state.sftp_slot("s").unwrap();
         old.closed.cancel();
         assert!(!next.closed.is_cancelled());
-        let service = session_service();
-        let attach = || service.attach(&state, "s", tauri::ipc::Channel::new(|_| Ok(())));
+        let attach = || session_service::attach(&state, "s", tauri::ipc::Channel::new(|_| Ok(())));
         let mut first = Box::pin(attach());
         let command =
             tokio::select! { result = &mut first => panic!("{result:?}"), cmd = rx.recv() => cmd };
@@ -776,7 +775,7 @@ mod tests {
         let lease = lease.unwrap();
         let sibling = attach().await.unwrap();
         assert!(sibling.already_active);
-        let detach = |id| service.detach(&state, "s", lease.channel_id, id);
+        let detach = |id| session_service::detach(&state, "s", lease.channel_id, id);
         detach(lease.subscription_id).await.unwrap();
         detach(lease.subscription_id).await.unwrap();
         assert!(rx.try_recv().is_err());

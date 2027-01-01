@@ -20,9 +20,9 @@ impl<T: Serialize> TerminalEventEnvelope<T> {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ConnectionOpenCommand {
+pub(crate) struct ConnectionOpenRequest {
     pub connection_id: String,
     #[serde(default)]
     pub open_request_id: Option<String>,
@@ -42,8 +42,10 @@ pub(crate) struct ConnectionOpenCommand {
     pub rows: Option<u32>,
     #[serde(default)]
     pub ssh_credential: Option<SshCredentialOverride>,
+    /// VNC 认证重试提供的密码；作为 `inline_password` 应用。
     #[serde(default)]
     pub vnc_password: Option<String>,
+    /// RDP 认证重试提供的密码；作为 `inline_password` 应用。
     #[serde(default)]
     pub rdp_password: Option<String>,
 }
@@ -88,6 +90,25 @@ pub(crate) struct ConnectionAuthenticateCommand {
     pub rows: Option<u32>,
     #[serde(default)]
     pub ssh_credential: Option<SshCredentialOverride>,
+}
+
+impl ConnectionAuthenticateCommand {
+    pub(crate) fn into_open_request(self) -> ConnectionOpenRequest {
+        ConnectionOpenRequest {
+            connection_id: self.connection_id,
+            open_request_id: self.open_request_id,
+            trust_host_key: self.trust_host_key,
+            accept_host_key_once: self.accept_host_key_once,
+            terminal_type: None,
+            encoding: None,
+            realtime_encoding_detection: None,
+            cols: self.cols,
+            rows: self.rows,
+            ssh_credential: self.ssh_credential,
+            vnc_password: None,
+            rdp_password: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -276,7 +297,8 @@ pub(crate) struct ConnectionHostKeyChallengePayload {
 #[cfg(test)]
 mod tests {
     use super::{
-        ConnectionHostKeyChallengePayload, TerminalClientFrame, TerminalSessionChannelPayload,
+        ConnectionAuthenticateCommand, ConnectionHostKeyChallengePayload, TerminalClientFrame,
+        TerminalSessionChannelPayload,
     };
     use serde_json::json;
 
@@ -325,6 +347,28 @@ mod tests {
         assert!(value.get("encoding").is_none());
         assert_eq!(value["startOffset"], 0);
         assert_eq!(value["endOffset"], 3);
+    }
+
+    #[test]
+    fn authenticate_open_request_clears_terminal_and_password_overrides() {
+        let request = ConnectionAuthenticateCommand {
+            connection_id: "connection-1".to_string(),
+            open_request_id: Some("open-1".to_string()),
+            trust_host_key: Some(true),
+            accept_host_key_once: Some(false),
+            cols: Some(100),
+            rows: Some(30),
+            ssh_credential: None,
+        }
+        .into_open_request();
+        assert_eq!(request.connection_id, "connection-1");
+        assert_eq!(request.open_request_id.as_deref(), Some("open-1"));
+        assert_eq!(request.cols, Some(100));
+        assert!(request.terminal_type.is_none());
+        assert!(request.encoding.is_none());
+        assert!(request.realtime_encoding_detection.is_none());
+        assert!(request.vnc_password.is_none());
+        assert!(request.rdp_password.is_none());
     }
 
     #[test]

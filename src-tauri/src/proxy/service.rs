@@ -9,7 +9,6 @@ use crate::{
         runtime::{start_runtime, stop_runtime},
     },
     state::AppState,
-    storage::repository::SettingsRepository,
 };
 
 pub(crate) struct ProxyService<'a> {
@@ -173,7 +172,7 @@ impl<'a> ProxyService<'a> {
             return Ok(());
         }
         // 端口与 bind IP 是一个逻辑写入，单事务提交避免崩溃留下半截组合。
-        SettingsRepository::set_settings(&*store, &entries)
+        store.set_settings(&entries)
     }
 }
 

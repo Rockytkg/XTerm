@@ -3,7 +3,6 @@ mod credential_store;
 mod host_key_store;
 mod migration;
 mod models;
-pub(crate) mod repository;
 mod resources;
 mod schema;
 mod settings;
@@ -11,19 +10,102 @@ mod settings;
 use resources::Resource;
 pub use settings::AppPreferences;
 
+pub(crate) use credential_store::set_connection_saved_credential_id;
 pub use models::{
     ConnectionDetails, ConnectionOptions, RdpConnectionDetails, SerialConnectionDetails,
     SshConnectionDetails, Store, StoreOpenError, StoredConnection, StoredConnectionRecord,
     StoredCredential, StoredCredentialRecord, TelnetConnectionDetails, VncConnectionDetails,
 };
-pub(crate) use repository::SettingsRepository;
 
+use redb::{Key, ReadOnlyTable, ReadableDatabase, Table, TableDefinition, Value};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 
 use crate::{logging, state::AppState};
+
+impl Store {
+    pub(super) fn with_read_table<K, V, T>(
+        &self,
+        definition: TableDefinition<'static, K, V>,
+        label: &str,
+        operation: impl FnOnce(&ReadOnlyTable<K, V>) -> Result<T, String>,
+    ) -> Result<T, String>
+    where
+        K: Key + 'static,
+        V: Value + 'static,
+    {
+        let read_txn = self
+            .database
+            .begin_read()
+            .map_err(|error| format!("failed to start {label} read transaction: {error}"))?;
+        let table = read_txn
+            .open_table(definition)
+            .map_err(|error| format!("failed to open {label} table: {error}"))?;
+        operation(&table)
+    }
+
+    pub(super) fn with_write_table<K, V, T>(
+        &self,
+        definition: TableDefinition<'static, K, V>,
+        label: &str,
+        operation: impl FnOnce(&mut Table<'_, K, V>) -> Result<T, String>,
+    ) -> Result<T, String>
+    where
+        K: Key + 'static,
+        V: Value + 'static,
+    {
+        let write_txn = self
+            .database
+            .begin_write()
+            .map_err(|error| format!("failed to start {label} write transaction: {error}"))?;
+        // 表 guard 必须先于 commit 释放；失败时不提交直接回滚。
+        let result = {
+            let mut table = write_txn
+                .open_table(definition)
+                .map_err(|error| format!("failed to open {label} table: {error}"))?;
+            operation(&mut table)
+        };
+        let value = result?;
+        write_txn
+            .commit()
+            .map_err(|error| format!("failed to commit {label}: {error}"))?;
+        Ok(value)
+    }
+}
+
+pub(super) fn resolve_reordered_ids(
+    existing_ids: &[String],
+    ordered_ids: &[String],
+    entity: &str,
+) -> Result<Vec<String>, String> {
+    let existing = existing_ids
+        .iter()
+        .map(String::as_str)
+        .collect::<HashSet<_>>();
+    let mut seen = HashSet::new();
+    let mut reordered = Vec::with_capacity(existing_ids.len());
+
+    for id in ordered_ids {
+        if !existing.contains(id.as_str()) {
+            return Err(format!("{entity} '{id}' not found"));
+        }
+        if !seen.insert(id.as_str()) {
+            return Err(format!("{entity} '{id}' appears more than once"));
+        }
+        reordered.push(id.clone());
+    }
+
+    for id in existing_ids {
+        if seen.insert(id.as_str()) {
+            reordered.push(id.clone());
+        }
+    }
+
+    Ok(reordered)
+}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,7 +141,7 @@ pub(crate) async fn preferences_get(
     logging::event("storage.commands", "preferences.get").trace();
     state
         .inner()
-        .run_store_blocking(|store| SettingsRepository::preferences(store))
+        .run_store_blocking(|store| store.preferences())
         .await
 }
 
@@ -74,7 +156,7 @@ pub(crate) async fn setting_set(
         .trace();
     state
         .inner()
-        .run_store_blocking(move |store| SettingsRepository::set_setting(store, &key, &value))
+        .run_store_blocking(move |store| store.set_setting(&key, &value))
         .await
 }
 
@@ -85,7 +167,7 @@ pub(crate) async fn setting_get(
 ) -> Result<Option<String>, String> {
     state
         .inner()
-        .run_store_blocking(move |store| SettingsRepository::setting_value(store, &key))
+        .run_store_blocking(move |store| store.setting_value(&key))
         .await
 }
 

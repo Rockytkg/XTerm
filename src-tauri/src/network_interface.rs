@@ -61,10 +61,7 @@ pub(crate) fn effective_bind_ip(value: &str) -> String {
     ip.to_string()
 }
 
-pub(crate) fn load_bind_ip(
-    store: &impl crate::storage::repository::SettingsRepository,
-    key: &str,
-) -> String {
+pub(crate) fn load_bind_ip(store: &crate::storage::Store, key: &str) -> String {
     let Ok(Some(saved)) = store.setting_value(key) else {
         return DEFAULT_WILDCARD_BIND_IP.into();
     };

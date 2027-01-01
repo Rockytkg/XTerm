@@ -1,21 +1,19 @@
-import { invokeDetailedIpc, invokeLoggedIpc } from "./ipc/core";
-import { createLogger, summarizeValue } from "../utils/logger";
+import { invokeIpc } from "./ipc/core";
+import { createLogger } from "../utils/logger";
 
 const terminalLogger = createLogger("frontend.terminal.service");
 
 function invokeTerminal(command, payload = {}, options = {}) {
-  return invokeDetailedIpc(command, payload, {
+  return invokeIpc(command, payload, {
+    level: "info",
+    successLevel: "debug",
+    ...options,
     scope: terminalLogger,
-    level: options.level || "info",
-    successLevel: options.successLevel || "debug",
-    failureLevel: options.failureLevel || "error",
-    summarizePayload: options.summarizePayload || (() => summarizeValue(payload)),
-    summarizeResult: options.summarizeResult || summarizeValue,
   });
 }
 
 export function deleteSshHostKey(request) {
-  return invokeLoggedIpc("ssh_host_key_delete", { request });
+  return invokeTerminal("ssh_host_key_delete", { request }, { successLevel: "info" });
 }
 
 export function openBackendConnection(connectionId, options = {}) {

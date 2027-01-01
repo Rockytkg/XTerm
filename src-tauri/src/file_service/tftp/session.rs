@@ -19,6 +19,7 @@ use tokio::{
 use crate::{
     file_service::{
         models::FileTransferEvent,
+        staged_upload::StagedUpload,
         transfer::{TransferEmitter, TransferProgress},
     },
     logging,
@@ -50,8 +51,7 @@ struct ResolvedTransfer {
 
 /// 上传先写入隐藏临时文件，仅在全部成功后才替换目标文件，避免失败传输破坏已有文件。
 struct PendingUpload {
-    path: PathBuf,
-    committed: bool,
+    staged: StagedUpload,
 }
 
 fn target_file_name(target: &Path) -> &str {
@@ -63,10 +63,9 @@ fn target_file_name(target: &Path) -> &str {
 
 impl PendingUpload {
     fn new(target: &Path, transfer_id: &str) -> Self {
+        let file_name = format!(".{}.{transfer_id}.part", target_file_name(target));
         Self {
-            path: target
-                .with_file_name(format!(".{}.{transfer_id}.part", target_file_name(target))),
-            committed: false,
+            staged: StagedUpload::new(target.with_file_name(&file_name)),
         }
     }
 
@@ -85,7 +84,7 @@ impl PendingUpload {
                 )
             })?;
         }
-        if let Err(error) = fs::rename(&self.path, target) {
+        if let Err(error) = fs::rename(&self.staged.path, target) {
             if had_target {
                 // 回滚失败意味着原文件只存在于 backup 副本中，必须暴露出来。
                 if let Err(rollback_error) = fs::rename(&backup, target) {
@@ -100,7 +99,7 @@ impl PendingUpload {
                 target.display()
             ));
         }
-        self.committed = true;
+        self.staged.mark_committed();
         if had_target {
             let _ = fs::remove_file(backup);
         }
@@ -108,11 +107,22 @@ impl PendingUpload {
     }
 }
 
-impl Drop for PendingUpload {
-    fn drop(&mut self) {
-        if !self.committed {
-            let _ = fs::remove_file(&self.path);
+struct RetryBudget(usize);
+
+impl RetryBudget {
+    fn reset(&mut self) {
+        self.0 = 0;
+    }
+
+    fn retry(
+        &mut self,
+        timeout_error: impl FnOnce() -> TransferError,
+    ) -> Result<(), TransferError> {
+        self.0 += 1;
+        if self.0 > TFTP_MAX_RETRIES {
+            return Err(timeout_error());
         }
+        Ok(())
     }
 }
 
@@ -216,10 +226,18 @@ async fn serve_read(
         context.emitter.clone(),
         "TFTP transfer task ended before completion",
     );
-    let result = match send_oack(socket, peer, &negotiated, shutdown_rx).await {
-        Ok(()) => send_file(socket, peer, source, negotiated, &mut progress, shutdown_rx).await,
-        Err(error) => Err(error),
-    };
+    let result = async {
+        send_oack(socket, peer, &negotiated, shutdown_rx).await?;
+        send_file(socket, peer, source, negotiated, &mut progress, shutdown_rx).await
+    }
+    .await;
+    finish_progress(progress, result)
+}
+
+fn finish_progress(
+    progress: TransferProgress,
+    result: Result<(), TransferError>,
+) -> Result<(), TransferError> {
     progress.finish(result.as_ref().err().map(ToString::to_string));
     result
 }
@@ -248,12 +266,14 @@ async fn serve_write(
         })?;
     }
     let pending_upload = PendingUpload::new(&path, &id);
-    let mut file = File::create(&pending_upload.path).await.map_err(|error| {
-        TransferError::access_violation(format!(
-            "failed to create temporary upload '{}': {error}",
-            pending_upload.path.display()
-        ))
-    })?;
+    let mut file = File::create(&pending_upload.staged.path)
+        .await
+        .map_err(|error| {
+            TransferError::access_violation(format!(
+                "failed to create temporary upload '{}': {error}",
+                pending_upload.staged.path.display()
+            ))
+        })?;
     let event = FileTransferEvent::new(id, "write", name, peer.to_string(), transfer_size);
     let mut progress = TransferProgress::start(
         event,
@@ -264,7 +284,7 @@ async fn serve_write(
     let result = async {
         let mut target = UploadTarget {
             file: &mut file,
-            path: &pending_upload.path,
+            path: &pending_upload.staged.path,
             mode: request.mode,
         };
         let last_block = receive_file(
@@ -289,8 +309,7 @@ async fn serve_write(
         send_packet(socket, peer, &ack_packet(last_block)).await
     }
     .await;
-    progress.finish(result.as_ref().err().map(ToString::to_string));
-    result
+    finish_progress(progress, result)
 }
 
 /// 下载的一个 RFC 7440 窗口元数据：覆盖的字节范围与块号区间。
@@ -408,7 +427,8 @@ async fn send_file(
     shutdown_rx: &mut watch::Receiver<bool>,
 ) -> Result<(), TransferError> {
     let mut scratch = Vec::with_capacity(4 + negotiated.block_size);
-    let mut retries = 0;
+    let mut packet = [0u8; MAX_PACKET_SIZE];
+    let mut retries = RetryBudget(0);
     let mut previous = None;
     loop {
         let window = tokio::select! {
@@ -428,9 +448,18 @@ async fn send_file(
                 &mut scratch,
             )
             .await?;
-            match wait_for_ack(socket, peer, window.last, negotiated.timeout, shutdown_rx).await? {
+            match wait_for_ack(
+                socket,
+                peer,
+                window.last,
+                negotiated.timeout,
+                shutdown_rx,
+                &mut packet,
+            )
+            .await?
+            {
                 AckOutcome::Acked => {
-                    retries = 0;
+                    retries.reset();
                     progress.add(window.end - window.offset);
                     if window.is_final {
                         return Ok(());
@@ -438,15 +467,9 @@ async fn send_file(
                     previous = Some(window);
                     break;
                 }
-                AckOutcome::Resend => {
-                    retries += 1;
-                    if retries > TFTP_MAX_RETRIES {
-                        return Err(TransferError::Timeout(format!(
-                            "timed out waiting for ACK {}",
-                            window.last
-                        )));
-                    }
-                }
+                AckOutcome::Resend => retries.retry(|| {
+                    TransferError::Timeout(format!("timed out waiting for ACK {}", window.last))
+                })?,
             }
         }
     }
@@ -485,19 +508,16 @@ async fn receive_file(
     let mut packet = [0u8; MAX_PACKET_SIZE];
     // netascii 分块解码到此复用缓冲区；octet 分块直接从接收缓冲区写出，不做中间拷贝。
     let mut netascii = Vec::new();
-    let mut retries = 0;
+    let mut retries = RetryBudget(0);
     let mut in_window = 0usize;
     let mut pending_cr = false;
     loop {
         let Some(size) =
             recv_packet(socket, peer, &mut packet, negotiated.timeout, shutdown_rx).await?
         else {
-            retries += 1;
-            if retries > TFTP_MAX_RETRIES {
-                return Err(TransferError::Timeout(format!(
-                    "timed out waiting for DATA {expected}"
-                )));
-            }
+            retries.retry(|| {
+                TransferError::Timeout(format!("timed out waiting for DATA {expected}"))
+            })?;
             send_packet(socket, peer, &retry_packet).await?;
             in_window = 0;
             continue;
@@ -522,7 +542,7 @@ async fn receive_file(
             }
         };
         if block == expected {
-            retries = 0;
+            retries.reset();
             let raw_len = data.len();
             match target.mode {
                 TransferMode::Octet => target.write(data).await?,
@@ -568,19 +588,24 @@ async fn send_oack(
         return Ok(());
     }
     let packet = oack_packet(&negotiated.oack);
-    let mut retries = 0;
+    let mut ack_buffer = [0u8; MAX_PACKET_SIZE];
+    let mut retries = RetryBudget(0);
     loop {
         send_packet(socket, peer, &packet).await?;
-        match wait_for_ack(socket, peer, 0, negotiated.timeout, shutdown_rx).await? {
+        match wait_for_ack(
+            socket,
+            peer,
+            0,
+            negotiated.timeout,
+            shutdown_rx,
+            &mut ack_buffer,
+        )
+        .await?
+        {
             AckOutcome::Acked => return Ok(()),
-            AckOutcome::Resend => {
-                retries += 1;
-                if retries > TFTP_MAX_RETRIES {
-                    return Err(TransferError::Timeout(
-                        "timed out waiting for OACK acknowledgement".to_string(),
-                    ));
-                }
-            }
+            AckOutcome::Resend => retries.retry(|| {
+                TransferError::Timeout("timed out waiting for OACK acknowledgement".to_string())
+            })?,
         }
     }
 }
@@ -636,10 +661,9 @@ async fn wait_for_ack(
     expected: u16,
     timeout_duration: Duration,
     shutdown_rx: &mut watch::Receiver<bool>,
+    packet: &mut [u8],
 ) -> Result<AckOutcome, TransferError> {
-    let mut packet = [0u8; MAX_PACKET_SIZE];
-    let Some(size) = recv_packet(socket, peer, &mut packet, timeout_duration, shutdown_rx).await?
-    else {
+    let Some(size) = recv_packet(socket, peer, packet, timeout_duration, shutdown_rx).await? else {
         return Ok(AckOutcome::Resend);
     };
     match decode_transfer_packet(&packet[..size]) {
@@ -941,14 +965,14 @@ mod tests {
         fs::write(&target, b"old").unwrap();
 
         let committed = PendingUpload::new(&target, "committed");
-        fs::write(&committed.path, b"new").unwrap();
+        fs::write(&committed.staged.path, b"new").unwrap();
         committed.commit(&target).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"new");
 
         let abandoned_path = {
             let abandoned = PendingUpload::new(&target, "abandoned");
-            fs::write(&abandoned.path, b"partial").unwrap();
-            abandoned.path.clone()
+            fs::write(&abandoned.staged.path, b"partial").unwrap();
+            abandoned.staged.path.clone()
         };
         assert!(!abandoned_path.exists());
 
@@ -1029,12 +1053,14 @@ mod tests {
             send_window(&sender, client_addr, b"ab", window, 1, &mut scratch)
                 .await
                 .unwrap();
+            let mut ack = [0u8; 516];
             wait_for_ack(
                 &sender,
                 client_addr,
                 window.last,
                 Duration::from_secs(1),
                 &mut shutdown_rx,
+                &mut ack,
             )
             .await
         });
@@ -1060,6 +1086,7 @@ mod tests {
         let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let server_addr = server.local_addr().unwrap();
         let (_shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        let mut ack = [0u8; 516];
         // 过期 ACK（非期望的块 2）不能让窗口完成确认。
         client.send_to(&[0, 4, 0, 1], server_addr).await.unwrap();
         assert!(matches!(
@@ -1069,6 +1096,7 @@ mod tests {
                 2,
                 Duration::from_secs(1),
                 &mut shutdown_rx,
+                &mut ack,
             )
             .await
             .unwrap(),
@@ -1089,6 +1117,7 @@ mod tests {
                 2,
                 Duration::from_secs(1),
                 &mut shutdown_rx,
+                &mut ack,
             )
             .await
             .unwrap(),

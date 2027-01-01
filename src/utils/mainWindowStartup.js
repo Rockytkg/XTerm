@@ -1,5 +1,4 @@
 export const MAIN_WINDOW_GATE_TIMEOUT_MS = 8000;
-export const MAIN_WINDOW_REVEAL_TIMEOUT_MS = 3000;
 
 class StartupTimeoutError extends Error {
   constructor(label, timeoutMs) {
@@ -29,7 +28,6 @@ export async function prepareAndRevealMainWindow({
   syncWindowBackground,
   revealWindow,
   gateTimeoutMs = MAIN_WINDOW_GATE_TIMEOUT_MS,
-  revealTimeoutMs = MAIN_WINDOW_REVEAL_TIMEOUT_MS,
 }) {
   const outcome = { backgroundError: null, revealError: null };
 
@@ -46,7 +44,8 @@ export async function prepareAndRevealMainWindow({
   }
 
   try {
-    await withTimeout(Promise.resolve().then(revealWindow), revealTimeoutMs, "window reveal");
+    // 显窗幂等且后端另有看门狗；这里再叠超时不取消后端调用，只会误报 revealError。
+    await revealWindow();
   } catch (error) {
     outcome.revealError = error;
   }

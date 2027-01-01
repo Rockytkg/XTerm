@@ -19,18 +19,6 @@ export function invokeIpc(command, payload) {
   return record(command, payload);
 }
 
-export function invokeDetailedIpc(command, payload) {
-  return record(command, payload);
-}
-
-export function invokeLoggedIpc(command, payload) {
-  return record(command, payload);
-}
-
-export function invokeDebugIpc(command, payload) {
-  return record(command, payload);
-}
-
 export function resolveNext(command, value) {
   const index = ipcCoreState.pending.findIndex((entry) => entry.command === command);
   if (index < 0) throw new Error(`no pending request for ${command}`);

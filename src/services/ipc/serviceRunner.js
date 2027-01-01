@@ -1,24 +1,17 @@
-import { createRuntimeId } from "../../utils/runtimeIds.js";
-import { invokeDetailedIpc } from "./core";
+import { invokeIpc } from "./core";
 
 /**
- * 生成 service 模块共用的请求包装：分配 requestId、绑定模块级 logger
- * 上下文（module/action/自定义 context），并归一 invokeDetailedIpc 的
- * 日志级别选项。各 service 保留自己的命名函数，内部委托给该工厂，
- * 调用方签名与日志行为保持不变。
+ * 生成 service 模块共用的请求包装：把模块 logger 与 module 上下文一次性交给
+ * invokeIpc 绑定，避免重复 withContext。默认请求与成功日志均为 info，调用方
+ * 显式传 level 时成功日志默认沿用同一级别。
  */
 export function createServiceRunner({ logger, module }) {
   return function runServiceRequest(command, payload, options = {}) {
-    const requestId = options.requestId || createRuntimeId();
-    const scopedLogger = logger.withContext({
-      requestId,
-      module,
+    return invokeIpc(command, payload, {
+      scope: logger,
+      context: { module, ...(options.context || {}) },
       action: options.action || command,
-      ...(options.context || {}),
-    });
-    return invokeDetailedIpc(command, payload, {
-      requestId,
-      scope: scopedLogger,
+      requestId: options.requestId,
       level: options.level || "info",
       successLevel: options.successLevel || options.level || "info",
       failureLevel: options.failureLevel,

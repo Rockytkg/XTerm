@@ -2,12 +2,12 @@ use std::collections::VecDeque;
 use std::io::Write as _;
 
 use base64::{engine::general_purpose::STANDARD_NO_PAD, write::EncoderStringWriter};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 use crate::{
     state::AppState,
     terminal::{
-        api::dto::{TerminalEventEnvelope, TerminalSessionChannelPayload},
+        api::dto::TerminalSessionChannelPayload,
         internal::{
             codec::{contains_trzsz_trigger, flush_decoded_backend_bytes_with_raw, RawBytesMode},
             core::{
@@ -15,7 +15,6 @@ use crate::{
                 REPLAY_CACHE_MAX_BYTES,
             },
             osc::extract_working_directories,
-            util::RemoteWorkingDirectory,
         },
     },
 };
@@ -248,7 +247,14 @@ pub(super) fn emit_terminal_data(
     }
 
     for directory in extract_working_directories(&data) {
-        emit_working_directory(app, session_id, directory);
+        let _ = crate::terminal::events::emit_terminal_event(
+            app,
+            "session.working_directory",
+            TerminalWorkingDirectoryEvent {
+                session_id: session_id.to_string(),
+                path: directory.path,
+            },
+        );
     }
     delivery.push_cached_output(data, encoding, raw_bytes);
     // 输出不攒批：数据进缓存后由会话循环在同一回合内立即冲刷。
@@ -598,19 +604,6 @@ fn next_char_boundary(text: &str, mut index: usize) -> usize {
         index += 1;
     }
     index
-}
-
-fn emit_working_directory(app: &AppHandle, session_id: &str, directory: RemoteWorkingDirectory) {
-    let _ = app.emit(
-        "terminal-event",
-        TerminalEventEnvelope::new(
-            "session.working_directory",
-            TerminalWorkingDirectoryEvent {
-                session_id: session_id.to_string(),
-                path: directory.path,
-            },
-        ),
-    );
 }
 
 #[cfg(test)]

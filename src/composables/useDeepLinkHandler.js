@@ -1,6 +1,6 @@
 import { getCurrent, onOpenUrl } from "@tauri-apps/plugin-deep-link";
 import { listen } from "@tauri-apps/api/event";
-import { invokeDetailedIpc } from "../services/ipc/core";
+import { drainPendingDeepLinks } from "../services/deepLink";
 import { createLogger } from "../utils/logger";
 
 const logger = createLogger("frontend.deeplink");
@@ -30,9 +30,7 @@ export async function startDeepLinkHandler(handleUrl) {
     try {
       do {
         drainAgain = false;
-        const urls = await invokeDetailedIpc("deep_link_pending_drain", undefined, {
-          level: "debug",
-        }).catch((error) => {
+        const urls = await drainPendingDeepLinks().catch((error) => {
           logger.error("deeplink.pending_drain.failed", error);
           return [];
         });
@@ -73,10 +71,6 @@ async function readStartupUrls() {
     logger.error("deeplink.startup_urls.failed", error);
     return [];
   }
-}
-
-export function resolveConnectionFromUri(uri) {
-  return invokeDetailedIpc("terminal_resolve_uri", { uri }, { level: "info" });
 }
 
 function processUrls(urls, handleUrl, defer = false) {

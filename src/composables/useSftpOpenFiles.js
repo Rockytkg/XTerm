@@ -32,12 +32,14 @@ export function useSftpOpenFiles({
   refreshCurrentDirectoryIncremental = () => {},
   requestDirtyAction = async () => "cancel",
   requestOverwriteAction = async () => false,
+  sessionScope = null,
 }) {
   // 必须是 shallowRef：tab 更新一律经 patchTab 整体替换，且 isCurrent 用对象同一性
   // 判断当前文件——深响应式的 ref 会让 openFile.value 返回 reactive 代理，代理 !== 原始
   // tab，所有异步结果都会被守卫静默丢弃（表现为永远"正在加载"）。
   const openFile = shallowRef(null);
-  const { currentSession, isStaleSession, setDisposed } = createSftpSessionScope(props);
+  const { currentSession, isStaleSession, setDisposed } =
+    sessionScope || createSftpSessionScope(props);
   let nextTabId = 0;
   let openRequest = 0;
   let handle;

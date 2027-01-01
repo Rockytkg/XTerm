@@ -12,7 +12,7 @@ use crate::{
     },
     network_interface::effective_bind_ip,
     state::AppState,
-    storage::repository::SettingsRepository,
+    storage::Store,
 };
 
 /// 运行中的 FTP/SFTP 服务端共享、可热更新的认证口令句柄。运行时持有该句柄的克隆，
@@ -27,7 +27,7 @@ pub(crate) struct FileServiceManager {
 }
 
 impl FileServiceManager {
-    pub(crate) fn from_store(store: &impl SettingsRepository) -> Self {
+    pub(crate) fn from_store(store: &Store) -> Self {
         let config = FileServiceConfig::from_store(store);
         let password_handle = Arc::new(parking_lot::RwLock::new(config.password.clone()));
         Self {

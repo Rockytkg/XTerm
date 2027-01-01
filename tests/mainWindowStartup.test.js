@@ -100,15 +100,18 @@ test("background and reveal failures are captured without skipping or repeating 
   assert.equal(revealCount, 1);
 });
 
-test("hung reveal IPC is bounded by reveal timeout", async () => {
+test("slow reveal IPC resolves without a competing frontend timeout", async () => {
+  let revealFinished = false;
   const outcome = await prepareAndRevealMainWindow({
     runGate: async () => {},
     syncWindowBackground: () => {},
-    revealWindow: () => new Promise(() => {}),
-    revealTimeoutMs: 20,
+    revealWindow: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      revealFinished = true;
+    },
   });
-  assert.ok(outcome.revealError);
-  assert.match(outcome.revealError.message, /window reveal exceeded 20ms/);
+  assert.equal(revealFinished, true);
+  assert.deepEqual(outcome, { backgroundError: null, revealError: null });
 });
 
 test("entry and index template keep no pre-reveal frame wait or hidden-window splash", () => {

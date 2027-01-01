@@ -8,8 +8,7 @@ use crate::{
     storage::{Store, StoredCredential, StoredCredentialRecord},
 };
 
-pub fn credential_metadata(state: &AppState) -> Result<Vec<CredentialMetadata>, String> {
-    let store = state.store();
+pub(crate) fn credential_metadata(store: &Store) -> Result<Vec<CredentialMetadata>, String> {
     Ok(store
         .credentials()?
         .into_iter()
@@ -21,7 +20,7 @@ pub fn credential_metadata(state: &AppState) -> Result<Vec<CredentialMetadata>, 
         .collect())
 }
 
-pub(crate) fn credential_metadata_by_id_in_store(
+pub(crate) fn credential_metadata_by_id(
     store: &Store,
     credential_id: &str,
 ) -> Result<Option<CredentialMetadata>, String> {
@@ -30,12 +29,12 @@ pub(crate) fn credential_metadata_by_id_in_store(
         .map(|stored| metadata_from_stored(credential_id, stored)))
 }
 
+// terminal 内部同步认证路径仍按原签名调用；命令侧请使用纯 &Store 版本并放进 run_store_blocking。
 pub fn credential_secret_by_id(
     state: &AppState,
     credential_id: &str,
 ) -> Result<Option<CredentialSecret>, String> {
-    let store = state.store();
-    credential_secret_by_id_in_store(&store, credential_id)
+    credential_secret_by_id_in_store(&state.store(), credential_id)
 }
 
 pub(crate) fn credential_secret_by_id_in_store(
@@ -43,7 +42,7 @@ pub(crate) fn credential_secret_by_id_in_store(
     credential_id: &str,
 ) -> Result<Option<CredentialSecret>, String> {
     Ok(
-        credential_record_by_id_in_store(store, credential_id)?.map(|record| CredentialSecret {
+        credential_record_by_id(store, credential_id)?.map(|record| CredentialSecret {
             cred_type: record.cred_type,
             password: record.password,
             private_key: record.private_key,
@@ -52,15 +51,7 @@ pub(crate) fn credential_secret_by_id_in_store(
     )
 }
 
-pub(super) fn credential_record_by_id(
-    state: &AppState,
-    credential_id: &str,
-) -> Result<Option<CredentialRecord>, String> {
-    let store = state.store();
-    credential_record_by_id_in_store(&store, credential_id)
-}
-
-pub(super) fn credential_record_by_id_in_store(
+pub(crate) fn credential_record_by_id(
     store: &Store,
     credential_id: &str,
 ) -> Result<Option<CredentialRecord>, String> {

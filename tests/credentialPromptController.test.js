@@ -10,8 +10,7 @@ register("./helpers/mockServiceRunnerLoader.mjs", import.meta.url);
 
 const { resetServiceRunnerState, resolveNext, serviceRunnerState } =
   await import("./helpers/mockServiceRunner.mjs");
-const { connectionPatchForCredential, createSshConnectionFlow } =
-  await import("../src/stores/sshConnectionFlow.js");
+const { createSshConnectionFlow } = await import("../src/stores/sshConnectionFlow.js");
 
 function createCredentialFlow(connection) {
   const controller = createSshCredentialPromptController({
@@ -256,34 +255,53 @@ test("update-existing persistence keeps the credential link and reconnects once"
   assert.deepEqual(serviceRunnerState.pending, []);
 });
 
-test("credential profile patches preserve VNC display and terminal options", () => {
-  const profile = {
+test("credential profile patches preserve VNC display and terminal options", async () => {
+  const connection = {
     id: "vnc-connection",
     protocol: "vnc",
     name: "desktop",
     host: "vnc.local",
     port: "5900",
     user: "",
+    authMethod: "password",
+    savedCredentialId: "old-credential",
+    source: "profile",
+  };
+  const profile = {
+    ...fullVncProfile(connection),
     options: { runtimeMetrics: false, terminalType: "xterm-256color" },
     details: {
-      protocol: "vnc",
-      authMethod: "password",
-      savedCredentialId: "old-credential",
-      viewOnly: true,
-      shared: false,
-      quality: 3,
-      compression: 8,
-      scaleMode: "clip",
+      ...fullVncProfile(connection).details,
       clipboardSync: false,
       resizeSession: true,
     },
   };
+  const { flow } = createCredentialFlow(connection);
+  flow.handleOpenError(connection.id, { code: "vnc_auth_failed" }, { sessionId: "vnc-session" });
 
-  const patched = connectionPatchForCredential(profile, passwordInput(), "new-credential");
+  const answering = flow.answerCredentialPrompt({
+    ...passwordInput(),
+    credentialPersistence: "createNew",
+  });
+  await resolveService("credentials_create", { id: "new-credential" });
+  await resolveService("connection_get", profile);
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const entry = serviceRunnerState.pending.find((item) => item.command === "connection_update");
+    if (entry) break;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  const updateEntry = serviceRunnerState.pending.find(
+    (item) => item.command === "connection_update",
+  );
+  assert.ok(updateEntry);
+  const patched = updateEntry.payload.profile;
   assert.deepEqual(patched.options, profile.options);
   assert.deepEqual(patched.details, {
     ...profile.details,
     savedCredentialId: "new-credential",
   });
-  assert.equal(patched.user, "");
+  assert.equal(patched.password, undefined);
+  assert.equal(patched.clearPassword, true);
+  resolveNext("connection_update", null);
+  assert.equal(await answering, true);
 });

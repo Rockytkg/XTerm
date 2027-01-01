@@ -10,19 +10,11 @@ import { isSerialProtocol, isSshProtocol, isTelnetProtocol } from "../utils/conn
  */
 export function createPasswordSavePromptController({ getConnection }) {
   const passwordSavePrompt = ref(null);
-  // 已验证但尚未处理的临时材料（connectionId → { authMethod, username, ... }）。
-  // 密钥模式无凭证的连接只有"临时输入"这一条成功路径，密钥材料只存在于这里。
-  const provenCredentials = new Map();
-
+  // 队列按 connectionId 去重、作答后重查 profile 再递补，与 sessionPromptQueue 的按会话覆盖语义不同。
   const waiting = new Map();
   let activeSession = "";
 
-  function maybePromptOnConnected(
-    connectionId,
-    sessionId = connectionId,
-    proven = provenCredentials.get(connectionId) ?? null,
-  ) {
-    provenCredentials.delete(connectionId);
+  function maybePromptOnConnected(connectionId, sessionId = connectionId, proven = null) {
     const connection = getConnection?.(connectionId);
     if (!connection || connection.source === "transient" || connection.external) return false;
     if (connection.savedCredentialId || connection.passwordPromptDismissed) return false;
@@ -59,13 +51,6 @@ export function createPasswordSavePromptController({ getConnection }) {
     return true;
   }
 
-  // 连接成功路径上报刚验证的临时材料；弹窗出现时随快照一并消费。
-  function noteProvenCredential(connectionId, credential) {
-    if (!connectionId || !credential) return false;
-    provenCredentials.set(connectionId, credential);
-    return true;
-  }
-
   function answerPrompt() {
     const prompt = passwordSavePrompt.value;
     passwordSavePrompt.value = null;
@@ -79,7 +64,6 @@ export function createPasswordSavePromptController({ getConnection }) {
   }
 
   function cancelPromptForConnection(connectionId, sessionId = "") {
-    provenCredentials.delete(connectionId);
     if (!sessionId || waiting.get(connectionId)?.sessionId === sessionId) {
       waiting.delete(connectionId);
     }
@@ -93,7 +77,6 @@ export function createPasswordSavePromptController({ getConnection }) {
     answerPrompt,
     cancelPromptForConnection,
     maybePromptOnConnected,
-    noteProvenCredential,
     passwordSavePrompt,
   };
 }

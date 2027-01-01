@@ -1,5 +1,5 @@
 use super::*;
-use redb::{ReadableDatabase, ReadableTable};
+use redb::ReadableTable;
 use serde::Deserialize;
 use std::collections::HashSet;
 
@@ -31,7 +31,7 @@ pub(super) fn connection_saved_credential_id(connection: &StoredConnection) -> O
     }
 }
 
-pub(super) fn set_connection_saved_credential_id(
+pub(crate) fn set_connection_saved_credential_id(
     connection: &mut StoredConnection,
     credential_id: Option<String>,
 ) {
@@ -83,33 +83,32 @@ fn next_credential_position(table: &redb::Table<'_, &str, &[u8]>) -> Result<i64,
 
 impl Store {
     pub fn credentials(&self) -> Result<Vec<StoredCredentialRecord>, String> {
-        let read_txn = self
-            .database
-            .begin_read()
-            .map_err(|error| format!("failed to start credential read transaction: {error}"))?;
-        let table = read_txn
-            .open_table(CREDENTIALS)
-            .map_err(|error| format!("failed to open credentials table: {error}"))?;
-        let mut credentials = Vec::new();
-        for row in table
-            .iter()
-            .map_err(|error| format!("failed to iterate credentials: {error}"))?
-        {
-            let (key, value) =
-                row.map_err(|error| format!("failed to read credential row: {error}"))?;
-            let id = key.value().to_string();
-            match decode_credential(&id, value.value()) {
-                Ok(credential) => credentials.push(StoredCredentialRecord { id, credential }),
-                // 单条记录无法解码（数据损坏、手工修改或来自更新版本的结构）时跳过并告警，
-                // 不能因整表报错而隐藏所有其它凭证。
-                Err(error) => {
-                    crate::logging::event("storage.credential_store", "credentials.record.skipped")
+        let mut credentials = self.with_read_table(CREDENTIALS, "credentials", |table| {
+            let mut credentials = Vec::new();
+            for row in table
+                .iter()
+                .map_err(|error| format!("failed to iterate credentials: {error}"))?
+            {
+                let (key, value) =
+                    row.map_err(|error| format!("failed to read credential row: {error}"))?;
+                let id = key.value().to_string();
+                match decode_credential(&id, value.value()) {
+                    Ok(credential) => credentials.push(StoredCredentialRecord { id, credential }),
+                    // 单条记录无法解码（数据损坏、手工修改或来自更新版本的结构）时跳过并告警，
+                    // 不能因整表报错而隐藏所有其它凭证。
+                    Err(error) => {
+                        crate::logging::event(
+                            "storage.credential_store",
+                            "credentials.record.skipped",
+                        )
                         .field("credential_id", &id)
                         .field("error", &error)
                         .warn();
+                    }
                 }
             }
-        }
+            Ok(credentials)
+        })?;
         credentials.sort_by(|a, b| {
             a.credential
                 .position
@@ -125,40 +124,15 @@ impl Store {
         Ok(credentials)
     }
 
-    pub fn reorder_credentials(&mut self, ordered_ids: &[String]) -> Result<(), String> {
+    pub fn reorder_credentials(&self, ordered_ids: &[String]) -> Result<(), String> {
         let existing_ids = self
             .credentials()?
             .into_iter()
             .map(|record| record.id)
             .collect::<Vec<_>>();
-        let existing = existing_ids.iter().cloned().collect::<HashSet<_>>();
-        let mut seen = HashSet::new();
-        let mut reordered = Vec::with_capacity(existing_ids.len());
+        let reordered = resolve_reordered_ids(&existing_ids, ordered_ids, "credential")?;
 
-        for id in ordered_ids {
-            if !existing.contains(id) {
-                return Err(format!("credential '{id}' not found"));
-            }
-            if !seen.insert(id.clone()) {
-                return Err(format!("credential '{id}' appears more than once"));
-            }
-            reordered.push(id.clone());
-        }
-
-        for id in existing_ids {
-            if seen.insert(id.clone()) {
-                reordered.push(id);
-            }
-        }
-
-        let write_txn = self
-            .database
-            .begin_write()
-            .map_err(|error| format!("failed to start credential reorder transaction: {error}"))?;
-        {
-            let mut table = write_txn
-                .open_table(CREDENTIALS)
-                .map_err(|error| format!("failed to open credentials table: {error}"))?;
+        self.with_write_table(CREDENTIALS, "credential reorder", |table| {
             for (index, id) in reordered.iter().enumerate() {
                 let Some(mut credential) = table
                     .get(id.as_str())
@@ -177,23 +151,14 @@ impl Store {
                     .insert(id.as_str(), bytes.as_slice())
                     .map_err(|error| format!("failed to reorder credential '{id}': {error}"))?;
             }
-        }
-        write_txn
-            .commit()
-            .map_err(|error| format!("failed to commit credential reorder: {error}"))
+            Ok(())
+        })
     }
 
     /// 插入新凭证并排到列表末尾；同 id 记录已存在时保留原 position
     /// （调用方使用随机 id，通常仅在重试时发生）。
     pub fn insert_credential(&self, id: &str, c: &StoredCredential) -> Result<(), String> {
-        let write_txn = self
-            .database
-            .begin_write()
-            .map_err(|error| format!("failed to start credential write transaction: {error}"))?;
-        {
-            let mut table = write_txn
-                .open_table(CREDENTIALS)
-                .map_err(|error| format!("failed to open credentials table: {error}"))?;
+        self.with_write_table(CREDENTIALS, "credential save", |table| {
             let existing_position = table
                 .get(id)
                 .map_err(|error| format!("failed to read credential '{id}': {error}"))?
@@ -203,27 +168,18 @@ impl Store {
             let mut credential = c.clone();
             credential.position = match existing_position {
                 Some(position) => position,
-                None => next_credential_position(&table)?,
+                None => next_credential_position(table)?,
             };
             let bytes = encode_record(&format!("credential '{id}'"), &credential)?;
             table
                 .insert(id, bytes.as_slice())
                 .map_err(|error| format!("failed to save credential '{id}': {error}"))?;
-        }
-        write_txn
-            .commit()
-            .map_err(|error| format!("failed to commit credential '{id}': {error}"))
+            Ok(())
+        })
     }
 
     pub fn update_credential(&self, id: &str, c: &StoredCredential) -> Result<(), String> {
-        let write_txn = self
-            .database
-            .begin_write()
-            .map_err(|error| format!("failed to start credential write transaction: {error}"))?;
-        {
-            let mut table = write_txn
-                .open_table(CREDENTIALS)
-                .map_err(|error| format!("failed to open credentials table: {error}"))?;
+        self.with_write_table(CREDENTIALS, "credential save", |table| {
             let mut credential = c.clone();
             credential.position = table
                 .get(id)
@@ -236,40 +192,25 @@ impl Store {
             table
                 .insert(id, bytes.as_slice())
                 .map_err(|error| format!("failed to save credential '{id}': {error}"))?;
-        }
-        write_txn
-            .commit()
-            .map_err(|error| format!("failed to commit credential '{id}': {error}"))
+            Ok(())
+        })
     }
 
     pub fn credential_by_id(&self, id: &str) -> Result<Option<StoredCredential>, String> {
-        let read_txn = self.database.begin_read().map_err(|error| {
-            format!("failed to start credential by id read transaction: {error}")
-        })?;
-        let table = read_txn
-            .open_table(CREDENTIALS)
-            .map_err(|error| format!("failed to open credentials table: {error}"))?;
-        // redb 5 起 get() 返回借用 table 的 guard；绑定到局部变量使其在
-        // 语句末尾释放，避免块尾临时值晚于 table 析构。
-        let value = table
-            .get(id)
-            .map_err(|error| format!("failed to read credential '{id}': {error}"))?
-            .map(|value| decode_credential(id, value.value()))
-            .transpose()?;
-        Ok(value)
+        self.with_read_table(CREDENTIALS, "credentials", |table| {
+            table
+                .get(id)
+                .map_err(|error| format!("failed to read credential '{id}': {error}"))?
+                .map(|value| decode_credential(id, value.value()))
+                .transpose()
+        })
     }
 }
 
 impl Store {
     pub fn clear_credential_references(&self, credential_id: &str) -> Result<usize, String> {
-        let write_txn = self.database.begin_write().map_err(|error| {
-            format!("failed to start credential reference cleanup transaction: {error}")
-        })?;
-        let mut cleared = 0;
-        {
-            let mut table = write_txn
-                .open_table(CONNECTIONS)
-                .map_err(|error| format!("failed to open connections table: {error}"))?;
+        self.with_write_table(CONNECTIONS, "credential reference cleanup", |table| {
+            let mut cleared = 0;
             let mut changed = Vec::new();
             for row in table
                 .iter()
@@ -307,31 +248,17 @@ impl Store {
                     .insert(id.as_str(), bytes.as_slice())
                     .map_err(|error| format!("failed to update connection '{id}': {error}"))?;
             }
-        }
-        write_txn
-            .commit()
-            .map_err(|error| format!("failed to commit credential reference cleanup: {error}"))?;
-        Ok(cleared)
+            Ok(cleared)
+        })
     }
 
     pub fn delete_credential(&self, id: &str) -> Result<bool, String> {
-        let write_txn = self
-            .database
-            .begin_write()
-            .map_err(|error| format!("failed to start credential delete transaction: {error}"))?;
-        let deleted = {
-            let mut table = write_txn
-                .open_table(CREDENTIALS)
-                .map_err(|error| format!("failed to open credentials table: {error}"))?;
-            let removed = table
+        self.with_write_table(CREDENTIALS, "credential delete", |table| {
+            table
                 .remove(id)
-                .map_err(|error| format!("failed to delete credential '{id}': {error}"))?;
-            removed.is_some()
-        };
-        write_txn
-            .commit()
-            .map_err(|error| format!("failed to commit credential delete: {error}"))?;
-        Ok(deleted)
+                .map(|removed| removed.is_some())
+                .map_err(|error| format!("failed to delete credential '{id}': {error}"))
+        })
     }
 
     pub fn credential_connection_names(&self, credential_id: &str) -> Result<Vec<String>, String> {
@@ -350,13 +277,9 @@ impl Store {
         &self,
         visit: impl FnMut(&str, &str, &str, &str),
     ) -> Result<(), String> {
-        let read_txn = self.database.begin_read().map_err(|error| {
-            format!("failed to start credential usage read transaction: {error}")
-        })?;
-        let table = read_txn
-            .open_table(CONNECTIONS)
-            .map_err(|error| format!("failed to open connections table: {error}"))?;
-        visit_references(&table, visit)
+        self.with_read_table(CONNECTIONS, "credential usage", move |table| {
+            visit_references(table, visit)
+        })
     }
 
     pub fn credential_usages(&self) -> Result<Vec<StoredCredentialUsage>, String> {
@@ -540,7 +463,7 @@ mod tests {
 
     #[test]
     fn cleanup_preserves_direct_and_jump_references_until_detached() {
-        let (mut store, dir) = temp_store();
+        let (store, dir) = temp_store();
         for id in ["direct", "jump", "unused"] {
             store
                 .insert_credential(id, &password_credential(id))
@@ -564,7 +487,7 @@ mod tests {
 
     #[test]
     fn malformed_jump_hosts_block_unused_credential_cleanup() {
-        let (mut store, dir) = temp_store();
+        let (store, dir) = temp_store();
         store
             .insert_credential("id-a", &password_credential("a"))
             .unwrap();
@@ -613,7 +536,7 @@ mod tests {
 
     #[test]
     fn update_with_same_id_leaves_references_alone() {
-        let (mut store, dir) = temp_store();
+        let (store, dir) = temp_store();
         store
             .insert_credential("id-a", &password_credential("a"))
             .unwrap();

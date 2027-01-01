@@ -1,7 +1,7 @@
-import { invokeDetailedIpc } from "./ipc/core";
+import { invokeIpc } from "./ipc/core";
 
 export function importTerminalHighlightSchemes(droppedPath = null) {
-  return invokeDetailedIpc(
+  return invokeIpc(
     "terminal_highlight_schemes_import",
     { droppedPath },
     { summarizeResult: (items) => items?.length },
@@ -9,7 +9,7 @@ export function importTerminalHighlightSchemes(droppedPath = null) {
 }
 
 export function exportTerminalHighlightScheme({ name, rules }) {
-  return invokeDetailedIpc(
+  return invokeIpc(
     "terminal_highlight_schemes_export",
     { scheme: { name, rules } },
     { summarizePayload: () => ({ ruleCount: rules.length }) },

@@ -27,6 +27,20 @@ impl SessionLifecycle {
     }
 }
 
+pub(crate) fn emit_terminal_event<T: serde::Serialize + Clone>(
+    app: &AppHandle,
+    name: &'static str,
+    payload: T,
+) -> Result<(), String> {
+    // 前端事件总线用全局 listen 订阅；定向到主窗口可避开多窗口广播重复投递。
+    app.emit_to(
+        "main",
+        "terminal-event",
+        TerminalEventEnvelope::new(name, payload),
+    )
+    .map_err(|error| error.to_string())
+}
+
 pub(crate) fn emit_session_lifecycle(
     app: &AppHandle,
     state: &AppState,
@@ -49,24 +63,14 @@ pub(crate) fn emit_session_lifecycle(
         detail,
         final_output,
     };
-    // 会话状态可能携带正文，统一定向到承载终端的主窗口。
-    app.emit_to(
-        "main",
-        "terminal-event",
-        TerminalEventEnvelope::new("session.status_changed", payload),
-    )
-    .map_err(|error| error.to_string())
+    emit_terminal_event(app, "session.status_changed", payload)
 }
 
 pub(crate) fn emit_connection_host_key_challenge(
     app: &AppHandle,
     payload: ConnectionHostKeyChallengePayload,
 ) -> Result<(), String> {
-    app.emit(
-        "terminal-event",
-        TerminalEventEnvelope::new("connection.host_key_challenge", payload),
-    )
-    .map_err(|error| error.to_string())
+    emit_terminal_event(app, "connection.host_key_challenge", payload)
 }
 
 pub(crate) fn emit_sftp_transfer_progress(
@@ -75,6 +79,7 @@ pub(crate) fn emit_sftp_transfer_progress(
     transferred: u64,
     total: u64,
     done: bool,
+    status: Option<&str>,
     error: Option<String>,
 ) {
     let payload = SftpTransferProgressEvent {
@@ -82,44 +87,17 @@ pub(crate) fn emit_sftp_transfer_progress(
         transferred,
         total,
         done,
-        status: error
-            .as_ref()
-            .map(|_| "failed".to_string())
-            .or_else(|| done.then(|| "done".to_string())),
+        status: status.map(str::to_string).or_else(|| {
+            error
+                .as_ref()
+                .map(|_| "failed".to_string())
+                .or_else(|| done.then(|| "done".to_string()))
+        }),
         error,
     };
-    let _ = app.emit(
-        "terminal-event",
-        TerminalEventEnvelope::new("sftp.transfer_progress", payload),
-    );
-}
-
-pub(crate) fn emit_sftp_transfer_status(
-    app: &AppHandle,
-    transfer_id: &str,
-    transferred: u64,
-    total: u64,
-    done: bool,
-    status: &str,
-    error: Option<String>,
-) {
-    let payload = SftpTransferProgressEvent {
-        transfer_id: transfer_id.to_string(),
-        transferred,
-        total,
-        done,
-        status: Some(status.to_string()),
-        error,
-    };
-    let _ = app.emit(
-        "terminal-event",
-        TerminalEventEnvelope::new("sftp.transfer_progress", payload),
-    );
+    let _ = emit_terminal_event(app, "sftp.transfer_progress", payload);
 }
 
 pub(crate) fn emit_ssh_runtime_metrics(app: &AppHandle, metrics: SshRuntimeMetrics) {
-    let _ = app.emit(
-        "terminal-event",
-        TerminalEventEnvelope::new("metrics.report", metrics),
-    );
+    let _ = emit_terminal_event(app, "metrics.report", metrics);
 }

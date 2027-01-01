@@ -1,66 +1,94 @@
-import { invokeDebugIpc, invokeDetailedIpc, invokeLoggedIpc } from "./ipc/core";
+import { invokeIpc } from "./ipc/core";
 import { base64ToBytes } from "../utils/base64.js";
 import { asByteView } from "../utils/bytes.js";
 
 export function closeSftpSession(connectionId, sessionId) {
-  return invokeLoggedIpc("sftp_close_session", { request: { connectionId, sessionId } });
+  return invokeIpc(
+    "sftp_close_session",
+    { request: { connectionId, sessionId } },
+    { level: "info" },
+  );
 }
 
 export function listRemoteSftp(connectionId, sessionId, path) {
-  return invokeDebugIpc("sftp_list_remote", { request: { connectionId, sessionId, path } });
+  return invokeIpc(
+    "sftp_list_remote",
+    { request: { connectionId, sessionId, path } },
+    { level: "debug" },
+  );
 }
 
 export function transferSftp(request) {
-  return invokeLoggedIpc("sftp_transfer", { request });
+  return invokeIpc("sftp_transfer", { request }, { level: "info" });
 }
 
 export function listSftpTransfers(connectionId, sessionId) {
-  return invokeLoggedIpc("sftp_transfer_list", { request: { connectionId, sessionId } });
+  return invokeIpc(
+    "sftp_transfer_list",
+    { request: { connectionId, sessionId } },
+    { level: "info" },
+  );
 }
 
 export function pauseSftpTransfer(transferId) {
-  return invokeLoggedIpc("sftp_transfer_pause", { request: { transferId } });
+  return invokeIpc("sftp_transfer_pause", { request: { transferId } }, { level: "info" });
 }
 
 export function resumeSftpTransfer(transferId) {
-  return invokeLoggedIpc("sftp_transfer_resume", { request: { transferId } });
+  return invokeIpc("sftp_transfer_resume", { request: { transferId } }, { level: "info" });
 }
 
 export function cancelSftpTransfer(transferId) {
-  return invokeLoggedIpc("sftp_transfer_cancel", { request: { transferId } });
+  return invokeIpc("sftp_transfer_cancel", { request: { transferId } }, { level: "info" });
 }
 
 export function chooseSftpDownloadPath(request) {
-  return invokeLoggedIpc("sftp_choose_download_path", { request });
+  return invokeIpc("sftp_choose_download_path", { request }, { level: "info" });
 }
 
 export function chooseSftpUploadFiles(request) {
-  return invokeLoggedIpc("sftp_choose_upload_files", { request });
+  return invokeIpc("sftp_choose_upload_files", { request }, { level: "info" });
 }
 
 export function deleteRemoteSftp(connectionId, sessionId, paths) {
-  return invokeLoggedIpc("sftp_delete", { request: { connectionId, sessionId, paths } });
+  return invokeIpc(
+    "sftp_delete",
+    { request: { connectionId, sessionId, paths } },
+    { level: "info" },
+  );
 }
 
 export function createRemoteSftpDir(connectionId, sessionId, parentPath, name) {
-  return invokeLoggedIpc("sftp_create_dir", {
-    request: { connectionId, sessionId, parentPath, name },
-  });
+  return invokeIpc(
+    "sftp_create_dir",
+    {
+      request: { connectionId, sessionId, parentPath, name },
+    },
+    { level: "info" },
+  );
 }
 
 export function createRemoteSftpFile(connectionId, sessionId, parentPath, name) {
-  return invokeLoggedIpc("sftp_create_file", {
-    request: { connectionId, sessionId, parentPath, name },
-  });
+  return invokeIpc(
+    "sftp_create_file",
+    {
+      request: { connectionId, sessionId, parentPath, name },
+    },
+    { level: "info" },
+  );
 }
 
 export function readRemoteSftpFile(connectionId, sessionId, path) {
-  return invokeLoggedIpc("sftp_read_file", { request: { connectionId, sessionId, path } });
+  return invokeIpc(
+    "sftp_read_file",
+    { request: { connectionId, sessionId, path } },
+    { level: "info" },
+  );
 }
 
 // 预览 id 同时是回环资源访问令牌，禁止写入 IPC 日志。
 function previewIpc(command, payload) {
-  return invokeDetailedIpc(command, payload, {
+  return invokeIpc(command, payload, {
     level: "debug",
     summarizePayload: () => undefined,
     summarizeResult: () => undefined,
@@ -107,7 +135,7 @@ let bytesIpcSupported;
 function supportsBytesIpc() {
   // 同时打开多个预览时共享尚未完成的探测。
   bytesIpcSupported ??= Promise.resolve()
-    .then(() => invokeDebugIpc("sftp_ipc_bytes_probe"))
+    .then(() => invokeIpc("sftp_ipc_bytes_probe", undefined, { level: "debug" }))
     .then((result) => result instanceof ArrayBuffer)
     .catch(() => false);
   return bytesIpcSupported;
@@ -122,13 +150,21 @@ export async function readRemoteSftpFileBytes(id) {
 }
 
 export function writeRemoteSftpFile(connectionId, sessionId, path, content) {
-  return invokeLoggedIpc("sftp_write_file", {
-    request: { connectionId, sessionId, path, content },
-  });
+  return invokeIpc(
+    "sftp_write_file",
+    {
+      request: { connectionId, sessionId, path, content },
+    },
+    { level: "info" },
+  );
 }
 
 export function statRemoteSftpFile(connectionId, sessionId, path, sniff = true) {
-  return invokeDebugIpc("sftp_stat_file", { request: { connectionId, sessionId, path, sniff } });
+  return invokeIpc(
+    "sftp_stat_file",
+    { request: { connectionId, sessionId, path, sniff } },
+    { level: "debug" },
+  );
 }
 
 export function renameRemoteSftp(
@@ -139,7 +175,11 @@ export function renameRemoteSftp(
   toName,
   conflictAction = "create",
 ) {
-  return invokeLoggedIpc("sftp_rename", {
-    request: { connectionId, sessionId, fromPath, toParentPath, toName, conflictAction },
-  });
+  return invokeIpc(
+    "sftp_rename",
+    {
+      request: { connectionId, sessionId, fromPath, toParentPath, toName, conflictAction },
+    },
+    { level: "info" },
+  );
 }

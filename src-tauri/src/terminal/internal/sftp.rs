@@ -24,7 +24,7 @@ use crate::{
     paths::expand_home_tilde,
     state::AppState,
     terminal::{
-        events::{emit_sftp_transfer_progress, emit_sftp_transfer_status},
+        events::emit_sftp_transfer_progress,
         internal::{
             core::{
                 SftpEntry, SftpFileStatResult, SftpTransferItem, SftpTransferRequest,
@@ -375,6 +375,7 @@ impl TransferProgress {
             total,
             false,
             None,
+            None,
         );
         progress
     }
@@ -408,6 +409,7 @@ impl TransferProgress {
             self.transferred,
             self.total,
             false,
+            None,
             None,
         );
         self.last_emit = Instant::now();
@@ -481,6 +483,7 @@ fn spawn_sftp_worker(
                 transferred,
                 total,
                 true,
+                None,
                 Some(format!("transfer task failed unexpectedly: {error}")),
             );
         }
@@ -499,13 +502,13 @@ pub(super) async fn cancel_sftp_transfer_task(
     }
     let record = store.remove(transfer_id)?;
     drop(store);
-    emit_sftp_transfer_status(
+    emit_sftp_transfer_progress(
         &app,
         &record.transfer_id,
         record.transferred,
         record.total,
         true,
-        "canceled",
+        Some("canceled"),
         Some("canceled".to_string()),
     );
     Ok(())
@@ -645,16 +648,17 @@ async fn run_sftp_transfer_task(
                 record.total,
                 true,
                 None,
+                None,
             );
         }
         Err(error) if error == "paused" => {
-            emit_sftp_transfer_status(
+            emit_sftp_transfer_progress(
                 &app,
                 &record.transfer_id,
                 record.transferred,
                 record.total,
                 false,
-                "paused",
+                Some("paused"),
                 None,
             );
         }
@@ -662,13 +666,13 @@ async fn run_sftp_transfer_task(
             sftp_transfer_store()
                 .lock()
                 .remove_if_exists(&record.transfer_id);
-            emit_sftp_transfer_status(
+            emit_sftp_transfer_progress(
                 &app,
                 &record.transfer_id,
                 record.transferred,
                 record.total,
                 true,
-                "canceled",
+                Some("canceled"),
                 Some("canceled".to_string()),
             );
         }
@@ -683,6 +687,7 @@ async fn run_sftp_transfer_task(
                 record.transferred,
                 record.total,
                 true,
+                None,
                 Some(error),
             );
         }

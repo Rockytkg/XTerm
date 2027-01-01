@@ -7,6 +7,7 @@ mod models;
 mod password;
 mod runtime;
 mod sftp;
+pub(crate) mod staged_upload;
 mod tftp;
 mod transfer;
 

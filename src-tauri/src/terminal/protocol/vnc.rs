@@ -4,8 +4,8 @@ use crate::{
     state::AppState,
     terminal::{
         internal::{
-            ConnectionError, ConnectionOpenResult, ConnectionResult, ResolvedConnection,
-            VncConnectionFactory,
+            open_vnc_connection, ConnectionError, ConnectionOpenResult, ConnectionResult,
+            ResolvedConnection,
         },
         protocol::common::{DriverFuture, ProtocolDriver},
     },
@@ -14,10 +14,6 @@ use crate::{
 pub(crate) struct VncProtocolDriver;
 
 impl ProtocolDriver for VncProtocolDriver {
-    fn kind(&self) -> crate::terminal::domain::ProtocolKind {
-        crate::terminal::domain::ProtocolKind::Vnc
-    }
-
     fn validate(&self, request: &ResolvedConnection) -> ConnectionResult<()> {
         if request
             .host
@@ -38,6 +34,6 @@ impl ProtocolDriver for VncProtocolDriver {
         state: &'a AppState,
         request: ResolvedConnection,
     ) -> DriverFuture<'a, ConnectionResult<ConnectionOpenResult>> {
-        Box::pin(async move { VncConnectionFactory.open(app, state, request).await })
+        Box::pin(open_vnc_connection(app, state, request))
     }
 }

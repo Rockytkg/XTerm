@@ -2,15 +2,15 @@
 //! Linux 特权端口遇到 EACCES 时由同一次 pkexec 授权完成绑定和规则设置，
 //! 通过 SCM_RIGHTS 移交套接字。FTP 仅移交控制监听器，被动端口按需绑定。
 
-use std::net::SocketAddr;
+use std::{ffi::OsStr, net::SocketAddr};
+
+#[cfg(not(any(windows, target_os = "macos")))]
+use std::process::Command;
 
 use crate::{
-    firewall::{self, FirewallProtocol},
+    firewall::{self, FirewallCommandError, FirewallProtocol},
     logging,
 };
-
-#[cfg(target_os = "linux")]
-use crate::firewall::FirewallCommandError;
 
 /// 一个服务的防火墙放行描述：`prefix` 同时用作 iptables 链名来源与规则注释。
 pub(crate) struct ServiceRule {
@@ -52,6 +52,13 @@ pub(crate) enum BoundSocket {
 }
 
 impl BoundSocket {
+    pub(crate) fn into_tcp(self) -> Result<std::net::TcpListener, String> {
+        match self {
+            Self::Tcp(listener) => Ok(listener),
+            Self::Udp(_) => Err("The proxy listener protocol was invalid.".to_string()),
+        }
+    }
+
     fn set_nonblocking(&self) -> std::io::Result<()> {
         match self {
             Self::Tcp(listener) => listener.set_nonblocking(true),
@@ -148,7 +155,7 @@ fn bind_direct(
             Err(error) => {
                 return Err(BindFailure {
                     permission_denied: error.kind() == std::io::ErrorKind::PermissionDenied,
-                    message: format_bind_error(spec.addr, &error),
+                    message: format_bind_error(spec.addr, &error, "service"),
                 });
             }
         }
@@ -161,7 +168,7 @@ fn bind_direct(
             .map(|socket| vec![socket])
             .map_err(|error| BindFailure {
                 permission_denied: error.kind() == std::io::ErrorKind::PermissionDenied,
-                message: format_bind_error(spec.addr, &error),
+                message: format_bind_error(spec.addr, &error, "service"),
             }),
         None => Err(BindFailure {
             permission_denied: false,
@@ -180,16 +187,208 @@ fn bind_one(spec: &BindSpec) -> std::io::Result<BoundSocket> {
     Ok(socket)
 }
 
-fn format_bind_error(addr: SocketAddr, error: &std::io::Error) -> String {
+pub(crate) fn format_bind_error(
+    addr: SocketAddr,
+    error: &std::io::Error,
+    service_label: &str,
+) -> String {
     match error.kind() {
         std::io::ErrorKind::AddrInUse => {
             format!("Port {} is already in use on {}.", addr.port(), addr.ip())
         }
         std::io::ErrorKind::PermissionDenied => {
-            format!("The service could not bind to {addr} because access was denied.")
+            format!("The {service_label} could not bind to {addr} because access was denied.")
         }
-        _ => format!("Failed to bind the service listener to {addr}: {error}"),
+        _ if service_label == "service" => {
+            format!("Failed to bind the service listener to {addr}: {error}")
+        }
+        _ => format!("Failed to bind the {service_label} to {addr}: {error}"),
     }
+}
+
+#[cfg(any(windows, unix))]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ElevatedResponseHeader {
+    pub(crate) nonce: String,
+    pub(crate) ok: bool,
+    pub(crate) user_message: Option<String>,
+    pub(crate) detail: Option<String>,
+}
+
+#[cfg(any(windows, unix))]
+impl ElevatedResponseHeader {
+    pub(crate) fn from_error(nonce: String, error: Option<FirewallCommandError>) -> Self {
+        Self {
+            nonce,
+            ok: error.is_none(),
+            user_message: error.as_ref().map(|e| e.user_message.clone()),
+            detail: error.map(|e| e.detail),
+        }
+    }
+
+    pub(crate) fn into_result(
+        self,
+        fallback_message: impl Into<String>,
+        fallback_detail: &str,
+    ) -> Result<(), FirewallCommandError> {
+        if self.ok {
+            return Ok(());
+        }
+        Err(FirewallCommandError::new(
+            self.user_message.unwrap_or_else(|| fallback_message.into()),
+            self.detail.unwrap_or_else(|| fallback_detail.to_string()),
+        ))
+    }
+}
+
+#[cfg(any(windows, unix))]
+pub(crate) fn helper_args(flag: &str) -> Option<std::env::ArgsOs> {
+    let mut args = std::env::args_os();
+    let _ = args.next();
+    if args.next()? != OsStr::new(flag) {
+        return None;
+    }
+    Some(args)
+}
+
+#[cfg(any(windows, unix))]
+pub(crate) fn encode_elevated_token(request: &impl serde::Serialize) -> String {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+    URL_SAFE_NO_PAD.encode(serde_json::to_vec(request).unwrap_or_default())
+}
+
+#[cfg(any(windows, unix))]
+pub(crate) fn decode_elevated_token<T: serde::de::DeserializeOwned>(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> Option<T> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+    let first = args.next()?;
+    let decoded = URL_SAFE_NO_PAD.decode(first.to_str()?).ok()?;
+    serde_json::from_slice(&decoded).ok()
+}
+
+#[cfg(any(windows, unix))]
+pub(crate) fn verify_nonce(
+    nonce: &str,
+    expected: &str,
+    message: &'static str,
+) -> Result<(), FirewallCommandError> {
+    if nonce != expected {
+        return Err(FirewallCommandError::new(
+            message,
+            "response nonce did not match the request",
+        ));
+    }
+    Ok(())
+}
+
+/// helper 回包失败且规则已生效时需要回滚；退出码 4/3 与回包成功与否的约定供父进程判读。
+#[cfg(any(windows, unix))]
+pub(crate) fn exit_after_reply(sent: bool, ok: bool, rollback_failed: impl FnOnce() -> bool) -> ! {
+    if !sent {
+        if ok && rollback_failed() {
+            std::process::exit(4);
+        }
+        std::process::exit(3);
+    }
+    std::process::exit(if ok { 0 } else { 1 });
+}
+
+#[cfg(target_os = "linux")]
+fn stage_elevated_executable() -> Result<std::path::PathBuf, std::io::Error> {
+    let source = std::env::current_exe()?;
+    let target = std::env::temp_dir().join(format!(
+        "xterm-elevated-{}-{:016x}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut input = std::fs::File::open(source)?;
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .open(&target)?;
+    if let Err(error) = std::io::copy(&mut input, &mut output) {
+        let _ = std::fs::remove_file(&target);
+        return Err(error);
+    }
+    Ok(target)
+}
+
+#[cfg(any(windows, unix))]
+pub(crate) fn check_helper_exit(code: u32) -> Result<(), FirewallCommandError> {
+    // 退出码 0（成功）和 1（操作失败）都会回传带 nonce 的详细响应，其余退出码说明未能完成回复。
+    let message = match code {
+        0 | 1 => return Ok(()),
+        2 => "The service helper rejected the request.",
+        3 => "The service helper could not return the result.",
+        4 => "The service helper could not return the result or remove the firewall rules.",
+        _ => "The service helper exited unexpectedly.",
+    };
+    Err(FirewallCommandError::new(
+        message,
+        format!("service helper exit code {code:#010x}"),
+    ))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) fn launch_service_helper(flag: &str, token: &str) -> Result<(), FirewallCommandError> {
+    #[cfg(not(target_os = "linux"))]
+    let exe_path = std::env::current_exe().map_err(|error| {
+        FirewallCommandError::with_cause("Unable to locate the firewall helper.", error)
+    })?;
+    #[cfg(target_os = "linux")]
+    let exe_path = stage_elevated_executable().map_err(|error| {
+        FirewallCommandError::with_cause(
+            "Unable to prepare the administrator approval helper.",
+            error,
+        )
+    })?;
+    #[cfg(target_os = "linux")]
+    let cleanup_path = exe_path.clone();
+    let mut command = Command::new(exe_path);
+    command.arg(flag).arg(token);
+
+    let output = elevated_command::Command::new(command).output();
+    #[cfg(target_os = "linux")]
+    let _ = std::fs::remove_file(cleanup_path);
+    let output = output.map_err(|error| {
+        FirewallCommandError::with_cause(
+            "Unable to request administrator approval for the firewall change.",
+            error,
+        )
+    })?;
+    if let Some(code @ 0..=4) = output.status.code() {
+        return check_helper_exit(code as u32);
+    }
+    Err(FirewallCommandError::new(
+        "Administrator approval was cancelled or the service helper could not start.",
+        elevated_status_detail(&output),
+    ))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn elevated_status_detail(output: &std::process::Output) -> String {
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    format!(
+        "elevated command launch status {}; stdout: {}; stderr: {}",
+        output.status,
+        if stdout.is_empty() {
+            "<empty>"
+        } else {
+            &stdout
+        },
+        if stderr.is_empty() {
+            "<empty>"
+        } else {
+            &stderr
+        },
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -219,10 +418,8 @@ struct ElevatedBindReply {
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ElevatedBindResponse {
-    nonce: String,
-    ok: bool,
-    user_message: Option<String>,
-    detail: Option<String>,
+    #[serde(flatten)]
+    header: ElevatedResponseHeader,
     /// 每个成功绑定的 socket 的协议，与随后通过 SCM_RIGHTS 传入的 fd 一一对应。
     protocols: Vec<FirewallProtocol>,
 }
@@ -230,24 +427,6 @@ struct ElevatedBindResponse {
 /// 提权 helper 的回复 Unix socket 读写超时，与防火墙提权共用同一预算。
 #[cfg(target_os = "linux")]
 const ELEVATED_IPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
-
-#[cfg(target_os = "linux")]
-fn encode_elevated_token(request: &ElevatedBindRequest) -> String {
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-
-    URL_SAFE_NO_PAD.encode(serde_json::to_vec(request).unwrap_or_default())
-}
-
-#[cfg(target_os = "linux")]
-fn decode_elevated_token(
-    mut args: impl Iterator<Item = std::ffi::OsString>,
-) -> Option<ElevatedBindRequest> {
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-
-    let first = args.next()?;
-    let decoded = URL_SAFE_NO_PAD.decode(first.to_str()?).ok()?;
-    serde_json::from_slice(&decoded).ok()
-}
 
 #[cfg(target_os = "linux")]
 async fn bind_elevated(
@@ -293,42 +472,35 @@ fn run_elevated_bind(
     use std::os::unix::net::UnixListener;
 
     let listener = UnixListener::bind(&request.reply.path).map_err(|error| {
-        FirewallCommandError::new(
+        FirewallCommandError::with_cause(
             "Unable to prepare the service listener approval channel.",
-            error.to_string(),
+            error,
         )
     })?;
     // helper 连接后该路径就没有用了；无论成败都删掉，避免 /tmp 残留。
     let _cleanup = SocketFileCleanup(request.reply.path.clone());
 
-    firewall::launch_service_helper(ELEVATED_BIND_FLAG, &encode_elevated_token(&request))?;
+    launch_service_helper(ELEVATED_BIND_FLAG, &encode_elevated_token(&request))?;
     // launch_service_helper 已等 pkexec 与 helper 退出，不会再有新回复到达，故用非阻塞 accept 立即取已入队的连接。
     let (mut stream, _) = listener
         .set_nonblocking(true)
         .and_then(|()| listener.accept())
         .map_err(|error| {
-            FirewallCommandError::new(
+            FirewallCommandError::with_cause(
                 "The service listener helper exited without a reply.",
-                error.to_string(),
+                error,
             )
         })?;
     let response = read_bind_response(&mut stream)?;
-    if response.nonce != request.reply.nonce {
-        return Err(FirewallCommandError::new(
-            "The service listener approval result failed validation.",
-            "response nonce did not match the request",
-        ));
-    }
-    if !response.ok {
-        return Err(FirewallCommandError::new(
-            response.user_message.unwrap_or_else(|| {
-                "Unable to start the service listener after administrator approval.".to_string()
-            }),
-            response.detail.unwrap_or_else(|| {
-                "elevated bind helper did not return an error detail".to_string()
-            }),
-        ));
-    }
+    verify_nonce(
+        &response.header.nonce,
+        &request.reply.nonce,
+        "The service listener approval result failed validation.",
+    )?;
+    response.header.into_result(
+        "Unable to start the service listener after administrator approval.",
+        "elevated bind helper did not return an error detail",
+    )?;
 
     if response.protocols.is_empty()
         || response.protocols.len() > request.binds.len().max(1)
@@ -356,9 +528,9 @@ fn run_elevated_bind(
             }
         };
         socket.set_nonblocking().map_err(|error| {
-            FirewallCommandError::new(
+            FirewallCommandError::with_cause(
                 "Unable to prepare the service listener socket.",
-                error.to_string(),
+                error,
             )
         })?;
         sockets.push(socket);
@@ -387,15 +559,15 @@ fn read_bind_response(
     stream
         .set_read_timeout(Some(ELEVATED_IPC_TIMEOUT))
         .map_err(|error| {
-            FirewallCommandError::new(
+            FirewallCommandError::with_cause(
                 "Unable to wait for the service listener approval result.",
-                error.to_string(),
+                error,
             )
         })?;
     let failure = |error: std::io::Error| {
-        FirewallCommandError::new(
+        FirewallCommandError::with_cause(
             "Unable to read the service listener approval result.",
-            error.to_string(),
+            error,
         )
     };
     let mut length = [0u8; 4];
@@ -410,10 +582,7 @@ fn read_bind_response(
     let mut buffer = vec![0; length];
     stream.read_exact(&mut buffer).map_err(failure)?;
     serde_json::from_slice(&buffer).map_err(|error| {
-        FirewallCommandError::new(
-            "The service listener approval result was invalid.",
-            error.to_string(),
-        )
+        FirewallCommandError::with_cause("The service listener approval result was invalid.", error)
     })
 }
 
@@ -518,48 +687,35 @@ fn recv_fd(
 /// 返回 true 表示当前进程是 helper，调用方应立即返回，不再启动应用。
 #[cfg(target_os = "linux")]
 pub(crate) fn handle_elevated_bind_helper() -> bool {
-    use std::{ffi::OsStr, process};
-
-    let mut args = std::env::args_os();
-    let _ = args.next();
-    let Some(flag) = args.next() else {
+    let Some(args) = helper_args(ELEVATED_BIND_FLAG) else {
         return false;
     };
-    if flag != OsStr::new(ELEVATED_BIND_FLAG) {
-        return false;
-    }
 
     let Some(request) = decode_elevated_token(args).and_then(validate_elevated_bind_request) else {
         // helper 进程在应用日志系统初始化之前运行，应急路径只能写 stderr。
         eprintln!("elevated bind helper: rejecting invalid or expired token");
-        process::exit(2);
+        std::process::exit(2);
     };
 
     let (sockets, error) = match run_bind_helper(&request) {
         Ok(sockets) => (sockets, None),
         Err(error) => (Vec::new(), Some(error)),
     };
+    let header = ElevatedResponseHeader::from_error(request.reply.nonce.clone(), error);
+    let ok = header.ok;
     let response = ElevatedBindResponse {
-        nonce: request.reply.nonce.clone(),
-        ok: error.is_none(),
-        user_message: error.as_ref().map(|e| e.user_message.clone()),
-        detail: error.map(|e| e.detail),
+        header,
         protocols: sockets.iter().map(BoundSocket::protocol).collect(),
     };
-    if send_bind_response(&request.reply, &response, &sockets).is_err() {
-        if response.ok
-            && firewall::remove_ports_rule_impl(
-                &request.prefix,
-                &request.firewall_ports,
-                request.firewall_protocol,
-            )
-            .is_err()
-        {
-            process::exit(4);
-        }
-        process::exit(3);
-    }
-    process::exit(if response.ok { 0 } else { 1 });
+    let sent = send_bind_response(&request.reply, &response, &sockets).is_ok();
+    exit_after_reply(sent, ok, || {
+        firewall::remove_ports_rule_impl(
+            &request.prefix,
+            &request.firewall_ports,
+            request.firewall_protocol,
+        )
+        .is_err()
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -570,7 +726,7 @@ fn send_bind_response(
 ) -> Result<(), FirewallCommandError> {
     use std::os::unix::net::UnixStream;
     let failure = |error: std::io::Error| {
-        FirewallCommandError::new("Unable to return the listener result.", error.to_string())
+        FirewallCommandError::with_cause("Unable to return the listener result.", error)
     };
     let mut stream = UnixStream::connect(&reply.path).map_err(failure)?;
     stream
@@ -680,16 +836,26 @@ mod tests {
         let (mut sender, mut receiver) = UnixStream::pair().unwrap();
         let socket = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let response = ElevatedBindResponse {
-            nonce: "reply".into(),
-            ok: true,
-            user_message: None,
-            detail: None,
+            header: ElevatedResponseHeader {
+                nonce: "reply".into(),
+                ok: true,
+                user_message: None,
+                detail: None,
+            },
             protocols: vec![FirewallProtocol::Udp],
         };
+        let json = serde_json::to_value(&response).unwrap();
+        assert_eq!(json["nonce"], "reply");
+        assert_eq!(json["ok"], true);
+        assert!(json.get("userMessage").is_some());
+        assert!(json.get("user_message").is_none());
         write_bind_response(&mut sender, &response).unwrap();
         send_fd(&sender, socket.as_raw_fd()).unwrap();
         drop(sender);
-        assert_eq!(read_bind_response(&mut receiver).unwrap().nonce, "reply");
+        assert_eq!(
+            read_bind_response(&mut receiver).unwrap().header.nonce,
+            "reply"
+        );
         let fd = recv_fd(&receiver).unwrap();
         // SAFETY: recv_fd 返回的是新复制的独立描述符，此处取得其所有权。
         let copy = unsafe { std::net::UdpSocket::from_raw_fd(fd) };

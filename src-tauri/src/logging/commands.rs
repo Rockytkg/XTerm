@@ -11,7 +11,7 @@ use super::{
     level::{log_level_name, parse_log_level, persisted_log_level, set_active_level},
     retention::clear_old_daily_logs,
 };
-use crate::{state::AppState, storage::SettingsRepository};
+use crate::state::AppState;
 
 const DEFAULT_TAIL_BYTES: u64 = 64 * 1024;
 const MAX_TAIL_BYTES: u64 = 1024 * 1024;
@@ -55,21 +55,26 @@ fn read_tail(path: &Path, max_bytes: u64) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn log_level_get(state: State<'_, AppState>) -> Result<String, String> {
-    let store = state.store();
-    Ok(log_level_name(persisted_log_level(&store)).to_string())
+pub async fn log_level_get(state: State<'_, AppState>) -> Result<String, String> {
+    state
+        .inner()
+        .run_store_blocking(|store| Ok(log_level_name(persisted_log_level(store)).to_string()))
+        .await
 }
 
 #[tauri::command]
-pub fn log_level_set(state: State<'_, AppState>, level: String) -> Result<String, String> {
+pub async fn log_level_set(state: State<'_, AppState>, level: String) -> Result<String, String> {
     let parsed = parse_log_level(&level)?;
     let normalized = log_level_name(parsed).to_string();
     // 同时更新调用点门槛（`log::set_max_level`，由 `log` 宏检查）和共享运行时级别
     //（由按日文件分发中的按 crate 钳制读取），然后持久化。
     log::set_max_level(parsed);
     set_active_level(parsed);
-    let store = state.store();
-    SettingsRepository::set_log_level(&*store, &normalized)?;
+    let persisted = normalized.clone();
+    state
+        .inner()
+        .run_store_blocking(move |store| store.set_setting("logLevel", &persisted))
+        .await?;
     super::event("logging.level", "log-level.update")
         .field("level", &normalized)
         .info();

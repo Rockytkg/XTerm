@@ -120,15 +120,19 @@ async fn api_json<T: serde::de::DeserializeOwned>(path: &str, proxy: bool) -> Re
         .map_err(|e| e.to_string())
 }
 
-async fn fetch_releases(
-    channel: UpdateChannel,
-    fallback: bool,
-) -> Result<Vec<GithubRelease>, String> {
+async fn api_json_with_fallback<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, String> {
+    match api_json(path, true).await {
+        Ok(value) => Ok(value),
+        Err(_) => api_json(path, false).await,
+    }
+}
+
+async fn fetch_releases(channel: UpdateChannel) -> Result<Vec<GithubRelease>, String> {
     match channel {
-        UpdateChannel::Stable => api_json("releases/latest", !fallback)
+        UpdateChannel::Stable => api_json_with_fallback("releases/latest")
             .await
             .map(|item| vec![item]),
-        UpdateChannel::Dev => api_json("releases?per_page=10", !fallback).await,
+        UpdateChannel::Dev => api_json_with_fallback("releases?per_page=10").await,
     }
 }
 
@@ -184,18 +188,10 @@ pub async fn update_release_notes(latest: String) -> Option<String> {
 async fn cumulative_notes(base: &str, mut start: usize, target: &Version) -> Option<String> {
     let mut notes = Vec::new();
     let mut expected = None;
-    let mut proxy = true;
     loop {
         let page = start / 100 + 1;
         let path = format!("compare/{base}...v{target}?per_page=100&page={page}");
-        let data: Comparison = match api_json(&path, proxy).await {
-            Ok(data) => data,
-            Err(_) if proxy => {
-                proxy = false;
-                api_json(&path, false).await.ok()?
-            }
-            Err(_) => return None,
-        };
+        let data: Comparison = api_json_with_fallback(&path).await.ok()?;
         if data.status != "ahead"
             || data.total_commits <= start
             || *expected.get_or_insert(data.total_commits) != data.total_commits
@@ -266,23 +262,11 @@ fn valid_filename(name: &str) -> bool {
 pub async fn check_for_updates(channel: Option<String>) -> Result<UpdateStatus, String> {
     let channel = UpdateChannel::from_param(channel);
     let current_version = env!("CARGO_PKG_VERSION").to_string();
-    let mut result = Err("no matching release".to_owned());
-    for fallback in [false, true] {
-        result = fetch_releases(channel, fallback)
-            .await
-            .and_then(|releases| {
-                let status = select_update(&current_version, channel, releases);
-                status
-                    .latest_version
-                    .is_some()
-                    .then_some(status)
-                    .ok_or_else(|| "no matching release".to_owned())
-            });
-        if result.is_ok() {
-            break;
-        }
+    let releases = fetch_releases(channel).await?;
+    let status = select_update(&current_version, channel, releases);
+    if status.latest_version.is_none() {
+        return Err("no matching release".to_owned());
     }
-    let status = result?;
     log::info!(
         target: "app.update",
         "checked updates: channel={:?}, current={}, latest={:?}, available={}",

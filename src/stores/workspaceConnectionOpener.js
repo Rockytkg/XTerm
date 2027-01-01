@@ -1,6 +1,6 @@
 import { closeBackendSession, openBackendConnection } from "../services/terminalSessions";
 import { createLogger } from "../utils/logger";
-import { formatConnectionError } from "./workspaceUtils";
+import { formatConnectionError } from "../services/ipc/errors";
 import { CONNECTION_EVENT } from "./connectionStateMachine";
 import { resolveTerminalGeometry } from "./terminalGeometry";
 

@@ -1,6 +1,6 @@
 import { onScopeDispose, ref } from "vue";
 import { i18n } from "../i18n";
-import { invokeLoggedIpc } from "../services/ipc/core";
+import { appendSessionRecording, chooseSessionRecordingFile } from "../services/recording";
 import { registerRecordingBridge } from "../services/scripting/bridges";
 import { createTerminalRecordingNormalizer } from "./terminalRecording";
 import { timestampForFileName } from "./workspaceUtils";
@@ -33,7 +33,7 @@ function queueAppend(session, path, data) {
     .catch((previousError) => {
       logger.error("recording.write.failed", previousError);
     })
-    .then(() => invokeLoggedIpc("session_recording_append", { request: { path, data } }));
+    .then(() => appendSessionRecording({ path, data }));
   return session.recordingWriteQueue;
 }
 
@@ -127,13 +127,11 @@ export function createWorkspaceRecordingController() {
 
       const operation = ++session.operationId;
       const startedAt = new Date();
-      const selectedPath = await invokeLoggedIpc("session_recording_choose_file", {
-        request: {
-          defaultFileName: `${timestampForFileName(startedAt)}.txt`,
-          title: i18n.global.t("recordingDialog.title"),
-          textFilesLabel: i18n.global.t("recordingDialog.textFiles"),
-          allFilesLabel: i18n.global.t("recordingDialog.allFiles"),
-        },
+      const selectedPath = await chooseSessionRecordingFile({
+        defaultFileName: `${timestampForFileName(startedAt)}.txt`,
+        title: i18n.global.t("recordingDialog.title"),
+        textFilesLabel: i18n.global.t("recordingDialog.textFiles"),
+        allFilesLabel: i18n.global.t("recordingDialog.allFiles"),
       });
 
       // 选择文件期间会话被停止/关闭/移除：不得再把旧句柄写成活跃记录。
@@ -150,7 +148,7 @@ export function createWorkspaceRecordingController() {
         return "";
       }
 
-      logger.info("recording.start", connectionId, selectedPath);
+      logger.info("recording.start", { connectionId, path: selectedPath });
       clearTimer(session);
       session.pendingRecordingText = "";
       session.recordingNormalizer.reset();

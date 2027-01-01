@@ -6,9 +6,7 @@ use crate::{
     state::AppState,
     terminal::{
         domain::ProtocolKind,
-        internal::{
-            ConnectionOpenResult, ConnectionResult, ResolvedConnection, SshRuntimeMetricsRequest,
-        },
+        internal::{ConnectionOpenResult, ConnectionResult, ResolvedConnection},
     },
 };
 
@@ -20,8 +18,6 @@ use super::{
 pub(crate) type DriverFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 pub(crate) trait ProtocolDriver: Send + Sync {
-    fn kind(&self) -> ProtocolKind;
-
     fn validate(&self, _request: &ResolvedConnection) -> ConnectionResult<()> {
         Ok(())
     }
@@ -32,23 +28,6 @@ pub(crate) trait ProtocolDriver: Send + Sync {
         state: &'a AppState,
         request: ResolvedConnection,
     ) -> DriverFuture<'a, ConnectionResult<ConnectionOpenResult>>;
-
-    fn start_metrics<'a>(
-        &'a self,
-        _app: AppHandle,
-        _state: &'a AppState,
-        _request: SshRuntimeMetricsRequest,
-    ) -> DriverFuture<'a, Result<(), String>> {
-        Box::pin(async { Err("metrics are not supported for this protocol".to_string()) })
-    }
-
-    fn stop_metrics(
-        &self,
-        _state: &AppState,
-        _request: SshRuntimeMetricsRequest,
-    ) -> Result<(), String> {
-        Err("metrics are not supported for this protocol".to_string())
-    }
 }
 
 static SSH_DRIVER: SshProtocolDriver = SshProtocolDriver;
@@ -58,30 +37,13 @@ static VNC_DRIVER: VncProtocolDriver = VncProtocolDriver;
 // RDP 驱动无论 `rdp` cargo feature 是否开启都注册：feature 关闭时 open 返回
 // rdp_not_supported 错误码，前端可据此提示该构建不含 RDP 支持。
 static RDP_DRIVER: RdpProtocolDriver = RdpProtocolDriver;
-static PROTOCOL_DRIVERS: [&dyn ProtocolDriver; 5] = [
-    &SSH_DRIVER,
-    &TELNET_DRIVER,
-    &SERIAL_DRIVER,
-    &VNC_DRIVER,
-    &RDP_DRIVER,
-];
 
-pub(crate) struct ProtocolRegistry;
-
-impl ProtocolRegistry {
-    pub(crate) fn driver(&self, protocol: ProtocolKind) -> Option<&'static dyn ProtocolDriver> {
-        PROTOCOL_DRIVERS
-            .iter()
-            .copied()
-            .find(|driver| driver.kind() == protocol)
+pub(crate) fn protocol_driver(protocol: ProtocolKind) -> &'static dyn ProtocolDriver {
+    match protocol {
+        ProtocolKind::Ssh => &SSH_DRIVER,
+        ProtocolKind::Telnet => &TELNET_DRIVER,
+        ProtocolKind::Serial => &SERIAL_DRIVER,
+        ProtocolKind::Vnc => &VNC_DRIVER,
+        ProtocolKind::Rdp => &RDP_DRIVER,
     }
-
-    pub(crate) fn require_driver(&self, protocol: ProtocolKind) -> &'static dyn ProtocolDriver {
-        self.driver(protocol)
-            .expect("ProtocolKind must have a registered ProtocolDriver")
-    }
-}
-
-pub(crate) fn protocol_registry() -> ProtocolRegistry {
-    ProtocolRegistry
 }

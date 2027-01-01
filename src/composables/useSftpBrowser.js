@@ -8,7 +8,6 @@ import {
 } from "../services/sftp";
 import { normalizeRemotePath } from "./sftpDragNavigation";
 import {
-  loadRemoteEntriesByName,
   NAME_CONFLICT_ACTION,
   remoteNameFromPath,
   resolveNameConflict,
@@ -50,6 +49,7 @@ export function useSftpBrowser({
   t,
   closeContextMenu = () => {},
   requestRenameConflictAction = () => Promise.resolve("cancel"),
+  sessionScope = null,
 }) {
   const remotePath = ref(".");
   const remoteParent = ref("");
@@ -82,18 +82,8 @@ export function useSftpBrowser({
 
   let remoteRequestId = 0;
 
-  const { currentSession, isDisposed, isStaleSession, setDisposed } = createSftpSessionScope(props);
-
-  async function remoteFileMapForPath(path = remotePath.value) {
-    const session = currentSession(path);
-    if (!session) return new Map();
-    const entries = await loadRemoteEntriesByName({
-      connectionId: session.connectionId,
-      sessionId: session.sessionId,
-      path,
-    });
-    return isStaleSession(session) ? new Map() : entries;
-  }
+  const { currentSession, isDisposed, isStaleSession, setDisposed } =
+    sessionScope || createSftpSessionScope(props);
 
   const filteredRemoteFiles = computed(() => {
     const query = remoteQuery.value.trim().toLowerCase();
@@ -546,7 +536,6 @@ export function useSftpBrowser({
     remotePath,
     remoteQuery,
     requestDeleteEntries,
-    remoteFileMapForPath,
     selectEntry,
     selectedEntries,
     selectedEntry,

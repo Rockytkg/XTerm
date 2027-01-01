@@ -4,6 +4,7 @@ use std::{
     fs::{File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
+    sync::LazyLock,
     time::{Duration, Instant},
 };
 
@@ -121,46 +122,40 @@ struct RecordingWriter {
 }
 
 #[derive(Default)]
-struct RecordingWriterPool {
+struct RecordingState {
     writers: HashMap<PathBuf, RecordingWriter>,
     sweeper_running: bool,
+    authorized: HashSet<PathBuf>,
 }
 
-static RECORDING_WRITERS: parking_lot::Mutex<Option<RecordingWriterPool>> =
-    parking_lot::Mutex::new(None);
-static AUTHORIZED_PATHS: parking_lot::Mutex<Option<HashSet<PathBuf>>> =
-    parking_lot::Mutex::new(None);
+static RECORDING_STATE: LazyLock<parking_lot::Mutex<RecordingState>> =
+    LazyLock::new(|| parking_lot::Mutex::new(RecordingState::default()));
 
 fn authorize_recording_path(path: &Path) {
-    // 持锁顺序固定为 RECORDING_WRITERS -> AUTHORIZED_PATHS；其它函数只单独持其中一把锁。
-    let writers = RECORDING_WRITERS.lock();
-    let mut guard = AUTHORIZED_PATHS.lock();
-    let paths = guard.get_or_insert_with(HashSet::new);
-    if paths.len() >= MAX_AUTHORIZED_PATHS && !paths.contains(path) {
+    let mut state = RECORDING_STATE.lock();
+    let RecordingState {
+        writers,
+        authorized,
+        ..
+    } = &mut *state;
+    if authorized.len() >= MAX_AUTHORIZED_PATHS && !authorized.contains(path) {
         // 只淘汰没有活跃写入句柄的旧授权，正在录制的路径不会被挤掉。
-        paths.retain(|candidate| {
-            writers
-                .as_ref()
-                .is_some_and(|pool| pool.writers.contains_key(candidate))
-        });
+        authorized.retain(|candidate| writers.contains_key(candidate));
     }
-    paths.insert(path.to_path_buf());
+    authorized.insert(path.to_path_buf());
 }
 
 fn is_recording_path_authorized(path: &Path) -> bool {
-    AUTHORIZED_PATHS
-        .lock()
-        .as_ref()
-        .is_some_and(|paths| paths.contains(path))
+    RECORDING_STATE.lock().authorized.contains(path)
 }
 
 fn ensure_writer_sweeper() {
-    let mut guard = RECORDING_WRITERS.lock();
-    let pool = guard.get_or_insert_with(RecordingWriterPool::default);
-    if pool.sweeper_running {
+    let mut state = RECORDING_STATE.lock();
+    if state.sweeper_running {
         return;
     }
-    pool.sweeper_running = true;
+    state.sweeper_running = true;
+    drop(state);
     tauri::async_runtime::spawn(run_writer_sweeper());
 }
 
@@ -168,13 +163,10 @@ fn ensure_writer_sweeper() {
 async fn run_writer_sweeper() {
     loop {
         tokio::time::sleep(WRITER_SWEEP_INTERVAL).await;
-        let mut guard = RECORDING_WRITERS.lock();
-        let Some(pool) = guard.as_mut() else {
-            return;
-        };
-        prune_idle_writers_at(&mut pool.writers, Instant::now());
-        if pool.writers.is_empty() {
-            pool.sweeper_running = false;
+        let mut state = RECORDING_STATE.lock();
+        prune_idle_writers_at(&mut state.writers, Instant::now());
+        if state.writers.is_empty() {
+            state.sweeper_running = false;
             return;
         }
     }
@@ -187,10 +179,8 @@ fn prune_idle_writers_at(writers: &mut HashMap<PathBuf, RecordingWriter>, now: I
 }
 
 fn append_recording(path: &Path, data: &[u8], max_bytes: u64) -> std::io::Result<()> {
-    let mut guard = RECORDING_WRITERS.lock();
-    let writers = &mut guard
-        .get_or_insert_with(RecordingWriterPool::default)
-        .writers;
+    let mut state = RECORDING_STATE.lock();
+    let writers = &mut state.writers;
 
     if !writers.contains_key(path) {
         let file = OpenOptions::new().create(true).append(true).open(path)?;

@@ -37,17 +37,14 @@ function resolveSummary(value, summary) {
   return typeof summary === "function" ? summary(value) : summarizeValue(value);
 }
 
-export function invokeIpc(command, payload) {
-  return invokeDetailedIpc(command, payload);
-}
-
-export async function invokeDetailedIpc(command, payload, options = {}) {
+export async function invokeIpc(command, payload, options = {}) {
   const requestId = options.requestId || createRuntimeId();
   const logger = resolveLogger(options.scope || inferScope(command)).withContext({
     requestId,
     command,
     ...(options.context || {}),
   });
+  const action = options.action || command;
   const startLevel = options.level || inferStartLevel(command);
   const successLevel = options.successLevel || startLevel;
   const failureLevel = options.failureLevel || "error";
@@ -56,7 +53,7 @@ export async function invokeDetailedIpc(command, payload, options = {}) {
   // 级别关闭时 emit 会原样丢弃，这里提前判断以跳过 resolveSummary 的序列化开销。
   if (isLogLevelEnabled(startLevel)) {
     logger[startLevel]("request.start", {
-      action: options.action || command,
+      action,
       payload: resolveSummary(payload, options.summarizePayload),
     });
   }
@@ -65,7 +62,7 @@ export async function invokeDetailedIpc(command, payload, options = {}) {
     const result = payload === undefined ? await invoke(command) : await invoke(command, payload);
     if (isLogLevelEnabled(successLevel)) {
       logger[successLevel]("request.success", {
-        action: options.action || command,
+        action,
         durationMs: Math.round(performance.now() - start),
         result: resolveSummary(result, options.summarizeResult),
       });
@@ -74,7 +71,7 @@ export async function invokeDetailedIpc(command, payload, options = {}) {
   } catch (error) {
     if (isLogLevelEnabled(failureLevel)) {
       logger[failureLevel]("request.failed", {
-        action: options.action || command,
+        action,
         durationMs: Math.round(performance.now() - start),
         error,
         payload: resolveSummary(payload, options.summarizePayload),
@@ -82,17 +79,4 @@ export async function invokeDetailedIpc(command, payload, options = {}) {
     }
     throw error;
   }
-}
-
-export function invokeLoggedIpc(command, payload) {
-  return invokeDetailedIpc(command, payload, {
-    level: "info",
-  });
-}
-
-export function invokeDebugIpc(command, payload) {
-  return invokeDetailedIpc(command, payload, {
-    level: "debug",
-    successLevel: "debug",
-  });
 }

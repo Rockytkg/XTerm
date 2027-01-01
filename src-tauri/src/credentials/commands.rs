@@ -13,10 +13,13 @@ use crate::{logging, state::AppState, storage::StoredCredential};
 
 /// 列出已保存凭证的元数据，不向前端返回密码、私钥或私钥密码。
 #[tauri::command]
-pub(crate) fn credentials_list(
+pub(crate) async fn credentials_list(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<CredentialMetadata>, String> {
-    let credentials = credential_metadata(&state)?;
+    let credentials = state
+        .inner()
+        .run_store_blocking(credential_metadata)
+        .await?;
     logging::event("credentials.commands", "credentials.list")
         .field("count", credentials.len())
         .debug();
@@ -24,20 +27,24 @@ pub(crate) fn credentials_list(
 }
 
 #[tauri::command]
-pub(crate) fn credentials_usages(
+pub(crate) async fn credentials_usages(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<CredentialUsage>, String> {
     let usages = state
-        .store()
-        .credential_usages()?
-        .into_iter()
-        .map(|usage| CredentialUsage {
-            credential_id: usage.credential_id,
-            connection_id: usage.connection_id,
-            connection_name: usage.connection_name,
-            relation: usage.relation,
+        .inner()
+        .run_store_blocking(|store| {
+            Ok(store
+                .credential_usages()?
+                .into_iter()
+                .map(|usage| CredentialUsage {
+                    credential_id: usage.credential_id,
+                    connection_id: usage.connection_id,
+                    connection_name: usage.connection_name,
+                    relation: usage.relation,
+                })
+                .collect::<Vec<_>>())
         })
-        .collect::<Vec<_>>();
+        .await?;
     logging::event("credentials.commands", "credentials.usages")
         .field("count", usages.len())
         .debug();
@@ -45,13 +52,17 @@ pub(crate) fn credentials_usages(
 }
 
 #[tauri::command]
-pub(crate) fn credentials_reorder(
+pub(crate) async fn credentials_reorder(
     state: tauri::State<'_, AppState>,
     order: Vec<String>,
 ) -> Result<(), String> {
-    state.store().reorder_credentials(&order)?;
+    let count = order.len();
+    state
+        .inner()
+        .run_store_blocking(move |store| store.reorder_credentials(&order))
+        .await?;
     logging::event("credentials.commands", "credentials.reorder")
-        .field("count", order.len())
+        .field("count", count)
         .info();
     Ok(())
 }
@@ -92,17 +103,24 @@ pub(crate) async fn credentials_clear_references(
 /// 创建凭证记录，密码/私钥/密码短语经 AES-256-GCM 加密后存入 redb（密钥保存在 OS keyring）。
 /// 前端仅在创建或更新时提交秘密，后续读取只返回元数据。
 #[tauri::command]
-pub(crate) fn credentials_create(
+pub(crate) async fn credentials_create(
     state: tauri::State<'_, AppState>,
     credential: CredentialCreateInput,
 ) -> Result<CredentialMetadata, String> {
     logging::event("credentials.commands", "credentials.create.start")
         .field("name", &credential.name)
         .info();
-    let record = normalize_new_record(credential)?;
-    let metadata = metadata_for(&record);
-    let stored = StoredCredential::try_from_record(&record)?;
-    state.store().insert_credential(&record.id, &stored)?;
+    // 秘密加解密可能读 OS keyring，与 redb 写入一起放到阻塞线程执行。
+    let metadata = state
+        .inner()
+        .run_store_blocking(move |store| {
+            let record = normalize_new_record(credential)?;
+            let metadata = metadata_for(&record);
+            let stored = StoredCredential::try_from_record(&record)?;
+            store.insert_credential(&record.id, &stored)?;
+            Ok(metadata)
+        })
+        .await?;
     logging::event("credentials.commands", "credentials.create.success")
         .field("credential_id", &metadata.id)
         .field("credential_type", metadata.cred_type())
@@ -112,19 +130,25 @@ pub(crate) fn credentials_create(
 
 /// 更新凭证元数据，并可选替换秘密字段；返回脱敏后的元数据。
 #[tauri::command]
-pub(crate) fn credentials_update(
+pub(crate) async fn credentials_update(
     state: tauri::State<'_, AppState>,
     credential: CredentialUpdateInput,
 ) -> Result<CredentialMetadata, String> {
     logging::event("credentials.commands", "credentials.update.start")
         .field("credential_id", &credential.id)
         .info();
-    let mut record = credential_record_by_id(state.inner(), &credential.id)?
-        .ok_or_else(|| "credential not found".to_string())?;
-    update_record(&mut record, credential)?;
-    let metadata = metadata_for(&record);
-    let stored = StoredCredential::try_from_record(&record)?;
-    state.store().update_credential(&record.id, &stored)?;
+    let metadata = state
+        .inner()
+        .run_store_blocking(move |store| {
+            let mut record = credential_record_by_id(store, &credential.id)?
+                .ok_or_else(|| "credential not found".to_string())?;
+            update_record(&mut record, credential)?;
+            let metadata = metadata_for(&record);
+            let stored = StoredCredential::try_from_record(&record)?;
+            store.update_credential(&record.id, &stored)?;
+            Ok(metadata)
+        })
+        .await?;
     logging::event("credentials.commands", "credentials.update.success")
         .field("credential_id", &metadata.id)
         .field("credential_type", metadata.cred_type())

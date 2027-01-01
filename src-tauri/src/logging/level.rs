@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use log::LevelFilter;
 
-use crate::storage::{SettingsRepository, Store};
+use crate::storage::Store;
 
 pub(crate) const DEFAULT_LOG_LEVEL: LevelFilter = LevelFilter::Info;
 
@@ -50,7 +50,7 @@ pub(crate) fn log_level_name(level: LevelFilter) -> &'static str {
 }
 
 pub fn persisted_log_level(store: &Store) -> LevelFilter {
-    match SettingsRepository::log_level(store) {
+    match store.setting_value("logLevel") {
         Ok(Some(value)) => match parse_log_level(&value) {
             Ok(level) => level,
             Err(_) => {

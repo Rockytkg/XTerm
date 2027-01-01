@@ -47,192 +47,187 @@ use session::{BridgeClipboardBackend, RdpSessionTransport};
 const INITIAL_DESKTOP_WIDTH: u16 = 1920;
 const INITIAL_DESKTOP_HEIGHT: u16 = 1080;
 
-pub(crate) struct RdpConnectionFactory;
-
-impl RdpConnectionFactory {
-    pub(crate) async fn open(
-        &self,
-        app: AppHandle,
-        state: &AppState,
-        request: ResolvedConnection,
-    ) -> ConnectionResult<ConnectionOpenResult> {
-        let host = required(request.host.as_deref(), "host")
-            .map_err(|error| {
-                ConnectionError::with_args(
-                    "rdp_host_required",
-                    error.clone(),
-                    serde_json::json!({ "detail": error }),
-                    false,
-                )
-            })?
-            .to_string();
-        let port = request.port.unwrap_or(3389);
-        // RDP 没有"先连上再问用户名"的图形登录等价物放在后端：NLA 在会话建立前
-        // 就需要完整凭据，用户名缺失时无法继续。
-        let username = required(request.user.as_deref(), "username")
-            .map_err(|error| {
-                ConnectionError::with_args(
-                    "rdp_username_required",
-                    error.clone(),
-                    serde_json::json!({ "detail": error }),
-                    false,
-                )
-            })?
-            .to_string();
-        let target = format!("{host}:{port}");
-        crate::logging::event("terminal.rdp", "rdp.open.start")
-            .field("target", &target)
-            .field("user", &username)
-            // scale_mode 由前端渲染层执行，后端只透传记录，便于排查会话配置。
-            .maybe_field("scale_mode", request.rdp_scale_mode.clone())
-            .info();
-
-        let password = resolve_rdp_password(state, &request)?;
-        let has_password = password.is_some();
-        let clipboard_sync = request.rdp_clipboard_sync.unwrap_or(true);
-        // 与前端默认值对齐：动态分辨率默认关、剪贴板同步默认开。
-        let resize_session = request.rdp_resize_session.unwrap_or(false);
-
-        let stream = cancelable_open(&request, async {
-            tokio::time::timeout(
-                Duration::from_millis(CONNECT_TIMEOUT_MS),
-                tokio::net::TcpStream::connect((host.as_str(), port)),
+pub(crate) async fn open_rdp_connection(
+    app: AppHandle,
+    state: &AppState,
+    request: ResolvedConnection,
+) -> ConnectionResult<ConnectionOpenResult> {
+    let host = required(request.host.as_deref(), "host")
+        .map_err(|error| {
+            ConnectionError::with_args(
+                "rdp_host_required",
+                error.clone(),
+                serde_json::json!({ "detail": error }),
+                false,
             )
-            .await
-            .map_err(|_| {
-                ConnectionError::with_args(
-                    "rdp_connect_timeout",
-                    format!("target={target}; connect timeout"),
-                    serde_json::json!({ "host": host, "port": port }),
-                    true,
-                )
-            })?
-            .map_err(|error| connect_failed_error(&target, &host, port, &error))
-        })
-        .await?;
-        stream
-            .set_nodelay(true)
-            .map_err(|error| connect_failed_error(&target, &host, port, &error))?;
-        super::util::configure_tcp_keepalive(&stream, 30);
-        let client_addr = stream
-            .local_addr()
-            .map_err(|error| connect_failed_error(&target, &host, port, &error))?;
-
-        let config = build_connector_config(&request, username, password.unwrap_or_default());
-        let mut connector = ClientConnector::new(config, client_addr);
-        // 剪贴板 SVC 与动态分辨率 DVC 只能在连接序列里注册、会话开始后无法追加，
-        // 因此一律注册（mstsc 亦然）；clipboard_sync / resize_session 仅作为前端
-        // 运行时门控，侧边栏开关随改随生效。服务器不接受对应通道时相关路径自然静默。
-        connector.attach_static_channel(ironrdp::cliprdr::CliprdrClient::new(Box::new(
-            BridgeClipboardBackend::default(),
-        )));
-        // capabilities 到达即就绪；v1 不利用 caps 里的最大面积限制。
-        let display_control = DisplayControlClient::new(|_capabilities| Ok(Vec::new()));
-        connector.attach_static_channel(DrdynvcClient::new().with_dynamic_channel(display_control));
-
-        let mut framed = ironrdp_tokio::TokioFramed::new(stream);
-        let should_upgrade = cancelable_open(&request, async {
-            tokio::time::timeout(
-                Duration::from_millis(CONNECT_TIMEOUT_MS),
-                ironrdp_tokio::connect_begin(&mut framed, &mut connector),
+        })?
+        .to_string();
+    let port = request.port.unwrap_or(3389);
+    // RDP 没有"先连上再问用户名"的图形登录等价物放在后端：NLA 在会话建立前
+    // 就需要完整凭据，用户名缺失时无法继续。
+    let username = required(request.user.as_deref(), "username")
+        .map_err(|error| {
+            ConnectionError::with_args(
+                "rdp_username_required",
+                error.clone(),
+                serde_json::json!({ "detail": error }),
+                false,
             )
-            .await
-            .map_err(|_| connect_timeout_error(&target, &host, port, "security negotiation"))?
-            .map_err(|error| map_connector_error(&error, has_password, &target, &host, port))
-        })
-        .await?;
+        })?
+        .to_string();
+    let target = format!("{host}:{port}");
+    crate::logging::event("terminal.rdp", "rdp.open.start")
+        .field("target", &target)
+        .field("user", &username)
+        // scale_mode 由前端渲染层执行，后端只透传记录，便于排查会话配置。
+        .maybe_field("scale_mode", request.rdp_scale_mode.clone())
+        .info();
 
-        let (stream, leftover) = framed.into_inner();
-        let (tls_stream, cert) = cancelable_open(&request, async {
-            tokio::time::timeout(
-                Duration::from_millis(CONNECT_TIMEOUT_MS),
-                ironrdp_tls::upgrade(stream, &host),
+    let password = resolve_rdp_password(state, &request)?;
+    let has_password = password.is_some();
+    let clipboard_sync = request.rdp_clipboard_sync.unwrap_or(true);
+    // 与前端默认值对齐：动态分辨率默认关、剪贴板同步默认开。
+    let resize_session = request.rdp_resize_session.unwrap_or(false);
+
+    let stream = cancelable_open(&request, async {
+        tokio::time::timeout(
+            Duration::from_millis(CONNECT_TIMEOUT_MS),
+            tokio::net::TcpStream::connect((host.as_str(), port)),
+        )
+        .await
+        .map_err(|_| {
+            ConnectionError::with_args(
+                "rdp_connect_timeout",
+                format!("target={target}; connect timeout"),
+                serde_json::json!({ "host": host, "port": port }),
+                true,
             )
-            .await
-            .map_err(|_| connect_timeout_error(&target, &host, port, "TLS upgrade"))?
-            .map_err(|error| {
-                ConnectionError::with_args(
-                    "rdp_tls_failed",
-                    format!("target={target}; TLS upgrade failed: {error}"),
-                    serde_json::json!({ "host": host, "port": port, "detail": error.to_string() }),
-                    true,
-                )
-            })
-        })
-        .await?;
-        // CredSSP 公钥校验需要服务器 TLS 证书公钥；取不到时传空，NTLM 降级仍能工作。
-        let server_public_key = ironrdp_tls::extract_tls_server_public_key(&cert)
-            .map(|key| key.to_vec())
-            .unwrap_or_default();
-        let mut framed = ironrdp_tokio::TokioFramed::new_with_leftover(tls_stream, leftover);
-        let upgraded = ironrdp_tokio::mark_as_upgraded(should_upgrade, &mut connector);
+        })?
+        .map_err(|error| connect_failed_error(&target, &host, port, &error))
+    })
+    .await?;
+    stream
+        .set_nodelay(true)
+        .map_err(|error| connect_failed_error(&target, &host, port, &error))?;
+    super::util::configure_tcp_keepalive(&stream, 30);
+    let client_addr = stream
+        .local_addr()
+        .map_err(|error| connect_failed_error(&target, &host, port, &error))?;
 
-        let mut network_client = UnsupportedNetworkClient;
-        let connection_result = cancelable_open(&request, async {
-            tokio::time::timeout(
-                Duration::from_millis(CONNECT_TIMEOUT_MS),
-                ironrdp_tokio::connect_finalize(
-                    upgraded,
-                    connector,
-                    &mut framed,
-                    &mut network_client,
-                    ServerName::new(host.clone()),
-                    server_public_key,
-                    None,
-                ),
+    let config = build_connector_config(&request, username, password.unwrap_or_default());
+    let mut connector = ClientConnector::new(config, client_addr);
+    // 剪贴板 SVC 与动态分辨率 DVC 只能在连接序列里注册、会话开始后无法追加，
+    // 因此一律注册（mstsc 亦然）；clipboard_sync / resize_session 仅作为前端
+    // 运行时门控，侧边栏开关随改随生效。服务器不接受对应通道时相关路径自然静默。
+    connector.attach_static_channel(ironrdp::cliprdr::CliprdrClient::new(Box::new(
+        BridgeClipboardBackend::default(),
+    )));
+    // capabilities 到达即就绪；v1 不利用 caps 里的最大面积限制。
+    let display_control = DisplayControlClient::new(|_capabilities| Ok(Vec::new()));
+    connector.attach_static_channel(DrdynvcClient::new().with_dynamic_channel(display_control));
+
+    let mut framed = ironrdp_tokio::TokioFramed::new(stream);
+    let should_upgrade = cancelable_open(&request, async {
+        tokio::time::timeout(
+            Duration::from_millis(CONNECT_TIMEOUT_MS),
+            ironrdp_tokio::connect_begin(&mut framed, &mut connector),
+        )
+        .await
+        .map_err(|_| connect_timeout_error(&target, &host, port, "security negotiation"))?
+        .map_err(|error| map_connector_error(&error, has_password, &target, &host, port))
+    })
+    .await?;
+
+    let (stream, leftover) = framed.into_inner();
+    let (tls_stream, cert) = cancelable_open(&request, async {
+        tokio::time::timeout(
+            Duration::from_millis(CONNECT_TIMEOUT_MS),
+            ironrdp_tls::upgrade(stream, &host),
+        )
+        .await
+        .map_err(|_| connect_timeout_error(&target, &host, port, "TLS upgrade"))?
+        .map_err(|error| {
+            ConnectionError::with_args(
+                "rdp_tls_failed",
+                format!("target={target}; TLS upgrade failed: {error}"),
+                serde_json::json!({ "host": host, "port": port, "detail": error.to_string() }),
+                true,
             )
-            .await
-            .map_err(|_| connect_timeout_error(&target, &host, port, "connection finalization"))?
-            .and_then(|outcome| outcome.into_connected())
-            .map_err(|error| map_connector_error(&error, has_password, &target, &host, port))
         })
-        .await?;
+    })
+    .await?;
+    // CredSSP 公钥校验需要服务器 TLS 证书公钥；取不到时传空，NTLM 降级仍能工作。
+    let server_public_key = ironrdp_tls::extract_tls_server_public_key(&cert)
+        .map(|key| key.to_vec())
+        .unwrap_or_default();
+    let mut framed = ironrdp_tokio::TokioFramed::new_with_leftover(tls_stream, leftover);
+    let upgraded = ironrdp_tokio::mark_as_upgraded(should_upgrade, &mut connector);
 
-        let bridge = bind_loopback_bridge("rdp")
-            .await
-            .map_err(|error| bridge_failed_error(&error))?;
+    let mut network_client = UnsupportedNetworkClient;
+    let connection_result = cancelable_open(&request, async {
+        tokio::time::timeout(
+            Duration::from_millis(CONNECT_TIMEOUT_MS),
+            ironrdp_tokio::connect_finalize(
+                upgraded,
+                connector,
+                &mut framed,
+                &mut network_client,
+                ServerName::new(host.clone()),
+                server_public_key,
+                None,
+            ),
+        )
+        .await
+        .map_err(|_| connect_timeout_error(&target, &host, port, "connection finalization"))?
+        .and_then(|outcome| outcome.into_connected())
+        .map_err(|error| map_connector_error(&error, has_password, &target, &host, port))
+    })
+    .await?;
 
-        let bridge_info = RdpBridgeInfo {
-            url: bridge.url.clone(),
-            width: u32::from(connection_result.desktop_size.width),
-            height: u32::from(connection_result.desktop_size.height),
-        };
+    let bridge = bind_loopback_bridge("rdp")
+        .await
+        .map_err(|error| bridge_failed_error(&error))?;
 
-        ensure_open_not_cancelled(&request)?;
-        ensure_open_current(state, &request)?;
-        let open_context = request.session_open_context();
-        let capabilities = ConnectionCapabilities::rdp();
-        let session_id = spawn_bound_session(
-            app,
-            state,
-            BoundSessionOptions {
-                session_prefix: "rdp",
-                connection_id: open_context.connection_id,
-                transport: Box::new(RdpSessionTransport {
-                    listener: bridge.listener,
-                    token: bridge.token,
-                    framed,
-                    connection_result,
-                }),
-                capabilities: capabilities.clone(),
-                codec: open_context.codec,
-                initial_data: None,
-                startup_auth: None,
-                resources: TerminalSessionResources::default(),
-            },
-        );
-        crate::logging::event("terminal.rdp", "rdp.open.success")
-            .field("target", &target)
-            .field("session_id", &session_id)
-            .field("clipboard_sync", clipboard_sync)
-            .field("resize_session", resize_session)
-            .info();
-        Ok(ConnectionOpenResult::connected_rdp(
-            session_id,
-            bridge_info,
-            capabilities,
-        ))
-    }
+    let bridge_info = RdpBridgeInfo {
+        url: bridge.url.clone(),
+        width: u32::from(connection_result.desktop_size.width),
+        height: u32::from(connection_result.desktop_size.height),
+    };
+
+    ensure_open_not_cancelled(&request)?;
+    ensure_open_current(state, &request)?;
+    let open_context = request.session_open_context();
+    let capabilities = ConnectionCapabilities::rdp();
+    let session_id = spawn_bound_session(
+        app,
+        state,
+        BoundSessionOptions {
+            session_prefix: "rdp",
+            connection_id: open_context.connection_id,
+            transport: Box::new(RdpSessionTransport {
+                listener: bridge.listener,
+                token: bridge.token,
+                framed,
+                connection_result,
+            }),
+            capabilities: capabilities.clone(),
+            codec: open_context.codec,
+            initial_data: None,
+            startup_auth: None,
+            resources: TerminalSessionResources::default(),
+        },
+    );
+    crate::logging::event("terminal.rdp", "rdp.open.success")
+        .field("target", &target)
+        .field("session_id", &session_id)
+        .field("clipboard_sync", clipboard_sync)
+        .field("resize_session", resize_session)
+        .info();
+    Ok(ConnectionOpenResult::connected_rdp(
+        session_id,
+        bridge_info,
+        capabilities,
+    ))
 }
 
 fn build_connector_config(

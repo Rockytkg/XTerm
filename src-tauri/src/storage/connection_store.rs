@@ -1,10 +1,10 @@
-use redb::{ReadableDatabase, ReadableTable};
+use redb::ReadableTable;
 use serde::{Deserialize, Serialize};
 
-use super::schema::{decode_record, encode_record, CONNECTIONS};
-use super::*;
+use super::host_key_store::host_key_connection_key;
+use super::schema::{decode_record, encode_record, CONNECTIONS, HOST_KEYS};
+use super::{resolve_reordered_ids, Store, StoredConnection, StoredConnectionRecord};
 use crate::logging;
-use std::collections::HashSet;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct StoredConnectionEntry {
@@ -36,33 +36,29 @@ pub(super) fn decode_connection_entry(
 impl Store {
     pub fn connections(&self) -> Result<Vec<StoredConnectionRecord>, String> {
         logging::event("storage.connection_store", "connections.list").debug();
-        let read_txn = self
-            .database
-            .begin_read()
-            .map_err(|error| format!("failed to start connection read transaction: {error}"))?;
-        let table = read_txn
-            .open_table(CONNECTIONS)
-            .map_err(|error| format!("failed to open connections table: {error}"))?;
-        let mut entries = Vec::new();
-        for row in table
-            .iter()
-            .map_err(|error| format!("failed to iterate connections: {error}"))?
-        {
-            let (key, value) =
-                row.map_err(|error| format!("failed to read connection row: {error}"))?;
-            let id = key.value().to_string();
-            match decode_connection_entry(&id, value.value()) {
-                Ok(entry) => entries.push((id, entry)),
-                // 单条记录无法解码（新版写入的未知协议、手工修改或数据损坏）时跳过并告警，
-                // 不能让整表读取失败而隐藏所有其它连接。
-                Err(error) => {
-                    logging::event("storage.connection_store", "connections.record.skipped")
-                        .field("connection_id", &id)
-                        .field("error", &error)
-                        .warn();
+        let mut entries = self.with_read_table(CONNECTIONS, "connections", |table| {
+            let mut entries = Vec::new();
+            for row in table
+                .iter()
+                .map_err(|error| format!("failed to iterate connections: {error}"))?
+            {
+                let (key, value) =
+                    row.map_err(|error| format!("failed to read connection row: {error}"))?;
+                let id = key.value().to_string();
+                match decode_connection_entry(&id, value.value()) {
+                    Ok(entry) => entries.push((id, entry)),
+                    // 单条记录无法解码（新版写入的未知协议、手工修改或数据损坏）时跳过并告警，
+                    // 不能让整表读取失败而隐藏所有其它连接。
+                    Err(error) => {
+                        logging::event("storage.connection_store", "connections.record.skipped")
+                            .field("connection_id", &id)
+                            .field("error", &error)
+                            .warn();
+                    }
                 }
             }
-        }
+            Ok(entries)
+        })?;
         entries.sort_by(|a, b| {
             a.1.position
                 .cmp(&b.1.position)
@@ -91,18 +87,15 @@ impl Store {
         logging::event("storage.connection_store", "connection.get")
             .field("connection_id", id)
             .debug();
-        let read_txn = self
-            .database
-            .begin_read()
-            .map_err(|error| format!("failed to start connection read transaction: {error}"))?;
-        let table = read_txn
-            .open_table(CONNECTIONS)
-            .map_err(|error| format!("failed to open connections table: {error}"))?;
-        let result = table
-            .get(id)
-            .map_err(|error| format!("failed to read connection '{id}': {error}"))?
-            .map(|value| decode_connection_entry(id, value.value()).map(|entry| entry.connection))
-            .transpose()?;
+        let result = self.with_read_table(CONNECTIONS, "connections", |table| {
+            table
+                .get(id)
+                .map_err(|error| format!("failed to read connection '{id}': {error}"))?
+                .map(|value| {
+                    decode_connection_entry(id, value.value()).map(|entry| entry.connection)
+                })
+                .transpose()
+        })?;
         logging::event("storage.connection_store", "connection.get.success")
             .field("connection_id", id)
             .field("found", result.is_some())
@@ -110,30 +103,12 @@ impl Store {
         Ok(result)
     }
 
-    pub fn insert_connection(&mut self, id: &str, c: &StoredConnection) -> Result<(), String> {
+    pub fn insert_connection(&self, id: &str, c: &StoredConnection) -> Result<(), String> {
         logging::event("storage.connection_store", "connection.insert")
             .field("connection_id", id)
             .field("protocol", &c.protocol)
             .info();
-        let result = self.insert_connection_record(id, c);
-        if let Err(error) = &result {
-            logging::event("storage.connection_store", "connection.insert.failed")
-                .field("connection_id", id)
-                .field("error", error)
-                .error();
-        }
-        result
-    }
-
-    fn insert_connection_record(&mut self, id: &str, c: &StoredConnection) -> Result<(), String> {
-        let write_txn = self
-            .database
-            .begin_write()
-            .map_err(|error| format!("failed to start connection write transaction: {error}"))?;
-        {
-            let mut table = write_txn
-                .open_table(CONNECTIONS)
-                .map_err(|error| format!("failed to open connections table: {error}"))?;
+        let result = self.with_write_table(CONNECTIONS, "connection insert", |table| {
             if table
                 .get(id)
                 .map_err(|error| format!("failed to check connection '{id}': {error}"))?
@@ -162,10 +137,15 @@ impl Store {
             table
                 .insert(id, bytes.as_slice())
                 .map_err(|error| format!("failed to insert connection '{id}': {error}"))?;
+            Ok(())
+        });
+        if let Err(error) = &result {
+            logging::event("storage.connection_store", "connection.insert.failed")
+                .field("connection_id", id)
+                .field("error", error)
+                .error();
         }
-        write_txn
-            .commit()
-            .map_err(|error| format!("failed to commit connection '{id}': {error}"))
+        result
     }
 
     pub fn update_connection(&self, id: &str, c: &StoredConnection) -> Result<bool, String> {
@@ -173,7 +153,28 @@ impl Store {
             .field("connection_id", id)
             .field("protocol", &c.protocol)
             .info();
-        let updated = match self.update_connection_record(id, c) {
+        let updated = self.with_write_table(CONNECTIONS, "connection update", |table| {
+            let current = table
+                .get(id)
+                .map_err(|error| format!("failed to read connection '{id}': {error}"))?
+                .map(|existing| decode_connection_entry(id, existing.value()))
+                .transpose()?;
+            match current {
+                None => Ok(false),
+                Some(current) => {
+                    let entry = StoredConnectionEntry {
+                        position: current.position,
+                        connection: c.clone(),
+                    };
+                    let bytes = encode_record(&format!("connection '{id}'"), &entry)?;
+                    table
+                        .insert(id, bytes.as_slice())
+                        .map_err(|error| format!("failed to update connection '{id}': {error}"))?;
+                    Ok(true)
+                }
+            }
+        });
+        let updated = match updated {
             Ok(updated) => updated,
             Err(error) => {
                 logging::event("storage.connection_store", "connection.update.failed")
@@ -190,42 +191,7 @@ impl Store {
         Ok(updated)
     }
 
-    fn update_connection_record(&self, id: &str, c: &StoredConnection) -> Result<bool, String> {
-        let write_txn = self
-            .database
-            .begin_write()
-            .map_err(|error| format!("failed to start connection write transaction: {error}"))?;
-        let updated = {
-            let mut table = write_txn
-                .open_table(CONNECTIONS)
-                .map_err(|error| format!("failed to open connections table: {error}"))?;
-            let current = table
-                .get(id)
-                .map_err(|error| format!("failed to read connection '{id}': {error}"))?
-                .map(|existing| decode_connection_entry(id, existing.value()))
-                .transpose()?;
-            match current {
-                None => false,
-                Some(current) => {
-                    let entry = StoredConnectionEntry {
-                        position: current.position,
-                        connection: c.clone(),
-                    };
-                    let bytes = encode_record(&format!("connection '{id}'"), &entry)?;
-                    table
-                        .insert(id, bytes.as_slice())
-                        .map_err(|error| format!("failed to update connection '{id}': {error}"))?;
-                    true
-                }
-            }
-        };
-        write_txn
-            .commit()
-            .map_err(|error| format!("failed to commit connection '{id}': {error}"))?;
-        Ok(updated)
-    }
-
-    pub fn reorder_connections(&mut self, ordered_ids: &[String]) -> Result<(), String> {
+    pub fn reorder_connections(&self, ordered_ids: &[String]) -> Result<(), String> {
         logging::event("storage.connection_store", "connection.reorder")
             .field("count", ordered_ids.len())
             .info();
@@ -234,34 +200,9 @@ impl Store {
             .into_iter()
             .map(|connection| connection.id)
             .collect::<Vec<_>>();
-        let existing = existing_ids.iter().cloned().collect::<HashSet<_>>();
-        let mut seen = HashSet::new();
-        let mut reordered = Vec::with_capacity(existing_ids.len());
+        let reordered = resolve_reordered_ids(&existing_ids, ordered_ids, "connection")?;
 
-        for id in ordered_ids {
-            if !existing.contains(id) {
-                return Err(format!("connection '{id}' not found"));
-            }
-            if !seen.insert(id.clone()) {
-                return Err(format!("connection '{id}' appears more than once"));
-            }
-            reordered.push(id.clone());
-        }
-
-        for id in existing_ids {
-            if seen.insert(id.clone()) {
-                reordered.push(id);
-            }
-        }
-
-        let write_txn = self
-            .database
-            .begin_write()
-            .map_err(|error| format!("failed to start connection reorder transaction: {error}"))?;
-        {
-            let mut table = write_txn
-                .open_table(CONNECTIONS)
-                .map_err(|error| format!("failed to open connections table: {error}"))?;
+        self.with_write_table(CONNECTIONS, "connection reorder", |table| {
             for (index, id) in reordered.iter().enumerate() {
                 let Some(mut entry) = table
                     .get(id.as_str())
@@ -277,17 +218,15 @@ impl Store {
                     .insert(id.as_str(), bytes.as_slice())
                     .map_err(|error| format!("failed to reorder connection '{id}': {error}"))?;
             }
-        }
-        write_txn
-            .commit()
-            .map_err(|error| format!("failed to commit connection reorder: {error}"))?;
+            Ok(())
+        })?;
         logging::event("storage.connection_store", "connection.reorder.success")
             .field("count", reordered.len())
             .debug();
         Ok(())
     }
 
-    pub fn delete_connection(&self, id: &str) -> Result<bool, String> {
+    pub fn delete_connection_and_host_key(&self, id: &str) -> Result<bool, String> {
         logging::event("storage.connection_store", "connection.delete")
             .field("connection_id", id)
             .warn();
@@ -304,6 +243,15 @@ impl Store {
                 .map_err(|error| format!("failed to delete connection '{id}': {error}"))?;
             removed.is_some()
         };
+        let host_key = host_key_connection_key(id);
+        if !host_key.is_empty() {
+            let mut table = write_txn
+                .open_table(HOST_KEYS)
+                .map_err(|error| format!("failed to open SSH host keys table: {error}"))?;
+            table
+                .remove(host_key.as_str())
+                .map_err(|error| format!("failed to delete SSH host key: {error}"))?;
+        }
         write_txn
             .commit()
             .map_err(|error| format!("failed to commit connection delete: {error}"))?;

@@ -91,119 +91,114 @@ struct TelnetState {
     pending_writes: BytesMut,
 }
 
-pub(crate) struct TelnetConnectionFactory;
-
-impl TelnetConnectionFactory {
-    pub(crate) async fn open(
-        &self,
-        app: AppHandle,
-        state: &AppState,
-        request: ResolvedConnection,
-    ) -> ConnectionResult<ConnectionOpenResult> {
-        let host = required(request.host.as_deref(), "host")
-            .map_err(|error| {
-                ConnectionError::with_args(
-                    "telnet_host_required",
-                    error.clone(),
-                    serde_json::json!({ "detail": error }),
-                    false,
-                )
-            })?
-            .to_string();
-        let port = request.port.unwrap_or(23);
-        log::info!(target: "telnet.runtime", "opening async telnet connection to {host}:{port}");
-        let stream = cancelable_open(&request, async {
-            tokio::time::timeout(
-                Duration::from_millis(CONNECT_TIMEOUT_MS),
-                TcpStream::connect((host.as_str(), port)),
-            )
-            .await
-            .map_err(|_| {
-                ConnectionError::with_args(
-                    "telnet_connect_timeout",
-                    format!("target={host}:{port}; connect timeout"),
-                    serde_json::json!({ "host": host, "port": port }),
-                    true,
-                )
-            })?
-            .map_err(|error| {
-                ConnectionError::with_args(
-                    "telnet_connect_failed",
-                    format!("target={host}:{port}; {error}"),
-                    serde_json::json!({ "host": host, "port": port, "detail": error.to_string() }),
-                    true,
-                )
-            })
-        })
-        .await?;
-        stream.set_nodelay(true).map_err(|error| {
+pub(crate) async fn open_telnet_connection(
+    app: AppHandle,
+    state: &AppState,
+    request: ResolvedConnection,
+) -> ConnectionResult<ConnectionOpenResult> {
+    let host = required(request.host.as_deref(), "host")
+        .map_err(|error| {
             ConnectionError::with_args(
-                "telnet_stream_setup_failed",
-                error.to_string(),
-                serde_json::json!({ "detail": error.to_string() }),
+                "telnet_host_required",
+                error.clone(),
+                serde_json::json!({ "detail": error }),
+                false,
+            )
+        })?
+        .to_string();
+    let port = request.port.unwrap_or(23);
+    log::info!(target: "telnet.runtime", "opening async telnet connection to {host}:{port}");
+    let stream = cancelable_open(&request, async {
+        tokio::time::timeout(
+            Duration::from_millis(CONNECT_TIMEOUT_MS),
+            TcpStream::connect((host.as_str(), port)),
+        )
+        .await
+        .map_err(|_| {
+            ConnectionError::with_args(
+                "telnet_connect_timeout",
+                format!("target={host}:{port}; connect timeout"),
+                serde_json::json!({ "host": host, "port": port }),
                 true,
             )
-        })?;
-        super::util::configure_tcp_keepalive(&stream, 30);
-
-        let encoding = normalize_telnet_charset(request.encoding.as_deref());
-        let open_context = request.session_open_context();
-        let config = TelnetConfig {
-            terminal_type: normalize_terminal_type(request.terminal_type.as_deref()),
-            cols: request.cols.unwrap_or(80).clamp(1, u16::MAX as u32) as u16,
-            rows: request.rows.unwrap_or(24).clamp(1, u16::MAX as u32) as u16,
-            env_vars: telnet_env_var_list(request.terminal_type.as_deref(), encoding.as_deref()),
-        };
-        let initial_size = TerminalSize {
-            cols: config.cols as u32,
-            rows: config.rows as u32,
-        };
-        let mut runtime = TelnetRuntime::new(stream, config);
-        cancelable_open(&request, async {
-            runtime.flush_startup().await.map_err(|error| {
-                ConnectionError::with_args(
-                    "telnet_startup_write_failed",
-                    format!("target={host}:{port}; {error}"),
-                    serde_json::json!({ "host": host, "port": port, "detail": error.to_string() }),
-                    false,
-                )
-            })
+        })?
+        .map_err(|error| {
+            ConnectionError::with_args(
+                "telnet_connect_failed",
+                format!("target={host}:{port}; {error}"),
+                serde_json::json!({ "host": host, "port": port, "detail": error.to_string() }),
+                true,
+            )
         })
-        .await?;
-        let startup_auth =
-            resolve_startup_password_auth(state, &request, "telnet_startup_auth_failed")?.map(
-                |mut auth| {
-                    auth.line_ending =
-                        telnet_credential_line_ending(request.telnet_enter_sends.as_deref());
-                    auth
-                },
-            );
+    })
+    .await?;
+    stream.set_nodelay(true).map_err(|error| {
+        ConnectionError::with_args(
+            "telnet_stream_setup_failed",
+            error.to_string(),
+            serde_json::json!({ "detail": error.to_string() }),
+            true,
+        )
+    })?;
+    super::util::configure_tcp_keepalive(&stream, 30);
 
-        ensure_open_not_cancelled(&request)?;
-        ensure_open_current(state, &request)?;
-        let capabilities = crate::terminal::domain::ConnectionCapabilities::telnet();
-        let session_id = spawn_bound_session(
-            app,
-            state,
-            BoundSessionOptions {
-                session_prefix: "telnet",
-                connection_id: open_context.connection_id,
-                transport: Box::new(TelnetSessionTransport {
-                    runtime: Box::new(runtime),
-                    initial_size,
-                }),
-                capabilities: capabilities.clone(),
-                codec: open_context.codec,
-                initial_data: None,
-                startup_auth,
-                resources: TerminalSessionResources::default(),
+    let encoding = normalize_telnet_charset(request.encoding.as_deref());
+    let open_context = request.session_open_context();
+    let config = TelnetConfig {
+        terminal_type: normalize_terminal_type(request.terminal_type.as_deref()),
+        cols: request.cols.unwrap_or(80).clamp(1, u16::MAX as u32) as u16,
+        rows: request.rows.unwrap_or(24).clamp(1, u16::MAX as u32) as u16,
+        env_vars: telnet_env_var_list(request.terminal_type.as_deref(), encoding.as_deref()),
+    };
+    let initial_size = TerminalSize {
+        cols: config.cols as u32,
+        rows: config.rows as u32,
+    };
+    let mut runtime = TelnetRuntime::new(stream, config);
+    cancelable_open(&request, async {
+        runtime.flush_startup().await.map_err(|error| {
+            ConnectionError::with_args(
+                "telnet_startup_write_failed",
+                format!("target={host}:{port}; {error}"),
+                serde_json::json!({ "host": host, "port": port, "detail": error.to_string() }),
+                false,
+            )
+        })
+    })
+    .await?;
+    let startup_auth =
+        resolve_startup_password_auth(state, &request, "telnet_startup_auth_failed")?.map(
+            |mut auth| {
+                auth.line_ending =
+                    telnet_credential_line_ending(request.telnet_enter_sends.as_deref());
+                auth
             },
         );
-        Ok(ConnectionOpenResult::connected_shell(
-            session_id,
-            capabilities,
-        ))
-    }
+
+    ensure_open_not_cancelled(&request)?;
+    ensure_open_current(state, &request)?;
+    let capabilities = crate::terminal::domain::ConnectionCapabilities::telnet();
+    let session_id = spawn_bound_session(
+        app,
+        state,
+        BoundSessionOptions {
+            session_prefix: "telnet",
+            connection_id: open_context.connection_id,
+            transport: Box::new(TelnetSessionTransport {
+                runtime: Box::new(runtime),
+                initial_size,
+            }),
+            capabilities: capabilities.clone(),
+            codec: open_context.codec,
+            initial_data: None,
+            startup_auth,
+            resources: TerminalSessionResources::default(),
+        },
+    );
+    Ok(ConnectionOpenResult::connected_shell(
+        session_id,
+        capabilities,
+    ))
 }
 
 impl TelnetRuntime {
