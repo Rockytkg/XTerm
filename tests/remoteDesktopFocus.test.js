@@ -4,36 +4,117 @@ import test from "node:test";
 import { createRenderer, nextTick, reactive, ref } from "vue";
 import { createI18n } from "vue-i18n";
 import { useRemoteDesktopPane } from "../src/composables/useRemoteDesktopPane.js";
+import { modalStack } from "../src/composables/modalStack.js";
 
-function source(path) {
-  return readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+function mountRemotePane(overrides = {}) {
+  let api;
+  const input = {
+    ownerDocument: null,
+    isConnected: true,
+    getClientRects: () => [1],
+    closest: () => null,
+    matches: () => false,
+    contains: (node) => node === input,
+    focus: () => {
+      input.focused = (input.focused || 0) + 1;
+      globalThis.document.activeElement = input;
+    },
+  };
+  const previousDoc = globalThis.document;
+  globalThis.document = { body: {}, activeElement: null, fullscreenElement: null };
+  input.ownerDocument = globalThis.document;
+  globalThis.document.activeElement = globalThis.document.body;
+
+  const released = [];
+  const renderer = createRenderer({
+    createComment: () => ({}),
+    insert() {},
+    remove() {},
+  });
+  const app = renderer.createApp({
+    setup() {
+      api = useRemoteDesktopPane({
+        props: reactive({ connectionState: { status: "connected" }, foreground: true }),
+        protocol: "vnc",
+        connected: ref(true),
+        scaleMode: ref("fit"),
+        sessionError: ref(""),
+        credentialsPrompt: ref(null),
+        getCurrentScaleMode: () => "fit",
+        fullscreenTarget: ref({ requestFullscreen() {} }),
+        canSendClipboard: () => false,
+        sendClipboardText: () => {},
+        getInputElement: () => input,
+        onReleaseInputs: () => released.push("release"),
+        ...overrides,
+      });
+      return () => null;
+    },
+  });
+  app.use(createI18n({ legacy: false }));
+  app.mount({});
+  return {
+    api,
+    input,
+    released,
+    async cleanup() {
+      app.unmount();
+      modalStack.remove("test-rdp-modal", false);
+      if (previousDoc) globalThis.document = previousDoc;
+      else delete globalThis.document;
+    },
+  };
 }
 
-test("RDP/VNC 接入统一会话输入面、前台 prop 与释放/防冒泡门控", () => {
-  const workspace = source("src/views/workspace/TerminalWorkspacePane.vue");
-  for (const tag of ["VncDesktopPane", "RdpDesktopPane"]) {
-    const block = workspace.match(new RegExp(`<${tag}[\\s\\S]*?/>`))?.[0] || "";
-    assert.match(block, /:foreground="session\.id === foregroundSessionId"/);
+test("远程桌面共享壳层在工具栏动作后聚焦桌面，浮层与弹窗开关时释放键鼠并恢复焦点", async () => {
+  const sessionError = ref("");
+  const ctx = mountRemotePane({ sessionError });
+  try {
+    await nextTick();
+    ctx.input.focused = 0;
+
+    const toolbarButton = { focus() {} };
+    globalThis.document.activeElement = toolbarButton;
+    ctx.api.cycleScaleMode();
+    assert.equal(ctx.api.effectiveScaleMode.value, "none");
+    assert.equal(ctx.input.focused, 1);
+
+    globalThis.document.activeElement = toolbarButton;
+    ctx.api.toggleFullscreen();
+    assert.equal(ctx.input.focused, 2);
+
+    sessionError.value = "boom";
+    await nextTick();
+    assert.deepEqual(ctx.released, ["release"]);
+    assert.equal(ctx.input.focused, 2);
+
+    sessionError.value = "";
+    globalThis.document.activeElement = globalThis.document.body;
+    await nextTick();
+    assert.equal(ctx.input.focused, 3);
+
+    modalStack.push("test-rdp-modal");
+    await nextTick();
+    assert.deepEqual(ctx.released, ["release", "release"]);
+  } finally {
+    await ctx.cleanup();
   }
+});
 
-  const rdp = source("src/components/RdpDesktopPane.vue");
-  assert.match(rdp, /foreground: \{ type: Boolean, default: true \}/);
-  assert.match(rdp, /data-session-input="rdp"/);
-  assert.match(rdp, /:data-frontend-session-id="props\.frontendSessionId"/);
-  assert.match(rdp, /useSessionInputFocus\(\{/);
-  assert.match(rdp, /event\.preventDefault\(\);\s*event\.stopPropagation\(\);/);
-  assert.match(rdp, /if \(!pressed && key\) pressedKeys\.delete\(key\)/);
-  assert.match(rdp, /@lostpointercapture="releasePointerButtons"/);
-  assert.match(rdp, /&:focus-visible/);
-
-  const vnc = source("src/components/VncDesktopPane.vue");
-  assert.match(vnc, /foreground: \{ type: Boolean, default: true \}/);
-  assert.match(vnc, /data-session-input="vnc"/);
-  assert.match(vnc, /:data-frontend-session-id="props\.frontendSessionId"/);
-  assert.match(vnc, /attachRemoteKeyRelease\(\{/);
+test("远程桌面模板不再输出未使用的 ID 属性，凭证浮层无原生 autofocus", () => {
+  const rdp = readFileSync(
+    new URL("../src/components/RdpDesktopPane.vue", import.meta.url),
+    "utf8",
+  );
+  const vnc = readFileSync(
+    new URL("../src/components/VncDesktopPane.vue", import.meta.url),
+    "utf8",
+  );
+  for (const source of [rdp, vnc]) {
+    assert.doesNotMatch(source, /data-frontend-session-id/);
+    assert.match(source, /data-session-input/);
+  }
   assert.doesNotMatch(vnc, /\sautofocus[\s>]/);
-  assert.match(vnc, /role="dialog"/);
-  assert.match(vnc, /:aria-label="overlayTitle"/);
 });
 
 test("overlayNeedsPassword 只在凭证请求确实包含 password 类型时成立", async (t) => {

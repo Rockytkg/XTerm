@@ -3,6 +3,8 @@ import { useI18n } from "vue-i18n";
 import { readText } from "@tauri-apps/plugin-clipboard-manager";
 import { Crop, Move, Scaling } from "@lucide/vue";
 import { useToasts } from "./useToasts.js";
+import { modalStack } from "./modalStack.js";
+import { useSessionInputFocus } from "./useSessionInputFocus.js";
 
 const SCALE_MODES = ["fit", "none", "clip"];
 const SCALE_MODE_ICONS = { fit: Scaling, none: Move, clip: Crop };
@@ -36,6 +38,9 @@ export function useRemoteDesktopPane({
   canSendClipboard,
   sendClipboardText,
   onCredentialsSubmit = null,
+  getInputElement = () => null,
+  onReleaseInputs = null,
+  onWindowBlurInputs = null,
 }) {
   const { t, te } = useI18n();
   const { showToast } = useToasts();
@@ -105,15 +110,15 @@ export function useRemoteDesktopPane({
   const overlayTitle = computed(() => {
     switch (overlayKind.value) {
       case "credentials":
-        return t(`${protocol}Desktop.credentialsTitle`);
+        return t("remoteDesktop.credentialsTitle");
       case "error":
-        return t(`${protocol}Desktop.connectionError`);
+        return t("remoteDesktop.connectionError");
       case "connecting":
         return t(`terminal.connectionConnecting${protocolTitle}`);
       case "failed":
         return failureLabel.value || t("connectionErrors.unknown");
       case "closed":
-        return t(`${protocol}Desktop.sessionClosed`);
+        return t("remoteDesktop.sessionClosed");
       default:
         return "";
     }
@@ -122,7 +127,7 @@ export function useRemoteDesktopPane({
   const overlayDescription = computed(() => {
     switch (overlayKind.value) {
       case "credentials":
-        return t(`${protocol}Desktop.credentialsDescription`);
+        return t("remoteDesktop.credentialsDescription");
       case "error":
         return sessionError.value;
       case "connecting":
@@ -167,12 +172,36 @@ export function useRemoteDesktopPane({
 
   const scaleModeIcon = computed(() => SCALE_MODE_ICONS[effectiveScaleMode.value] || Scaling);
 
+  const focusDesktop = useSessionInputFocus({
+    getElement: getInputElement,
+    isForeground: () => props.foreground !== false,
+    isBlocked: () => Boolean(overlayKind.value),
+    isConnected: connected,
+    onWindowBlur: onWindowBlurInputs || undefined,
+    sessionId: () => props.frontendSessionId,
+  });
+
+  // 切后台、弹窗或本地浮层打开时释放远端按住的键鼠；回到前台恢复由 useSessionInputFocus 负责，
+  // 本地浮层关闭后的桌面回焦只在这里监听一次，不污染通用输入面的搜索框焦点策略。
+  watch(
+    [() => props.foreground !== false, () => modalStack.active.value, overlayKind],
+    ([foreground, modal, overlay]) => {
+      if (foreground && modal === null && !overlay) return;
+      onReleaseInputs?.();
+    },
+  );
+
+  watch(overlayKind, (kind, previous) => {
+    if (!kind && previous) focusDesktop({ force: false });
+  });
+
   function cycleScaleMode() {
     const current = scaleModeLocal.value || getCurrentScaleMode();
     if (!current) return;
     const next = SCALE_MODES[(SCALE_MODES.indexOf(current) + 1) % SCALE_MODES.length];
     scaleModeLocal.value = next;
     onScaleModeChange?.(next);
+    focusDesktop();
   }
 
   watch(scaleMode, (mode) => {
@@ -188,6 +217,7 @@ export function useRemoteDesktopPane({
     } else {
       void target.requestFullscreen?.();
     }
+    focusDesktop();
   }
 
   async function sendLocalClipboard() {
@@ -198,6 +228,8 @@ export function useRemoteDesktopPane({
     } catch (error) {
       logger.warn("clipboard.read.failed", error);
       showToast({ type: "error", title: t(`${protocol}Desktop.clipboardSendFailed`) });
+    } finally {
+      focusDesktop();
     }
   }
 
@@ -217,5 +249,6 @@ export function useRemoteDesktopPane({
     cycleScaleMode,
     toggleFullscreen,
     sendLocalClipboard,
+    focusDesktop,
   };
 }

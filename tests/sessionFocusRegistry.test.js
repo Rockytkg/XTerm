@@ -3,46 +3,57 @@ import test from "node:test";
 import {
   focusForegroundSessionInput,
   focusSessionInputSurface,
-  hasSessionInputSurface,
   registerSessionInputSurface,
 } from "../src/services/sessionFocusRegistry.js";
 
-test("session input registry focuses by frontend session id and cleans up on unregister", (t) => {
+test("session input registry focuses by session id and cleans up on unregister", (t) => {
   const calls = [];
-  let foreground = true;
-  const unregister = registerSessionInputSurface(() => "front-1", {
-    focus: (options) => {
-      calls.push(options);
+  const unregister = registerSessionInputSurface({
+    sessionId: () => "front-1",
+    focus: () => {
+      calls.push("focus");
       return true;
     },
-    isForeground: () => foreground,
-    getElement: () => null,
+    isForeground: () => true,
   });
   t.after(unregister);
 
-  assert.equal(hasSessionInputSurface("front-1"), true);
-  assert.equal(hasSessionInputSurface("back-1"), false);
-  assert.equal(focusSessionInputSurface("front-1", { recover: true }), true);
-  assert.deepEqual(calls, [{ recover: true }]);
-
-  foreground = false;
-  assert.equal(focusForegroundSessionInput({ recover: false }), false);
-  foreground = true;
-  assert.equal(focusForegroundSessionInput({ recover: true }), true);
+  assert.equal(focusSessionInputSurface("front-1"), true);
+  assert.equal(focusSessionInputSurface("missing"), false);
+  assert.deepEqual(calls, ["focus"]);
 
   unregister();
   assert.equal(focusSessionInputSurface("front-1"), false);
 });
 
-test("session input registry isolates throwing handlers and returns focus false", (t) => {
-  const unregister = registerSessionInputSurface("s2", {
+test("focusForegroundSessionInput focuses foreground surface directly and passes options once", (t) => {
+  const calls = [];
+  let foreground = false;
+  const unregister = registerSessionInputSurface({
+    sessionId: () => "bg-1",
+    isForeground: () => false,
     focus: () => {
-      throw new Error("destroyed");
+      calls.push("background");
+      return true;
     },
-    isForeground: () => true,
-    getElement: () => null,
   });
-  t.after(unregister);
-  assert.equal(focusSessionInputSurface("s2"), false);
-  assert.equal(focusForegroundSessionInput(), false);
+  const unregisterFg = registerSessionInputSurface({
+    sessionId: () => "fg-1",
+    isForeground: () => foreground,
+    focus: (options) => {
+      calls.push(["foreground", options]);
+      return true;
+    },
+  });
+  t.after(() => {
+    unregister();
+    unregisterFg();
+  });
+
+  assert.equal(focusForegroundSessionInput({ force: false }), false);
+  assert.deepEqual(calls, ["background"].slice(1));
+
+  foreground = true;
+  assert.equal(focusForegroundSessionInput({ force: false }), true);
+  assert.deepEqual(calls, [["foreground", { force: false }]]);
 });

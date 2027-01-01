@@ -103,11 +103,11 @@ deep-link 支持 `ssh://` 与 `telnet://`（scheme 大小写不敏感）。
 
 - UI 层禁止裸 `em`（如 `0.8214em`）和 `text-[...em]` 任意值。仅允许例外：富文本/Markdown 文档流内部相对正文的比例（`markdownPreview.scss` 的标题/表格/正文 `code`、`ReleaseNotes.vue` 与富文本弹窗内 `code`）、CodeMirror 编辑器专属字号、启动兜底 `fatalErrorOverlay.js` 固定 px、受行高变量约束的 `PreviewGrid` 单元格。
 - 级联顺序：严格使用声明的层序 `@layer reset, tokens, base, utilities, components, overlays`（声明见 `src/styles.scss`）。
-- 主题：`:root[data-theme="dark"]` / `:root[data-theme="light"]` 属性选择器切换 token，色值用 `oklch()`；主题与外观不依赖 `@media (prefers-color-scheme)` 分支。
+- 主题：`:root[data-theme="dark"]` / `:root[data-theme="light"]` 属性选择器切换 token，色值用 `oklch()`；主题与外观不依赖 `@media (prefers-color-scheme)` 分支。所有换肤入口（标题栏、设置切换、`auto` 跟随系统）统一经 `useAppPreferences` 的同一 watcher 应用：换肤期间用 `theme-switching` 类同步禁用元素颜色过渡并在换肤后移除；View Transition 动画在 Linux WebKitGTK 用纯 `opacity` 淡入（`--theme-fade-duration`），其他引擎用径向 `clip-path`（`--theme-transition-duration`）。
 - 最小窗口基准：`tauri.conf.json` 窗口 `minWidth: 960`、`minHeight: 600`（初始 1180×720）；全局最小画布用 `--viewport-min-inline` / `--viewport-min-block`。填充容器宽度用 logical size shortcut（如 `ui-fill-inline`），不用百分比宽度工具类或内联百分比宽度。
 - 适配手段：优先 Flex/Grid、`clamp()`、Container Queries、Anchor Positioning（带回退）与 View Transitions；布局分支用 Container Queries，不新增 `@media` 布局断点。
 - 组件与交互：按钮用 lucide 图标 + `ui-button-*`（图标继承当前文本色，图标按钮给 `aria-label`）；输入复用 `ui-input`、`UiSelect.vue`；表单/连接配置/host-key 确认用弹窗，短反馈用 Toast；卡片不套大卡片；焦点态保留 `--accent-glow`。原生元素不写 `title` 属性（用 `AppTooltip`）。
-- 弹窗焦点：所有 Dialog/AlertDialog 统一经 `ModalPortal` + `ModalContent.js`（`DialogContent`/`AlertDialogContent`）接入 `modalStack`。初始主输入用 `data-autofocus`（由 `ModalContent` 在 open-auto-focus 同步处理），关闭/回父窗的焦点交接只由 `services/modalFocusManager.js` 在 `modalStack.active` 的 post-flush 监听里执行一次，弹窗自身和业务代码不再加 `setTimeout`/延迟回焦。IME 组合态 Esc 由 `ModalContent` 统一拦截。会话键盘输入面（xterm、RDP、VNC）统一用 `useSessionInputFocus` 注册到 `sessionFocusRegistry` 并标 `data-session-input`；全局/SFTP 快捷键经 `isAppShortcutAllowed` 避开模态、菜单、文本输入与已消费事件。
+- 弹窗焦点：所有 Dialog/AlertDialog 统一经 `ModalPortal` + `ModalContent.js`（`DialogContent`/`AlertDialogContent`）接入 `modalStack`。初始主输入用 `data-autofocus`（由 `ModalContent` 在 open-auto-focus 同步处理），关闭/回父窗的焦点交接只由 `services/modalFocusManager.js` 在 `modalStack.active` 的 post-flush 监听里执行一次，弹窗自身和业务代码不再加 `setTimeout`/延迟回焦。IME 组合态 Esc 由 `ModalContent` 统一拦截。会话键盘输入面（xterm、RDP、VNC）统一用 `useSessionInputFocus` 注册到 `sessionFocusRegistry` 并标 `data-session-input`（显式操作默认聚焦，自动恢复传 `{ force: false }` 不抢可见控件）；全局/SFTP 快捷键经 `isAppShortcutAllowed` 避开模态、菜单、文本输入与已消费事件。
 
 ## 动效与国际化
 

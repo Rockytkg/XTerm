@@ -28,7 +28,7 @@ function fakeKeyEvent(overrides = {}) {
 test("releaseTerminalFocus respects mousedown defaultPrevented and tab exclusions", () => {
   let blurCalls = 0;
   const active = {
-    closest: (selector) => (selector.includes(".terminal-mount") ? surface : null),
+    closest: (selector) => (selector.includes("data-session-input") ? surface : null),
     blur: () => {
       blurCalls += 1;
     },

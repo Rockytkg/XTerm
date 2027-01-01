@@ -25,7 +25,15 @@ test("language options have matching keys and interpolation parameters", () => {
 });
 
 test("preferences hydrate once, coalesce locale edits and reset after pending writes", async () => {
-  const root = { dataset: {}, style: { removeProperty() {}, setProperty() {} } };
+  const classes = new Set();
+  const root = {
+    dataset: {},
+    style: { removeProperty() {}, setProperty() {} },
+    classList: {
+      add: (...names) => names.forEach((n) => classes.add(n)),
+      remove: (...names) => names.forEach((n) => classes.delete(n)),
+    },
+  };
   globalThis.document = { documentElement: root };
   let save;
   globalThis.window = {
@@ -66,6 +74,30 @@ test("preferences hydrate once, coalesce locale edits and reset after pending wr
   await nextTick();
   assert.equal(root.lang, "en-US");
   assert.equal(root.dataset.theme, "dark");
+  assert.equal(classes.has("theme-switching"), false);
   assert.equal(save, null);
   assert.equal(ipcCoreState.calls.length, 3);
+
+  // View Transition 分支：回调前保持旧 DOM 主题，回调内原子换肤，动画结束后清理类
+  let runCallback;
+  let finishTransition;
+  const finished = new Promise((resolve) => {
+    finishTransition = resolve;
+  });
+  document.startViewTransition = (cb) => {
+    runCallback = cb;
+    return { finished };
+  };
+  preferences.theme = "light";
+  assert.equal(root.dataset.theme, "dark");
+  assert.equal(typeof runCallback, "function");
+  assert.equal(classes.has("theme-transition-running"), true);
+  await runCallback();
+  assert.equal(root.dataset.theme, "light");
+  assert.equal(classes.has("theme-switching"), true);
+  finishTransition();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(classes.size, 0);
+  assert.equal(root.style["--theme-transition-x"], undefined);
+  delete document.startViewTransition;
 });

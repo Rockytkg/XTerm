@@ -5,24 +5,33 @@ import {
 } from "@tauri-apps/plugin-clipboard-manager";
 import {
   CONTEXT_MENU_LAYOUT,
+  contextMenuAnchor,
   contextMenuHeight,
   contextMenuPosition,
+  isKeyboardContextMenuEvent,
   normalizeContextMenuItems,
 } from "../utils/contextMenu";
 import { isMacPlatform, isPrimaryModifier } from "../utils/platform";
-import { isInteractiveFocusTarget, isVisibleFocusTarget } from "../utils/focusTarget";
 import {
-  canApplyAsyncClipboardEdit,
-  isKeyboardContextMenuEvent,
-  resolveContextMenuAnchor,
-  resolveContextMenuKeyAction,
-  shouldRestoreMenuTarget,
-} from "../utils/contextMenuKeys";
+  isInteractiveFocusTarget,
+  isTextEntryTarget,
+  isVisibleFocusTarget,
+} from "../utils/focusTarget";
+import { isCompositionKey } from "../utils/keyboardComposition";
 import { createLogger } from "../utils/logger";
 
 const logger = createLogger("frontend.context_menu.service");
 
 const { maxHeight: MENU_MAX_HEIGHT, width: MENU_WIDTH } = CONTEXT_MENU_LAYOUT;
+const MENU_NAVIGATION_KEYS = new Set([
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Home",
+  "End",
+  "Enter",
+]);
 
 let menuListeners = null;
 let menuKeyHandler = null;
@@ -127,8 +136,10 @@ function notifyInput(target) {
 }
 
 function insertTextIntoTarget(target, text, context) {
-  if (!canApplyAsyncClipboardEdit(target, globalThis.document?.activeElement)) return;
-  if (editableTargetFrom(target) !== target) return;
+  if (!target?.isConnected || editableTargetFrom(target) !== target) return;
+  const active = globalThis.document?.activeElement;
+  // 剪贴板 IPC 返回期间用户已切去另一个输入框时，不把文本注入旧目标或抢回焦点。
+  if (active && active !== target && isTextEntryTarget(active)) return;
 
   if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
     const start = context.selection?.selectionStart ?? target.selectionStart ?? target.value.length;
@@ -395,8 +406,9 @@ export function restoreDismissedMenuFocus() {
   const target = menuRestoreTarget;
   menuRestoreTarget = null;
   const doc = globalThis.document;
+  const active = doc?.activeElement;
   if (!isVisibleFocusTarget(target)) return;
-  if (!shouldRestoreMenuTarget(doc?.activeElement, doc?.body)) return;
+  if (active && active !== doc.body && !isContextMenuTarget(active)) return;
   target.focus({ preventScroll: true });
 }
 
@@ -407,12 +419,11 @@ export function registerContextMenuKeyHandler(fn) {
   };
 }
 
-function dismissMenu({ restoreFocus = false } = {}) {
+function dismissMenu(restoreFocus = false) {
   if (!contextMenuState.visible) return;
   const doc = globalThis.document;
   const menuHadFocus = isContextMenuTarget(doc?.activeElement);
-  const returnTarget = menuReturnFocusTarget;
-  menuRestoreTarget = menuHadFocus && restoreFocus ? returnTarget : null;
+  menuRestoreTarget = menuHadFocus && restoreFocus ? menuReturnFocusTarget : null;
   menuListeners.abort();
   menuListeners = null;
   openToken += 1;
@@ -434,19 +445,18 @@ function openMenu(items, context, nativeEvent, preserveFocus) {
   const height = contextMenuHeight(items);
   const viewWidth = window.innerWidth || 0;
   const viewHeight = window.innerHeight || 0;
-  const anchor = resolveContextMenuAnchor(nativeEvent, globalThis.document?.activeElement, {
-    fallbackX: (viewWidth - width) / 2,
-    fallbackY: (viewHeight - height) / 2,
-  });
+  const doc = globalThis.document;
+  const activeElement = doc?.activeElement;
   const { x, y } = contextMenuPosition({
-    ...anchor,
+    ...contextMenuAnchor(nativeEvent, activeElement, {
+      x: (viewWidth - width) / 2,
+      y: (viewHeight - height) / 2,
+    }),
     width,
     height,
     viewWidth,
     viewHeight,
   });
-  const doc = globalThis.document;
-  const activeElement = doc?.activeElement;
   menuReturnFocusTarget =
     activeElement && activeElement !== doc?.body && !isContextMenuTarget(activeElement)
       ? activeElement
@@ -465,7 +475,7 @@ function openMenu(items, context, nativeEvent, preserveFocus) {
 /** 菜单项激活：先收起再执行动作。 */
 export async function activateContextMenuItem(id) {
   const entry = activeMenuActions.get(id);
-  dismissMenu({ restoreFocus: true });
+  dismissMenu(true);
   if (entry?.enabled) {
     await entry.action?.(entry.context);
   }
@@ -498,29 +508,25 @@ function bindMenuDismissal(signal) {
   document.addEventListener(
     "keydown",
     (event) => {
-      const action = resolveContextMenuKeyAction(event, {
-        preserveFocus: contextMenuState.preserveFocus,
-        menuHasFocus: isContextMenuTarget(document.activeElement),
-      });
-      switch (action.type) {
-        case "dismiss-escape":
-          event.preventDefault();
-          event.stopImmediatePropagation();
-          dismissMenu({ restoreFocus: true });
-          break;
-        case "dismiss-tab":
-          dismissMenu({ restoreFocus: true });
-          break;
-        case "navigate-preserve":
-          event.preventDefault();
-          event.stopImmediatePropagation();
-          menuKeyHandler?.(event);
-          break;
-        case "dismiss-and-pass":
-          dismissMenu();
-          break;
-        default:
-          break;
+      if (isCompositionKey(event)) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        dismissMenu(true);
+        return;
+      }
+      if (event.key === "Tab") {
+        dismissMenu(true);
+        return;
+      }
+      if (!contextMenuState.preserveFocus || isContextMenuTarget(document.activeElement)) return;
+      if (MENU_NAVIGATION_KEYS.has(event.key)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        menuKeyHandler?.(event);
+      } else {
+        // 打字、组合键等关闭菜单并原样放行给终端，不抢焦点。
+        dismissMenu();
       }
     },
     capture,
@@ -534,7 +540,7 @@ function bindMenuDismissal(signal) {
       if (event.button !== 2 && !isContextMenuTarget(event.target)) {
         const restoreFocus = !isInteractiveFocusTarget(event.target);
         if (restoreFocus) event.preventDefault();
-        dismissMenu({ restoreFocus });
+        dismissMenu(restoreFocus);
       }
     },
     capture,
@@ -546,12 +552,13 @@ function bindMenuDismissal(signal) {
     },
     capture,
   );
-  window.addEventListener("blur", dismissMenu, { signal });
-  window.addEventListener("resize", dismissMenu, { signal });
+  const dismissOnBlur = () => dismissMenu();
+  window.addEventListener("blur", dismissOnBlur, { signal });
+  window.addEventListener("resize", dismissOnBlur, { signal });
 }
 
-export function dismissContextMenu({ restoreFocus = false } = {}) {
-  dismissMenu({ restoreFocus });
+export function dismissContextMenu() {
+  dismissMenu();
 }
 
 export async function openContextMenu(

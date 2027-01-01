@@ -10,7 +10,6 @@ export function isAppShortcutAllowed(
   if (event?.defaultPrevented) return false;
   if (!allowInModal && modalStack.active.value) return false;
   const target = event?.target;
-  // 菜单与弹窗自行处理按键，全局快捷键只在未显式豁免时让位。
   if (target?.closest?.("[data-context-menu-root], [role='menu']")) return false;
   if (!allowInModal && target?.closest?.("[role='dialog'], [role='alertdialog']")) return false;
   if (!allowInEditable && isTextEntryTarget(target)) return false;
@@ -32,14 +31,12 @@ export function createShortcutRegistry({ target = null } = {}) {
   let listening = false;
 
   function handleEvent(event) {
-    if (event?.type !== "keydown" || isCompositionKey(event)) return true;
+    if (event?.type !== "keydown" || event.defaultPrevented || isCompositionKey(event)) return true;
     // AltGr 在欧陆键盘上表现为 Ctrl+Alt，不能当作 Ctrl+Alt 组合触发快捷键。
     if (event.getModifierState?.("AltGraph")) return true;
     const combo = eventShortcut(event);
     for (const entry of entries.values()) {
       if (!enabledContexts.has(entry.context)) continue;
-      // 上游（如 xterm、菜单、输入框）已消费的事件默认不重复处理。
-      if (event.defaultPrevented && !entry.allowDefaultPrevented) continue;
       const shortcut = typeof entry.shortcut === "function" ? entry.shortcut() : entry.shortcut;
       if (!shortcut) continue;
       // 字符串快捷键用 register 时缓存的归一化结果；函数 shortcut 按事件动态求值。

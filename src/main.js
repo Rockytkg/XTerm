@@ -1,3 +1,7 @@
+// styles.scss 必须早于 App.vue（含其依赖链中的组件 SCSS）和 uno.css 进入模块图，
+// 让首行的 @layer 顺序声明先确定层序，避免组件 SCSS 把 components 抢成最低层。
+import "./styles.scss";
+import "virtual:uno.css";
 import { createErrorReporter } from "./utils/errorReporter.js";
 import { createApp } from "vue";
 import { createPinia } from "pinia";
@@ -11,10 +15,6 @@ import { getLogLevel } from "./services/logging";
 import { revealMainWindow } from "./services/system";
 import { prepareAndRevealMainWindow } from "./utils/mainWindowStartup";
 import { showFatalErrorOverlay } from "./utils/fatalErrorOverlay";
-// styles.scss 必须先于 uno.css 注入：由其顶部的 @layer 顺序声明一次性锁定各层先后，
-// 避免 uno.css 顶部的 @layer utilities 引用把 utilities 提前为首个声明的层。
-import "./styles.scss";
-import "virtual:uno.css";
 
 const logger = createLogger("frontend.startup");
 

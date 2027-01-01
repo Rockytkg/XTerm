@@ -201,7 +201,7 @@ export function useWorkspaceShellController({
     if (!sessionId || activeConnection.value !== sessionId || activeTab.value !== "shell") {
       return false;
     }
-    return focusSessionInputSurface(sessionId, { recover: false });
+    return focusSessionInputSurface(sessionId);
   }
 
   async function redetectActiveSerialBaud() {

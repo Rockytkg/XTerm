@@ -13,26 +13,21 @@ import "../styles/sftp.scss";
 import SftpToolbar from "./sftp/SftpToolbar.vue";
 import SftpTransferSplit from "./sftp/SftpTransferSplit.vue";
 import SftpTransferQueue from "./sftp/SftpTransferQueue.vue";
-import { isSftpShortcutInScope, useSftpBrowser } from "../composables/useSftpBrowser";
-import { modalStack } from "../composables/modalStack";
+import { useSftpBrowser } from "../composables/useSftpBrowser";
 import { createSftpSessionScope } from "../composables/sftpSessionScope";
 import { useSftpDialogStates } from "../composables/useSftpDialogStates";
 import { useSftpDragDrop } from "../composables/useSftpDragDrop";
 import { useSftpMoveDrag } from "../composables/useSftpMoveDrag";
 import { useSftpOpenFiles } from "../composables/useSftpOpenFiles";
 import { useSftpTransfers } from "../composables/useSftpTransfers";
-import {
-  contextMenuState,
-  dismissContextMenu,
-  openContextMenu,
-} from "../services/contextMenu";
+import { dismissContextMenu, openContextMenu } from "../services/contextMenu";
 import { writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
 import { closeSftpSession } from "../services/sftp";
 import { useWorkspaceStore } from "../stores/workspaceStore";
 import { contextMenuItem, isEditableContextTarget } from "../utils/editableContext";
 import { resolveEditorTheme } from "../utils/editorThemeMode";
 import { classifySftpPreview } from "../utils/filePreview";
-import { createShortcutRegistry } from "../utils/shortcutRegistry";
+import { createShortcutRegistry, isAppShortcutAllowed } from "../utils/shortcutRegistry";
 import { createLogger } from "../utils/logger";
 
 const props = defineProps({
@@ -384,16 +379,19 @@ function clearSelectionOnBlankClick(event) {
   dismissContextMenu();
 }
 
+// KeepAlive 缓存时面板仍挂载且 visible 为 true，须同时约束路由与标签页范围。
 function sftpShortcutScopeEnabled(event) {
-  return isSftpShortcutInScope({
-    event,
-    visible: props.visible,
-    routeActive: route.name === "workspace",
-    activeTab: activeTab.value,
-    modalOpen: Boolean(modalStack.active.value),
-    contextMenuOpen: contextMenuState.visible,
-    insidePanel: !!sftpRootRef.value?.contains(event?.target),
-  });
+  return !!(
+    props.visible &&
+    route.name === "workspace" &&
+    activeTab.value === "sftp" &&
+    sftpRootRef.value?.contains(event?.target) &&
+    isAppShortcutAllowed(event)
+  );
+}
+
+function sftpListShortcutEnabled(event) {
+  return sftpShortcutScopeEnabled(event) && !hasOpenFile.value && !inlineEdit.value.active;
 }
 
 const sftpShortcuts = createShortcutRegistry();
@@ -411,38 +409,26 @@ sftpShortcuts.register({
 sftpShortcuts.register({
   id: "sftp.delete",
   shortcut: "Delete",
-  when: (event) =>
-    sftpShortcutScopeEnabled(event) &&
-    !hasOpenFile.value &&
-    !inlineEdit.value.active &&
-    selectedEntries.value.length > 0,
+  when: (event) => sftpListShortcutEnabled(event) && selectedEntries.value.length > 0,
   run: () => requestDeleteEntries(selectedEntries.value),
 });
 sftpShortcuts.register({
   id: "sftp.rename",
   shortcut: "F2",
-  when: (event) =>
-    sftpShortcutScopeEnabled(event) &&
-    !hasOpenFile.value &&
-    !inlineEdit.value.active &&
-    selectedEntries.value.length === 1,
+  when: (event) => sftpListShortcutEnabled(event) && selectedEntries.value.length === 1,
   run: () => startRenameEntry(selectedEntries.value[0]),
 });
 sftpShortcuts.register({
   id: "sftp.selectAll",
   shortcut: "Ctrl+A",
-  when: (event) =>
-    sftpShortcutScopeEnabled(event) &&
-    !hasOpenFile.value &&
-    !inlineEdit.value.active &&
-    filteredRemoteFiles.value.length > 0,
+  when: (event) => sftpListShortcutEnabled(event) && filteredRemoteFiles.value.length > 0,
   run: () => selectAllFiles(),
 });
 
 // 删除成功后原触发行可能已销毁：显式把回焦目标交给弹窗栈统一调度。
 function sftpListFocusTarget() {
   const root = sftpRootRef.value;
-  return root?.querySelector('.sftp-row[data-path][tabindex]') || root;
+  return root?.querySelector(".sftp-row[data-path]") || root;
 }
 
 watch(
@@ -468,17 +454,23 @@ onBeforeUnmount(() => {
   }
 });
 
-const { resetUploadDrag, dragActive, dropTargetPath, onTableDomDragLeave, onTableDomDragOver, onTableDomDrop } =
-  useSftpDragDrop({
-    props,
-    remotePath,
-    remoteParent,
-    errorMessage,
-    refreshRemote,
-    ownsBrowser: (browser) => !!tableBodyRef.value && browser.contains(tableBodyRef.value),
-    uploadLocalPaths: (paths, targetDirectory) => uploadLocalPaths(paths, targetDirectory),
-    t,
-  });
+const {
+  resetUploadDrag,
+  dragActive,
+  dropTargetPath,
+  onTableDomDragLeave,
+  onTableDomDragOver,
+  onTableDomDrop,
+} = useSftpDragDrop({
+  props,
+  remotePath,
+  remoteParent,
+  errorMessage,
+  refreshRemote,
+  ownsBrowser: (browser) => !!tableBodyRef.value && browser.contains(tableBodyRef.value),
+  uploadLocalPaths: (paths, targetDirectory) => uploadLocalPaths(paths, targetDirectory),
+  t,
+});
 
 const {
   cancelDrag,
@@ -623,13 +615,10 @@ function updateInlineEditValue(value) {
   inlineEdit.value = { ...inlineEdit.value, value };
 }
 
-watch(
-  [() => props.visible, () => props.sessionId, () => props.connection?.id, hasOpenFile],
-  () => {
-    cancelDrag();
-    resetUploadDrag();
-  },
-);
+watch([() => props.visible, () => props.sessionId, () => props.connection?.id, hasOpenFile], () => {
+  cancelDrag();
+  resetUploadDrag();
+});
 
 function setTableBodyRef(element) {
   tableBodyRef.value = element;

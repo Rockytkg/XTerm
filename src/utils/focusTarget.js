@@ -13,13 +13,8 @@ export function isVisibleFocusTarget(element) {
     return false;
   }
   const view = element.ownerDocument?.defaultView;
-  if (view?.getComputedStyle && element.ownerDocument) {
-    try {
-      if (view.getComputedStyle(element).visibility === "hidden") return false;
-    } catch {
-      // 非浏览器测试桩无样式计算时忽略可见性样式检查。
-    }
-  }
+  if (view?.getComputedStyle && view.getComputedStyle(element).visibility === "hidden")
+    return false;
   return true;
 }
 
@@ -43,26 +38,21 @@ export function isTextEntryTarget(target) {
 export function isInteractiveFocusTarget(target) {
   const element = target?.nodeType === 3 ? target.parentElement : target;
   if (!element || typeof element.closest !== "function") return false;
-  return !!element.closest?.(FOCUSABLE_SELECTOR) || isTextEntryTarget(element);
+  return !!element.closest?.(FOCUSABLE_SELECTOR);
 }
 
-export function findAutofocusTarget(container, selector = "[data-autofocus]") {
+export function findAutofocusTarget(container) {
   if (!container?.querySelectorAll) return null;
-  return [...container.querySelectorAll(selector)].find(isVisibleFocusTarget) || null;
+  return [...container.querySelectorAll("[data-autofocus]")].find(isVisibleFocusTarget) || null;
 }
 
-export function restoreFocusTarget(candidates, { fallback } = {}) {
+export function focusFirstTarget(candidates) {
   for (const candidate of candidates) {
-    const resolved = typeof candidate === "function" ? candidate() : candidate;
-    if (isVisibleFocusTarget(resolved)) {
-      resolved.focus({ preventScroll: true });
-      return resolved;
+    const target = typeof candidate === "function" ? candidate() : candidate;
+    if (isVisibleFocusTarget(target)) {
+      target.focus({ preventScroll: true });
+      return true;
     }
   }
-  if (typeof fallback === "function") return fallback() ? true : null;
-  if (isVisibleFocusTarget(fallback)) {
-    fallback.focus({ preventScroll: true });
-    return fallback;
-  }
-  return null;
+  return false;
 }

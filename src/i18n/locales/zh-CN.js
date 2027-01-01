@@ -972,11 +972,13 @@ export default {
       savedManyTo: "已保存 {count} 个项目到 {destination}",
     },
   },
-  vncDesktop: {
+  remoteDesktop: {
     credentialsTitle: "输入远程桌面凭证",
     credentialsDescription: "服务器要求进行身份验证，请输入登录凭证后继续。",
     connectionError: "远程桌面连接错误",
     sessionClosed: "远程桌面会话已断开",
+  },
+  vncDesktop: {
     disconnectedUnexpectedly: "与 VNC 桥接的连接意外中断。",
     ctrlAltDel: "发送 Ctrl+Alt+Del",
     sendClipboard: "发送本地剪贴板到远端",
@@ -984,10 +986,6 @@ export default {
     fullscreen: "全屏",
   },
   rdpDesktop: {
-    credentialsTitle: "输入远程桌面凭证",
-    credentialsDescription: "服务器要求进行身份验证，请输入登录凭证后继续。",
-    connectionError: "远程桌面连接错误",
-    sessionClosed: "远程桌面会话已断开",
     clipboardTimeout: "远端复制已暂停。收到迟到响应后将自动恢复，也可重新连接整个桌面。",
     reconnectClipboard: "远端剪贴板超时，重连桌面",
     disconnectedUnexpectedly: "与 RDP 桥接的连接意外中断。",

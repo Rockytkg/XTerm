@@ -1,0 +1,2 @@
+// 层级顺序声明必须在任何 @use 与组件样式之前进入 CSS 产物（Sass @use 会内联提前展开）。
+@layer reset, tokens, base, utilities, components, overlays;

@@ -1,12 +1,10 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { ClipboardPaste, Keyboard, Maximize } from "@lucide/vue";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import AppTooltip from "./AppTooltip.vue";
-import { modalStack } from "../composables/modalStack.js";
 import { useRemoteDesktopPane } from "../composables/useRemoteDesktopPane";
-import { useSessionInputFocus } from "../composables/useSessionInputFocus.js";
 import { useWorkspaceStore } from "../stores/workspaceStore";
 import { createLogger } from "../utils/logger";
 import { attachRemoteKeyRelease } from "../utils/remoteKeyRelease.js";
@@ -54,7 +52,7 @@ let rfbLoadPromise = null;
 let pendingRfbCredentials = null;
 let requestedCredentialTypes = ["password"];
 let disposed = false;
-let keyReleaseHandle = null;
+let keyRelease = null;
 
 const wheelAccumulator = createWheelAccumulator({
   send: (direction, event) => dispatchWheelPulse(event, direction),
@@ -108,9 +106,10 @@ const {
   handleOverlaySubmit,
   scaleModeLabel,
   scaleModeIcon,
-  cycleScaleMode: cycleScaleModeBase,
-  toggleFullscreen: toggleFullscreenBase,
-  sendLocalClipboard: sendLocalClipboardBase,
+  cycleScaleMode,
+  toggleFullscreen,
+  sendLocalClipboard,
+  focusDesktop,
 } = useRemoteDesktopPane({
   protocol: "vnc",
   props,
@@ -132,75 +131,24 @@ const {
     Boolean(rfb) && rfbConnected.value && !rfb.viewOnly && clipboardSyncEnabled.value,
   sendClipboardText: (text) => rfb?.clipboardPasteFrom(text),
   onCredentialsSubmit: submitCredentials,
+  getInputElement: () => desktopMount.value?.querySelector("canvas"),
+  onReleaseInputs: () => keyRelease?.release(),
 });
 
-const focusDesktop = useSessionInputFocus({
-  getElement: () => desktopMount.value?.querySelector("canvas") || desktopMount.value,
-  focusElement: () => rfb?.focus({ preventScroll: true }),
-  isForeground: () => props.foreground !== false,
-  isBlocked: () => Boolean(overlayKind.value),
-  isConnected: () => rfbConnected.value,
-  onWindowBlur: () => releaseRemoteInputs({ synthesizeKeys: false }),
-  sessionId: () => props.frontendSessionId,
-});
-
-function releaseRemoteInputs(options) {
-  keyReleaseHandle?.releaseInputs(options);
-}
-
-// 切标签、切 SFTP、弹窗或凭证浮层打开时清掉远端可能按住的键与鼠标键，并松开画布焦点。
+// 凭证浮层出现时聚焦首个可用输入框；用户已在浮层内聚焦其它输入框时不抢占。
 watch(
-  [() => props.foreground !== false, () => modalStack.active.value, overlayKind],
-  ([foreground, modal, overlay]) => {
-    if (foreground && modal === null && !overlay) return;
-    releaseRemoteInputs();
-    const mount = desktopMount.value;
-    const canvas = mount?.querySelector("canvas");
-    if (canvas && mount.ownerDocument?.activeElement === canvas) rfb?.blur();
-  },
-);
-
-watch(overlayKind, (kind, previousKind) => {
-  if (kind || !previousKind) return;
-  nextTick(() => focusDesktop({ recover: false }));
-});
-
-watch(
-  () => (overlayKind.value === "credentials" ? credentialsPrompt.value?.types?.join(",") : null),
-  async (promptKey) => {
-    if (!promptKey) return;
-    await nextTick();
-    if (overlayKind.value !== "credentials") return;
+  () => (overlayKind.value === "credentials" ? credentialsPrompt.value?.types : null),
+  (types) => {
+    if (!types) return;
     const doc = desktopMount.value?.ownerDocument;
     const active = doc?.activeElement;
     if (active && active !== doc.body && overlayCard.value?.contains(active)) return;
-    // 用户名为空或未被要求时不能跳到密码框，否则用户输入的用户名会填进密码。
     const input = credentialUsernameInput.value || credentialPasswordInput.value;
-    if (!input) return;
-    input.focus({ preventScroll: true });
-    input.select?.();
+    input?.focus({ preventScroll: true });
+    input?.select?.();
   },
   { immediate: true, flush: "post" },
 );
-
-function refocusDesktopSoon() {
-  nextTick(() => focusDesktop({ recover: false }));
-}
-
-function handleCycleScaleMode() {
-  cycleScaleModeBase();
-  refocusDesktopSoon();
-}
-
-function handleToggleFullscreen() {
-  toggleFullscreenBase();
-  refocusDesktopSoon();
-}
-
-async function sendLocalClipboard() {
-  await sendLocalClipboardBase();
-  if (props.foreground !== false && !overlayKind.value) refocusDesktopSoon();
-}
 
 async function loadRfbClass() {
   if (!rfbLoadPromise) {
@@ -351,7 +299,7 @@ function submitCredentials() {
   passwordInput.value = "";
   try {
     rfb.sendCredentials(credentials);
-    if (!overlayKind.value) refocusDesktopSoon();
+    focusDesktop();
   } catch (error) {
     logger.warn("rfb.send_credentials.failed", error);
     rfbError.value = String(error);
@@ -361,7 +309,7 @@ function submitCredentials() {
 function sendCtrlAltDel() {
   if (!rfb || !rfbConnected.value || props.foreground === false) return;
   rfb.sendCtrlAltDel();
-  refocusDesktopSoon();
+  focusDesktop();
 }
 
 watchBridge(() => props.vncBridge?.url, mountRfb, destroyRfb);
@@ -381,19 +329,18 @@ watch(
 onMounted(mountRfb);
 
 onMounted(() => {
-  if (!desktopMount.value) return;
-  keyReleaseHandle = attachRemoteKeyRelease({
-    container: desktopMount.value,
-    getCanvas: () => desktopMount.value?.querySelector("canvas"),
-  });
+  if (desktopMount.value) {
+    keyRelease = attachRemoteKeyRelease(desktopMount.value, () =>
+      desktopMount.value?.querySelector("canvas"),
+    );
+  }
 });
 
 onBeforeUnmount(() => {
   disposed = true;
   pendingRfbCredentials = null;
-  keyReleaseHandle?.releaseInputs();
-  keyReleaseHandle?.detach();
-  keyReleaseHandle = null;
+  keyRelease?.stop();
+  keyRelease = null;
   destroyRfb();
 });
 </script>
@@ -409,11 +356,7 @@ onBeforeUnmount(() => {
         :content="desktopName || endpointLabel || ''"
         side="top"
       >
-        <span
-          class="vnc-toolbar-title"
-        >{{
-          desktopName || endpointLabel
-        }}</span>
+        <span class="vnc-toolbar-title">{{ desktopName || endpointLabel }}</span>
       </AppTooltip>
       <div class="vnc-toolbar-actions">
         <AppTooltip
@@ -457,7 +400,7 @@ onBeforeUnmount(() => {
             type="button"
             class="ui-icon-button"
             :aria-label="t('vncDesktop.scaleMode', { mode: scaleModeLabel })"
-            @click="handleCycleScaleMode"
+            @click="cycleScaleMode"
           >
             <component
               :is="scaleModeIcon"
@@ -474,7 +417,7 @@ onBeforeUnmount(() => {
             type="button"
             class="ui-icon-button"
             :aria-label="t('vncDesktop.fullscreen')"
-            @click="handleToggleFullscreen"
+            @click="toggleFullscreen"
           >
             <Maximize
               :size="15"
@@ -489,8 +432,7 @@ onBeforeUnmount(() => {
       <div
         ref="desktopMount"
         class="vnc-desktop-mount ui-fill-block ui-fill-inline"
-        data-session-input="vnc"
-        :data-frontend-session-id="props.frontendSessionId"
+        data-session-input
         @wheel.capture="handleDesktopWheel"
       />
 

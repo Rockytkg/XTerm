@@ -9,6 +9,18 @@ export function isMacUserAgent(userAgent) {
   return /Mac|iPhone|iPad/.test(String(userAgent || ""));
 }
 
+// Linux WebKitGTK（wry/Tauri）UA 形如 AppleWebKit/605.1.15 ... Safari，不含 Chrome；
+// macOS WKWebView 含 Macintosh 不含 X11/Linux，Chromium/Electron 含 Chrome。
+export function isLinuxWebKitUserAgent(userAgent) {
+  const ua = String(userAgent || "");
+  return /Linux|X11/.test(ua) && /AppleWebKit/.test(ua) && !/Chrome|Chromium|Edg\//.test(ua);
+}
+
+export function isLinuxWebKitPlatform() {
+  if (typeof navigator === "undefined") return false;
+  return isLinuxWebKitUserAgent(navigator.userAgent);
+}
+
 export function isMacPlatform() {
   if (typeof navigator === "undefined") return false;
   const dataPlatform = navigator.userAgentData?.platform;

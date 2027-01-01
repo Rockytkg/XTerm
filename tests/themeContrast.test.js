@@ -27,14 +27,14 @@ function luminance(value) {
 }
 
 // 原配色部分组合低于 4.5:1，按各组最低对比度保留回归检查。
-// 顺序为主文字、次文字、辅助文字、白字按钮、终端文字、终端弱化文字。
+// 顺序为主文字、次文字、辅助文字、白字按钮。
 const contrastFloors = {
-  "default-light": [4.5, 4.43, 2.42, 2.03, 4.5, 4.5],
-  "default-dark": [4.5, 4.5, 2.98, 1.54, 4.5, 4.5],
-  "github-light": [4.5, 4.5, 2.6, 4.5, 4.5, 4.5],
-  "github-dark": [4.5, 4.5, 3.31, 1.94, 4.5, 4.5],
-  "solarized-light": [3.96, 3.28, 1.97, 3.15, 4.12, 2.47],
-  "solarized-dark": [3.93, 3.32, 2.36, 2.75, 4.5, 3.36],
+  "default-light": [4.5, 4.43, 2.42, 2.03],
+  "default-dark": [4.5, 4.5, 2.98, 1.54],
+  "github-light": [4.5, 4.5, 2.6, 4.5],
+  "github-dark": [4.5, 4.5, 3.31, 1.94],
+  "solarized-light": [3.96, 3.28, 1.97, 3.15],
+  "solarized-dark": [3.93, 3.32, 2.36, 2.75],
 };
 
 for (const mode of ["light", "dark"]) {
@@ -44,8 +44,7 @@ for (const mode of ["light", "dark"]) {
       const overrides = palettes.get(`:root[data-ui-theme="${preset}-${mode}"]`);
       assert.ok(base && (preset === "default" || overrides));
       const tokens = { ...base, ...overrides };
-      const [primary, secondary, tertiary, solid, terminal, dim] =
-        contrastFloors[`${preset}-${mode}`];
+      const [primary, secondary, tertiary, solid] = contrastFloors[`${preset}-${mode}`];
       function check(fg, bg, minimum) {
         const a = luminance(fg === "white" ? fg : tokens[fg]);
         const b = luminance(tokens[bg]);
@@ -79,8 +78,6 @@ for (const mode of ["light", "dark"]) {
           check(tone, `${tone}-bg`, floor);
         }
       }
-      check("text-terminal", "bg-terminal", terminal);
-      check("text-terminal-dim", "bg-terminal", dim);
     });
   }
 }

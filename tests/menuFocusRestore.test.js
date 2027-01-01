@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import test from "node:test";
 import { register } from "node:module";
+import test from "node:test";
 
-test("菜单卸载回焦只执行一次且不覆盖菜单动作已聚焦的新控件", async (t) => {
+test("菜单关闭回焦只在持有焦点的关闭路径执行一次，不覆盖动作主动聚焦的新控件", async (t) => {
   class FakeElement {
     constructor(inMenu = false) {
       this.inMenu = inMenu;
@@ -40,45 +40,51 @@ test("菜单卸载回焦只执行一次且不覆盖菜单动作已聚焦的新�
   const menu = await import("../src/services/contextMenu.js");
   Object.assign(globalThis, globals);
   t.after(() => {
+    menu.dismissContextMenu();
     for (const key of Object.keys(globals)) delete globalThis[key];
   });
 
   const items = [{ id: "m1", label: "Item", enabled: true, action() {} }];
+  const pressEscape = () => {
+    const event = new Event("keydown", { cancelable: true });
+    Object.assign(event, { key: "Escape", keyCode: 0 });
+    doc.dispatchEvent(event);
+  };
+  const openWithFocusInMenu = async () => {
+    const trigger = new FakeElement(false);
+    trigger.doc = doc;
+    doc.activeElement = trigger;
+    await menu.openContextMenu(null, { items, suppressDefaultEditItems: true });
+    const menuMain = new FakeElement(true);
+    menuMain.doc = doc;
+    doc.activeElement = menuMain;
+    return { trigger, menuMain };
+  };
 
-  // 1. 菜单持焦关闭：卸载时焦点仍指向菜单内元素 -> 回焦到打开前元素一次
-  const trigger = new FakeElement(false);
-  trigger.doc = doc;
-  doc.activeElement = trigger;
-  await menu.openContextMenu(null, { items, suppressDefaultEditItems: true });
-  const menuMain = new FakeElement(true);
-  menuMain.doc = doc;
-  doc.activeElement = menuMain;
-  menu.dismissContextMenu({ restoreFocus: true });
+  // 1. Esc 关闭菜单：卸载回焦到打开前元素，且只执行一次
+  const first = await openWithFocusInMenu();
+  pressEscape();
+  assert.equal(menu.contextMenuState.visible, false);
   menu.restoreDismissedMenuFocus();
-  assert.equal(trigger.focused, 1);
+  assert.equal(first.trigger.focused, 1);
   menu.restoreDismissedMenuFocus();
-  assert.equal(trigger.focused, 1);
+  assert.equal(first.trigger.focused, 1);
 
-  // 2. 菜单动作已主动把焦点放到别的输入控件上 -> 不覆盖
+  // 2. 菜单项激活关闭，但动作主动聚焦了其它控件：不覆盖新焦点
+  const second = await openWithFocusInMenu();
+  const action = menu.activateContextMenuItem("m1");
   const otherField = new FakeElement(false);
   otherField.doc = doc;
-  doc.activeElement = trigger;
-  await menu.openContextMenu(null, { items, suppressDefaultEditItems: true });
-  doc.activeElement = menuMain;
-  // 非 preserveFocus 菜单用菜单自身关闭接口（内部走 restoreFocus: true）
-  menu.dismissContextMenu({ restoreFocus: true });
   doc.activeElement = otherField;
   menu.restoreDismissedMenuFocus();
+  await action;
   assert.equal(otherField.focused, 0);
-  assert.equal(trigger.focused, 1);
+  assert.equal(second.trigger.focused, 0);
 
-  // 3. 外部点击可交互目标（restoreFocus: false）-> 不做菜单回焦
-  doc.activeElement = trigger;
-  await menu.openContextMenu(null, { items, suppressDefaultEditItems: true });
-  doc.activeElement = menuMain;
-  menu.dismissContextMenu({ restoreFocus: false });
-  doc.activeElement = otherField;
+  // 3. 外部代码普通关闭（非主动回焦路径）不回焦
+  await openWithFocusInMenu();
+  menu.dismissContextMenu();
+  doc.activeElement = body;
   menu.restoreDismissedMenuFocus();
-  assert.equal(trigger.focused, 1);
-  assert.equal(otherField.focused, 0);
+  assert.equal(second.trigger.focused, 0);
 });

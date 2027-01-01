@@ -27,7 +27,6 @@ export default defineConfig({
         primary: "var(--text-primary)",
         secondary: "var(--text-secondary)",
         tertiary: "var(--text-tertiary)",
-        terminal: "var(--text-terminal)",
       },
       accent: {
         DEFAULT: "var(--accent)",
@@ -197,10 +196,9 @@ export default defineConfig({
     "conn-dialog-header": "flex items-start",
     "conn-dialog-header-icon":
       "mt-[1px] flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-[8px] bg-accent-light text-accent",
-    "conn-dialog-title": "m-0 text-lg font-600 leading-[1.4]",
-    "conn-dialog-desc": "m-0 mt-[2px] text-base leading-[1.45] text-text-secondary",
-    "conn-dialog-body":
-      "min-h-0 flex flex-col gap-[12px] overflow-y-auto px-[20px] pt-[18px] pb-[16px] [scroll-padding-block-end:var(--space-4)]",
+    "conn-dialog-title": "m-0",
+    "conn-dialog-desc": "m-0 text-text-secondary",
+    "conn-dialog-body": "flex flex-col gap-[12px] overflow-y-auto px-[20px] pt-[18px] pb-[16px]",
     "conn-dialog-footer": "flex items-center justify-end",
     "conn-field-group": "min-w-0 flex flex-col gap-[6px]",
     "conn-field-label": "text-base font-600 text-text-secondary",

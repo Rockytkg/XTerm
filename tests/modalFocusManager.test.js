@@ -44,19 +44,17 @@ function setupManager(t, focusForegroundInput = () => false) {
       container.dialogEl = makeEl(`dialog-${id}`);
       container.dialogEl.children = [];
     }
-    stack.active.value && records.get(stack.active.value);
     manager.layerOpened(id, { getContainer: () => container, fallbackFocus });
     stack.push(id);
     return container;
   }
 
-  const records = new Map();
   function closeLayer(id, animate = true) {
     manager.layerClosed(id);
     stack.remove(id, animate);
   }
 
-  return { stack, manager, globalDoc: globalThis.document, openLayer, closeLayer, records };
+  return { stack, manager, globalDoc: globalThis.document, openLayer, closeLayer };
 }
 
 test("弹窗 pop 在 post-flush 恢复父窗最后内层焦点，push 不触发 pop 回焦", async (t) => {

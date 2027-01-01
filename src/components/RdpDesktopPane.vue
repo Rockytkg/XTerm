@@ -1,12 +1,10 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { ClipboardPaste, Keyboard, Maximize } from "@lucide/vue";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import AppTooltip from "./AppTooltip.vue";
-import { modalStack } from "../composables/modalStack.js";
 import { useRemoteDesktopPane } from "../composables/useRemoteDesktopPane";
-import { useSessionInputFocus } from "../composables/useSessionInputFocus.js";
 import { useWorkspaceStore } from "../stores/workspaceStore";
 import { createLogger } from "../utils/logger";
 import { scancodeForKeyEvent } from "../utils/rdpScancodeMap";
@@ -135,9 +133,10 @@ const {
   effectiveScaleMode,
   scaleModeLabel,
   scaleModeIcon,
-  cycleScaleMode: cycleScaleModeBase,
-  toggleFullscreen: toggleFullscreenBase,
-  sendLocalClipboard: sendLocalClipboardBase,
+  cycleScaleMode,
+  toggleFullscreen,
+  sendLocalClipboard,
+  focusDesktop,
 } = useRemoteDesktopPane({
   protocol: "rdp",
   props,
@@ -151,50 +150,10 @@ const {
   fullscreenTarget: desktopViewport,
   canSendClipboard: () => bridgeConnected.value && clipboardSyncEnabled.value,
   sendClipboardText: (text) => sendFrame(encodeClipboardText(text)),
+  getInputElement: () => desktopCanvas.value,
+  onReleaseInputs: releaseAllInputs,
+  onWindowBlurInputs: releaseAllInputs,
 });
-
-const focusDesktop = useSessionInputFocus({
-  getElement: () => desktopCanvas.value,
-  focusElement: (el) => el.focus({ preventScroll: true }),
-  isForeground: () => props.foreground !== false,
-  isBlocked: () => Boolean(overlayKind.value),
-  isConnected: () => bridgeConnected.value,
-  onWindowBlur: () => releaseAllInputs(),
-  sessionId: () => props.frontendSessionId,
-});
-
-// 切标签、切 SFTP、弹窗或本地浮层打开时主动释放远端按住的键鼠，避免后台残留输入。
-watch(
-  [() => props.foreground !== false, () => modalStack.active.value, overlayKind],
-  ([foreground, modal, overlay]) => {
-    if (foreground && modal === null && !overlay) return;
-    releaseAllInputs();
-    const canvas = desktopCanvas.value;
-    if (canvas && canvas.ownerDocument?.activeElement === canvas) canvas.blur();
-  },
-);
-
-watch(overlayKind, (kind, previousKind) => {
-  if (kind || !previousKind) return;
-  nextTick(() => focusDesktop({ recover: false }));
-});
-
-function handleCycleScaleMode() {
-  cycleScaleModeBase();
-  focusDesktop({ recover: false });
-}
-
-function handleToggleFullscreen() {
-  toggleFullscreenBase();
-  focusDesktop({ recover: false });
-}
-
-async function sendLocalClipboard() {
-  await sendLocalClipboardBase();
-  if (props.foreground !== false && !overlayKind.value) {
-    focusDesktop({ recover: false });
-  }
-}
 
 function applyDesktopSize(width, height) {
   desktopSize.value = { width, height };
@@ -333,7 +292,7 @@ function sendCtrlAltDel() {
   if (!bridgeConnected.value || props.foreground === false) return;
   for (const code of ["ControlLeft", "AltLeft", "Delete"]) pressKey(code, true);
   for (const code of ["Delete", "AltLeft", "ControlLeft"]) pressKey(code, false);
-  focusDesktop({ recover: false });
+  focusDesktop();
 }
 
 // fit 模式按容器等比缩放画布（CSS 尺寸缩放，像素仍由桥帧填充）。
@@ -394,7 +353,7 @@ function handlePointerButton(event, pressed) {
   } else {
     pressedButtons.delete(button);
   }
-  focusDesktop({ recover: false });
+  focusDesktop();
   handlePointerMove(event);
   sendPointerMove.flush();
   sendFrame(encodePointerButton(button, pressed));
@@ -477,9 +436,7 @@ onBeforeUnmount(() => {
         :content="endpointLabel || ''"
         side="top"
       >
-        <span
-          class="rdp-toolbar-title"
-        >{{ endpointLabel }}</span>
+        <span class="rdp-toolbar-title">{{ endpointLabel }}</span>
       </AppTooltip>
       <div class="rdp-toolbar-actions">
         <AppTooltip
@@ -536,7 +493,7 @@ onBeforeUnmount(() => {
             type="button"
             class="ui-icon-button"
             :aria-label="t('rdpDesktop.scaleMode', { mode: scaleModeLabel })"
-            @click="handleCycleScaleMode"
+            @click="cycleScaleMode"
           >
             <component
               :is="scaleModeIcon"
@@ -553,7 +510,7 @@ onBeforeUnmount(() => {
             type="button"
             class="ui-icon-button"
             :aria-label="t('rdpDesktop.fullscreen')"
-            @click="handleToggleFullscreen"
+            @click="toggleFullscreen"
           >
             <Maximize
               :size="15"
@@ -581,8 +538,7 @@ onBeforeUnmount(() => {
           class="rdp-canvas"
           :style="canvasStyle"
           tabindex="0"
-          data-session-input="rdp"
-          :data-frontend-session-id="props.frontendSessionId"
+          data-session-input
           @contextmenu.prevent
           @keydown="handleKeyEvent($event, true)"
           @keyup="handleKeyEvent($event, false)"

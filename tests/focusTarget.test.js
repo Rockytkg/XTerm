@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   findAutofocusTarget,
+  focusFirstTarget,
   isTextEntryTarget,
   isVisibleFocusTarget,
-  restoreFocusTarget,
 } from "../src/utils/focusTarget.js";
 
 function fakeElement({ tag = "input", type = "text", connected = true, visible = true } = {}) {
@@ -67,14 +67,13 @@ test("findAutofocusTarget only picks visible data-autofocus elements", () => {
   assert.equal(findAutofocusTarget(container), null);
 });
 
-test("restoreFocusTarget skips invalid candidates and uses fallback last", () => {
+test("focusFirstTarget skips invalid candidates and focuses the first valid one", () => {
   const detached = fakeElement({ connected: false });
   const button = fakeElement({ tag: "button" });
-  const fallback = fakeElement();
-  assert.equal(restoreFocusTarget([null, () => detached, button], { fallback }), button);
+  const later = fakeElement();
+  assert.equal(focusFirstTarget([null, () => detached, button, later]), true);
   assert.equal(button.focused, 1);
-  assert.equal(fallback.focused, 0);
+  assert.equal(later.focused, 0);
 
-  assert.equal(restoreFocusTarget([detached], { fallback }), fallback);
-  assert.equal(fallback.focused, 1);
+  assert.equal(focusFirstTarget([detached, null]), false);
 });

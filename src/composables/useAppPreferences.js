@@ -7,11 +7,14 @@ import { createLogger } from "../utils/logger";
 import { noop } from "../utils/noop";
 import { motionEnabled } from "../utils/motion";
 import { applyUiTheme, resolveEffectiveTheme, resolveUiThemeAttribute } from "../utils/uiThemes";
+import { isLinuxWebKitPlatform } from "../utils/platform";
 
 const logger = createLogger("frontend.preferences");
 
 const PREFERENCES_SAVE_DEBOUNCE_MS = 300;
-const THEME_TRANSITION_CLASS = "theme-transition-running";
+const THEME_RADIAL_CLASS = "theme-transition-running";
+const THEME_FADE_CLASS = "theme-fade-running";
+const THEME_SUPPRESS_CLASS = "theme-switching";
 
 export const preferences = reactive({});
 const preferenceScope = effectScope(true);
@@ -19,8 +22,8 @@ let resetRequest = null;
 let windowBackgroundReady = false;
 let preferencesSaveTimer = 0;
 let persistedPreferenceSnapshot = {};
-let themeTransitionActive = false;
-let pendingTheme = null;
+let themeTransitionRunId = 0;
+let initialThemeApplied = false;
 let initialPreferencesReady = null;
 let systemThemeQuery = null;
 let stopSystemThemeListener = null;
@@ -80,6 +83,19 @@ function applyCurrentTheme() {
   }
 }
 
+// 原子切换 DOM 主题属性并同步强制样式重算：期间禁用全部元素颜色过渡，
+// 避免几十个按钮/卡片各自播放 110~180ms 颜色过渡与主题动画叠加或闪色。
+function applyThemeAtomically() {
+  const root = document.documentElement;
+  root.classList.add(THEME_SUPPRESS_CLASS);
+  try {
+    applyCurrentTheme();
+    void root.offsetHeight;
+  } finally {
+    root.classList.remove(THEME_SUPPRESS_CLASS);
+  }
+}
+
 /**
  * webview 默认背景在 resize 重绘间隙与页面绘制前可见，与 --bg-primary
  * 保持同步避免暗色/preset 主题下闪浅色。main.js 在显窗前调用一次，内部
@@ -133,7 +149,7 @@ function applySavedPreferences(saved) {
 // 首次读取完成后才启动副作用。重置与普通编辑共用同一组监听器。
 function watchPreferences() {
   const immediate = { immediate: true };
-  watch([resolvedTheme, activeUiTheme], applyCurrentTheme, immediate);
+  watch([resolvedTheme, activeUiTheme], onThemeValuesChange, { immediate: true, flush: "sync" });
   watch(() => preferences.uiFontSize, applyUiFontSize, immediate);
   watch(
     () => preferences.locale,
@@ -204,57 +220,63 @@ function schedulePreferenceSave() {
 
 function toggleTheme(event) {
   const cycle = { light: "dark", dark: "auto", auto: "light" };
-  const current = pendingTheme ?? preferences.theme;
+  const current = preferences.theme;
   const next = cycle[current] ?? "light";
   logger.info("theme.toggle", { current, next });
-
-  // 快照回调前的连续点击合并为最后一次选择，避免旧回调覆盖新状态。
-  if (pendingTheme !== null) {
-    pendingTheme = next;
-    return;
-  }
-
-  if (
-    themeTransitionActive ||
-    !motionEnabled() ||
-    typeof document.startViewTransition !== "function" ||
-    resolveEffectiveTheme(next, systemPrefersDark.value) === resolvedTheme.value
-  ) {
-    preferences.theme = next;
-    return;
-  }
-
-  themeTransitionActive = true;
-  pendingTheme = next;
   setThemeTransitionOrigin(event);
-  function commitPendingTheme() {
-    if (pendingTheme !== null && preferences.theme === current) preferences.theme = pendingTheme;
-    pendingTheme = null;
-    return nextTick();
-  }
-  void transitionTheme(commitPendingTheme);
+  preferences.theme = next;
 }
 
-async function transitionTheme(commit) {
-  const root = document.documentElement;
-  root.classList.add(THEME_TRANSITION_CLASS);
-  try {
-    await document.startViewTransition(commit).finished;
-  } catch (error) {
-    await commit();
-    logger.warn("theme.transition.failed", error);
-  } finally {
-    root.classList.remove(THEME_TRANSITION_CLASS);
-    clearThemeTransitionOrigin();
-    themeTransitionActive = false;
+// 所有改主题入口（标题栏、设置 UiSelect、auto 系统配色、恢复默认）统一收敛到这里。
+// Linux WebKitGTK 用合成层友好的 opacity 淡入，避免径向 clip-path 逐帧光栅裁剪快照造成的卡顿。
+function onThemeValuesChange() {
+  if (!initialThemeApplied) {
+    initialThemeApplied = true;
+    applyThemeAtomically();
+    return;
   }
+  const runId = ++themeTransitionRunId;
+  if (!motionEnabled() || typeof document.startViewTransition !== "function") {
+    applyThemeAtomically();
+    return;
+  }
+
+  const root = document.documentElement;
+  const modeClass = isLinuxWebKitPlatform() ? THEME_FADE_CLASS : THEME_RADIAL_CLASS;
+  root.classList.add(THEME_SUPPRESS_CLASS, modeClass);
+  let transition;
+  try {
+    transition = document.startViewTransition(async () => {
+      applyCurrentTheme();
+      void root.offsetHeight;
+      await nextTick();
+    });
+  } catch {
+    root.classList.remove(THEME_SUPPRESS_CLASS, modeClass);
+    applyThemeAtomically();
+    return;
+  }
+
+  // 新 transition 自动 skip 旧实例时，ready 与 updateCallbackDone 会以 AbortError 拒绝，必须吞掉避免 unhandledrejection。
+  transition.ready?.catch(noop);
+  transition.updateCallbackDone?.catch(noop);
+  Promise.resolve(transition.finished)
+    .catch((error) => {
+      if (error?.name !== "AbortError") logger.warn("theme.transition.failed", error);
+    })
+    .finally(() => {
+      // 连击时新 transition 会按规范自动 skip 旧实例，旧实例清理不能误删新实例的类。
+      if (runId !== themeTransitionRunId) return;
+      root.classList.remove(THEME_SUPPRESS_CLASS, modeClass);
+      clearThemeTransitionOrigin();
+    });
 }
 
 function resetPreferences() {
   if (resetRequest) return resetRequest;
   window.clearTimeout(preferencesSaveTimer);
   preferencesSaveTimer = 0;
-  pendingTheme = null;
+
   resetRequest = pendingSave
     .then(() => resetPreferencesStore())
     .then(applySavedPreferences)

@@ -2,7 +2,7 @@
 import { DialogContent } from "./ModalContent.js";
 import ModalPortal from "./ModalPortal.vue";
 import "../styles/connection-dialog.scss";
-import { computed, nextTick, reactive, ref, useSlots, watch } from "vue";
+import { computed, reactive, ref, useSlots, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   DialogClose,
@@ -75,12 +75,10 @@ const loadedEditProfile = ref(null);
 watch(
   dialogReady,
   (ready) => {
-    if (!ready) return;
-    nextTick(() => {
-      if (!dialogOpen.value || dialogFormEl.value?.contains(document.activeElement)) return;
-      findAutofocusTarget(dialogFormEl.value)?.focus({ preventScroll: true });
-    });
+    if (!ready || !dialogOpen.value || dialogFormEl.value?.contains(document.activeElement)) return;
+    findAutofocusTarget(dialogFormEl.value)?.focus({ preventScroll: true });
   },
+  { flush: "post" },
 );
 let dialogLoadToken = 0;
 
@@ -120,7 +118,6 @@ const isSSH = computed(() => requiresHostKeyVerification(activeProtocol.value));
 const isSerial = computed(() => isSerialProtocol(activeProtocol.value));
 const isVnc = computed(() => isVncProtocol(activeProtocol.value));
 const isRdp = computed(() => isRdpProtocol(activeProtocol.value));
-
 
 const serialPortOptions = computed(() => [
   { label: t("connectionDialog.auto"), value: "auto" },

@@ -8,15 +8,7 @@ import { SearchAddon } from "@xterm/addon-search";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal } from "@xterm/xterm";
-import {
-  computed,
-  nextTick,
-  onBeforeUnmount,
-  onDeactivated,
-  onMounted,
-  ref,
-  watch,
-} from "vue";
+import { computed, nextTick, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useWorkspaceUiStore } from "../stores/workspaceUiStore";
 import { useWorkspaceStore } from "../stores/workspaceStore";
@@ -24,7 +16,7 @@ import { openExternalUrl } from "../services/appInfo";
 import { openContextMenu } from "../services/contextMenu";
 import TerminalSearchPopover from "./TerminalSearchPopover.vue";
 import { showToast } from "../composables/useToasts";
-import { useTerminalFocus } from "../composables/useTerminalFocus";
+import { useSessionInputFocus } from "../composables/useSessionInputFocus";
 import { useTerminalDragDrop } from "../composables/useTerminalDragDrop";
 import { useTerminalOptionalAddons } from "../composables/useTerminalOptionalAddons";
 import { useTerminalSearchPanel } from "../composables/useTerminalSearchPanel";
@@ -64,10 +56,7 @@ import {
   TERMINAL_FONT_SIZE_MIN,
   TERMINAL_OUTPUT_WRITE_CHUNK_CHARS,
 } from "../utils/terminalPanelHelpers";
-import {
-  binaryStringToBase64,
-  resolveTerminalEnterInput,
-} from "../utils/terminal/inputRouting";
+import { binaryStringToBase64, resolveTerminalEnterInput } from "../utils/terminal/inputRouting";
 import { compileTerminalHighlightRules } from "../utils/terminal/highlightRules";
 import { BACKSPACE_SENDS } from "../utils/terminalSessionOptions";
 import { createXtermOptions } from "../utils/terminal/xtermOptions";
@@ -279,12 +268,13 @@ const {
   focusSearchInput: () => searchPopoverRef.value?.focusInput?.(),
 });
 
-const focusTerminal = useTerminalFocus({
-  getTerminal: () => terminal,
+const focusTerminal = useSessionInputFocus({
+  getElement: () => terminal?.textarea,
+  focusElement: () => terminal?.focus(),
   isForeground: isForegroundRuntime,
-  searchOpen,
+  isBlocked: () => !!searchOpen.value,
   isConnected: () => props.connectionState?.status === "connected",
-  frontendSessionId: () => props.activeConnection?.id,
+  sessionId: () => props.activeConnection?.id,
 });
 
 const shouldListenForDrop = () =>
@@ -555,7 +545,7 @@ function installStableTerminalAddons() {
             capabilities: props.activeConnection?.capabilities || null,
           };
         },
-        restoreFocus: () => focusTerminal({ recover: true }),
+        restoreFocus: () => focusTerminal({ force: false }),
         sendText: queueBackendInput,
         sendBytes: queueBackendBytes,
         setRawOutput: ({ enabled }) => {
@@ -596,7 +586,7 @@ function setupTerminal() {
   installStableTerminalAddons();
   terminal.open(terminalMount.value);
   // xterm textarea 已挂载，首次聚焦直接在此处同步发起（弱恢复不抢输入框）。
-  focusTerminal({ recover: true });
+  focusTerminal({ force: false });
   loadTerminalAddon("scrollbar-auto-hide", () => new TerminalScrollbarAutoHideAddon());
   syncSearchOpenRequest();
   syncTerminalRuntimeResources();
@@ -660,7 +650,7 @@ async function pasteClipboardIntoTerminal() {
   const sessionId = props.sessionId;
   if (!sessionId || !props.foreground) return;
   const current = () => !disposed && props.foreground && sessionId === props.sessionId;
-  if (await clipboardAddon?.pasteIntoTerminal(current)) focusTerminal({ recover: true });
+  if (await clipboardAddon?.pasteIntoTerminal(current)) focusTerminal({ force: false });
 }
 
 function selectAllTerminal() {
@@ -734,13 +724,10 @@ watch(shouldListenForDrop, (enabled) => {
   else terminalDragDrop.detachDragDropListener();
 });
 
-watch(
-  locale,
-  () => {
-    trzszAddon?.setMessages(transferMessages.value);
-    replayConnectionStatus();
-  },
-);
+watch(locale, () => {
+  trzszAddon?.setMessages(transferMessages.value);
+  replayConnectionStatus();
+});
 
 watch(
   () => [props.transferDirectoryUpload, props.transferDragInitTimeout, props.transferMaxChunkSize],
@@ -962,8 +949,7 @@ onBeforeUnmount(() => {
       />
       <div
         ref="terminalMount"
-        data-session-input="terminal"
-        :data-frontend-session-id="activeConnection.id"
+        data-session-input
         :data-session-id="activeConnection.id"
         class="terminal-mount ui-fill-block ui-fill-inline"
         @wheel.capture="handleTerminalWheel"

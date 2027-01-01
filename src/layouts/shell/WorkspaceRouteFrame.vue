@@ -46,7 +46,7 @@ function selectSession(id) {
   workspace.selectConnection(id);
   // 标签阻止了 mousedown 默认聚焦；点击标签是显式切换会话意图，DOM 提交后把焦点交给目标输入面。
   if (isShellWorkspace.value) {
-    nextTick(() => focusSessionInputSurface(id, { recover: false }));
+    nextTick(() => focusSessionInputSurface(id));
   }
 }
 </script>

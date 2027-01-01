@@ -119,3 +119,26 @@ export function typeaheadMenuIndex(items, fromIndex, char, textOf = (item) => it
   }
   return -1;
 }
+
+/** 键盘唤出（ContextMenu 键 / Shift+F10）事件判定：此类事件坐标常为 (0,0)。 */
+export function isKeyboardContextMenuEvent(event) {
+  if (!event) return false;
+  if (event.type === "keydown" || event.type === "keyup") return true;
+  return event.detail === 0 && !event.clientX && !event.clientY;
+}
+
+/** 菜单锚点：鼠标取指针坐标，键盘唤出优先贴当前焦点元素（如终端光标 textarea）下缘。 */
+export function contextMenuAnchor(event, activeElement, fallback = { x: 24, y: 24 }) {
+  const rawX = Number(event?.clientX);
+  const rawY = Number(event?.clientY);
+  const point = {
+    x: Number.isFinite(rawX) ? rawX : fallback.x,
+    y: Number.isFinite(rawY) ? rawY : fallback.y,
+  };
+  if (!isKeyboardContextMenuEvent(event)) return point;
+  const rect = activeElement?.getBoundingClientRect?.();
+  if (rect && (rect.width || rect.height || rect.left || rect.top || rect.right || rect.bottom)) {
+    return { x: rect.left, y: rect.bottom };
+  }
+  return event?.clientX || event?.clientY ? point : fallback;
+}

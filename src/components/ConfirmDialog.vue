@@ -5,7 +5,6 @@ import "../styles/confirm-dialog.scss";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import {
-  AlertDialogCancel,
   AlertDialogDescription,
   AlertDialogOverlay,
   AlertDialogRoot,
@@ -126,19 +125,16 @@ function focusInitialAction(event) {
         <slot />
 
         <footer class="confirm-dialog-footer">
-          <AlertDialogCancel
+          <button
             v-if="latchedContent?.showCancel ?? true"
-            as-child
+            ref="cancelButton"
+            type="button"
+            class="confirm-dialog-action confirm-dialog-action-secondary"
+            :disabled="loading"
+            @click="setOpen(false)"
           >
-            <button
-              ref="cancelButton"
-              type="button"
-              class="confirm-dialog-action confirm-dialog-action-secondary"
-              :disabled="loading"
-            >
-              {{ cancelLabel }}
-            </button>
-          </AlertDialogCancel>
+            {{ cancelLabel }}
+          </button>
           <button
             v-if="latchedContent?.secondaryText"
             type="button"

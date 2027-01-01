@@ -1,9 +1,5 @@
 import { h, renderSlot } from "vue";
-import {
-  AlertDialogContent as RekaAlertContent,
-  DialogContent as RekaContent,
-  injectDialogRootContext,
-} from "reka-ui";
+import { DialogContent as RekaContent, injectDialogRootContext } from "reka-ui";
 import { findAutofocusTarget } from "../utils/focusTarget.js";
 import { isCompositionKey } from "../utils/keyboardComposition.js";
 
@@ -29,9 +25,9 @@ function invokeHandler(handler, event) {
   }
 }
 
-function withStableBody(Content) {
+function withStableBody(alertMode = false) {
   return {
-    name: "ModalContent",
+    name: alertMode ? "ModalAlertContent" : "ModalContent",
     inheritAttrs: false,
     setup(_, { attrs, slots }) {
       const rootContext = injectDialogRootContext();
@@ -61,27 +57,32 @@ function withStableBody(Content) {
         invokeHandler(attrs.onEscapeKeyDown, event);
       }
 
-      return () => {
-        const forwarded = { ...attrs };
-        delete forwarded.onOpenAutoFocus;
-        delete forwarded.onCloseAutoFocus;
-        delete forwarded.onEscapeKeyDown;
-        return h(
-          Content,
+      // AlertDialog 不用 Reka AlertDialogContent：其内部 nextTick 无视 preventDefault 强抢焦点到
+      // Cancel。统一用 DialogContent 内核，仅保留 alertdialog 角色与禁止外部点击关闭语义。
+      function onOutsideDismiss(event, handlerName) {
+        invokeHandler(attrs[handlerName], event);
+        if (alertMode) event.preventDefault();
+      }
+
+      return () =>
+        h(
+          RekaContent,
           {
-            ...forwarded,
+            ...attrs,
+            ...(alertMode ? { role: "alertdialog" } : {}),
             // FocusScope 跟随 open 立即出栈（父窗 focusScopesStack 同步恢复），退场 DOM 仍由 Presence 保留。
             present: rootContext.open.value,
             onOpenAutoFocus,
             onCloseAutoFocus,
             onEscapeKeyDown,
+            onPointerDownOutside: (e) => onOutsideDismiss(e, "onPointerDownOutside"),
+            onInteractOutside: (e) => onOutsideDismiss(e, "onInteractOutside"),
           },
           () => h(ModalBody, null, slots),
         );
-      };
     },
   };
 }
 
-export const DialogContent = withStableBody(RekaContent);
-export const AlertDialogContent = withStableBody(RekaAlertContent);
+export const DialogContent = withStableBody(false);
+export const AlertDialogContent = withStableBody(true);

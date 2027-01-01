@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isMacPlatform, isMacUserAgent, isPrimaryModifier } from "../src/utils/platform.js";
+import {
+  isLinuxWebKitUserAgent,
+  isMacPlatform,
+  isMacUserAgent,
+  isPrimaryModifier,
+} from "../src/utils/platform.js";
 import { createTerminalKeyHandler } from "../src/utils/terminal/createTerminalKeyHandler.js";
 
 const MAC_SAFARI_UA =
@@ -26,6 +31,21 @@ test("isMacUserAgent rejects Windows/Linux/empty user agents", () => {
   assert.equal(isMacUserAgent(LINUX_UA), false);
   assert.equal(isMacUserAgent(""), false);
   assert.equal(isMacUserAgent(undefined), false);
+});
+
+test("isLinuxWebKitUserAgent 只匹配 Linux WebKitGTK 而非 Chromium 或 macOS WKWebView", () => {
+  const wkgtk =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15";
+  assert.equal(isLinuxWebKitUserAgent(wkgtk), true);
+  assert.equal(isLinuxWebKitUserAgent(MAC_SAFARI_UA), false);
+  assert.equal(isLinuxWebKitUserAgent(WINDOWS_UA), false);
+  assert.equal(
+    isLinuxWebKitUserAgent(
+      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36",
+    ),
+    false,
+  );
+  assert.equal(isLinuxWebKitUserAgent(""), false);
 });
 
 test("isMacPlatform is safe without a browser navigator", () => {

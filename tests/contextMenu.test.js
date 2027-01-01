@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   CONTEXT_MENU_LAYOUT,
+  contextMenuAnchor,
   contextMenuHeight,
   contextMenuPosition,
   isContextMenuActivatable,
+  isKeyboardContextMenuEvent,
   isContextMenuDangerItem,
   nextActivatableMenuIndex,
   normalizeContextMenuItems,
@@ -263,4 +265,27 @@ test("菜单只在打开时监听外部交互，卸载服务后释放全部监�
     counts(),
     idle.map(() => 0),
   );
+});
+
+test("键盘唤出菜单事件与锚点贴当前焦点元素下缘，鼠标事件用指针坐标", () => {
+  const active = {
+    getBoundingClientRect: () => ({ left: 40, top: 50, bottom: 72, width: 20, height: 22 }),
+  };
+  const fallback = { x: 200, y: 200 };
+  assert.equal(
+    isKeyboardContextMenuEvent({ type: "contextmenu", clientX: 10, clientY: 20 }),
+    false,
+  );
+  assert.equal(isKeyboardContextMenuEvent({ detail: 0, clientX: 0, clientY: 0 }), true);
+  assert.equal(isKeyboardContextMenuEvent({ type: "keydown", clientX: 100, clientY: 100 }), true);
+
+  assert.deepEqual(
+    contextMenuAnchor({ type: "contextmenu", clientX: 10, clientY: 20 }, active, fallback),
+    { x: 10, y: 20 },
+  );
+  assert.deepEqual(
+    contextMenuAnchor({ type: "contextmenu", detail: 0, clientX: 0, clientY: 0 }, active, fallback),
+    { x: 40, y: 72 },
+  );
+  assert.deepEqual(contextMenuAnchor({ type: "keydown", key: "F10" }, null, fallback), fallback);
 });

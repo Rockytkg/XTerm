@@ -1,7 +1,6 @@
 <script setup>
 import { computed, defineAsyncComponent, watch } from "vue";
 import { useWorkspaceUiStore } from "../../stores/workspaceUiStore";
-import { releaseSessionFocus } from "../../utils/focusGuards";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { capabilitiesCan } from "../../utils/connectionCapabilities";
 import { isRdpProtocol, isVncProtocol } from "../../utils/connectionProtocols";
@@ -32,8 +31,7 @@ const workspaceUi = useWorkspaceUiStore();
 // 在子面板收到后台状态前结束旧输入。此时已上屏的文字仍能发往原会话。
 watch(
   () => props.foregroundSessionId,
-  (id, previous) => {
-    if (previous) releaseSessionFocus(previous);
+  (id) => {
     const request = workspaceUi.terminalSearchRequest;
     if (request && request.sessionId !== id) workspaceUi.terminalSearchRequest = null;
   },

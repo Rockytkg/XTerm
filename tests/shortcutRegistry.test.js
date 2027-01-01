@@ -190,19 +190,21 @@ test("组合输入按键不触发全局快捷键", () => {
   }
 });
 
-test("defaultPrevented events are skipped unless allowDefaultPrevented is set", () => {
+test("defaultPrevented events are skipped, and continue lets next entry run", () => {
   const registry = createShortcutRegistry();
   const calls = [];
   registry.register({
-    id: "normal",
+    id: "first",
     shortcut: "Ctrl+Alt+B",
-    run: () => calls.push("normal"),
+    run: () => {
+      calls.push("first");
+      return "continue";
+    },
   });
   registry.register({
-    id: "opt-in",
-    shortcut: "Ctrl+Alt+R",
-    allowDefaultPrevented: true,
-    run: () => calls.push("opt-in"),
+    id: "second",
+    shortcut: "Ctrl+Alt+B",
+    run: () => calls.push("second"),
   });
 
   const handled = keydownEvent({ key: "b", ctrlKey: true, altKey: true });
@@ -210,10 +212,9 @@ test("defaultPrevented events are skipped unless allowDefaultPrevented is set", 
   assert.equal(registry.handleEvent(handled), true);
   assert.deepEqual(calls, []);
 
-  const optedIn = keydownEvent({ key: "r", ctrlKey: true, altKey: true });
-  optedIn.preventDefault();
-  assert.equal(registry.handleEvent(optedIn), false);
-  assert.deepEqual(calls, ["opt-in"]);
+  const fresh = keydownEvent({ key: "b", ctrlKey: true, altKey: true });
+  assert.equal(registry.handleEvent(fresh), false);
+  assert.deepEqual(calls, ["first", "second"]);
 });
 
 test("AltGraph modifier state bypasses Ctrl+Alt shortcuts", () => {

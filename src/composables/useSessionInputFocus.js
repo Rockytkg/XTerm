@@ -1,27 +1,13 @@
-import { onScopeDispose, watch } from "vue";
+import { onActivated, onDeactivated, onScopeDispose, watch } from "vue";
 import { modalStack } from "./modalStack.js";
 import { registerSessionInputSurface } from "../services/sessionFocusRegistry.js";
+import { isVisibleFocusTarget } from "../utils/focusTarget.js";
 
-export function shouldKeepSessionFocus(current, recover = false) {
-  if (!current || current === current.ownerDocument?.documentElement) return false;
-  if (current.closest?.("[inert], [hidden]")) return false;
-  if (typeof current.getClientRects === "function" && !current.getClientRects().length)
-    return false;
-  // recover=true 是弱恢复：只填补丢失焦点，保留任何可见控件；recover=false 是显式聚焦意图。
-  return recover;
-}
-
-function focusWithin(element, target) {
-  if (!element || !target) return false;
-  return element === target || !!element.contains?.(target);
-}
-
-// 会话键盘输入面（终端、RDP、VNC）的焦点策略：
-// 只响应前台切换与连接成功（在 post-flush DOM 可见性提交后直接同步聚焦），
-// 弹窗关闭的焦点交接由 modalFocusManager 单点负责，这里不监听模态栈。
+// 会话键盘输入面的焦点策略：默认 force=true 显式聚焦；force=false 为弱恢复，
+// 只填补丢失的焦点，不抢当前可见控件。弹窗关闭回焦由 modalFocusManager 统一负责。
 export function useSessionInputFocus({
   getElement,
-  focusElement,
+  focusElement = (el) => el.focus({ preventScroll: true }),
   isForeground,
   isBlocked = () => false,
   isConnected = () => true,
@@ -29,45 +15,22 @@ export function useSessionInputFocus({
   sessionId,
 }) {
   let disposed = false;
-  let foregroundWindow = null;
   let pendingWindowRestore = false;
+  const view = globalThis.window || getElement()?.ownerDocument?.defaultView;
+  const windowEvents = new AbortController();
 
-  function detachWindowListeners() {
-    foregroundWindow?.removeEventListener("blur", handleWindowBlur);
-    foregroundWindow?.removeEventListener("focus", handleWindowFocus);
-    foregroundWindow = null;
-  }
-
-  function handleWindowBlur() {
+  function blurOwnFocus() {
     const input = getElement();
-    pendingWindowRestore = focusWithin(input, input?.ownerDocument?.activeElement);
-    onWindowBlur?.();
+    const active = input?.ownerDocument?.activeElement;
+    if (active && (active === input || input.contains?.(active))) active.blur?.();
   }
 
-  function handleWindowFocus() {
-    if (!pendingWindowRestore) return;
-    pendingWindowRestore = false;
-    focus({ recover: true });
-  }
-
-  function ensureWindowListeners(input) {
-    const view = input?.ownerDocument?.defaultView || globalThis.window;
-    if (!view?.addEventListener || foregroundWindow === view) return;
-    detachWindowListeners();
-    foregroundWindow = view;
-    view.addEventListener("blur", handleWindowBlur);
-    view.addEventListener("focus", handleWindowFocus);
-  }
-
-  function focus({ recover = false } = {}) {
+  function focus({ force = true } = {}) {
     if (disposed || !isForeground() || modalStack.active.value || isBlocked()) return false;
     const input = getElement();
-    if (!input?.isConnected || input.closest?.("[inert]") || !input.getClientRects().length) {
-      return false;
-    }
+    if (!input || !isVisibleFocusTarget(input)) return false;
 
     const doc = input.ownerDocument;
-    ensureWindowListeners(input);
     if (doc.hasFocus && !doc.hasFocus()) {
       pendingWindowRestore = true;
       return false;
@@ -75,36 +38,67 @@ export function useSessionInputFocus({
 
     const current = doc.activeElement;
     if (current === input) return true;
-    if (current !== doc.body && shouldKeepSessionFocus(current, recover)) return false;
+    if (!force && current !== doc.body && isVisibleFocusTarget(current)) return false;
     focusElement(input);
     return true;
   }
 
+  if (view?.addEventListener) {
+    view.addEventListener(
+      "blur",
+      () => {
+        const input = getElement();
+        const active = input?.ownerDocument?.activeElement;
+        pendingWindowRestore = !!input && (active === input || input.contains?.(active));
+        onWindowBlur?.();
+      },
+      { signal: windowEvents.signal },
+    );
+    view.addEventListener(
+      "focus",
+      () => {
+        if (!pendingWindowRestore) return;
+        pendingWindowRestore = false;
+        focus({ force: false });
+      },
+      { signal: windowEvents.signal },
+    );
+  }
+
   const unregisterSurface = sessionId
-    ? registerSessionInputSurface(typeof sessionId === "function" ? sessionId : () => sessionId, {
+    ? registerSessionInputSurface({
+        sessionId: typeof sessionId === "function" ? sessionId : () => sessionId,
         focus,
         isForeground,
-        getElement,
       })
     : null;
 
-  ensureWindowListeners(getElement());
+  // KeepAlive 路由页停用时不改变 props.foreground 也不销毁作用域，需靠激活钩子补回输入面焦点。
+  onDeactivated(() => {
+    pendingWindowRestore = false;
+    blurOwnFocus();
+  });
+
+  onActivated(() => {
+    if (isForeground()) focus({ force: false });
+  });
 
   onScopeDispose(() => {
     disposed = true;
     unregisterSurface?.();
-    pendingWindowRestore = false;
-    detachWindowListeners();
+    windowEvents.abort();
   });
 
   watch(
     [isForeground, isConnected, isBlocked],
-    ([foreground, connected, blocked], [wasForeground, wasConnected]) => {
+    ([foreground, connected, blocked], [wasForeground, wasConnected] = []) => {
       if (!foreground || blocked) {
         pendingWindowRestore = false;
+        if (!foreground) blurOwnFocus();
         return;
       }
-      if (!wasForeground || (connected && !wasConnected)) focus({ recover: true });
+      // 只在前台切换或连接建立时弱恢复；isBlocked 解除（如搜索框关闭）的聚焦交还由调用方决定。
+      if (!wasForeground || (connected && !wasConnected)) focus({ force: false });
     },
     { immediate: true, flush: "post" },
   );

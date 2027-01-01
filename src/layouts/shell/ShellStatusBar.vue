@@ -44,12 +44,7 @@ const activeEndpoint = computed(() => {
 const activeScriptSessionId = computed(() => workspace.activeConnection || "");
 
 const runningScriptSessionIds = computed(
-  () =>
-    new Set(
-      scriptRuns.value
-        .filter(isExecuting)
-        .map((run) => run.targetSessionId),
-    ),
+  () => new Set(scriptRuns.value.filter(isExecuting).map((run) => run.targetSessionId)),
 );
 
 const isScriptRunning = (sessionId) => runningScriptSessionIds.value.has(sessionId);
@@ -166,7 +161,7 @@ function runButton(button) {
     if (script) void runScriptOnActiveSession(script);
   } else void sendButtonContent(sessionId, button.value);
   // 点击后焦点还在按钮上，交还给终端（脚本可能弹交互对话框，对话框会自行抢焦点）。
-  focusSessionInputSurface(sessionId, { recover: false });
+  focusSessionInputSurface(sessionId);
 }
 </script>
 
@@ -250,9 +245,7 @@ function runButton(button) {
           :content="pausedScripts.map((run) => run.scriptName).join(', ')"
           side="top"
         >
-          <span
-            class="text-sm text-warning"
-          >
+          <span class="text-sm text-warning">
             {{ t("statusBar.scriptsPaused", { count: pausedScripts.length }) }}
           </span>
         </AppTooltip>
@@ -263,9 +256,7 @@ function runButton(button) {
           :content="queuedScripts.map((run) => run.scriptName || t('scripts.untitled')).join(', ')"
           side="top"
         >
-          <span
-            class="text-sm text-text-secondary"
-          >
+          <span class="text-sm text-text-secondary">
             {{ queuedScriptsText }}
           </span>
         </AppTooltip>

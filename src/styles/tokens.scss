@@ -62,6 +62,9 @@
        消耗一部分动画预算，过短会显得"没有扩散过程"。 */
     --theme-transition-duration: 300ms;
 
+    /* Linux WebKitGTK 主题交叉淡入时长：短促避免快照遮挡输入与输出。 */
+    --theme-fade-duration: 180ms;
+
     color: var(--text-primary);
     background: var(--bg-primary);
     font-family: var(--font-sans);
@@ -104,8 +107,6 @@
     --bg-terminal: oklch(97% 0.004 260deg);
     --terminal-border: oklch(20% 0.01 260deg / 8%);
     --terminal-chip-bg: oklch(20% 0.01 260deg / 5%);
-    --text-terminal: oklch(24% 0.018 260deg);
-    --text-terminal-dim: oklch(54% 0.025 260deg);
   }
 
   :root[data-theme="dark"],
@@ -140,8 +141,6 @@
     --bg-terminal: oklch(25% 0.017 260deg);
     --terminal-border: oklch(96% 0.005 260deg / 8%);
     --terminal-chip-bg: oklch(96% 0.005 260deg / 6%);
-    --text-terminal: oklch(86% 0.01 260deg);
-    --text-terminal-dim: oklch(68% 0.018 260deg);
   }
 
   /* UI 主题预设：在外观设置中按明暗模式选择，以 `data-ui-theme="<preset>-<mode>"` 应用到 :root。
@@ -176,8 +175,6 @@
     --bg-terminal: #fdf6e3;
     --terminal-border: rgb(88 110 117 / 16%);
     --terminal-chip-bg: rgb(88 110 117 / 10%);
-    --text-terminal: #657b83;
-    --text-terminal-dim: #93a1a1;
   }
 
   :root[data-ui-theme="solarized-dark"] {
@@ -209,8 +206,6 @@
     --bg-terminal: #002b36;
     --terminal-border: rgb(147 161 161 / 14%);
     --terminal-chip-bg: rgb(147 161 161 / 9%);
-    --text-terminal: #839496;
-    --text-terminal-dim: #657b83;
   }
 
   :root[data-ui-theme="github-light"] {
@@ -242,8 +237,6 @@
     --bg-terminal: #fff;
     --terminal-border: rgb(31 35 40 / 10%);
     --terminal-chip-bg: rgb(31 35 40 / 5%);
-    --text-terminal: #1f2328;
-    --text-terminal-dim: #59636e;
   }
 
   :root[data-ui-theme="github-dark"] {
@@ -275,7 +268,5 @@
     --bg-terminal: #0d1117;
     --terminal-border: rgb(230 237 243 / 10%);
     --terminal-chip-bg: rgb(230 237 243 / 7%);
-    --text-terminal: #e6edf3;
-    --text-terminal-dim: #9198a1;
   }
 }

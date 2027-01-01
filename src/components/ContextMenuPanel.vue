@@ -45,10 +45,6 @@ function focus() {
   menuRef.value?.focus({ preventScroll: true });
 }
 
-function containsFocusedElement() {
-  return !!menuRef.value?.contains(document.activeElement);
-}
-
 /** 指针移出菜单区域时清除悬停高亮（与原生菜单一致）；键盘导航不经指针事件，不受影响。 */
 function clearActive() {
   activeIndex.value = -1;
@@ -103,12 +99,7 @@ function onKeydown(event) {
       return true;
     default:
       // 首字符跳转（typeahead），与原生菜单的按键搜索一致。
-      if (
-        event.key.length === 1 &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        !event.altKey
-      ) {
+      if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
         moveActive(typeaheadMenuIndex(items, activeIndex.value, event.key, itemLabel));
         return true;
       }
@@ -116,11 +107,7 @@ function onKeydown(event) {
   }
 }
 
-function handleNavigationKey(event) {
-  return onKeydown(event);
-}
-
-defineExpose({ focus, containsFocusedElement, handleNavigationKey });
+defineExpose({ focus, handleNavigationKey: onKeydown });
 </script>
 
 <template>
