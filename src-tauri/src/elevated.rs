@@ -302,7 +302,7 @@ fn run_elevated_bind(
     let _cleanup = SocketFileCleanup(request.reply.path.clone());
 
     firewall::launch_service_helper(ELEVATED_BIND_FLAG, &encode_elevated_token(&request))?;
-    // pkexec has already reaped the helper. No new reply can arrive after this.
+    // launch_service_helper 已等 pkexec 与 helper 退出，不会再有新回复到达，故用非阻塞 accept 立即取已入队的连接。
     let (mut stream, _) = listener
         .set_nonblocking(true)
         .and_then(|()| listener.accept())
@@ -376,8 +376,8 @@ impl Drop for SocketFileCleanup {
     }
 }
 
-// Length framing avoids a syscall per byte without reading past the JSON
-// into the SCM_RIGHTS messages that follow it.
+// 用长度帧精确读取 JSON：避免逐字节读产生大量系统调用，也避免多读吞掉紧随其后的
+// send_fd 消息（SCM_RIGHTS 依附于其 1 字节载荷）。
 #[cfg(target_os = "linux")]
 fn read_bind_response(
     stream: &mut std::os::unix::net::UnixStream,
@@ -419,7 +419,7 @@ fn read_bind_response(
 
 #[cfg(target_os = "linux")]
 const CONTROL_WORDS: usize = {
-    // SAFETY: CMSG_SPACE is a pure size calculation for one descriptor.
+    // SAFETY: CMSG_SPACE 只是单个描述符控制消息容量的纯算术计算，不访问内存。
     let bytes = unsafe { libc::CMSG_SPACE(std::mem::size_of::<libc::c_int>() as _) } as usize;
     bytes.div_ceil(std::mem::size_of::<usize>())
 };
@@ -438,7 +438,7 @@ fn send_fd(
         iov_base: payload.as_ptr() as *mut libc::c_void,
         iov_len: 1,
     };
-    // Linux cmsghdr requires native word alignment.
+    // cmsghdr 要求按本机字长对齐，故控制缓冲区用 usize 数组分配。
     let mut control = [0usize; CONTROL_WORDS];
     // SAFETY: msg 指向有效的 iov 与 control 缓冲区，control 容量按
     // CMSG_SPACE 分配，写入不超过 CMSG_LEN(sizeof c_int)。
@@ -481,7 +481,7 @@ fn recv_fd(
         iov_base: payload.as_mut_ptr() as *mut libc::c_void,
         iov_len: 1,
     };
-    // Linux cmsghdr requires native word alignment.
+    // cmsghdr 要求按本机字长对齐，故控制缓冲区用 usize 数组分配。
     let mut control = [0usize; CONTROL_WORDS];
     // SAFETY: msg_iov/msg_control 分别指向有效的 iov 与 control 缓冲区，
     // 容量按 CMSG_SPACE 分配，recvmsg 写入不越界。
@@ -691,7 +691,7 @@ mod tests {
         drop(sender);
         assert_eq!(read_bind_response(&mut receiver).unwrap().nonce, "reply");
         let fd = recv_fd(&receiver).unwrap();
-        // SAFETY: recv_fd returns a new, owned descriptor.
+        // SAFETY: recv_fd 返回的是新复制的独立描述符，此处取得其所有权。
         let copy = unsafe { std::net::UdpSocket::from_raw_fd(fd) };
         assert_eq!(socket.local_addr().unwrap(), copy.local_addr().unwrap());
     }
@@ -718,7 +718,7 @@ mod tests {
         // SAFETY: fd 由 send_fd 经 SCM_RIGHTS 复制而来，此处独占封装一次。
         let received = unsafe { std::net::TcpListener::from_raw_fd(fd) };
         assert_eq!(received.local_addr().unwrap(), addr);
-        // SAFETY: received owns a valid descriptor throughout fcntl.
+        // SAFETY: fcntl 调用期间 received 始终持有有效描述符。
         let flags = unsafe { libc::fcntl(received.as_raw_fd(), libc::F_GETFD) };
         assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0);
     }

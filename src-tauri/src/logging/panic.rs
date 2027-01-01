@@ -8,21 +8,18 @@ use chrono::Local;
 
 use super::retention::{cap_emergency_file, EMERGENCY_FILE_MAX_BYTES};
 
-/// Panic details are appended here, bypassing the (possibly broken or
-/// unflushed) fern pipeline so a crash always leaves on-disk evidence.
+/// panic 详情追加到此文件，绕过常规日志管线（fern 管线可能已损坏或尚未 flush），
+/// 确保崩溃一定在磁盘留下记录。
 pub const PANIC_LOG_FILE: &str = "panic.log";
-/// Startup failures that happen before the log target exists land here.
+/// 日志 target 建立之前发生的启动失败写入此文件。
 pub const STARTUP_ERROR_LOG_FILE: &str = "startup-error.log";
 
-/// The log directory becomes known only after `AppPaths::initialize`
-/// succeeds; the panic hook is installed before that and picks the directory
-/// up from here once set.
+/// 日志目录只有在 `AppPaths::initialize` 成功后才能确定；panic 钩子安装得更早，
+/// 目录设置好后从这里读取。
 static PANIC_LOG_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
-/// Installs the process panic hook exactly once, as early as possible. The
-/// hook appends the panic message to `<log_dir>/panic.log` with a plain `fs`
-/// append — deliberately bypassing the fern pipeline, which may be the thing
-/// that panicked. Never re-enter the logger while its lock may be held.
+/// 尽早且仅一次安装进程 panic 钩子。钩子用普通 `fs` 追加把 panic 信息写入 `<log_dir>/panic.log`，
+/// 刻意绕过 fern 日志管线（panic 可能正是它引发的）；日志锁可能被持有时绝不能重入日志器。
 pub fn install_panic_hook() {
     static HOOK_ONCE: std::sync::Once = std::sync::Once::new();
     HOOK_ONCE.call_once(|| {
@@ -40,11 +37,8 @@ pub fn set_panic_log_dir(log_dir: PathBuf) {
     let _ = PANIC_LOG_DIR.set(log_dir);
 }
 
-/// Best-effort append of one line to a log file that must work even when the
-/// regular logging pipeline is unavailable (startup failure, panic). The
-/// file is tail-capped first so repeated crashes cannot grow it without
-/// bound. All errors are ignored on purpose: callers are already on a
-/// failure path.
+/// 尽力向日志文件追加一行，即使常规日志管线不可用（启动失败、panic）也必须能工作。
+/// 追加前先截尾，防止反复崩溃导致文件无限增长。所有错误均有意忽略：调用方本已处于失败路径。
 pub fn append_emergency_line(dir: &Path, file_name: &str, line: &str) {
     let path = dir.join(file_name);
     cap_emergency_file(&path, EMERGENCY_FILE_MAX_BYTES);

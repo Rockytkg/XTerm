@@ -488,9 +488,8 @@ function disposeTerminalAddons() {
   clipboardAddon = null;
   trzszAddon = null;
   highlightAddon = null;
-  // Terminal.dispose() owns disposal of every loaded addon. This function is
-  // only responsible for external subscriptions, async addon jobs, and local
-  // references that must not survive the terminal instance.
+  // 已加载的插件由 Terminal.dispose() 统一销毁；这里只清理外部订阅、
+  // 异步插件任务和不能随终端实例残留的本地引用。
   terminalOptionalAddons.disposeOptionalAddons();
 }
 

@@ -1,4 +1,4 @@
-//! RDP connection factory: TCP connect, TLS/CredSSP（NLA）协商, 会话建立与回环桥启动。
+//! RDP 连接工厂：TCP 连接、TLS/CredSSP（NLA）协商、会话建立与回环桥启动。
 //!
 //! 与 VNC 相同，RDP 会话本身不走终端数据通道——后端用 IronRDP 完成整个协议状态机，
 //! 前端经回环 WebSocket 桥收发帧/输入（见 `codec.rs` 的帧协议）。后端会话负责
@@ -310,9 +310,8 @@ fn build_connector_config(
     }
 }
 
-/// Resolves the RDP password: an inline password (auth retry) wins over the
-/// saved credential; both are passed through verbatim (empty included) into
-/// the connector credentials.
+/// 解析 RDP 密码：内联密码（认证重试）优先于已保存凭据；两者都原样（含空串）
+/// 传入连接器凭据。
 fn resolve_rdp_password(
     state: &AppState,
     request: &ResolvedConnection,

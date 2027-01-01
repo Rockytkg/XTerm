@@ -42,8 +42,7 @@ pub(crate) enum FirewallProtocol {
 }
 
 impl FirewallProtocol {
-    // Only the Windows rule description uses the wire protocol name; the
-    // Linux path formats its own iptables rules and macOS uses pfctl protos.
+    // 仅 Windows 规则描述使用大写协议名；Linux 自行拼接 iptables 规则，macOS 用 pfctl Proto。
     #[cfg(windows)]
     fn as_str(self) -> &'static str {
         match self {
@@ -53,8 +52,7 @@ impl FirewallProtocol {
     }
 }
 
-// Windows and macOS name their rules "{prefix} {port}"; Linux derives chain
-// names from the prefix instead and never calls this.
+// Windows 与 macOS 的规则标签用 "{prefix} {port}" 命名；Linux 由前缀派生链名，不调用此函数。
 #[cfg(any(windows, target_os = "macos", test))]
 pub(crate) fn rule_name(prefix: &str, port: u16) -> String {
     format!("{prefix} {port}")
@@ -123,8 +121,8 @@ tokio::task_local! {
     static RESTART: std::cell::RefCell<Option<FirewallRuleSpec>>;
 }
 
-// Keep the installed family until shutdown, including cleanup from a background task.
-// Each service serializes its own start and stop operations.
+// 已安装的地址族一直保持到进程退出，确保后台任务清理时删的是同一族规则；
+// 每个服务自身串行化启停操作。
 #[cfg(target_os = "linux")]
 static SERVICES: [(&str, &str, std::sync::atomic::AtomicBool); 4] = [
     (
@@ -201,7 +199,7 @@ pub(crate) async fn restarting<T>(
         .await
 }
 
-// FTP control and passive ranges may overlap or arrive in a different order.
+// FTP 控制端口与被动端口范围可能重叠或顺序不同，比较前需排序去重。
 fn same_ports(left: &[u16], right: &[u16]) -> bool {
     if left == right {
         return true;
@@ -225,7 +223,7 @@ pub(crate) fn replace_rules(
         if old.prefix == prefix && old.protocol == protocol && same_ports(&old.ports, ports) {
             return Ok(());
         }
-        // PF replaces the complete filter ruleset in one transaction.
+        // PF 在单事务内整体替换该 anchor 的规则集，同前缀更新直接覆盖即可。
         #[cfg(target_os = "macos")]
         if old.prefix == prefix {
             return allow_ports_impl(prefix, ports, protocol);
@@ -253,7 +251,7 @@ pub(crate) async fn remove_service_ports_rule(
 ) -> Result<(), FirewallCommandError> {
     let rule = FirewallRuleSpec::new(service_prefix(prefix, None), ports, protocol)?;
     let mut pending = Some(rule);
-    // If another stop was already deferred, clean that rule up now.
+    // slot.replace 把本次规则放入延迟槽并取出旧规则：若已有先前推迟的删除规则，立即换出清理。
     let deferred = RESTART.try_with(|slot| slot.replace(pending.take()));
     match deferred.unwrap_or(pending) {
         Some(rule) => run_firewall_task(action, FirewallOperation::Remove, rule, None).await,
@@ -270,7 +268,7 @@ async fn run_firewall_task(
     let port = rule.ports[0];
     let count = rule.ports.len();
     let started = std::time::Instant::now();
-    // Keep both the native call and any interactive approval off Tokio workers.
+    // 原生防火墙调用与交互式提权授权都会阻塞，放到 blocking 线程池避免卡住 Tokio worker。
     let result =
         tokio::task::spawn_blocking(move || match operation.execute(&rule, previous.as_ref()) {
             Err(error) if error.requires_elevation => {
@@ -496,7 +494,7 @@ fn launch_firewall_helper(token: &str) -> Result<(), FirewallCommandError> {
         FirewallCommandError::new("Unable to locate the firewall helper.", error.to_string())
     })?;
     let file = HSTRING::from(exe.as_os_str());
-    // The URL-safe base64 token contains no whitespace or quoting characters.
+    // URL-safe base64 token 不含空白或引号，可直接拼入命令行参数而无需转义。
     let args = HSTRING::from(format!("{ELEVATED_FIREWALL_FLAG} {token}"));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -506,8 +504,7 @@ fn launch_firewall_helper(token: &str) -> Result<(), FirewallCommandError> {
         lpParameters: PCWSTR(args.as_ptr()),
         ..Default::default()
     };
-    // ShellExecuteW only reported launch success. Keep the process handle so a
-    // rejected request or crash cannot masquerade as an IPC timeout.
+    // ShellExecuteExW 只能确认进程已启动；保留进程句柄等待退出，避免 helper 崩溃或被拒绝时被误判为 IPC 超时。
     unsafe { ShellExecuteExW(&mut info) }.map_err(|error| {
         FirewallCommandError::new(
             "Administrator approval was cancelled or the firewall helper could not start.",
@@ -521,7 +518,7 @@ fn launch_firewall_helper(token: &str) -> Result<(), FirewallCommandError> {
             "ShellExecuteExW returned no process handle",
         ));
     }
-    // SEE_MASK_NOCLOSEPROCESS transfers ownership to the caller.
+    // SAFETY: SEE_MASK_NOCLOSEPROCESS 将进程句柄所有权交给调用方，由 OwnedHandle 负责关闭。
     let _owner = unsafe { OwnedHandle::from_raw_handle(process.0) };
     match unsafe { WaitForSingleObject(process, 60_000) } {
         WAIT_OBJECT_0 => {}
@@ -549,7 +546,7 @@ fn launch_firewall_helper(token: &str) -> Result<(), FirewallCommandError> {
 }
 
 fn check_helper_exit(code: u32) -> Result<(), FirewallCommandError> {
-    // Both success and firewall API failure send a detailed, nonce-bound reply.
+    // 退出码 0（成功）和 1（防火墙操作失败）都会回传带 nonce 的详细响应，其余退出码说明未能完成回复。
     let message = match code {
         0 | 1 => return Ok(()),
         2 => "The service helper rejected the request.",
@@ -565,8 +562,8 @@ fn check_helper_exit(code: u32) -> Result<(), FirewallCommandError> {
 
 #[cfg(target_os = "macos")]
 fn launch_firewall_helper(token: &str) -> Result<(), FirewallCommandError> {
-    // Keep paths with spaces or apostrophes out of the script source. Return
-    // the actual helper status separately from osascript cancellation errors.
+    // 路径通过 argv 传入并用 quoted form 转义，避免空格或单引号破坏 AppleScript 源码；
+    // 脚本回传 helper 实际退出码，以便与 osascript 自身的取消/启动失败错误区分。
     let script = r#"on run argv
         set cmd to quoted form of (item 1 of argv) & " " & quoted form of (item 2 of argv) & " " & quoted form of (item 3 of argv)
         return do shell script (cmd & " >/dev/null 2>&1; echo $?") with administrator privileges
@@ -763,7 +760,7 @@ fn wait_for_elevated_response(
     listener: TcpListener,
     nonce: &str,
 ) -> Result<ElevatedFirewallResponse, FirewallCommandError> {
-    // All launchers wait for helper exit. A successful send is already queued.
+    // 各平台启动器均已等待 helper 退出，成功发出的回复必已入队，直接非阻塞 accept 即可。
     let (stream, peer_addr) = listener
         .set_nonblocking(true)
         .and_then(|()| listener.accept())
@@ -819,9 +816,8 @@ fn wait_for_elevated_response(
 
 #[cfg(windows)]
 fn cleanup_legacy_ftp_rules(prefix: &str, ports: &[u16]) -> Result<(), FirewallCommandError> {
-    // Older versions added and removed control first, then passive ports in
-    // order. Check both ends to catch interrupted starts and stops without
-    // doing 101 COM lookups on every normal start.
+    // 旧版本先加/删控制端口，再按顺序逐个加/删被动端口规则。抽查首尾被动端口即可发现
+    // 启停中断留下的逐端口旧规则，避免每次正常启动都做 101 次 COM 查询。
     let (control, passive) = ports.split_first().expect("validated FTP ports");
     remove_windows_rule(&rule_name(prefix, *control))?;
     let exists = |port| {
@@ -859,8 +855,8 @@ fn apply_windows_rule(
         FirewallProtocol::Tcp => Protocol::Tcp,
         FirewallProtocol::Udp => Protocol::Udp,
     };
-    // Each add_rule_or_update creates a COM policy. Batch FTP control and
-    // passive ports without opening the gap between them.
+    // 每次 add_rule_or_update 都要打开 COM 策略对象；FTP 控制与被动端口合并成一条规则，
+    // 避免分批添加之间出现规则未生效的空窗期。
     let local_ports = port_ranges(ports).into_iter().map(|(start, end)| {
         if start == end {
             Port::Port(start)
@@ -908,7 +904,7 @@ fn map_windows_error(
     error: windows_firewall::WindowsFirewallError,
 ) -> FirewallCommandError {
     use std::error::Error;
-    // Property setters wrap the HRESULT, while policy operations expose it directly.
+    // 属性设置器把 HRESULT 包在错误 source 链里，策略操作则直接返回 WindowsError，两种位置都要检查。
     let native = match &error {
         windows_firewall::WindowsFirewallError::WindowsError(native) => Some(native),
         _ => error
@@ -966,7 +962,7 @@ pub(crate) fn remove_ports_rule_impl(
     _ports: &[u16],
     protocol: FirewallProtocol,
 ) -> Result<(), FirewallCommandError> {
-    // Each service owns its chain, including any legacy TFTP UDP exception.
+    // 每个服务独占一条链（含旧版 TFTP UDP 规则），直接整条链清理。
     cleanup_linux_chain(&linux_table(prefix)?, &linux_chain_name(prefix), protocol)
 }
 
@@ -985,7 +981,7 @@ fn install_linux_rules(
         )
     })?;
     if chain_exists {
-        // A previous interrupted stop can leave obsolete ports in our chain.
+        // 上次停止若中途失败，链内可能残留旧端口，写入前先清空。
         ipt.flush_chain("filter", chain).map_err(|error| {
             FirewallCommandError::new(
                 "Unable to clear the Linux firewall chain.",
@@ -1203,7 +1199,7 @@ fn map_pfctl_error(message: &'static str) -> impl FnOnce(pfctl::Error) -> Firewa
 
 #[cfg(any(target_os = "macos", test))]
 fn map_filter_error(message: &'static str, error: &dyn std::error::Error) -> FirewallCommandError {
-    // pfctl omits the underlying errno from Display for both open and ioctl.
+    // pfctl 对 open 和 ioctl 错误的 Display 不含底层 errno，需从 source 链取 io::Error 判断权限不足。
     if let Some(source) = error
         .source()
         .and_then(|cause| cause.downcast_ref::<std::io::Error>())
@@ -1253,7 +1249,7 @@ mod tests {
         let wrap = |kind| std::io::Error::new(kind, "localized message");
         let denied = wrap(std::io::ErrorKind::PermissionDenied);
         let missing = wrap(std::io::ErrorKind::NotFound);
-        // Use an explicit wrapper because io::Error itself forwards source().
+        // map_filter_error 检查的是 source() 返回的 io::Error；直接传入 io::Error 时其 source() 为空，故显式包一层。
         #[derive(Debug)]
         struct FilterError(std::io::Error);
         impl std::fmt::Display for FilterError {
@@ -1322,7 +1318,7 @@ mod tests {
                     )
                     .await
                     .map_err(|e| e.detail)?;
-                    // Inspect the deferred rule before executing to avoid touching the OS in tests.
+                    // 先取出待删规则检查再结束作用域（此时槽已空），避免测试真正改动系统防火墙。
                     let old = take_previous().expect("deferred removal");
                     assert_eq!(old.prefix, "XTerm FTP");
                     assert_eq!(old.ports, [21, 50000]);

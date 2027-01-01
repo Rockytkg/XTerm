@@ -80,9 +80,8 @@ pub(crate) async fn terminal_session_close(
     state: tauri::State<'_, AppState>,
     request: SessionCloseCommand,
 ) -> Result<(), String> {
-    // A worker can finish its lifecycle before the serial transport actor has
-    // dropped the fd. Subscribe to the release signal before sending Close and
-    // wait for the actor's acknowledgement so callers can safely reopen the port.
+    // worker 生命周期结束时串口 actor 可能尚未关闭 fd；发 Close 前先订阅释放信号
+    // 并等待确认，确保调用方能安全重开串口。
     let port_release = state
         .sessions()
         .get(&request.session_id)

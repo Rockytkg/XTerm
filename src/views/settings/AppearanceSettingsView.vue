@@ -5,7 +5,7 @@ import { BrushCleaning, Monitor, Moon, Sun } from "@lucide/vue";
 import { storeToRefs } from "pinia";
 import { ToggleGroupItem, ToggleGroupRoot } from "reka-ui";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
-// Per-view import: this component renders independently from other consumers of this stylesheet.
+// 本组件独立渲染，需单独引入该样式。
 import "../../styles/settings-tab-switcher.scss";
 import UiSelect from "../../components/UiSelect.vue";
 import { normalizeNumberPreference } from "../../utils/numberPreference";

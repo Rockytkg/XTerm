@@ -23,15 +23,11 @@ pub(super) fn normalize_configured_path(raw: &str, label: &str) -> Result<PathBu
     let resolved = expand_home_tilde(trimmed)
         .map_err(|_| format!("failed to resolve home directory for {label}"))?;
 
-    // Resolve `..`, `.`, and symlinks for a clean canonical path.
-    // The caller is expected to `create_dir_all` before this returns
-    // so the directory exists by the time canonicalize is called.
     resolve_dot_symlinks(&resolved)
 }
 
-/// Strips `..` and `.` components without requiring the path to exist on disk,
-/// unlike `canonicalize`. This avoids the "file doesn't exist" error when
-/// canonicalizing a path that hasn't been created yet.
+/// 仅词法移除 `..` 和 `.` 分量，不访问磁盘、不解析符号链接；
+/// 不像 `canonicalize` 那样要求路径已存在。
 fn resolve_dot_symlinks(path: &Path) -> Result<PathBuf, String> {
     let mut components = Vec::new();
     for component in path.components() {

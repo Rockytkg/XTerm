@@ -1,34 +1,8 @@
-//! Platform-aware persistence for the main window placement.
+//! 主窗口位置与最大化状态持久化（按平台实现）。
 //!
-//! Windows must use `WINDOWPLACEMENT` instead of restoring a client-area size
-//! through Tao. Tao intentionally adds the hidden non-client insets for
-//! undecorated windows with shadows; applying that conversion to a size that
-//! was already measured from the client area causes the size to grow after
-//! every restart. `WINDOWPLACEMENT` keeps the native frame, shadow and corner
-//! calculations entirely in the platform window manager.
-
-#[cfg(not(windows))]
-use std::sync::atomic::{AtomicBool, Ordering};
-
-/// Set once the frontend startup gate has revealed the main window. Paths
-/// that surface the window out of band from within this process (non-Windows
-/// single-instance restore, the reveal watchdog) consult it so a second
-/// launch during startup cannot expose the window before the frontend is
-/// ready. The Windows second instance runs in its own process and cannot
-/// read this flag; it keys off the target window's visibility instead, so
-/// the flag is compiled for non-Windows targets only.
-#[cfg(not(windows))]
-pub(crate) static MAIN_WINDOW_REVEALED: AtomicBool = AtomicBool::new(false);
-
-#[cfg(not(windows))]
-pub(crate) fn mark_main_window_revealed() {
-    MAIN_WINDOW_REVEALED.store(true, Ordering::SeqCst);
-}
-
-#[cfg(not(windows))]
-pub(crate) fn main_window_revealed() -> bool {
-    MAIN_WINDOW_REVEALED.load(Ordering::SeqCst)
-}
+//! Windows 使用 `WINDOWPLACEMENT` 而非 Tao 的客户区尺寸恢复：Tao 对带阴影的无边框窗口
+//! 会累加隐藏的非客户区边距，反复恢复会让窗口尺寸逐次增大。`WINDOWPLACEMENT` 将边框、
+//! 阴影与圆角计算完全交给窗口管理器。
 
 #[cfg(not(windows))]
 pub fn plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
@@ -60,6 +34,9 @@ mod windows_impl {
         plugin::{Builder, TauriPlugin},
         AppHandle, Manager, RunEvent, Runtime, Window, WindowEvent,
     };
+
+    use crate::app::MAIN_WINDOW_LABEL;
+
     use windows_sys::Win32::{
         Foundation::{HWND, RECT},
         Graphics::Gdi::{
@@ -73,7 +50,6 @@ mod windows_impl {
         },
     };
 
-    const MAIN_WINDOW_LABEL: &str = "main";
     const STATE_FILENAME: &str = ".xterm-window-placement.json";
     const STATE_VERSION: u32 = 1;
 
@@ -303,17 +279,13 @@ mod windows_impl {
         state.normal_rect = keep_rect_visible(state.normal_rect);
         let placement = WINDOWPLACEMENT {
             length: size_of::<WINDOWPLACEMENT>() as u32,
-            // Preserve the maximized state while remaining hidden. When the
-            // Tauri window is shown after the frontend gate, Windows restores
-            // the placement without exposing an intermediate normal frame.
+            // WPF_RESTORETOMAXIMIZED 在隐藏状态下保存最大化标记，避免显窗时先闪普通尺寸帧。
             flags: if state.maximized {
                 WPF_RESTORETOMAXIMIZED
             } else {
                 0
             },
-            // SetWindowPlacement also applies showCmd. Keep the native window
-            // hidden here; reveal_main_window applies the saved show state only
-            // after the frontend startup gate has completed.
+            // SetWindowPlacement 会同时写入 showCmd；保持隐藏，由启动门控后的 reveal_main_window 显窗。
             showCmd: SW_HIDE as u32,
             rcNormalPosition: state.normal_rect.into(),
             ..Default::default()
@@ -377,7 +349,7 @@ mod windows_impl {
         window.hwnd().ok().map(|hwnd| hwnd.0 as HWND)
     }
 
-    pub(super) async fn reveal_main_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    pub(super) fn reveal_main_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
         let webview = app
             .get_webview_window(MAIN_WINDOW_LABEL)
             .ok_or_else(|| "main window not found".to_string())?;
@@ -389,9 +361,7 @@ mod windows_impl {
             .get(MAIN_WINDOW_LABEL)
             .is_some_and(|state| state.maximized);
 
-        // Keep Tao's visibility and maximized state in sync. Applying the
-        // maximized state while still hidden prevents a visible normal frame;
-        // showing through Tauri keeps later titlebar actions reliable.
+        // 先恢复最大化再显窗，避免露出中间普通尺寸帧；经 Tauri show 保持后续标题栏行为一致。
         if maximized {
             webview.maximize().map_err(|error| error.to_string())?;
         }
@@ -404,27 +374,22 @@ pub fn plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
     windows_impl::plugin()
 }
 
+/// 主窗口唯一显窗实现：前端启动门控完成后调用一次，原生看门狗在门控不可达时复用。
+/// 显窗前不等待任何渲染帧回调（WebKitGTK 隐藏窗口会挂起 rAF），原生可见性即是否已显窗的状态。
 #[tauri::command]
-pub async fn reveal_main_window<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<(), String> {
-    let result = {
-        #[cfg(windows)]
-        {
-            windows_impl::reveal_main_window(&app).await
-        }
-
-        #[cfg(not(windows))]
-        {
-            use tauri::Manager;
-
-            let window = app
-                .get_webview_window("main")
-                .ok_or_else(|| "main window not found".to_string())?;
-            window.show().map_err(|error| error.to_string())
-        }
-    };
-    if result.is_ok() {
-        #[cfg(not(windows))]
-        mark_main_window_revealed();
+pub fn reveal_main_window<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows_impl::reveal_main_window(&app)
     }
-    result
+
+    #[cfg(not(windows))]
+    {
+        use tauri::Manager;
+
+        let window = app
+            .get_webview_window(crate::app::MAIN_WINDOW_LABEL)
+            .ok_or_else(|| "main window not found".to_string())?;
+        window.show().map_err(|error| error.to_string())
+    }
 }

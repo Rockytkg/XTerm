@@ -1,14 +1,12 @@
-//! Shared outbound HTTP client. `reqwest::Client` owns the TLS backend and
-//! connection pool, so it is built once and reused; per-call timeouts live on
-//! the request builder.
+//! 共享出站 HTTP 客户端。`reqwest::Client` 持有 TLS 后端与连接池，全局只建一次复用；
+//! 各请求的超时在 request builder 上单独设置。
 
 use std::sync::OnceLock;
 
 static SHARED_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
 
-/// Returns the process-wide HTTP client with the app user-agent. The build
-/// error is cached alongside the client so every caller sees the same result
-/// without re-initialising the TLS backend.
+/// 返回带应用 user-agent 的进程级 HTTP 客户端。构建错误也一并缓存，
+/// 让所有调用方得到一致结果，不反复初始化 TLS 后端。
 pub(crate) fn shared_client() -> Result<&'static reqwest::Client, String> {
     SHARED_CLIENT
         .get_or_init(|| {

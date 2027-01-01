@@ -1,4 +1,4 @@
-//! Shared loopback WebSocket bridge plumbing for desktop protocols.
+//! 桌面协议共用的回环 WebSocket 桥接组件。
 //!
 //! 桌面前端（noVNC、RDP 面板）无法直接打开 TCP socket，因此每个桌面会话
 //! 都在 127.0.0.1 上起一个 WebSocket listener，把前端拼接到协议侧的 TCP
@@ -17,17 +17,15 @@ use tokio_tungstenite::{
     WebSocketStream,
 };
 
-/// A bound loopback bridge endpoint: the listener to accept frontend clients
-/// on, the one-shot token gating access, and the URL handed to the frontend.
+/// 已绑定的回环桥接端点：用于接入前端客户端的 listener、访问令牌及下发给前端的 URL。
 pub(crate) struct LoopbackBridge {
     pub listener: TcpListener,
     pub token: String,
     pub url: String,
 }
 
-/// Binds a loopback listener on an ephemeral port and builds the frontend URL
-/// `ws://127.0.0.1:{port}/{path}?token={token}`. token 必须随会话随机生成且
-/// 只出现在 URL 里，避免本机其它进程劫持桥接。
+/// 在临时端口绑定回环 listener 并拼出前端 URL `ws://127.0.0.1:{port}/{path}?token={token}`。
+/// token 随会话随机生成且只出现在 URL 里，避免本机其它进程劫持桥接。
 pub(crate) async fn bind_loopback_bridge(path: &str) -> std::io::Result<LoopbackBridge> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = listener.local_addr()?.port();
@@ -64,10 +62,9 @@ pub(crate) async fn accept_bridge_client(
     }
 }
 
-/// Accepts one frontend WebSocket client, rejecting any request whose query
-/// does not carry the session token (HTTP 403). 同时按客户端 offer 协商
-/// `Sec-WebSocket-Protocol: binary`，与 noVNC 等前端的默认子协议保持一致。
-// ErrorResponse is tungstenite's callback signature; boxing it is not an option.
+/// 接受一个前端 WebSocket 客户端，query 未携带会话 token 的请求一律拒绝（HTTP 403）。
+/// 同时按客户端 offer 协商 `Sec-WebSocket-Protocol: binary`，与 noVNC 等前端的默认子协议保持一致。
+// ErrorResponse 是 tungstenite 回调签名规定的类型，无法装箱。
 #[allow(clippy::result_large_err)]
 async fn handshake_client(
     stream: TcpStream,

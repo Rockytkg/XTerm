@@ -7,9 +7,8 @@ class ScriptTaskPromise extends Promise {
     this.tracker = tracker;
   }
 
-  // Promise.prototype.then/catch/finally create a child promise through the
-  // species constructor. Return a native child here and explicitly register
-  // it with the runtime so every chain remains part of the idle barrier.
+  // Promise.prototype.then/catch/finally 会通过 species 构造器创建子 Promise；
+  // 这里改为返回原生 Promise 并显式交给运行时跟踪，使整条链仍受空闲屏障约束。
   static get [Symbol.species]() {
     return Promise;
   }
@@ -61,9 +60,8 @@ export function createScriptRuntime(run, scriptConsole) {
 
   function notifyIdle() {
     if (activeWorkCount() || !resolveIdle || idleCheckScheduled) return;
-    // Promise continuations run as microtasks.  Defer the idle decision until
-    // the current callback and all continuations it released have had a chance
-    // to enqueue more tracked work.
+    // Promise 后续回调作为微任务执行；推迟到微任务再判定空闲，
+    // 让当前回调及其触发的后续回调有机会先登记新的受管任务。
     idleCheckScheduled = true;
     globalThis.queueMicrotask(() => {
       idleCheckScheduled = false;
@@ -76,9 +74,8 @@ export function createScriptRuntime(run, scriptConsole) {
 
   function trackTask(task) {
     const promise = new ScriptTaskPromise((resolve, reject) => {
-      // Bypass the overridden `then` when assimilating an already tracked
-      // promise. Runtime-owned handlers must not count as user consumers or
-      // create a second tracked child for the same task.
+      // 合并已跟踪的 Promise 时绕过被重写的 then：运行时自身的处理器
+      // 不应算作脚本消费了错误，也不应为同一任务再创建受管链子 Promise。
       const source =
         task instanceof ScriptTaskPromise
           ? new globalThis.Promise((settle, fail) =>

@@ -64,12 +64,11 @@ function terminalTheme({
   };
 }
 
-// Every palette tracks its canonical upstream spec (VS Code theme JSON,
-// Solarized/Nord/Gruvbox/Catppuccin official ANSI mappings, GitHub Primer,
-// One Half Dark, ...). Inactive selection is a dimmer variant of the active
-// one so a defocused pane keeps its selection visible but recessed.
+// 各配色对齐上游规范（VS Code 主题 JSON、Solarized/Nord/Gruvbox/Catppuccin 官方 ANSI
+// 映射、GitHub Primer、One Half Dark 等）。非焦点选区取焦点选区的更暗变体，
+// 使失焦面板中的选区仍可见但不抢眼。
 const TERMINAL_THEMES = {
-  // VS Code Dark+ integrated terminal.
+  // VS Code Dark+ 集成终端。
   default: terminalTheme({
     background: "#1e1e1e",
     foreground: "#cccccc",
@@ -96,7 +95,7 @@ const TERMINAL_THEMES = {
       "#ffffff",
     ],
   }),
-  // VS Code Light+ integrated terminal.
+  // VS Code Light+ 集成终端。
   light: terminalTheme({
     background: "#ffffff",
     foreground: "#333333",
@@ -123,7 +122,7 @@ const TERMINAL_THEMES = {
       "#a5a5a5",
     ],
   }),
-  // Official Dracula spec (selection = current line #44475a).
+  // Dracula 官方规范（选区 = 当前行 #44475a）。
   dracula: terminalTheme({
     background: "#282a36",
     foreground: "#f8f8f2",
@@ -150,7 +149,7 @@ const TERMINAL_THEMES = {
       "#ffffff",
     ],
   }),
-  // VS Code Monokai terminal (yellow #f4bf75 pairs with bright yellow).
+  // VS Code Monokai 终端（黄色 #f4bf75 与亮黄色成对）。
   monokai: terminalTheme({
     background: "#272822",
     foreground: "#f8f8f2",
@@ -177,8 +176,7 @@ const TERMINAL_THEMES = {
       "#f9f8f5",
     ],
   }),
-  // Official Solarized Dark terminal mapping; cursor uses base1 so the block
-  // cursor stays distinguishable from base0 body text.
+  // Solarized Dark 官方终端映射；光标用 base1，使块状光标与 base0 正文保持区分。
   solarized: terminalTheme({
     background: "#002b36",
     foreground: "#839496",
@@ -233,7 +231,7 @@ const TERMINAL_THEMES = {
       "#fdf6e3",
     ],
   }),
-  // Official Tango palette.
+  // Tango 官方调色板。
   tango: terminalTheme({
     background: "#2e3436",
     foreground: "#d3d7cf",
@@ -260,9 +258,8 @@ const TERMINAL_THEMES = {
       "#eeeeec",
     ],
   }),
-  // One Half Dark terminal: bright variants must be at least as bright as
-  // their normal counterparts (Atom one-dark ships #be5046/#d19a66 as
-  // secondary hues, which read as *dimmer* brights — avoided here).
+  // One Half Dark 终端：亮色变体亮度不得低于普通色（Atom one-dark 的 #be5046/#d19a66
+  // 是偏暗的辅助色，作亮色会显得比普通色更暗，此处不采用）。
   oneDark: terminalTheme({
     background: "#282c34",
     foreground: "#abb2bf",
@@ -289,7 +286,7 @@ const TERMINAL_THEMES = {
       "#ffffff",
     ],
   }),
-  // Official Nord terminal (selection = nord2 #434c5e).
+  // Nord 官方终端（选区 = nord2 #434c5e）。
   nord: terminalTheme({
     background: "#2e3440",
     foreground: "#d8dee9",
@@ -316,7 +313,7 @@ const TERMINAL_THEMES = {
       "#eceff4",
     ],
   }),
-  // Official Gruvbox Dark terminal (selection = bg3 #665c54).
+  // Gruvbox Dark 官方终端（选区 = bg3 #665c54）。
   gruvbox: terminalTheme({
     background: "#282828",
     foreground: "#ebdbb2",
@@ -343,7 +340,7 @@ const TERMINAL_THEMES = {
       "#ebdbb2",
     ],
   }),
-  // Official Tokyo Night terminal.
+  // Tokyo Night 官方终端。
   tokyoNight: terminalTheme({
     background: "#1a1b26",
     foreground: "#c0caf5",
@@ -370,7 +367,7 @@ const TERMINAL_THEMES = {
       "#c0caf5",
     ],
   }),
-  // Official Catppuccin Mocha terminal (selection = surface2 #585b70).
+  // Catppuccin Mocha 官方终端（选区 = surface2 #585b70）。
   catppuccin: terminalTheme({
     background: "#1e1e2e",
     foreground: "#cdd6f4",
@@ -397,7 +394,7 @@ const TERMINAL_THEMES = {
       "#a6adc8",
     ],
   }),
-  // GitHub Dark Default (github-vscode-theme) terminal.
+  // GitHub Dark Default（github-vscode-theme）终端。
   githubDark: terminalTheme({
     background: "#0d1117",
     foreground: "#c9d1d9",
@@ -424,7 +421,7 @@ const TERMINAL_THEMES = {
       "#f0f6fc",
     ],
   }),
-  // GitHub Light Default (github-vscode-theme) terminal.
+  // GitHub Light Default（github-vscode-theme）终端。
   githubLight: terminalTheme({
     background: "#ffffff",
     foreground: "#24292f",
@@ -461,9 +458,8 @@ export function getTerminalTheme(name) {
 
 export function getTerminalStatusPalette(name) {
   const theme = getTerminalTheme(name);
-  // Solarized maps brightBlack to base03 — identical to its background — so
-  // it cannot serve as a visible hint tone; base00 (brightYellow slot) is
-  // the official muted-content color and stays readable.
+  // Solarized 把 brightBlack 映射为 base03，与背景同色，不能作可见的提示色；
+  // base00（brightYellow 槽位）是官方弱化内容色，仍清晰可读。
   const hint =
     theme.brightBlack.toLowerCase() === theme.background.toLowerCase()
       ? theme.brightYellow

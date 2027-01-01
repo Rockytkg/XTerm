@@ -3,8 +3,7 @@
     container: connection-dialog / inline-size;
   }
 
-  // Keep the dialog invisible while async resources determine the final form
-  // size; otherwise centering shifts when the temporary loading shell grows.
+  // 异步资源确定最终表单尺寸前保持弹窗不可见，避免临时加载壳撑大时居中位置跳动
   .conn-dialog[data-dialog-loading="true"] {
     visibility: hidden;
   }

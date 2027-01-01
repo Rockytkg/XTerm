@@ -5,16 +5,15 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::logging;
 
+// 远程脚本拉取上限，防止超大响应拖垮前端内存。
 const MAX_SCRIPT_FETCH_BYTES: u64 = 1024 * 1024;
 // 脚本数据文件的读写上限：防止脚本把超大文件读进前端内存或写爆磁盘。
 const MAX_SCRIPT_DATA_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const SCRIPT_DATA_TEXT_EXTENSIONS: [&str; 7] = ["txt", "log", "csv", "json", "xml", "yaml", "yml"];
 
-/// Reads a user-picked text file.  Files saved as GBK/ANSI (common for
-/// scripts and CSV exports on Chinese Windows) are not valid UTF-8; fall
-/// back to a lossy decode so the content stays readable and editable
-/// instead of failing outright.  The lossy text is never written back over
-/// the original file by these commands.
+/// 读取用户选中的文本文件。中文 Windows 上常见 GBK/ANSI 保存的脚本与 CSV，
+/// 不是合法 UTF-8，解码失败时用 `from_utf8_lossy` 替换无效字节而不直接报错。
+/// 有损文本仅返回给前端展示与编辑，这些命令不会把它写回原文件。
 async fn read_text_file_lossy(path: &Path) -> Result<String, std::io::Error> {
     let bytes = tokio::fs::read(path).await?;
     Ok(match String::from_utf8(bytes) {
@@ -155,7 +154,7 @@ pub(crate) struct ReadDataFileResult {
 
 /// 脚本数据读取：弹出原生文件选择器，由用户亲自选定要读取的本地文件。
 /// 脚本无法指定路径，只能拿到用户授权的那一个文件的文本内容；
-/// 用户取消时返回 None。限制文件大小且只接受 UTF-8 文本，纯数据读取，不涉及任何执行。
+/// 用户取消时返回 None。限制文件大小，非 UTF-8 内容走有损解码，纯数据读取不执行任何代码。
 #[tauri::command]
 pub(crate) async fn script_read_data_file(
     app: AppHandle,

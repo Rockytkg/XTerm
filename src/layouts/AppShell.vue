@@ -132,7 +132,7 @@ onBeforeUnmount(() =>
   ),
 );
 
-// Capture the displayed request so a late submit cannot answer the next hop.
+// 固定当前展示的请求，避免迟到的提交误答下一次跳转请求。
 const responses = computed(() => {
   const request = jump.value;
   if (!request) {

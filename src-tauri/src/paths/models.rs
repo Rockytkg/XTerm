@@ -12,8 +12,7 @@ pub struct AppPaths {
 
 #[cfg(test)]
 impl AppPaths {
-    /// Synthetic paths rooted at a throwaway directory, for tests that need
-    /// an `AppState` without touching real user directories.
+    /// 以临时目录为根的测试路径，避免测试构造 `AppState` 时触碰真实用户目录。
     pub(crate) fn for_tests(root: PathBuf) -> Self {
         Self {
             install_dir: root.clone(),

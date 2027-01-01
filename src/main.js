@@ -1,15 +1,15 @@
 import { createErrorReporter } from "./utils/errorReporter.js";
-import { createApp, nextTick } from "vue";
+import { createApp } from "vue";
 import { createPinia } from "pinia";
 import App from "./App.vue";
 import { i18n } from "./i18n";
 import { router } from "./router";
 import { initializePreferences, syncWindowBackgroundColor } from "./composables/useAppPreferences";
-import { invoke } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { createLogger } from "./utils/logger";
 import { noop } from "./utils/noop";
 import { getLogLevel } from "./services/logging";
+import { revealMainWindow } from "./services/system";
+import { prepareAndRevealMainWindow } from "./utils/mainWindowStartup";
 import { showFatalErrorOverlay } from "./utils/fatalErrorOverlay";
 // styles.scss 必须先于 uno.css 注入：由其顶部的 @layer 顺序声明一次性锁定各层先后，
 // 避免 uno.css 顶部的 @layer utilities 引用把 utilities 提前为首个声明的层。
@@ -17,38 +17,6 @@ import "./styles.scss";
 import "virtual:uno.css";
 
 const logger = createLogger("frontend.startup");
-const startupSplash = document.getElementById("startup-splash");
-
-const FONT_LOAD_TIMEOUT_MS = 3000;
-const STYLE_READY_TIMEOUT_MS = 2500;
-const STYLE_PROBE_INTERVAL_MS = 32;
-// 首屏门控总超时。initializePreferences（偏好 IPC）与 router.isReady（首屏路由
-// 懒加载 chunk）任一方悬挂都会让窗口永远停在 visible:false，用户只能看到
-// “点了没反应”。正常路径远低于 1s，8s 已覆盖慢盘冷启动等极端情况；超时后放弃
-// 门控、直接显窗并弹 fatal overlay，比无限等待更可恢复。
-const STARTUP_GATE_TIMEOUT_MS = 8000;
-
-function nextAnimationFrame() {
-  return new Promise((resolve) => requestAnimationFrame(resolve));
-}
-
-/**
- * 启动样式门控。dev 模式下 CSS 由 JS 模块在运行期注入，Linux 的
- * WebKitGTK 注入与样式解析明显更慢：Vue 挂载完成 ≠ 全局样式已生效，
- * 直接显示窗口会看到约 1s 的无样式内容（FOUC）。以 styles.scss 经
- * :root 继承到 body 的字体族计算值作为“全局样式已应用”的哨兵——
- * 哨兵与 --font-sans 栈耦合，改字体栈时需同步这里的探针。
- */
-function globalStylesApplied() {
-  return getComputedStyle(document.body).fontFamily.includes("Ubuntu");
-}
-
-async function waitForGlobalStyles() {
-  const deadline = performance.now() + STYLE_READY_TIMEOUT_MS;
-  while (!globalStylesApplied() && performance.now() < deadline) {
-    await new Promise((resolve) => window.setTimeout(resolve, STYLE_PROBE_INTERVAL_MS));
-  }
-}
 
 const report = createErrorReporter(
   (source, details) => logger.error(source, details),
@@ -67,47 +35,6 @@ window.addEventListener("unhandledrejection", (event) => {
 });
 router.onError((error, to) => report("router.failed", error, { route: String(to?.name ?? "") }));
 
-async function waitForDocumentFonts() {
-  if (!document.fonts?.ready) return;
-
-  let timeoutId;
-  try {
-    await Promise.race([
-      document.fonts.ready,
-      new Promise((resolve) => {
-        timeoutId = window.setTimeout(resolve, FONT_LOAD_TIMEOUT_MS);
-      }),
-    ]);
-  } finally {
-    window.clearTimeout(timeoutId);
-  }
-}
-
-async function showMainWindow() {
-  try {
-    await invoke("reveal_main_window");
-    // The native reveal is queued on Tao's event loop. Keep the opaque splash
-    // for one compositor frame so the first visible frame is already settled.
-    await nextAnimationFrame();
-  } catch (error) {
-    logger.error("window.show.failed", error);
-    // A command failure should not leave the app permanently hidden. This is
-    // only a failure fallback; the normal path has exactly one reveal owner.
-    await getCurrentWindow()
-      .show()
-      .catch((fallbackError) => {
-        logger.error("window.show.fallback.failed", fallbackError);
-      });
-    // The fallback uses the queued Tauri window API. Keep the opaque splash
-    // until that show request has had a chance to reach the compositor too.
-    await nextAnimationFrame();
-  } finally {
-    startupSplash?.remove();
-  }
-}
-
-// 首屏门控的关键路径：偏好水合 + 应用挂载 + 首屏路由就绪（含懒加载 chunk）。
-// 单独成函数以便在 mountMainWindow 里整体套上 STARTUP_GATE_TIMEOUT_MS 兜底。
 async function runStartupGate() {
   try {
     await initializePreferences();
@@ -129,42 +56,24 @@ async function runStartupGate() {
   await router.isReady();
 }
 
-async function mountMainWindow() {
-  // 启动即同步后端持久化的日志级别，避免生产模式前端门控与后端漂移；
-  // 失败不阻塞启动（保持默认级别）。
-  getLogLevel().catch(noop);
+async function start() {
+  const outcome = await prepareAndRevealMainWindow({
+    runGate: runStartupGate,
+    onGateError: (timedOut, error) =>
+      report(timedOut ? "startup.gate.timeout" : "startup.gate.failed", error),
+    syncWindowBackground: syncWindowBackgroundColor,
+    revealWindow: revealMainWindow,
+  });
 
-  // 门控链路自身没有上限：Promise.race 套总超时，超时或失败都只记录日志、
-  // 继续走显窗流程，并弹 fatal overlay 给用户“重新加载”出口。字体/样式等待
-  // 已有各自上限，无需包进来。
-  let startupGateTimer;
-  let startupGateTimedOut = false;
-  try {
-    await Promise.race([
-      runStartupGate(),
-      new Promise((_, reject) => {
-        startupGateTimer = window.setTimeout(() => {
-          startupGateTimedOut = true;
-          reject(new Error(`startup gate exceeded ${STARTUP_GATE_TIMEOUT_MS}ms`));
-        }, STARTUP_GATE_TIMEOUT_MS);
-      }),
-    ]);
-  } catch (error) {
-    report(startupGateTimedOut ? "startup.gate.timeout" : "startup.gate.failed", error);
-  } finally {
-    window.clearTimeout(startupGateTimer);
+  if (outcome.backgroundError) {
+    logger.warn("window.background_color.sync.failed", outcome.backgroundError);
+  }
+  if (outcome.revealError) {
+    logger.error("window.show.failed", outcome.revealError);
   }
 
-  await nextTick();
-  await waitForDocumentFonts();
-  await waitForGlobalStyles();
-  // 等主题样式就绪后再首次同步原生窗口，避免读取过渡中的启动背景。
-  syncWindowBackgroundColor();
-  await nextAnimationFrame();
-  await showMainWindow();
+  // 日志级别同步不阻塞首屏显窗；失败保持默认 error 级别。
+  getLogLevel().catch(noop);
 }
 
-mountMainWindow().catch(async (error) => {
-  report("startup.failed", error);
-  await showMainWindow().catch((failure) => report("window.reveal.failed", failure));
-});
+void start();

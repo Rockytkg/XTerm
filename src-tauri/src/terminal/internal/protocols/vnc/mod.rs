@@ -1,9 +1,7 @@
-//! VNC connection factory: TCP connect, RFB handshake, loopback bridge setup.
+//! VNC 连接工厂：建立 TCP 连接、执行 RFB 握手并搭建本地回环桥。
 //!
-//! The VNC session itself carries no terminal data — the frontend's RFB
-//! client renders the remote desktop directly from the WebSocket bridge.
-//! The backend session exists to own the connection lifecycle (state machine
-//! events, close propagation) and the bridge.
+//! VNC 会话本身不承载终端数据——前端 RFB 客户端直接从 WebSocket 桥渲染远程桌面。
+//! 后端会话用于管理连接生命周期（状态机事件、关闭传播）和桥接。
 
 use std::time::Duration;
 
@@ -155,9 +153,8 @@ impl VncConnectionFactory {
     }
 }
 
-/// Resolves the VNC password: an inline password (deep-link or auth retry)
-/// wins over the saved credential. An empty password stays `Some("")`; the
-/// handshake maps it to security=None when the server offers it.
+/// 解析 VNC 密码：内联密码（deep-link 或认证重试）优先于已存凭据。空密码保留为
+/// `Some("")`；若服务器提供 None 安全类型，握手会将其映射到 security=None。
 fn resolve_vnc_password(
     state: &AppState,
     request: &ResolvedConnection,

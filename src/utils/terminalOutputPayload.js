@@ -60,7 +60,7 @@ function decodeBase64Bytes(dataBase64) {
     }
     return output;
   } catch {
-    // fall through to tolerant manual decoder
+    // 回退到下方容错手动解码器
   }
 
   const maxOutputLength = Math.floor((inputLength * 3) / 4);
@@ -71,9 +71,9 @@ function decodeBase64Bytes(dataBase64) {
 
   for (let i = 0; i < inputLength; i += 1) {
     const code = input.charCodeAt(i);
-    if (code === 0x3d) break; // '=' padding
+    if (code === 0x3d) break; // '=' 填充
     const value = BASE64_LOOKUP[code];
-    if (value === 255 || value === undefined) continue; // ignore invalid/whitespace characters
+    if (value === 255 || value === undefined) continue; // 忽略非法或空白字符
     buffer = (buffer << 6) | value;
     bits += 6;
     if (bits >= 8) {

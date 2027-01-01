@@ -1241,8 +1241,7 @@ mod tests {
     async fn empty_password_authenticates_against_permissive_server() {
         let mut session = connect_test_client(false).await;
 
-        // Servers/devices with PermitEmptyPasswords must receive the empty
-        // password as-is; filtering it client-side would always fail here.
+        // 开启 PermitEmptyPasswords 的服务器/设备必须原样收到空密码，客户端过滤会导致认证必然失败。
         authenticate_russh_session(
             &mut session,
             "root",

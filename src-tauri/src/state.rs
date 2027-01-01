@@ -41,7 +41,7 @@ impl SftpSlot {
     }
 }
 
-/// Serialized async handle for a cached SFTP subsystem.
+/// 缓存的 SFTP 子系统会话句柄，内部用异步互斥锁串行化操作。
 #[derive(Clone)]
 pub struct SftpSession {
     inner: Arc<tokio::sync::Mutex<russh_sftp::client::SftpSession>>,
@@ -128,11 +128,9 @@ impl SftpSession {
 pub struct AppState {
     store: Arc<Mutex<Store>>,
     paths: Mutex<crate::paths::AppPaths>,
-    /// Immutable copy of the paths resolved at startup. `path_settings_set`
-    /// hot-replaces `paths` so new values persist and display immediately, but
-    /// the running store and file logger still write to the startup locations
-    /// until restart — runtime consumers (log viewer, SFTP host key) must
-    /// read this snapshot to stay consistent with them.
+    /// 启动时解析出的路径快照。`path_settings_set` 会热替换 `paths` 使新值立即持久化并显示，
+    /// 但运行中的 store 与文件日志在重启前仍写启动目录；运行时消费者（日志查看器、
+    /// SFTP host key）必须读这份快照才能与实际写入位置保持一致。
     startup_paths: crate::paths::AppPaths,
     proxy: Mutex<ProxyManager>,
     proxy_operation_lock: Arc<tokio::sync::Mutex<()>>,
@@ -240,9 +238,8 @@ impl AppState {
         self.paths.lock()
     }
 
-    /// The paths the store and file logger actually opened at startup. Use
-    /// this (not `paths()`) for anything that must agree with those running
-    /// consumers; `paths()` may already point at next-launch directories.
+    /// store 与文件日志启动时实际打开的路径。凡是必须与这些运行中消费者保持一致的场景
+    /// 都应使用此方法（而非 `paths()`），后者可能已指向下次启动才生效的新目录。
     pub fn startup_paths(&self) -> &crate::paths::AppPaths {
         &self.startup_paths
     }
@@ -376,9 +373,8 @@ impl AppState {
             .insert(connection_id.to_string(), protocol);
     }
 
-    // Deep-link (transient) connections have no persisted profile; once their
-    // last session and open attempt end, drop resolved copies that may hold
-    // inline passwords, along with connection-scoped temporary host-key trust.
+    // 深链（临时）连接没有持久化配置；最后一个会话与打开尝试结束后，
+    // 必须清掉可能含内联密码的解析副本及连接级临时 host key 信任。
     pub(crate) fn cleanup_idle_connection(&self, connection_id: &str) {
         if connection_id.is_empty()
             || !self.session_ids_for_connection(connection_id).is_empty()
@@ -872,8 +868,7 @@ mod tests {
         state.remember_transient_connection(transient_connection("conn-t"));
         assert!(state.transient_connection("conn-t").is_some());
 
-        // The session-end hook relies on session_ids_for_connection to decide
-        // whether the connection still has live sessions.
+        // 会话结束钩子依赖 session_ids_for_connection 判断该连接是否还有存活会话。
         state.bind_session_connection("session-1", "conn-t");
         state.bind_session_connection("session-2", "conn-t");
         assert_eq!(state.session_ids_for_connection("conn-t").len(), 2);
@@ -886,7 +881,7 @@ mod tests {
         state.forget_transient_connection("conn-t");
         assert!(state.transient_connection("conn-t").is_none());
 
-        // Forgetting an unknown (e.g. workspace profile) id is a no-op.
+        // 忘记未知（如工作区配置）id 是无副作用的空操作。
         state.forget_transient_connection("conn-t");
         state.forget_transient_connection("profile-connection");
 

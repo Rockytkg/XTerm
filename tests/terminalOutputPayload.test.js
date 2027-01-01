@@ -73,10 +73,10 @@ test("text replay trimming respects UTF-8 byte offsets without splitting code po
   };
 
   for (const [cursor, expected] of [
-    [12, "你🙂Z"], // byte offset lands inside 你
-    [14, "🙂Z"], // exact boundary after 你
-    [15, "🙂Z"], // byte offset lands inside the surrogate-pair emoji
-    [18, "Z"], // exact boundary before the final ASCII character
+    [12, "你🙂Z"], // 字节偏移落在“你”内部
+    [14, "🙂Z"], // 恰好位于“你”之后的字符边界
+    [15, "🙂Z"], // 字节偏移落在代理对 emoji 内部
+    [18, "Z"], // 恰好位于末尾 ASCII 字符之前的边界
   ]) {
     const decision = classifyTerminalOutputPayload(
       payload,

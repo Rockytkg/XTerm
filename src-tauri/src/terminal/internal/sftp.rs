@@ -43,8 +43,7 @@ const SFTP_TRANSFER_IO_TIMEOUT: Duration = Duration::from_secs(30);
 
 static SFTP_TRANSFER_STORE: OnceLock<Mutex<SftpTransferStore>> = OnceLock::new();
 static SFTP_TRANSFER_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
-/// Process-local monotonic sequence for transfer records; `transfer_id` is a
-/// random UUID and carries no ordering, so list sorting uses this instead.
+/// 传输记录的进程内单调序号；`transfer_id` 是随机 UUID 不含顺序信息，列表排序改用此序号。
 static SFTP_TRANSFER_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 fn sftp_transfer_store() -> &'static Mutex<SftpTransferStore> {
@@ -84,9 +83,8 @@ impl SftpTransferControl {
         }
     }
 
-    /// Undo a pending pause before the transfer task reaches its next
-    /// checkpoint; once the task has already observed the pause and exited,
-    /// the registry no longer holds this control and resume respawns instead.
+    /// 在传输任务到达下一检查点前撤销待执行的暂停；一旦任务已观察到暂停并退出，
+    /// 注册表不再持有该控制句柄，恢复操作将改为重新派生任务。
     fn cancel_pause(&self) {
         let mut state = self.state.lock();
         if matches!(*state, SftpTransferRuntimeState::PauseRequested) {
@@ -1392,8 +1390,8 @@ async fn prepare_remote_directory_upload_target(
     record: &SftpTransferRecord,
 ) -> Result<(), String> {
     let Some(metadata) = upload_metadata(sftp, &record.remote_path).await? else {
-        // Only the upload root may have missing ancestors. Stop at navigation
-        // components: remote_parent_path("..") otherwise grows indefinitely.
+        // 仅上传根目录可能缺少上级目录。在导航分量处停止向上查找：否则
+        // remote_parent_path("..") 会无限增长。
         let mut missing = Vec::new();
         let mut parent = remote_parent_path(&record.remote_path);
         while let Some(path) = parent {
@@ -1794,7 +1792,7 @@ pub(super) async fn delete_remote_path(
 }
 
 async fn delete_remote_tree(sftp: &RusshSftpSession, root_path: &str) -> Result<(), String> {
-    // Keep server-provided paths byte-exact, including non-UTF-8 names.
+    // 保持服务器返回路径的字节原样，包括非 UTF-8 文件名。
     let mut pending = vec![(SftpString::from(root_path), false)];
     while let Some((directory, visited)) = pending.pop() {
         if visited {
@@ -1850,8 +1848,7 @@ pub(super) async fn rename_remote_path(
         if target.is_dir() {
             delete_remote_tree(sftp, to_path).await?;
         } else {
-            // Only an unadvertised extension permits fallback. A failed atomic
-            // rename must leave the original destination intact.
+            // 仅在未声明 posix-rename 扩展时才允许回退。原子重命名失败必须保持原目标文件不变。
             if sftp
                 .posix_rename(from_path, to_path)
                 .await

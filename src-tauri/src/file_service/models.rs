@@ -19,8 +19,7 @@ pub(crate) const FILE_SERVICE_PROTOCOL_KEY: &str = "fileServiceProtocol";
 pub(crate) const FILE_SERVICE_SHARED_DIR_KEY: &str = "fileServiceSharedDir";
 pub(crate) const FILE_SERVICE_USERNAME_KEY: &str = "fileServiceUsername";
 
-/// Listen ports are fixed to the protocol defaults (TFTP 69, FTP 21,
-/// SFTP 22); Linux binds privileged listeners through the elevation helper.
+/// 监听端口固定为协议默认值（TFTP 69、FTP 21、SFTP 22）；Linux 下通过提权辅助程序绑定特权端口。
 pub(crate) fn default_port(protocol: &str) -> u16 {
     match protocol {
         "ftp" => DEFAULT_FTP_PORT,
@@ -40,10 +39,8 @@ pub(crate) struct FileServiceConfig {
     pub running: bool,
 }
 
-/// Frontend-facing view of the file service configuration. Identical to
-/// [`FileServiceConfig`] but without the password: the secret never leaves
-/// the backend, the frontend only learns whether a non-default password is
-/// configured via `passwordSet`.
+/// 面向前端的文件服务配置视图，与 [`FileServiceConfig`] 相同但不包含口令：口令绝不离开
+/// 后端，前端仅通过 `passwordSet` 获知是否配置了非默认口令。
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FileServicePublicConfig {
@@ -100,8 +97,7 @@ pub(crate) struct FileTransferEvent {
     pub error: Option<String>,
 }
 
-/// Reads a single setting, logging a read failure (key only, never the
-/// value) and returning `None` so the caller falls back to its default.
+/// 读取单个配置项；读取失败时记录警告日志（只记键名、绝不记值）并返回 `None`，由调用方回退到默认值。
 fn setting_value_or(store: &impl SettingsRepository, key: &str) -> Option<String> {
     match store.setting_value(key) {
         Ok(value) => value,

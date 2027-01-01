@@ -107,7 +107,6 @@ function openConnectDialog() {
         :class="{ 'ui-session-tab-active': tab.id === activeId }"
         :data-id="tab.id"
       >
-        <!-- Zone 1: Status indicator -->
         <span
           class="ui-status-dot"
           :data-status="tab.status"
@@ -121,7 +120,6 @@ function openConnectDialog() {
           :disabled="dragging"
         />
 
-        <!-- Zone 3: Close button -->
         <button
           type="button"
           class="tab-close-btn"

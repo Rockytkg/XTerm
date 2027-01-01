@@ -210,8 +210,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   async function initializeWorkspace() {
     logger.info("init.start");
 
-    // Observe before hydrating. Config events advance each module's revision,
-    // preventing a slower bootstrap response from overwriting newer state.
+    // 先订阅再拉取初始数据：配置事件会推进各模块的 revision，
+    // 防止较慢返回的 bootstrap 响应覆盖更新的状态。
     const observationResults = await Promise.all([
       runInitStep("events", () => workspaceEvents.start()),
       runInitStep("proxy_events", observeProxy),

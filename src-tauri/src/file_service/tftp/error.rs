@@ -1,20 +1,16 @@
 use std::{io, path::Path};
 
-/// Errors that terminate a TFTP transfer.  The variant decides how
-/// `serve_session` reports the failure to the peer, so the RFC 1350 error
-/// code travels with the error instead of being recovered later by
-/// string-prefix matching.
+/// 终止 TFTP 传输的错误。变体决定 `serve_session` 如何向对端报告失败，
+/// 因此直接携带 RFC 1350 错误码，无需事后按错误字符串前缀匹配。
 #[derive(Debug)]
 pub(super) enum TransferError {
-    /// The peer sent an ERROR packet.  Never answer an ERROR with an ERROR
-    /// (RFC 1350), so nothing is sent back.
+    /// 对端发来 ERROR 报文。按 RFC 1350 绝不以 ERROR 回应 ERROR，因此不回发报文。
     Peer(String),
-    /// The server is shutting down mid-transfer; the peer is not at fault.
+    /// 服务端在传输中途关闭，并非对端过错；不回发报文。
     Shutdown,
-    /// The peer went silent and retransmits are exhausted; an ERROR packet
-    /// would reach nobody, so nothing is sent back.
+    /// 对端失联且重传次数耗尽；此时回发 ERROR 也无人接收，故不再发送。
     Timeout(String),
-    /// Any other failure: send an ERROR packet with this code to the peer.
+    /// 其它失败：向对端发送携带此错误码的 ERROR 报文。
     Send(u16, String),
 }
 
@@ -47,9 +43,8 @@ impl std::fmt::Display for TransferError {
     }
 }
 
-/// Maps an IO failure from a transfer file operation to the right RFC 1350
-/// error code.  Checking `raw_os_error` keeps ENOSPC detection correct across
-/// platforms — the OS error message text differs between Windows and Unix.
+/// 将传输文件操作的 IO 错误映射为对应的 RFC 1350 错误码。
+/// 通过 `raw_os_error` 判断磁盘已满（ENOSPC），避免 Windows 与 Unix 错误文案不同导致误判。
 pub(super) fn io_transfer_error(action: &str, path: &Path, error: io::Error) -> TransferError {
     const ENOSPC: i32 = if cfg!(windows) { 112 } else { 28 };
     if error.raw_os_error() == Some(ENOSPC) {

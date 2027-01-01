@@ -1,6 +1,5 @@
-//! A single TFTP transfer session: after `server` accepts an RRQ/WRQ, the
-//! session owns a dedicated transfer socket (its TID, RFC 1350) and drives
-//! the send/receive state machine to completion.
+//! 单个 TFTP 传输会话：服务端接受 RRQ/WRQ 后，会话持有专用传输套接字（其 TID，RFC 1350），
+//! 并驱动收发状态机直至完成。
 
 use std::{
     fs, io,
@@ -49,8 +48,7 @@ struct ResolvedTransfer {
     id: String,
 }
 
-/// Buffers an upload under a hidden temporary name and only replaces the
-/// target on success, so a failed transfer never corrupts the existing file.
+/// 上传先写入隐藏临时文件，仅在全部成功后才替换目标文件，避免失败传输破坏已有文件。
 struct PendingUpload {
     path: PathBuf,
     committed: bool,
@@ -262,8 +260,7 @@ async fn serve_write(
         context.emitter.clone(),
         "TFTP transfer task ended before completion",
     );
-    // The final ACK promises that the upload succeeded. Delay it until
-    // both buffered writes and the rename have completed.
+    // 最后一个 ACK 代表上传已成功落盘；必须等缓冲写入 flush 且重命名提交完成后才发送。
     let result = async {
         let mut target = UploadTarget {
             file: &mut file,
@@ -296,10 +293,8 @@ async fn serve_write(
     result
 }
 
-/// One RFC 7440 window of a download: the `source` byte range it covers plus
-/// the range of block numbers.  Metadata only — DATA packets are rebuilt
-/// from `source` into a reused scratch buffer on every (re)transmission, so
-/// the send path performs no per-packet heap allocation.
+/// 下载的一个 RFC 7440 窗口元数据：覆盖的字节范围与块号区间。
+/// 每次（重）发送时从源缓冲重建 DATA 报文到复用的临时缓冲区，发送路径不做逐包堆分配。
 #[derive(Clone, Copy)]
 struct Window {
     offset: usize,
@@ -310,10 +305,8 @@ struct Window {
 }
 
 impl Window {
-    /// Plans the window starting at `offset`/`first`.  A window always holds
-    /// at least one block: at end-of-data that block is the short/empty DATA
-    /// packet that terminates the transfer (RFC 1350), which also covers
-    /// empty files and exact block-size multiples.
+    /// 规划从 `offset`/`first` 开始的窗口。窗口至少包含一个块：在数据末尾该块是结束传输
+    /// 的短/空 DATA 包（RFC 1350），这也覆盖了空文件和长度恰为块大小整数倍的情况。
     fn plan(
         source_len: usize,
         offset: usize,
@@ -482,17 +475,15 @@ async fn receive_file(
     progress: &mut TransferProgress,
     shutdown_rx: &mut watch::Receiver<bool>,
 ) -> Result<u16, TransferError> {
-    // For WRQ an OACK is acknowledged by DATA(1), per RFC 2347 §5.
+    // 按 RFC 2347 §5，WRQ 的 OACK 由客户端的 DATA(1) 应答。
     let initial = initial_write_packet(&negotiated);
     send_packet(socket, peer, &initial).await?;
     let mut expected = 1u16;
-    // Until the first DATA block arrives this is the OACK (or ACK(0) when no
-    // options were negotiated); afterwards it becomes the ACK of the last
-    // correctly received block, used for retransmits per RFC 1350/7440.
+    // 收到首个 DATA 块之前重传的是 OACK（未协商选项时为 ACK(0)）；之后改为最近一个
+    // 正确接收块的 ACK，按 RFC 1350/7440 用于超时重传。
     let mut retry_packet = initial;
     let mut packet = [0u8; MAX_PACKET_SIZE];
-    // Netascii blocks decode into this reused buffer; octet blocks are
-    // written straight from the receive buffer with no intermediate copy.
+    // netascii 分块解码到此复用缓冲区；octet 分块直接从接收缓冲区写出，不做中间拷贝。
     let mut netascii = Vec::new();
     let mut retries = 0;
     let mut in_window = 0usize;
@@ -522,10 +513,8 @@ async fn receive_file(
                     "peer sent ERROR {code}: {message}"
                 )))
             }
-            // Stray ACKs, retransmitted WRQs, undecodable or oversized
-            // packets: re-acknowledge the last good state instead of
-            // aborting the transfer — the same answer RFC 7440 gives for
-            // sequence errors, and what keeps sloppy boot-ROM clients alive.
+            // 游离的 ACK、重传的 WRQ、无法解码或超长报文：重发上一次正确状态的应答而不中止传输，
+            // 这既是 RFC 7440 对序号错误的应答方式，也能兼容不规范的 boot-ROM 客户端。
             _ => {
                 send_packet(socket, peer, &retry_packet).await?;
                 in_window = 0;
@@ -560,17 +549,15 @@ async fn receive_file(
             }
             expected = expected.wrapping_add(1);
         } else {
-            // RFC 7440: re-acknowledge the last correctly received block for
-            // any sequence error.  Before DATA(1) this retransmits the OACK
-            // (RFC 2347 §5), not a bare ACK(0).
+            // RFC 7440：任何序号错误都重发最近正确接收块的 ACK。DATA(1) 到达前
+            // 重传的是 OACK（RFC 2347 §5），而不是裸 ACK(0)。
             send_packet(socket, peer, &retry_packet).await?;
             in_window = 0;
         }
     }
 }
 
-/// For RRQ with options the server answers with an OACK and waits for ACK(0)
-/// before sending DATA(1) (RFC 2347 §5); without options it starts directly.
+/// 带选项的 RRQ 先回 OACK 并等待 ACK(0) 后再发 DATA(1)（RFC 2347 §5）；无选项则直接开始发送。
 async fn send_oack(
     socket: &UdpSocket,
     peer: SocketAddr,
@@ -606,10 +593,8 @@ fn initial_write_packet(negotiated: &Negotiated) -> Vec<u8> {
     }
 }
 
-/// (Re)sends every DATA packet of `window`.  UDP `send_to` needs one
-/// contiguous buffer per datagram, so each packet is assembled in the reused
-/// `scratch` — the single copy the socket API requires, and zero allocation
-/// in the steady state.
+/// （重）发送窗口内的所有 DATA 包。UDP `send_to` 每个数据报需要一块连续缓冲区，
+/// 因此在复用的 `scratch` 中组包：只做套接字 API 必需的一次拷贝，稳态零内存分配。
 async fn send_window(
     socket: &UdpSocket,
     peer: SocketAddr,
@@ -635,14 +620,13 @@ async fn send_window(
     }
 }
 
-/// The result of waiting for the ACK that completes a window (or the OACK).
+/// 等待完成一个窗口（或 OACK）的 ACK 的结果。
 enum AckOutcome {
-    /// The expected ACK arrived; advance to the next window.
+    /// 收到期望的 ACK；推进到下一窗口。
     Acked,
-    /// Timeout, a stale ACK, or an unexpected packet: retransmit the window.
-    /// Boot-ROM clients are sloppy (some answer an OACK by resending the RRQ
-    /// to the new TID), so anything unexpected triggers a resend rather than
-    /// aborting the transfer.
+    /// 超时、过期 ACK 或意外报文：重传当前窗口。
+    /// boot-ROM 客户端行为常不规范（有些会向新 TID 重发 RRQ 来回应 OACK），
+    /// 因此遇到意外报文时重发而非中止传输。
     Resend,
 }
 
@@ -667,9 +651,8 @@ async fn wait_for_ack(
     }
 }
 
-/// Receives the next packet from the transfer's peer.  Returns `Ok(None)` on
-/// timeout so callers can apply their own retransmit policy.  Packets from
-/// any other source get ERROR 5 (Unknown transfer ID) per RFC 1350.
+/// 从传输对端接收下一个报文；超时时返回 `Ok(None)`，由调用方决定重传策略。
+/// 按 RFC 1350，其它来源地址发来的报文回以 ERROR 5（未知传输 ID）。
 async fn recv_packet(
     socket: &UdpSocket,
     peer: SocketAddr,
@@ -708,8 +691,7 @@ async fn send_packet(
         .map_err(|error| TransferError::undefined(format!("failed to send TFTP packet: {error}")))
 }
 
-/// Fire-and-forget ERROR packet; failures are irrelevant because the transfer
-/// is already terminating.
+/// 尽力发送的 ERROR 报文；传输本就要终止，发送失败可忽略。
 pub(super) async fn send_error(
     socket: &UdpSocket,
     peer: SocketAddr,
@@ -734,14 +716,11 @@ fn path_error(action: &str, path: &Path, error: io::Error) -> TransferError {
     }
 }
 
-/// Maps a client-supplied filename onto the shared root, rejecting any
-/// traversal outside it with RFC 1350 error 2 (Access violation).
+/// 将客户端提供的文件名映射到共享根目录下，越界访问一律拒绝并回 RFC 1350 错误 2（权限违规）。
 ///
-/// When the target does not exist yet (a write into a new subdirectory), the
-/// longest *existing* ancestor prefix is canonicalized instead: only the
-/// existing prefix can contain symlinks, so validating it against the root
-/// keeps the escape guard intact while still allowing `create_dir_all` in
-/// `serve_write` to materialize the remaining components.
+/// 当目标尚不存在时（写入新子目录），改为规范化最长的*已存在*祖先路径：只有已存在的前缀
+/// 才可能包含符号链接，校验它既保留防逃逸保护，又允许 `serve_write` 中的 `create_dir_all`
+/// 创建剩余目录层级。
 async fn secure_transfer_path(
     root: &Path,
     requested: &Path,
@@ -796,9 +775,8 @@ fn secure_transfer_path_components(requested: &Path) -> Result<PathBuf, Transfer
     Ok(clean)
 }
 
-/// Picks the local interface address facing the peer when the server socket
-/// is bound to an unspecified address.  Uses a connected probe socket; no
-/// traffic is actually sent.
+/// 当服务端套接字绑定在通配地址时，选出朝向对端的本地网卡地址。
+/// 通过 connect 探测套接字确定路由出口，实际不发送任何流量。
 fn discover_local_ip(peer: SocketAddr) -> io::Result<IpAddr> {
     let probe = std::net::UdpSocket::bind(SocketAddr::new(
         match peer.ip() {
@@ -979,14 +957,12 @@ mod tests {
 
     #[tokio::test]
     async fn transfer_path_allows_nested_new_directories_inside_root() {
-        // Regression: only the immediate parent was canonicalized, so a WRQ
-        // into a not-yet-existing subdirectory failed with Access violation
-        // before serve_write could create it.
+        // 回归测试：此前只规范化直接父目录，导致写入尚不存在的子目录时，在 serve_write
+        // 创建目录前就因权限违规失败。
         let root_raw =
             std::env::temp_dir().join(format!("xterm-tftp-path-{}", crate::ids::new_id()));
         fs::create_dir(&root_raw).unwrap();
-        // The runtime stores a canonicalized root; mirror that (on Windows
-        // canonicalize returns verbatim \\?\ paths).
+        // 运行时使用的是规范化后的根目录，这里保持一致（Windows 下 canonicalize 返回 `\\?\` 前缀路径）。
         let root = fs::canonicalize(&root_raw).unwrap();
 
         let resolved =
@@ -995,7 +971,7 @@ mod tests {
                 .expect("a new nested target inside the root must be accepted");
         assert_eq!(resolved, root.join("sub").join("dir").join("upload.bin"));
 
-        // An existing single-level file keeps resolving to itself.
+        // 已存在的单层路径仍解析为自身。
         let existing_dir = root.join("plain");
         fs::create_dir(&existing_dir).unwrap();
         fs::write(existing_dir.join("file.bin"), b"x").unwrap();
@@ -1023,7 +999,7 @@ mod tests {
         #[cfg(windows)]
         let link_result = std::os::windows::fs::symlink_dir(&outside_raw, root.join("link"));
         if link_result.is_err() {
-            // Symlink creation needs elevation/developer mode on Windows.
+            // Windows 上创建符号链接需要管理员权限或开发者模式。
             fs::remove_dir_all(&root_raw).unwrap();
             fs::remove_dir_all(&outside_raw).unwrap();
             return;
@@ -1084,7 +1060,7 @@ mod tests {
         let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let server_addr = server.local_addr().unwrap();
         let (_shutdown_tx, mut shutdown_rx) = watch::channel(false);
-        // A stale ACK (not the expected block 2) must not complete the window.
+        // 过期 ACK（非期望的块 2）不能让窗口完成确认。
         client.send_to(&[0, 4, 0, 1], server_addr).await.unwrap();
         assert!(matches!(
             wait_for_ack(
@@ -1098,8 +1074,7 @@ mod tests {
             .unwrap(),
             AckOutcome::Resend
         ));
-        // Neither does a retransmitted RRQ delivered to the transfer TID
-        // (some boot ROMs answer an OACK this way).
+        // 发往传输 TID 的重传 RRQ 同样不能完成确认（有些 boot ROM 用这种方式回应 OACK）。
         client
             .send_to(
                 &[0, 1, b'f', 0, b'o', b'c', b't', b'e', b't', 0],

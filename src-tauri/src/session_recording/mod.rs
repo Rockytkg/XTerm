@@ -11,13 +11,10 @@ use serde::Deserialize;
 use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 
-/// Maximum size of a single session recording file. When an append would
-/// exceed this, the current file is rotated to `<name>.1` (replacing any
-/// previous rotation) and recording continues in a fresh file.
+/// 单个录制文件的大小上限；追加将超过上限时先轮转为 `<name>.1`（覆盖旧轮转文件），再写入新文件。
 const MAX_RECORDING_BYTES: u64 = 256 * 1024 * 1024;
 
-/// Writers idle for longer than this are closed so a finished recording never
-/// keeps its file locked.
+/// 写入句柄闲置超过此时长后关闭，避免录制结束后文件仍被占用。
 const WRITER_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const WRITER_SWEEP_INTERVAL: Duration = Duration::from_secs(10);
 /// 仅允许写入原生保存对话框选出的路径，并限制授权表规模。
@@ -72,9 +69,8 @@ pub struct SessionRecordingAppendRequest {
     data: String,
 }
 
-/// Opens a native save-file dialog and returns the transcript path selected by
-/// the user. Recording is user-initiated, so the frontend provides only a
-/// suggested file name; the final writable path always comes from the dialog.
+/// 打开原生保存对话框并返回用户选定的录制路径。录制由用户主动发起，前端只提供建议文件名，
+/// 最终可写路径必须来自对话框选择。
 #[tauri::command]
 pub async fn session_recording_choose_file(
     app: AppHandle,
@@ -83,21 +79,13 @@ pub async fn session_recording_choose_file(
     choose_recording_file(&app, &request).await
 }
 
-/// Appends one rendered terminal transcript chunk to the selected session log
-/// file. The frontend reduces terminal control sequences before calling this
-/// command so the file follows the text visible in xterm instead of raw PTY IO.
-/// Parent directories must already exist because they come from the native save
-/// dialog.
+/// 向所选录制文件追加一段终端文本。前端已剥离终端控制序列，写入的是 xterm 可见文本而非原始 PTY 数据；
+/// 父目录必须已存在（路径来自原生保存对话框）。
 ///
-/// Files are written through a small pool of cached `File` handles: opening the
-/// file on every 120 ms chunk was the previous bottleneck. Writes go straight
-/// to the OS with no intermediate buffer — a `BufWriter` here previously
-/// swallowed recordings smaller than its 8 KiB buffer because `static` state
-/// never runs destructors, so nothing ever flushed them. The frontend already
-/// batches output into 120 ms / 32 KiB chunks, so each append is a single
-/// zero-copy `write_all` of the request bytes. A file that grows past
-/// [`MAX_RECORDING_BYTES`] is rotated to `<name>.1` before the append.
-/// Disk I/O runs on the blocking pool so slow mounts cannot stall async workers.
+/// 通过缓存的 `File` 句柄池写入并直接落到 OS（曾用 `BufWriter` 时，小于 8 KiB 缓冲的录制内容
+/// 因 `static` 状态不执行析构而永远留在内存中丢失；每次 120 ms 分块开关文件也曾是性能瓶颈）。
+/// 前端已按 120 ms / 32 KiB 批量提交，每次追加直接执行单次 `write_all`。文件超过
+/// [`MAX_RECORDING_BYTES`] 时先轮转为 `<name>.1`。磁盘 I/O 在阻塞线程池执行，避免慢速挂载点卡住异步工作线程。
 #[tauri::command]
 pub async fn session_recording_append(
     request: SessionRecordingAppendRequest,
@@ -127,8 +115,7 @@ pub async fn session_recording_append(
 
 struct RecordingWriter {
     file: File,
-    /// Size of the file as tracked by this writer (starts at the on-disk
-    /// length when the file is opened in append mode).
+    /// 该句柄追踪的文件大小（以追加模式打开时初始化为磁盘上的现有长度）。
     size: u64,
     last_used: Instant,
 }
@@ -231,15 +218,12 @@ fn append_recording(path: &Path, data: &[u8], max_bytes: u64) -> std::io::Result
     Ok(())
 }
 
-/// Renames the current file to `<name>.1` (overwriting any older rotation) and
-/// opens a fresh file so recording continues seamlessly. Writes go straight to
-/// the OS, so there is nothing to flush before the rename; Rust opens files
-/// with `FILE_SHARE_DELETE` on Windows, so renaming the still-open handle is
-/// safe and avoids a close/open race with concurrent appends.
+/// 将当前文件重命名为 `<name>.1`（覆盖旧轮转）并打开新文件继续录制。写入不经过用户态缓冲，
+/// 重命名前无需 flush；Rust 在 Windows 上默认以 `FILE_SHARE_DELETE` 打开文件，
+/// 句柄未关闭时重命名也是安全的。
 fn rotate_recording(path: &Path, entry: &mut RecordingWriter) -> std::io::Result<()> {
     let rotated = rotated_path(path);
-    // Remove the previous rotation first: `rename` does not overwrite an
-    // existing file on every platform (notably older Windows semantics).
+    // 先删除旧轮转文件：并非所有平台（尤其是旧版 Windows 语义）的 rename 都会覆盖已存在的目标。
     match std::fs::remove_file(&rotated) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -268,9 +252,8 @@ async fn choose_recording_file(
     let text_files_label = dialog_label(&request.text_files_label, "Text files");
     let all_files_label = dialog_label(&request.all_files_label, "All files");
 
-    // Use Tauri's dialog plugin instead of a detached PowerShell/WinForms
-    // process so the save panel belongs to this app and inherits native
-    // window integration such as icon, modality, and OS localization.
+    // 用 Tauri 对话框插件而非独立的 PowerShell/WinForms 进程，使保存窗口归属本应用，
+    // 继承图标、模态与系统本地化等原生窗口集成行为。
     let (sender, receiver) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
@@ -387,10 +370,8 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
     }
 
-    /// Regression: appends must be visible on disk immediately, without any
-    /// flush or close. The old `BufWriter` pool kept chunks smaller than 8 KiB
-    /// in memory forever (static state has no destructor), so recordings
-    /// appeared as empty files.
+    /// 回归测试：追加后无需 flush 或关闭即可在磁盘读到内容。旧的 `BufWriter` 池会把小于 8 KiB
+    /// 的分块永远留在内存（`static` 无析构），导致录制文件为空。
     #[test]
     fn appended_content_is_on_disk_without_flush_or_close() {
         let dir = temp_test_dir("immediate");
@@ -410,14 +391,14 @@ mod tests {
 
         append_recording(&path, b"aaaa", max).unwrap();
         append_recording(&path, b"bbbbbb", max).unwrap();
-        // 4 + 6 == 10, not over the limit yet.
+        // 4 + 6 == 10，尚未超过上限。
         assert!(!rotated_path(&path).exists());
 
         append_recording(&path, b"cc", max).unwrap();
         let rotated = fs::read(rotated_path(&path)).unwrap();
         assert_eq!(rotated, b"aaaabbbbbb");
 
-        // The fresh file receives the new chunk.
+        // 新文件接收后续追加的数据块。
         append_recording(&path, &[b'x'; 16 * 1024], u64::MAX).unwrap();
         let current = fs::read(&path).unwrap();
         assert!(current.starts_with(b"cc"));

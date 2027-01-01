@@ -208,7 +208,7 @@ pub(crate) async fn terminal_highlight_schemes_export(
 fn parse_imported_highlight_schemes(raw: &str) -> Result<Vec<RuntimeHighlightScheme>, String> {
     let value: serde_json::Value = serde_json::from_str(raw)
         .map_err(|error| format!("failed to parse highlight schemes JSON: {error}"))?;
-    // Accept both an array of schemes and a single scheme object.
+    // 同时接受方案数组和单个方案对象。
     let items = match value {
         serde_json::Value::Array(items) => items,
         serde_json::Value::Object(_) => vec![value],
@@ -218,9 +218,8 @@ fn parse_imported_highlight_schemes(raw: &str) -> Result<Vec<RuntimeHighlightSch
             )
         }
     };
-    // Import is Postel-style at rule granularity: an invalid rule or scheme
-    // is skipped (with a log line) instead of failing the whole file — the
-    // runtime highlighter ignores invalid rules in exactly the same way.
+    // 导入在规则粒度宽松处理：无效规则或方案跳过并记日志，而不是让整个文件失败——
+    // 运行时高亮器同样忽略无效规则。
     let mut imported = Vec::new();
     let mut skipped_schemes = 0usize;
     let mut skipped_rules = 0usize;
@@ -270,8 +269,8 @@ fn parse_imported_highlight_schemes(raw: &str) -> Result<Vec<RuntimeHighlightSch
     Ok(imported)
 }
 
-/// Import-side scheme shape: missing names get a fallback, and rules stay
-/// raw so a single malformed rule cannot take down its whole scheme.
+/// 导入侧的方案结构：缺省名称使用回退值，规则保留原始 JSON，
+/// 避免单条格式错误的规则拖垮整个方案。
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ImportedHighlightScheme {
@@ -285,8 +284,7 @@ fn default_imported_scheme_name() -> String {
     "Imported".to_string()
 }
 
-/// Import-side rule shape: only the semantically load-bearing fields are
-/// required; `case_sensitive` defaults to false.
+/// 导入侧的规则结构：仅要求语义必需的字段，`case_sensitive` 缺省为 false。
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ImportedHighlightRule {
@@ -326,8 +324,8 @@ fn normalize_imported_highlight_rule(
     })
 }
 
-/// Accepts `#rgb`, `#rgba`, `#rrggbb` and `#rrggbbaa` in any casing (the `#`
-/// prefix is optional) and normalizes to lowercase `#rrggbb`/`#rrggbbaa`.
+/// 接受 `#rgb`、`#rgba`、`#rrggbb`、`#rrggbbaa`（不区分大小写，`#` 前缀可省略），
+/// 统一规范为小写 `#rrggbb`/`#rrggbbaa`。
 fn normalize_hex_color(raw: &str) -> Option<String> {
     let hex = raw.trim().strip_prefix('#').unwrap_or(raw.trim());
     if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -359,8 +357,8 @@ mod tests {
 
     #[test]
     fn import_skips_bad_rules_and_schemes_instead_of_failing() {
-        // One valid rule, one with an unknown matchType, one with a bad
-        // color, one empty-pattern draft, plus a scheme with no valid rules.
+        // 混合输入：1 条有效规则、未知 matchType、非法颜色、空 pattern，
+        // 外加一个无有效规则的方案和一条非对象数据。
         let raw = r##"[
             {
                 "name": "mixed",
@@ -380,10 +378,10 @@ mod tests {
         assert_eq!(schemes[0].rules.len(), 1);
         let rule = &schemes[0].rules[0];
         assert_eq!(rule.pattern, "ERROR");
-        assert_eq!(rule.color, "#ff5555"); // #rgb expanded
-        assert!(!rule.case_sensitive); // missing field defaults to false
+        assert_eq!(rule.color, "#ff5555"); // #rgb 已展开
+        assert!(!rule.case_sensitive); // 缺省字段回退为 false
 
-        // A file with no valid rules at all still fails honestly.
+        // 完全无有效规则的文件仍应报错。
         assert!(parse_imported_highlight_schemes(r#"[{"name":"x","rules":[]}]"#).is_err());
     }
 

@@ -28,8 +28,6 @@ function createBlankRecording() {
   };
 }
 
-// ── session-scoped helpers ──────────────────────────────────────────
-
 function queueAppend(session, path, data) {
   session.recordingWriteQueue = session.recordingWriteQueue
     .catch((previousError) => {
@@ -75,8 +73,6 @@ function scheduleFlush(session) {
     void flushPending(session);
   }, RECORDING_APPEND_FLUSH_MS);
 }
-
-// ── public controller ───────────────────────────────────────────────
 
 export function createWorkspaceRecordingController() {
   /** @type {Map<string, ReturnType<typeof createBlankRecording>>} */

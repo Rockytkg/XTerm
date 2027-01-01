@@ -1,6 +1,5 @@
-//! Pure TFTP wire codec: request parsing, option negotiation (RFC 2347/2348/
-//! 2349/7440), packet encoding/decoding and netascii conversion.  No socket
-//! or filesystem access happens here, so everything is unit-testable.
+//! 纯 TFTP 报文编解码：请求解析、选项协商（RFC 2347/2348/2349/7440）、
+//! 报文编解码与 netascii 转换。不涉及套接字或文件系统访问，便于单元测试。
 
 use std::time::Duration;
 
@@ -9,8 +8,8 @@ use super::error::TransferError;
 pub(super) const TFTP_DEFAULT_BLOCK_SIZE: usize = 512;
 pub(super) const TFTP_MAX_BLOCK_SIZE: usize = 1468;
 pub(super) const TFTP_MAX_WINDOW_SIZE: usize = 64;
-/// Receive buffer: header + largest negotiated block + slack for options.
-/// Also bounds RRQ/WRQ packets, so requests are not size-checked separately.
+/// 接收缓冲区大小：头部 + 最大协商分块 + 选项余量。
+/// 同时限制 RRQ/WRQ 报文长度，因此请求无需单独做长度检查。
 pub(super) const MAX_PACKET_SIZE: usize = 4 + TFTP_MAX_BLOCK_SIZE + 1024;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -41,7 +40,7 @@ pub(super) struct Negotiated {
     pub(super) oack: Vec<(String, String)>,
 }
 
-/// A packet received during an established transfer (i.e. not RRQ/WRQ).
+/// 已建立传输过程中收到的报文（非 RRQ/WRQ）。
 pub(super) enum TransferPacket<'a> {
     Data { block: u16, payload: &'a [u8] },
     Ack(u16),
@@ -65,15 +64,11 @@ pub(super) fn parse_request(packet: &[u8]) -> Result<Request, TransferError> {
             )))
         }
     };
-    // Parsing is deliberately liberal (Postel's law): boot-ROM TFTP clients
-    // routinely emit requests a strict RFC 2347 parser rejects — U-Boot built
-    // with CONFIG_MCAST_TFTP appends a `multicast` option with an EMPTY value
-    // (`multicast\0\0`), other firmware pads the packet with NULs or junk to
-    // a fixed buffer size, or forgets the final NUL.  Strict servers answer
-    // these with ERROR 4 ("malformed request"), which is exactly where
-    // lenient servers like tftpd32 succeed instead.  Parse the leading
-    // NUL-separated fields, allow empty option values, stop at the first
-    // empty option name, and silently ignore any trailing bytes.
+    // 刻意宽松解析（Postel 原则）：boot-ROM TFTP 客户端常发出严格 RFC 2347 解析器
+    // 会拒绝的请求——开启 CONFIG_MCAST_TFTP 的 U-Boot 会附加空值的 `multicast` 选项
+    // （`multicast\0\0`），其它固件会用 NUL 或垃圾字节填充到固定缓冲区长度，或漏掉
+    // 末尾 NUL。严格服务端会回 ERROR 4（报文格式错误），而 tftpd32 等宽松实现能正常
+    // 兼容。这里解析前导 NUL 分隔字段、允许空选项值、遇空选项名即停止，并静默忽略尾部字节。
     let mut fields = packet[2..].split(|byte| *byte == 0);
     let raw = fields.next().unwrap_or_default();
     log::debug!(
@@ -81,7 +76,7 @@ pub(super) fn parse_request(packet: &[u8]) -> Result<Request, TransferError> {
         "tftp.request.filename opcode={opcode:?} raw={raw:02X?} escaped={}",
         raw.escape_ascii()
     );
-    // Some CLI clients include the command terminator. Preserve spaces in real names.
+    // 部分 CLI 客户端会附带命令终止符；仅去掉末尾换行，保留真实文件名中的空格。
     let filename = std::str::from_utf8(raw)
         .map_err(|_| TransferError::illegal("invalid filename"))?
         .trim_end_matches(['\r', '\n']);
@@ -103,15 +98,15 @@ pub(super) fn parse_request(packet: &[u8]) -> Result<Request, TransferError> {
     let mut options: Vec<(String, String)> = Vec::new();
     while let Some(name) = fields.next() {
         if name.is_empty() {
-            break; // NUL padding terminates the option list
+            break; // NUL 填充标志选项列表结束
         }
-        let Some(value) = fields.next() else { break }; // dangling name: ignore
+        let Some(value) = fields.next() else { break }; // 落单的选项名直接忽略
         if !name.iter().all(u8::is_ascii) || !value.iter().all(u8::is_ascii) {
-            continue; // junk tail, not an option pair
+            continue; // 非 ASCII 的垃圾尾部，忽略该选项对
         }
         let key = String::from_utf8_lossy(name).to_ascii_lowercase();
         if options.iter().any(|(existing, _)| existing == &key) {
-            continue; // duplicate option: first one wins
+            continue; // 重复选项以首个值为准
         }
         options.push((key, String::from_utf8_lossy(value).into_owned()));
     }
@@ -123,12 +118,9 @@ pub(super) fn parse_request(packet: &[u8]) -> Result<Request, TransferError> {
     })
 }
 
-/// Builds the OACK answer for the requested RFC 2347 options.  Negotiation
-/// is deliberately lenient (same Postel rationale as `parse_request`): an
-/// option whose value is empty, unparseable or out of range is simply not
-/// acknowledged, so the transfer falls back to RFC 1350 defaults instead of
-/// failing the request outright.  Unknown options are likewise ignored (not
-/// acknowledged), per RFC 2347 §4.
+/// 为请求的 RFC 2347 选项生成 OACK 应答。协商同样刻意宽松（理由同 `parse_request`）：
+/// 选项值为空、无法解析或超出范围时不确认该选项，使传输回退到 RFC 1350 默认值而非直接失败。
+/// 按 RFC 2347 §4，未知选项同样忽略（不确认）。
 pub(super) fn negotiate(request: &Request, transfer_size: u64, read: bool) -> Negotiated {
     let mut block_size = TFTP_DEFAULT_BLOCK_SIZE;
     let mut timeout_seconds = 3u64;
@@ -139,7 +131,7 @@ pub(super) fn negotiate(request: &Request, transfer_size: u64, read: bool) -> Ne
             "blksize" => {
                 if let Ok(value) = value.parse::<usize>() {
                     if (8..=65464).contains(&value) {
-                        // The server may acknowledge a smaller value than requested.
+                        // 服务端可确认小于请求值的块大小。
                         block_size = value.min(TFTP_MAX_BLOCK_SIZE);
                         oack.push(("blksize".to_string(), block_size.to_string()));
                     }
@@ -154,9 +146,8 @@ pub(super) fn negotiate(request: &Request, transfer_size: u64, read: bool) -> Ne
                 }
             }
             "tsize" => {
-                // RFC 2349 reports the octets the client will receive.  On
-                // RRQ the requested value (should be 0) is irrelevant; some
-                // clients send it empty or garbage — answer the size anyway.
+                // RFC 2349 报告的是客户端将接收的字节数。RRQ 中客户端请求的值（应为 0）
+                // 无关紧要，有些客户端会发空值或乱值，这里统一回实际文件大小。
                 if read {
                     oack.push(("tsize".to_string(), transfer_size.to_string()));
                 } else if let Ok(value) = value.parse::<u64>() {
@@ -182,7 +173,7 @@ pub(super) fn negotiate(request: &Request, transfer_size: u64, read: bool) -> Ne
     }
 }
 
-/// The tsize a client announced in its WRQ, if any (0 means unknown).
+/// 客户端在 WRQ 中声明的 tsize（未提供或 0 表示未知）。
 pub(super) fn request_tsize(request: &Request) -> u64 {
     request
         .options
@@ -201,8 +192,7 @@ pub(super) fn decode_transfer_packet(packet: &[u8]) -> Result<TransferPacket<'_>
             block: be16(packet, 2),
             payload: &packet[4..],
         }),
-        // Boot-ROM clients may pad the fixed four-byte ACK to an aligned UDP
-        // payload; trailing bytes carry no meaning, so they are ignored.
+        // boot-ROM 客户端可能将固定 4 字节 ACK 填充到对齐的 UDP 长度；尾部字节无意义，直接忽略。
         4 => Ok(TransferPacket::Ack(be16(packet, 2))),
         5 => {
             if packet.len() < 5 || !packet.ends_with(&[0]) {
@@ -235,7 +225,7 @@ pub(super) fn oack_packet(options: &[(String, String)]) -> Vec<u8> {
 }
 
 pub(super) fn error_packet(code: u16) -> Vec<u8> {
-    // Keep local paths and localized OS errors in the server log only.
+    // 本地路径和本地化系统错误详情只留在服务端日志，不回发给客户端。
     let message = match code {
         1 => "File not found",
         2 => "Access violation",
@@ -251,7 +241,7 @@ pub(super) fn error_packet(code: u16) -> Vec<u8> {
     packet
 }
 
-/// Converts the local file to netascii (RFC 764): LF -> CRLF, CR -> CR NUL.
+/// 将本地数据编码为 netascii（RFC 764）：LF 转为 CRLF，CR 转为 CR NUL。
 pub(super) fn encode_netascii(input: &[u8], output: &mut Vec<u8>) {
     for byte in input {
         match byte {
@@ -262,10 +252,8 @@ pub(super) fn encode_netascii(input: &[u8], output: &mut Vec<u8>) {
     }
 }
 
-/// Converts received netascii back to the local representation, appending to
-/// `output` (a buffer reused across blocks, so the receive path performs no
-/// per-block allocation).  `pending_cr` carries a CR split across two DATA
-/// blocks between calls.
+/// 将收到的 netascii 数据解码回本地字节表示，追加到 `output`（跨分块复用的缓冲区，
+/// 接收路径因此不做逐块内存分配）。`pending_cr` 在两次调用间保存跨 DATA 分块拆开的 CR。
 pub(super) fn decode_netascii_into(input: &[u8], pending_cr: &mut bool, output: &mut Vec<u8>) {
     for byte in input {
         if *pending_cr {
@@ -346,7 +334,7 @@ mod tests {
             TransferPacket::Ack(block) => assert_eq!(block, 7),
             _ => panic!("expected ACK packet"),
         }
-        // Trailing bytes on an ACK (boot-ROM padding) are ignored.
+        // 忽略 ACK 尾部的多余字节（boot-ROM 填充）。
         assert!(matches!(
             decode_transfer_packet(&[0, 4, 0, 7, 1]).unwrap(),
             TransferPacket::Ack(7)
@@ -367,11 +355,11 @@ mod tests {
             }
             _ => panic!("expected ERROR packet"),
         }
-        assert!(decode_transfer_packet(&[0, 5, 0, 1]).is_err()); // missing terminator
-        assert!(decode_transfer_packet(&[0, 5, 0, 1, b'x']).is_err()); // missing terminator
+        assert!(decode_transfer_packet(&[0, 5, 0, 1]).is_err()); // 缺少结束 NUL
+        assert!(decode_transfer_packet(&[0, 5, 0, 1, b'x']).is_err()); // 缺少结束 NUL
     }
 
-    /// Builds the RRQ bytes `00 01 <fields...>` with each field NUL-terminated.
+    /// 构造 RRQ 字节序列 `00 01 <字段...>`，每个字段以 NUL 结尾。
     fn rrq(fields: &[&[u8]]) -> Vec<u8> {
         let mut packet = vec![0, 1];
         for field in fields {
@@ -383,11 +371,9 @@ mod tests {
 
     #[test]
     fn tolerates_uboot_mcast_empty_option_value() {
-        // Regression: U-Boot built with CONFIG_MCAST_TFTP (Marvell switch
-        // boot ROMs, e.g. the egiga driver) appends a `multicast` option with
-        // an EMPTY value (`multicast\0\0`).  Rejecting the empty field made
-        // the server answer ERROR 4 ("malformed request") — the exact failure
-        // those devices show against strict servers while tftpd32 works.
+        // 回归测试：开启 CONFIG_MCAST_TFTP 的 U-Boot（如 Marvell 交换机 egiga 驱动的
+        // boot ROM）会附加空值的 `multicast` 选项（`multicast\0\0`）。拒绝空值会回
+        // ERROR 4（报文格式错误），这正是这些设备对严格服务端失败、而 tftpd32 正常的原因。
         let request = parse_request(&rrq(&[
             b"nos.img",
             b"octet",
@@ -407,30 +393,30 @@ mod tests {
             .oack
             .iter()
             .any(|option| option == &("timeout".into(), "5".into())));
-        // The empty-value option is not acknowledged.
+        // 空值选项不会被确认。
         assert!(!negotiated.oack.iter().any(|(key, _)| key == "multicast"));
     }
 
     #[test]
     fn tolerates_padded_and_unterminated_requests() {
-        // NUL padding to a fixed buffer size.
+        // 填充 NUL 到固定缓冲区长度。
         let mut padded = rrq(&[b"nos.img", b"octet", b"blksize", b"1468"]);
         padded.extend_from_slice(&[0; 200]);
         let request = parse_request(&padded).unwrap();
         assert_eq!(request.filename, "nos.img");
         assert_eq!(request.options.len(), 1);
 
-        // A missing final NUL still parses.
+        // 缺少末尾 NUL 也能正常解析。
         let mut unterminated = rrq(&[b"nos.img", b"octet", b"blksize", b"1468"]);
         unterminated.pop();
         assert_eq!(parse_request(&unterminated).unwrap().options.len(), 1);
 
-        // Trailing garbage after the last field is ignored.
+        // 最后一个字段后的垃圾字节会被忽略。
         let mut junk = rrq(&[b"nos.img", b"octet"]);
         junk.extend_from_slice(&[0xff, 0xfe, 0xfd]);
         assert_eq!(parse_request(&junk).unwrap().filename, "nos.img");
 
-        // Duplicate options keep the first value.
+        // 重复选项保留首个值。
         let request = parse_request(&rrq(&[
             b"nos.img", b"octet", b"blksize", b"1024", b"blksize", b"512",
         ]))
@@ -447,13 +433,13 @@ mod tests {
             b"nos.img",
             b"octet",
             b"blksize",
-            b"7", // below the RFC 2348 minimum of 8
+            b"7", // 低于 RFC 2348 最小值 8
             b"timeout",
-            b"0", // below the RFC 2349 minimum of 1
+            b"0", // 低于 RFC 2349 最小值 1
             b"windowsize",
-            b"99999999", // above the RFC 7440 maximum of 65535
+            b"99999999", // 高于 RFC 7440 最大值 65535
             b"tsize",
-            b"not-a-size", // unparseable
+            b"not-a-size", // 无法解析
         ]))
         .unwrap();
         let negotiated = negotiate(&request, 0, false);
@@ -464,8 +450,7 @@ mod tests {
 
     #[test]
     fn rrq_tsize_is_answered_even_when_the_value_is_not_zero() {
-        // Strictly "RRQ tsize must be zero" is RFC 2349, but real clients
-        // send other values; answer the actual size instead of failing.
+        // RFC 2349 严格规定 RRQ 的 tsize 必须为 0，但真实客户端常发非零值；直接回实际大小而不报错。
         let request = parse_request(&rrq(&[b"nos.img", b"octet", b"tsize", b"99"])).unwrap();
         let negotiated = negotiate(&request, 1234, true);
         assert!(negotiated
@@ -476,12 +461,12 @@ mod tests {
 
     #[test]
     fn still_rejects_unservable_requests() {
-        assert!(parse_request(&[0, 1]).is_err()); // too short for filename + mode
-        assert!(parse_request(&[0, 1, 0, 0]).is_err()); // empty filename
-        assert!(parse_request(&rrq(&[b"nos.img"])).is_err()); // missing mode
-        assert!(parse_request(&rrq(&[b"nos.img", b"mail"])).is_err()); // obsolete mode
+        assert!(parse_request(&[0, 1]).is_err()); // 长度不足以容纳文件名和模式
+        assert!(parse_request(&[0, 1, 0, 0]).is_err()); // 文件名为空
+        assert!(parse_request(&rrq(&[b"nos.img"])).is_err()); // 缺少传输模式
+        assert!(parse_request(&rrq(&[b"nos.img", b"mail"])).is_err()); // 已过时的 mail 模式
         assert!(parse_request(&[0, 9, b'a', 0, b'o', b'c', b't', b'e', b't', 0]).is_err());
-        // Filename contains 0xff, which is not valid netascii.
+        // 文件名包含 0xff，不属于允许的可打印 ASCII 范围。
         assert!(parse_request(&[0, 1, 0xff, 0, b'o', b'c', b't', b'e', b't', 0]).is_err());
     }
 

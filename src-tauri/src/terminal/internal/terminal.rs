@@ -34,9 +34,8 @@ pub(crate) fn spawn_bound_session(
     state: &AppState,
     options: BoundSessionOptions,
 ) -> String {
-    // A saved connection profile is a template and may back multiple terminal
-    // tabs. Reconnect cleanup is scoped to the frontend session/attempt, so a
-    // newly opened backend session must not supersede its siblings here.
+    // 已存连接配置是模板，可同时对应多个终端标签页；重连清理由前端会话/尝试限定范围，
+    // 新打开的后端会话不得在此顶替同配置的其它会话。
     let session_id = crate::ids::new_id();
     state.bind_session_connection(&session_id, &options.connection_id);
     log::trace!(
@@ -613,9 +612,7 @@ pub(crate) fn shutdown_all_sessions<R: tauri::Runtime>(
         }
     }
 
-    // Wait for workers (and, via the closed command channel, their transport
-    // actors) to exit before the final cleanup, with a bounded fallback so
-    // shutdown cannot hang on a stuck session.
+    // 先等工作线程（及经关闭命令通道退出的传输 actor）退出再最终清理，设上限防止关机被卡死会话挂住。
     const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -634,11 +631,8 @@ pub(crate) fn shutdown_all_sessions<R: tauri::Runtime>(
                     .map(|(session_id, _)| session_id.as_str())
                     .collect();
                 log::warn!(target: "terminal.runtime", "timed out waiting for backend sessions to stop: {pending:?}");
-                // The worker owns the transport command sender. If it is
-                // stuck, merely removing the session leaves the transport
-                // actor (and resources such as a serial fd) running forever.
-                // Aborting the worker drops that sender, so each actor sees
-                // a closed command channel and releases its own resources.
+                // 传输命令 sender 归工作线程持有：线程卡死时仅移除会话会让传输 actor 及串口 fd
+                // 等资源永久存活。abort 工作线程可释放 sender，使各 actor 感知命令通道关闭并自行释放资源。
                 for (session_id, session) in &sessions {
                     if !session.worker.is_finished() {
                         log::warn!(

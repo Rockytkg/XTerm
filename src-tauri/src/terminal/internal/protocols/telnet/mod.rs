@@ -73,10 +73,8 @@ struct TelnetReceiveOutcome {
     transport_ready: bool,
 }
 
-/// EOF is a lifecycle signal, not a protocol failure: before the transport is
-/// ready it means negotiation never completed, afterwards it is a normal
-/// close. Keeping it typed avoids matching on error message text at the
-/// transport layer.
+/// EOF 是生命周期信号而非协议错误：传输就绪前表示协商未完成，就绪后则是正常
+/// 关闭。保留独立类型可避免传输层匹配错误消息文本。
 pub(super) enum TelnetReadError {
     RemoteClosed,
     Failed(String),
@@ -260,13 +258,11 @@ impl TelnetState {
             match event {
                 EngineEvent::Data(data) => {
                     if !data.is_empty() {
-                        // Telnet option negotiation is optional. A server that
-                        // starts with application data is already usable even
-                        // if it never acknowledges our startup options.
+                        // Telnet 选项协商是可选的。直接发送应用数据的服务器即使没有
+                        // 确认我们的启动选项也已可用。
                         transport_ready = true;
-                        // A read usually yields exactly one data segment (IAC is
-                        // rare in payloads), so move the first segment and only
-                        // copy when IAC-separated segments must coalesce.
+                        // 一次读取通常只产生一个数据段（负载中 IAC 很少见），因此直接
+                        // 移动首个分段，仅在需要合并多个 IAC 分隔的分段时才拷贝。
                         match &mut received {
                             None => received = Some(data),
                             Some(acc) => acc.extend_from_slice(&data),
@@ -349,8 +345,7 @@ impl TelnetState {
     }
 
     fn ttype_events(&mut self) -> Vec<u8> {
-        // `terminal_types` always holds at least the primary type and the
-        // index advance below keeps it in range, so indexing cannot fail.
+        // `terminal_types` 至少包含主类型且下方索引递增始终保持在界内，因此索引不会越界。
         let terminal_type = &self.terminal_types[self.terminal_type_index];
         if self.terminal_type_index + 1 < self.terminal_types.len() {
             self.terminal_type_index += 1;

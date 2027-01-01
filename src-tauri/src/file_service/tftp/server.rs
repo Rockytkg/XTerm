@@ -1,5 +1,4 @@
-//! TFTP server runtime lifecycle: binding, the accept loop that hands each
-//! RRQ/WRQ to its own session task, and graceful shutdown.
+//! TFTP 服务端运行时生命周期：绑定端口、将每个 RRQ/WRQ 分发给独立会话任务的接收循环，以及优雅停机。
 
 use std::{
     collections::HashSet,
@@ -28,9 +27,8 @@ const TFTP_MAX_SESSIONS: usize = 64;
 const MAX_RECEIVE_FAILURES: u32 = 50;
 const TFTP_TASK_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Identifies an in-flight request so retransmitted RRQ/WRQ packets (clients
-/// resend the request until the first response arrives, RFC 1350) do not
-/// spawn competing sessions for the same transfer.
+/// 标识进行中的请求，避免客户端在收到首个响应前重传的 RRQ/WRQ（RFC 1350）
+/// 为同一传输创建相互竞争的新会话。
 type ActiveRequestKey = (SocketAddr, Opcode, String);
 
 type ActiveRequests = Arc<parking_lot::Mutex<HashSet<ActiveRequestKey>>>;
@@ -189,9 +187,8 @@ async fn accept_loop(
                     Ok(request) => request,
                     Err(error) => {
                         if let super::error::TransferError::Send(code, message) = error {
-                            // The raw bytes go to the log: interop failures
-                            // with boot-ROM clients are otherwise impossible
-                            // to diagnose without a packet capture.
+                            // 原始字节写入日志：没有报文抓取时，boot-ROM 客户端的
+                            // 兼容性问题几乎无法排查。
                             logging::event("tftp.protocol", "tftp.request.rejected")
                                 .field("peer", peer)
                                 .field("error", &message)
@@ -229,8 +226,7 @@ async fn accept_loop(
             }
         }
     }
-    // Sessions observe the shutdown flag through their own watch receivers;
-    // give them a brief window to terminate transfers politely before aborting.
+    // 会话通过各自的 watch 接收端监听停机标志；先给短暂时间优雅结束传输，超时再强制终止。
     let drain = async { while sessions.join_next().await.is_some() {} };
     if timeout(TFTP_TASK_DRAIN_TIMEOUT, drain).await.is_err() {
         logging::event("tftp.runtime", "tftp.sessions.drain_timeout")
@@ -241,12 +237,9 @@ async fn accept_loop(
     }
 }
 
-/// Binds the request socket(s).  A specific bind address uses a single
-/// socket; the wildcard binds one socket per concrete interface address
-/// instead, so every reply is sent from the exact address the client used to
-/// reach the server.  Routing-based source selection picks the wrong
-/// interface on multi-homed hosts (overlapping subnets, virtual adapters),
-/// and the client then never sees the response and keeps retransmitting.
+/// 枚举请求监听所用的本地地址。通配地址按每个具体网卡地址分别绑定监听，使每个应答
+/// 都从客户端访问服务端所用的确切地址发出；否则在多宿主主机（重叠子网、虚拟网卡）上
+/// 按路由选源可能选错源地址，导致客户端收不到响应而持续重传。
 fn local_listener_ips(ipv4: bool) -> Vec<IpAddr> {
     let mut ips: Vec<IpAddr> = match if_addrs::get_if_addrs() {
         Ok(interfaces) => interfaces
@@ -266,7 +259,7 @@ fn local_listener_ips(ipv4: bool) -> Vec<IpAddr> {
     ips
 }
 
-/// Hex-dumps the head of a rejected request packet for the rejection log.
+/// 将被拒绝请求报文的前部转储为十六进制字符串，用于拒绝日志。
 fn packet_preview(packet: &[u8]) -> String {
     use std::fmt::Write;
     let shown = packet.len().min(96);
@@ -363,9 +356,8 @@ mod tests {
         packet
     }
 
-    /// Mirrors the RRQ a U-Boot built with CONFIG_MCAST_TFTP sends (Marvell
-    /// switch boot ROMs): options include an EMPTY `multicast` value, which
-    /// strict RFC 2347 parsers reject with ERROR 4 while tftpd32 accepts.
+    /// 构造开启 CONFIG_MCAST_TFTP 的 U-Boot（如 Marvell 交换机 boot ROM）发出的 RRQ：
+    /// 选项含空值的 `multicast`，严格 RFC 2347 解析器会回 ERROR 4，而 tftpd32 能接受。
     fn uboot_mcast_request_packet(filename: &str) -> Vec<u8> {
         let mut packet = request_packet(1, filename);
         for field in [
@@ -391,15 +383,13 @@ mod tests {
             .expect("client socket failed")
     }
 
-    /// Drives the real accept loop through a full WRQ upload and RRQ download
-    /// over UDP, proving the session TID handoff works end to end.
+    /// 驱动真实接收循环完成一次完整 WRQ 上传与 RRQ 下载（UDP），验证会话 TID 切换端到端可用。
     #[tokio::test]
     async fn upload_and_download_round_trip_over_udp() {
         let directory = std::env::temp_dir().join(format!("xterm-tftp-e2e-{}", ids::new_id()));
         std::fs::create_dir(&directory).unwrap();
-        // The runtime stores a canonicalized root; path validation compares
-        // against it, so the test must use the canonical form too (Windows
-        // canonicalize returns verbatim \\?\ paths).
+        // 运行时存储的是规范化后的根目录，路径校验会与之比较，因此测试也必须使用
+        // 规范化路径（Windows 的 canonicalize 会返回 `\\?\` 前缀路径）。
         let directory = std::fs::canonicalize(&directory).unwrap();
         let download_payload: Vec<u8> = (0..1500u32).map(|value| (value % 251) as u8).collect();
         std::fs::write(directory.join("seed.bin"), &download_payload).unwrap();
@@ -436,7 +426,7 @@ mod tests {
             assert_eq!(&buffer[..size], expected);
         }
 
-        // --- WRQ upload ---
+        // WRQ 上传
         client
             .send_to(&request_packet(2, "upload.bin"), listen_addr)
             .await
@@ -453,8 +443,7 @@ mod tests {
             "server must answer from a new transfer ID (ephemeral port)"
         );
 
-        // A retransmitted WRQ (client never saw ACK(0)) must not spawn a
-        // competing session; the existing session retransmits on its own.
+        // 重传的 WRQ（客户端未收到 ACK(0)）不得创建竞争会话；由既有会话自行重传。
         client
             .send_to(&request_packet(2, "upload.bin"), listen_addr)
             .await
@@ -474,7 +463,7 @@ mod tests {
         let (size, _) = recv_packet(&client, &mut buffer).await;
         assert_eq!(&buffer[..size], &[0, 4, 0, 1], "final DATA must be ACKed");
 
-        // The upload commits asynchronously; poll briefly for the rename.
+        // 上传在后台异步提交，短暂轮询等待重命名完成。
         let committed = directory.join("upload.bin");
         for _ in 0..50 {
             if committed.exists() {
@@ -484,7 +473,7 @@ mod tests {
         }
         assert_eq!(std::fs::read(&committed).unwrap(), upload_payload);
 
-        // --- RRQ download ---
+        // RRQ 下载
         client
             .send_to(&request_packet(1, "seed.bin\r\n"), listen_addr)
             .await
@@ -510,13 +499,11 @@ mod tests {
         }
         assert_eq!(received, download_payload);
 
-        // --- RRQ download with U-Boot-style option negotiation ---
-        // Regression: the empty-valued `multicast` option used to be rejected
-        // with ERROR 4 ("malformed request"), breaking boot-ROM upgrades.
+        // 携带 U-Boot 风格选项协商的 RRQ 下载
+        // 回归测试：空值 `multicast` 选项曾被拒绝并回 ERROR 4（报文格式错误），导致 boot ROM 升级失败。
         //
-        // Wait for the first download's session to retire its request key;
-        // otherwise this RRQ — same peer, opcode and filename — is
-        // deduplicated as a retransmission of the finished transfer.
+        // 先等第一个下载会话释放请求键；否则本次 RRQ 与上一传输的源地址、操作码和文件名相同，
+        // 会被当作已完成传输的重传请求去重丢弃。
         for _ in 0..50 {
             if active_requests.lock().is_empty() {
                 break;

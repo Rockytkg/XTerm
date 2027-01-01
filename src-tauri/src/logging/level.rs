@@ -6,10 +6,8 @@ use crate::storage::{SettingsRepository, Store};
 
 pub(crate) const DEFAULT_LOG_LEVEL: LevelFilter = LevelFilter::Info;
 
-/// Runtime log level shared between the Tauri command and the file-target
-/// filter. `log::set_max_level` gates records at the call site; this value
-/// additionally drives per-crate clamping inside the daily-file dispatch,
-/// which the plugin cannot rebuild after startup.
+/// Tauri 命令与文件 target 过滤器共享的运行时日志级别。`log::set_max_level` 在调用点拦截记录；
+/// 该值额外驱动按日文件分发内的按 crate 级别钳制（插件的过滤器在启动后无法重建）。
 static ACTIVE_LEVEL: AtomicUsize = AtomicUsize::new(DEFAULT_LOG_LEVEL as usize);
 
 pub fn active_level() -> LevelFilter {
@@ -27,8 +25,7 @@ pub fn set_active_level(level: LevelFilter) {
     ACTIVE_LEVEL.store(level as usize, Ordering::Relaxed);
 }
 
-/// Parses a persisted or user-supplied level name; "warning" is accepted as
-/// an alias for "warn".
+/// 解析持久化或用户传入的级别名称；接受 `warning` 作为 `warn` 的别名。
 pub(crate) fn parse_log_level(value: &str) -> Result<LevelFilter, String> {
     match value.trim().to_ascii_lowercase().as_str() {
         "error" => Ok(LevelFilter::Error),
@@ -40,7 +37,7 @@ pub(crate) fn parse_log_level(value: &str) -> Result<LevelFilter, String> {
     }
 }
 
-/// Canonical lowercase name used for persistence and the frontend.
+/// 用于持久化和前端的标准小写名称。
 pub(crate) fn log_level_name(level: LevelFilter) -> &'static str {
     match level {
         LevelFilter::Off => "off",

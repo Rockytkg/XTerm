@@ -1,10 +1,6 @@
 @use "mixins" as *;
 
 @layer components {
-  /* =============================================
-     Workspace Sidebar — Shell, Session, Performance, Proxy, File Service
-     ============================================= */
-
   // 窄/矮容器下共享的紧凑间距
   @mixin performance-sidebar-compact {
     .workspace-sidebar-pane-performance {

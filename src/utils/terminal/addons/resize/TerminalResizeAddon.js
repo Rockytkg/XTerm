@@ -24,9 +24,8 @@ function readMountContentSize(mount) {
 
 function proposeGeometry(terminal, mount) {
   if (!terminal?.element) return undefined;
-  // Xterm 6 exposes renderer dimensions as a supported public API. Reading
-  // `_core._renderService` bypassed the library contract and broke whenever
-  // the renderer implementation changed.
+  // Xterm 6 已把渲染尺寸作为公开 API 暴露；读取 `_core._renderService` 绕过了库契约，
+  // 渲染器实现一变就会失效。
   const cellWidth = terminal.dimensions?.css?.cell?.width ?? 0;
   const cellHeight = terminal.dimensions?.css?.cell?.height ?? 0;
   if (cellWidth === 0 || cellHeight === 0) return undefined;
@@ -223,10 +222,8 @@ export class TerminalResizeAddon {
     }
 
     this._lastObservedSize = size;
-    // Pixel-only backend synchronization is valid only when the mount itself
-    // changed size. Scheduled refits can also come from renderer/DOM state
-    // changes (for example scrollbar idle styling) and must not resize the
-    // remote PTY when cols/rows remain unchanged.
+    // 仅像素级的后端同步只在挂载容器尺寸变化时才合理。计划重排也可能源于渲染器/DOM
+    // 状态变化（如滚动条闲置样式），cols/rows 未变时不能因此调整远端 PTY 尺寸。
     this._pendingPixelBackendSync = true;
     this.scheduleFit();
   }

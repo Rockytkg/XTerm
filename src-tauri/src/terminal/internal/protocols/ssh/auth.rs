@@ -16,8 +16,7 @@ pub(super) fn resolve_ssh_auth(
     state: &AppState,
     request: &ResolvedConnection,
 ) -> Result<SshAuth, String> {
-    // Inline credentials (deep-link or credential-prompt retry) take priority
-    // over saved ones; an explicit empty password is passed through as-is.
+    // 内联凭据（deep-link 或凭据弹窗重试）优先于已保存凭据；显式空密码原样传入。
     if let Some(password) = request.inline_password.as_deref() {
         return Ok(SshAuth::Password(password.to_string()));
     }
@@ -32,7 +31,7 @@ pub(super) fn resolve_ssh_auth(
         });
     }
 
-    // Fall back to saved credential lookup.
+    // 回退到已保存凭据查询。
     let Some(credential_id) = request
         .saved_credential_id
         .as_deref()

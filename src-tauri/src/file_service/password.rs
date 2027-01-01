@@ -1,9 +1,7 @@
-//! File service password storage.
+//! 文件服务口令存储。
 //!
-//! The built-in FTP/TFTP/SFTP servers authenticate with a service password
-//! that must be retrievable (it is a server-side shared secret, not a client
-//! credential), so it lives in the OS credential vault as a plain keyring
-//! entry instead of the redb settings table.
+//! 内置 FTP/TFTP/SFTP 服务端用于认证的口令必须可检索（属于服务端共享秘密而非客户端凭证），
+//! 因此作为普通条目存入系统凭证库（keyring），而非 redb 配置表。
 
 use keyring::Error;
 
@@ -12,8 +10,7 @@ use crate::credentials::keyring_entry;
 const FILE_SERVICE_PASSWORD_ACCOUNT: &str = "file-service-password";
 pub(crate) const DEFAULT_FILE_SERVICE_PASSWORD: &str = "admin";
 
-/// Secret backend used by the file service password. Abstracted so the
-/// password logic is testable without a real OS credential vault.
+/// 文件服务口令的后端存储抽象，便于在不依赖真实系统凭证库的情况下测试口令逻辑。
 pub(crate) trait PasswordVault {
     fn read(&self) -> Result<Option<String>, String>;
     fn write(&self, password: &str) -> Result<(), String>;
@@ -48,9 +45,8 @@ impl PasswordVault for KeyringPasswordVault {
     }
 }
 
-/// Resolves the effective file service password: the keyring entry when
-/// present, otherwise the built-in default. Blocking D-Bus call; run via
-/// `spawn_blocking` on first use rather than on the window-creation thread.
+/// 解析生效的文件服务口令：keyring 中存在则使用，否则回退到内置默认口令。
+/// 含阻塞式 D-Bus 调用，应在首次使用时通过 `spawn_blocking` 执行，避免阻塞窗口创建线程。
 pub(crate) fn resolve_password(vault: &impl PasswordVault) -> String {
     match vault.read() {
         Ok(Some(password)) => password,
@@ -71,8 +67,7 @@ pub(super) async fn store(password: String) -> Result<String, String> {
         .map_err(|error| error.to_string())?
 }
 
-/// Stores a new file service password in the keyring. An empty password
-/// resets the service to the built-in default and removes the keyring entry.
+/// 将新口令写入 keyring；空口令表示重置为内置默认口令并删除 keyring 条目。
 pub(crate) fn set_password(vault: &impl PasswordVault, password: &str) -> Result<String, String> {
     if password.is_empty() {
         vault.delete()?;

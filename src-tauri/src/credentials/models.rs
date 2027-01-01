@@ -69,8 +69,7 @@ impl CredentialSecret {
     }
 }
 
-/// Create payload for a credential. `CredentialUpdateInput` reuses these
-/// fields verbatim and adds the `id` of the record being replaced.
+/// 新建凭证的请求载荷。`CredentialUpdateInput` 通过 `#[serde(flatten)]` 复用这些字段并额外携带记录 `id`。
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CredentialCreateInput {

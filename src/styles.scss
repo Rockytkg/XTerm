@@ -60,7 +60,7 @@
     inset: 0;
     background: var(--overlay-bg);
 
-    /* WKWebView / old WebKitGTK need the prefixed blur; unprefixed follows. */
+    /* WKWebView 与旧版 WebKitGTK 需要带前缀的模糊属性，随后声明标准属性 */
     /* stylelint-disable-next-line property-no-vendor-prefix */
     -webkit-backdrop-filter: blur(4px);
     backdrop-filter: blur(4px);
@@ -880,10 +880,6 @@
     background: var(--accent-light);
     color: var(--accent);
   }
-
-  /* =============================================
-     Responsive — Container Query Overrides
-     ============================================= */
 
   @container credentials-view (max-width: 860px) {
     .relationship-toolbar {

@@ -15,9 +15,8 @@ use crate::{
     storage::repository::SettingsRepository,
 };
 
-/// Shared, hot-updatable authentication secrets for the running FTP/SFTP
-/// servers. The runtimes hold a clone of this handle so `set_password` can
-/// update authentication without restarting the listener.
+/// 运行中的 FTP/SFTP 服务端共享、可热更新的认证口令句柄。运行时持有该句柄的克隆，
+/// `set_password` 因此无需重启监听器即可更新认证口令。
 pub(crate) type SharedPassword = Arc<parking_lot::RwLock<String>>;
 
 pub(crate) struct FileServiceManager {
@@ -154,17 +153,15 @@ impl<'a> FileServiceService<'a> {
         self.ensure_password_loaded().await;
         let mut config = self.config();
         config.username = username;
-        // An empty password keeps the current one; a non-empty password is
-        // stored in the keyring, never in redb.
+        // 空口令保留当前口令；非空口令只写入 keyring，绝不写入 redb。
         if !password.is_empty() {
             config.password = password::store(password).await?;
         }
         self.apply_or_save(config).await
     }
 
-    /// Stores the file service password in the OS credential vault and
-    /// hot-updates the running server's authentication without a restart.
-    /// An empty password resets the service to the built-in default.
+    /// 将文件服务口令存入系统凭证库，并热更新运行中服务的认证口令（无需重启）。
+    /// 空口令将服务重置为内置默认口令。
     pub(crate) async fn set_password(
         &self,
         new_password: String,

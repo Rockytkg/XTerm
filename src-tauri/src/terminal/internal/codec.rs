@@ -10,8 +10,8 @@ use crate::terminal::internal::core::{
     SERIAL_MIN_DETECT_BYTES,
 };
 
-/// Confidence reported for a buffer that is valid UTF-8 except for a
-/// truncated tail character (stream chunking artifact, not real content).
+/// 缓冲区除末尾一个被截断的字符外均为合法 UTF-8 时上报的置信度
+/// （属于流分块造成的截断，而非真实内容错误）。
 const UTF8_PREFIX_CONFIDENCE: f32 = 0.86;
 
 /// 候选评分分差小于该值视为近平局：GBK/Big5 互解都落在合法 CJK 区块，
@@ -22,18 +22,16 @@ const DETECTION_ARBITRATION_MIN_BYTES: usize = 8;
 
 const TRZSZ_TRIGGER_BYTES: &[u8] = b"::TRZSZ:TRANSFER:";
 
-/// How a decode pass should populate `ConnectionReadResult.raw_bytes`. The
-/// caller derives the mode from the delivery state so raw bytes are only
-/// copied when the replay cache would actually keep them; anything else would
-/// be copied here and discarded by `push_cached_output` in the same pass.
+/// 单次解码应如何填充 `ConnectionReadResult.raw_bytes`。调用方根据投递状态
+/// 推导模式，只在回放缓存确实会保留原始字节时才复制；否则这里复制后也会在
+/// 同一轮被 `push_cached_output` 丢弃。
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum RawBytesMode {
-    /// Transport cannot deliver raw bytes: never copy.
+    /// 传输不支持原始字节投递：从不复制。
     Disabled,
-    /// Raw channel is armed: preserve every delivered byte.
+    /// raw 通道已武装：保留所有投递字节。
     Armed,
-    /// Raw channel idle: preserve the chunk only when it carries the trzsz
-    /// trigger, so the transfer protocol can still auto-arm.
+    /// raw 通道空闲：仅当块携带 trzsz 触发序列时保留，使传输协议仍能自动武装。
     Detect,
 }
 
@@ -262,22 +260,20 @@ fn decode_chunk(
     }
 }
 
-/// The winning detection candidate's decode, kept so the delivery pass can
-/// reuse it instead of transcoding the same bytes a second time.
+/// 胜选检测候选的解码结果，保留下来供投递阶段复用，避免对同一批字节二次转码。
 struct ScoredDecode {
     text: String,
     had_errors: bool,
-    /// Length of the byte sample this text was decoded from.
+    /// 该文本解码所依据的字节样本长度。
     sample_len: usize,
 }
 
-/// Decodes the longest complete-character prefix of `undecoded`. Returns
-/// `(text, consumed_len, had_non_ascii, had_errors)`, or `None` when the
-/// buffer ends (or starts) mid-character and nothing can be emitted yet.
+/// 解码 `undecoded` 中最长的完整字符前缀。返回
+/// `(text, consumed_len, had_non_ascii, had_errors)`；当缓冲区末尾（或开头）
+/// 落在字符中间、暂无可输出内容时返回 `None`。
 ///
-/// `predecoded` is reused only when it covers exactly `undecoded` (same sample
-/// length and no torn tail trimmed off); `encoding.decode` is deterministic,
-/// so the reused text is byte-identical to a fresh decode of the same slice.
+/// 仅当 `predecoded` 恰好覆盖整个 `undecoded`（样本长度相同且未裁掉撕裂尾部）
+/// 时才复用；`encoding.decode` 是确定性的，复用文本与对该切片重新解码逐字节一致。
 fn decode_complete_chunk(
     undecoded: &[u8],
     encoding: &'static Encoding,
@@ -363,8 +359,7 @@ fn clear_detected_encoding(codec: &mut CodecState) {
     codec.detection_history.clear();
 }
 
-/// Buffer holds only a truncated tail character: emit nothing yet but keep
-/// waiting for the rest of the character.
+/// 缓冲区只含一个被截断的尾部字符：暂不输出，继续等待该字符的其余字节。
 fn empty_utf8_hold_result() -> ConnectionReadResult {
     ConnectionReadResult {
         data: String::new(),
@@ -374,8 +369,8 @@ fn empty_utf8_hold_result() -> ConnectionReadResult {
     }
 }
 
-/// Returns the valid prefix when the only UTF-8 error is a truncated tail.
-/// Invalid interior bytes remain eligible for legacy-encoding detection.
+/// 当唯一的 UTF-8 错误是尾部截断时，返回合法前缀。
+/// 内部含非法字节的情况仍留给 legacy 编码检测处理。
 fn split_truncated_utf8_prefix(bytes: &[u8], error: std::str::Utf8Error) -> Option<(&str, usize)> {
     if error.error_len().is_some() {
         return None;
@@ -418,7 +413,7 @@ fn precheck_utf8(
 
     match std::str::from_utf8(bytes) {
         Ok(text) => {
-            // Keep the existing ASCII fast path and its fixed confidence.
+            // 保留现有 ASCII 快路径及其固定置信度。
             if text.is_ascii() {
                 return PrecheckUtf8::Delivered(ConnectionReadResult {
                     data: text.to_owned(),
@@ -602,8 +597,7 @@ enum CodecEncodingKind {
 }
 
 fn codec_encoding_kind(encoding: &'static Encoding) -> CodecEncodingKind {
-    // `Encoding` equality is a pointer comparison against the encoding_rs
-    // statics, so this never touches name strings.
+    // `Encoding` 的相等比较是与 encoding_rs 静态实例的指针比较，不涉及名称字符串。
     if encoding == UTF_8 {
         CodecEncodingKind::Utf8
     } else if encoding == GBK || encoding == GB18030 {
@@ -995,8 +989,7 @@ pub(super) fn complete_prefix_len(bytes: &[u8], encoding: &'static Encoding) -> 
     }
 
     match codec_encoding_kind(encoding) {
-        // GBK double-byte sequences are valid GB18030 sequences, so one
-        // width function covers both Chinese encodings.
+        // GBK 双字节序列都是合法的 GB18030 序列，因此两种中文编码共用一个宽度函数。
         CodecEncodingKind::Chinese => complete_legacy_prefix_len(bytes, gb18030_char_width),
         CodecEncodingKind::Big5 => complete_legacy_prefix_len(bytes, big5_char_width),
         CodecEncodingKind::ShiftJis => complete_legacy_prefix_len(bytes, shift_jis_char_width),
@@ -1018,9 +1011,8 @@ pub(super) fn complete_utf8_prefix_len(bytes: &[u8]) -> usize {
     }
 }
 
-/// Length of the longest prefix that ends on a character boundary for a
-/// legacy multibyte encoding. A truncated tail character (width 0) stops the
-/// scan so the tail stays buffered until the rest of the character arrives.
+/// legacy 多字节编码下结束于字符边界的最长前缀长度。遇到截断的尾部字符
+/// （宽度为 0）即停止扫描，使尾部留在缓冲中等待其余字节到达。
 fn complete_legacy_prefix_len(bytes: &[u8], char_width: fn(&[u8], usize) -> usize) -> usize {
     let mut index = 0;
     while index < bytes.len() {
@@ -1149,14 +1141,12 @@ pub(super) fn encode_for_backend(text: String, codec: &CodecState) -> Vec<u8> {
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum SerialPromptKind {
     None,
-    /// The prompt line contains only marker characters (`>`, `#`, `$`, `%`,
-    /// `=>`, `>>>`, `<>`). A wrong-baud UART can occasionally emit a lone
-    /// printable byte, so one occurrence is weak evidence; the probe layer
-    /// confirms it with repeated wake-up rounds.
+    /// 提示符行只含标记字符（`>`、`#`、`$`、`%`、`=>`、`>>>`、`<>`）。
+    /// 错误波特率的 UART 偶尔会吐出单个可打印字节，因此单次出现只是弱证据；
+    /// 由探测层通过多轮唤醒确认。
     Bare,
-    /// The prompt line carries a hostname or login label (`P>`, `router#`,
-    /// `login:`). The surrounding text makes it distinctive enough to stand
-    /// on its own.
+    /// 提示符行带有主机名或登录标签（`P>`、`router#`、`login:`）。
+    /// 周围文本使其具有足够辨识度，可独立成立。
     Named,
 }
 
@@ -1164,10 +1154,9 @@ pub(super) enum SerialPromptKind {
 pub(super) struct SerialSampleQuality {
     pub(super) confidence: f32,
     pub(super) strong_evidence: bool,
-    /// Prompt evidence stays separate from `strong_evidence`: a two-byte
-    /// hostname prompt (`P>`) is meaningful on its own even though it is
-    /// below every length-based text heuristic, while a bare marker is only
-    /// weak evidence that needs repeated confirmation.
+    /// 提示符证据与 `strong_evidence` 分开记录：两字节主机名提示符（`P>`）
+    /// 虽低于所有按长度设定的文本启发阈值，但本身已有意义；裸标记则只是
+    /// 需要反复确认的弱证据。
     pub(super) prompt: SerialPromptKind,
 }
 
@@ -1246,9 +1235,8 @@ pub(super) fn analyze_serial_sample(sample: &[u8], encoding: Option<&str>) -> Se
     let newline_evidence = decoded.data.contains('\n') || decoded.data.contains('\r');
     let meaningful_chars = chars.saturating_sub(replacement + bad_control);
     let printable_ratio = printable as f32 / chars as f32;
-    // A bare marker is deliberately not strong evidence: on its own it is
-    // indistinguishable from a stray printable byte at a wrong baud. It only
-    // becomes conclusive after several causal wake-up rounds.
+    // 裸标记刻意不算强证据：单独出现时与错误波特率下的零散可打印字节无法区分，
+    // 只有经过多轮有因果关联的唤醒后才具结论性。
     let strong_evidence = prompt == SerialPromptKind::Named
         || device_evidence
         || ansi_evidence
@@ -1278,10 +1266,8 @@ pub(super) fn analyze_serial_sample(sample: &[u8], encoding: Option<&str>) -> Se
         - (bad_control as f32 / chars as f32) * 0.55
         - (bad_bytes as f32 / sample.len() as f32) * 0.55;
 
-    // A sample that is nothing but the marker (possibly wrapped in line
-    // breaks or one pair of angle brackets) is weak evidence: cap it below
-    // the standalone reliability threshold and let the probe layer confirm
-    // it with repeated wake-ups.
+    // 只含标记的样本（可能被换行符或一对尖括号包住）属于弱证据：
+    // 分数封顶在独立可靠阈值之下，交由探测层用多轮唤醒确认。
     let bare_prompt_only = prompt == SerialPromptKind::Bare
         && decoded.data.chars().all(|ch| {
             ch.is_whitespace() || is_bare_prompt_char(ch) || matches!(ch, '\u{0}' | '\u{7}' | '<')
@@ -1291,8 +1277,8 @@ pub(super) fn analyze_serial_sample(sample: &[u8], encoding: Option<&str>) -> Se
     } else if sample.len() < SERIAL_MIN_DETECT_BYTES && !prompt_evidence {
         score = score.min(0.35);
     } else if !has_text_structure && sample.len() < 32 {
-        // A short run of printable bytes is common at a wrong baud. Require
-        // prompt/line/ANSI structure or a longer independent text sample.
+        // 错误波特率下常出现一小段可打印字节，因此要求具备提示符/换行/ANSI 结构
+        // 或更长的独立文本样本。
         score = score.min(0.48);
     }
 
@@ -1307,9 +1293,8 @@ fn is_terminal_char(ch: char) -> bool {
     !ch.is_control() || is_allowed_terminal_control(ch)
 }
 
-/// Structural characters that appear in real console output (prompts, line
-/// breaks, ANSI escapes). Shared by both scoring paths so they weigh the same
-/// evidence.
+/// 真实控制台输出中的结构字符（提示符、换行、ANSI 转义）。
+/// 两条评分路径共用，保证对同一证据的权重一致。
 fn is_terminal_marker_char(ch: char) -> bool {
     matches!(
         ch,
@@ -1351,10 +1336,8 @@ fn classify_serial_prompt(text: &str) -> SerialPromptKind {
         body_ascii_chars >= 1
     } else {
         match line.chars().next_back() {
-            // A one-character hostname ("P>", "p#") is a valid console
-            // prompt. The body must contain ASCII: a lone decoded CJK
-            // character followed by `>` is far more likely to be wrong-baud
-            // byte noise than a hostname.
+            // 单字符主机名（"P>"、"p#"）是合法控制台提示符。主体必须含 ASCII：
+            // 单个 CJK 字符后接 `>` 更可能是错误波特率下的字节噪声而非主机名。
             Some('>' | '#' | '$' | '%') => {
                 if body.chars().count() == 1 {
                     body_ascii_chars == 1
@@ -1375,8 +1358,8 @@ fn classify_serial_prompt(text: &str) -> SerialPromptKind {
 }
 
 fn is_bare_prompt_line(line: &str) -> bool {
-    // `<>`-wrapped lines belong to the `<host>` prompt family; a bare `<>`
-    // is an empty hostname. Strip one wrapper before checking marker content.
+    // 尖括号包裹的行属于 `<host>` 提示符家族；裸 `<>` 是空主机名。
+    // 先剥掉一层包裹再检查标记内容。
     if let Some(inner) = line
         .strip_prefix('<')
         .and_then(|rest| rest.strip_suffix('>'))
@@ -1399,8 +1382,8 @@ fn looks_like_login_prompt(lower: &str) -> bool {
 }
 
 fn looks_like_network_device_console(lower: &str) -> bool {
-    // "login:" style prompts are covered by looks_like_login_prompt; keeping a
-    // bare "login" here would double-count the same evidence.
+    // "login:" 类提示符已由 looks_like_login_prompt 覆盖；此处再保留裸 "login"
+    // 会重复计算同一证据。
     [
         "console",
         "user access verification",
@@ -1531,9 +1514,8 @@ mod tests {
 
     #[test]
     fn detection_winning_decode_is_reused_for_delivery() {
-        // The detection pass scores each candidate with a full decode; the
-        // winning text must be byte-identical to a direct encoding_rs decode,
-        // which is what the delivery path would produce without reuse.
+        // 检测阶段对每个候选做完整解码评分；胜选文本必须与直接用 encoding_rs
+        // 解码的结果逐字节一致，也就是投递路径不复用时会产生的结果。
         let mut codec = CodecState::new(None, true);
         let sample = "中文命令提示> 中文命令提示# 中文命令提示$ 中文命令提示: 中文命令提示> 中文命令提示# 中文命令提示$ 中文命令提示:";
         let (encoded, _, _) = Encoding::for_label(b"gbk").expect("gbk").encode(sample);
@@ -1568,8 +1550,7 @@ mod tests {
 
     #[test]
     fn oversized_sample_falls_back_to_fresh_decode() {
-        // Chunks larger than the detection window score only a prefix,
-        // so the delivery pass must decode the full chunk itself.
+        // 超过检测窗口的块只对前缀评分，因此投递阶段必须自行解码整块。
         let mut codec = CodecState::new(None, true);
         let sample = "状态正常接口已连接".repeat(600);
         let (encoded, _, _) = Encoding::for_label(b"gb18030")
@@ -1604,8 +1585,7 @@ mod tests {
     #[test]
     fn valid_utf8_sample_window_preserves_detection_confidence() {
         let mut codec = CodecState::new(None, true);
-        // The ASCII suffix makes the 4096-byte detector window start on a
-        // character boundary, exercising the same bounded sample as before.
+        // ASCII 后缀使 4096 字节的检测窗口起点落在字符边界上，覆盖与之前相同的有界样本。
         let sample = format!("{}x", "中文".repeat(850));
         let bytes = sample.as_bytes();
         let (_, expected_confidence) = select_detected_encoding(bytes);
@@ -1831,8 +1811,7 @@ mod tests {
                 quality.strong_evidence,
                 "expected strong evidence for {sample:?}"
             );
-            // Two-byte prompts must clear the reliability threshold without
-            // being capped like unstructured short printable noise.
+            // 两字节提示符必须能达到可靠阈值，不能像无结构的短可打印噪声那样被封顶。
             assert!(
                 quality.confidence >= 0.52,
                 "expected reliable confidence for {sample:?}, got {}",
@@ -1876,9 +1855,8 @@ mod tests {
 
     #[test]
     fn decoded_cjk_noise_is_not_a_prompt_body() {
-        // GBK "你" + '>' decodes to one CJK alphanumeric followed by the
-        // marker. Hostnames are ASCII, so this must not pass as a one-letter
-        // hostname prompt produced by wrong-baud byte noise.
+        // GBK "你" + '>' 解码为一个 CJK 字母数字字符加标记。主机名是 ASCII，
+        // 这不能算作单字母主机名提示符（否则就是误判了错误波特率产生的字节噪声）。
         let quality = analyze_serial_sample(&[0xc4, 0xe3, b'>'], Some("gbk"));
         assert_eq!(quality.prompt, SerialPromptKind::None);
         assert!(!quality.strong_evidence);
@@ -1887,9 +1865,8 @@ mod tests {
 
     #[test]
     fn prompt_padding_is_ignored_but_noise_stays_unreliable() {
-        // Leading padding must not hide a real prompt, but the noise penalty
-        // keeps it below the standalone reliability threshold; the probe layer
-        // then asks for a clean confirmation round.
+        // 前导填充不能掩盖真实提示符，但噪声惩罚会让分数低于独立可靠阈值；
+        // 随后由探测层要求一轮干净的确认。
         let padded = analyze_serial_sample(b"\x00\x00P>", None);
         assert_eq!(padded.prompt, SerialPromptKind::Named);
         assert!(padded.confidence < 0.52);
@@ -1918,9 +1895,8 @@ mod tests {
 
     #[test]
     fn duplicated_bit_garbage_from_mismatched_baud_is_not_prompt_evidence() {
-        // `P>` on the wire decoded at 2x/4x baud yields bytes with duplicated
-        // bit pairs (0xfe/0xfc/0xa0...). None of them form a prompt or
-        // structured text, so a wrong rate must not be accepted.
+        // 线上的 `P>` 在 2 倍/4 倍波特率下解码会产生比特对重复的字节（0xfe/0xfc/0xa0…）。
+        // 这些都不构成提示符或结构化文本，因此不能误接受错误波特率。
         for sample in [[0xfe_u8, 0xfc], [0xa0, 0xfe], [0x00, 0xff], [0x80, 0xfc]] {
             let quality = analyze_serial_sample(&sample, None);
             assert_eq!(

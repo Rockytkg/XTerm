@@ -18,8 +18,7 @@ pub(super) const DATA_DIR_NAME: &str = "data";
 pub(super) const DATABASE_DIR_NAME: &str = "database";
 pub(super) const LOG_DIR_NAME: &str = "logs";
 
-/// Tauri identifier from `tauri.conf.json`; names the per-user data folder
-/// used when the executable directory cannot hold app data.
+/// 与 `tauri.conf.json` 一致的应用标识，用作可执行文件目录不可写时的用户级数据目录名。
 const APP_IDENTIFIER: &str = "com.liushicong.xterm";
 
 impl AppPaths {
@@ -119,10 +118,8 @@ fn install_dir_from_exe_dir(exe_dir: PathBuf) -> PathBuf {
     exe_dir
 }
 
-/// Directory that anchors `data/` (database, logs, `paths.json`). Defaults
-/// to the executable directory so Windows installs stay portable; falls back
-/// to the OS per-user data directory when the executable directory is not
-/// writable (system-wide Linux installs, read-only macOS .app bundles).
+/// `data/`（数据库、日志、`paths.json`）所在的基准目录。默认取可执行文件目录以保持 Windows
+/// 便携性；目录不可写时（Linux 系统级安装、macOS 只读 .app 包）回退到系统用户数据目录。
 pub(crate) fn base_dir_for(install_dir: &Path) -> PathBuf {
     if data_anchor_is_writable(install_dir) {
         return install_dir.to_path_buf();
@@ -133,9 +130,8 @@ pub(crate) fn base_dir_for(install_dir: &Path) -> PathBuf {
     install_dir.to_path_buf()
 }
 
-/// Best-effort base directory for code that runs before `AppPaths` exists
-/// (emergency startup logging). Never fails while an OS data directory or
-/// the executable directory can be resolved.
+/// 供 `AppPaths` 初始化前代码（启动应急日志）使用的兜底基准目录；
+/// 只要能解析系统数据目录或可执行文件目录就不会失败。
 pub(crate) fn fallback_base_dir() -> Option<PathBuf> {
     match resolve_install_dir() {
         Ok(install_dir) => Some(base_dir_for(&install_dir)),

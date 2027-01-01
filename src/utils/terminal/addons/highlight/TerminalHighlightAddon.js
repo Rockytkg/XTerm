@@ -74,11 +74,9 @@ export class TerminalHighlightAddon {
     if (this._subscriptions.length > 0) return;
 
     const terminal = this._terminal;
-    // onRender is the renderer's authoritative dirty-row signal. Listening to
-    // onWriteParsed as well re-queued the whole viewport for every parser time
-    // slice, even when xterm had only rendered a smaller range. With decoration
-    // based highlights that redundant queueing also caused avoidable decoration
-    // churn and, in WebGL, repeated full render-model rebuilds.
+    // onRender 是渲染器权威的脏行信号。若同时监听 onWriteParsed，每个解析时间片都会
+    // 把整个视口重新入队，即使 xterm 只渲染了更小的范围；基于 decoration 的高亮还会
+    // 因此产生多余的 decoration 增删，并在 WebGL 下反复全量重建渲染模型。
     this._subscriptions = [
       terminal.onRender((event) => this._enqueueRenderedRows(event)),
       terminal.onResize(() => this.invalidate()),

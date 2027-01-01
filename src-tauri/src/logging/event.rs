@@ -2,10 +2,8 @@ use std::borrow::Cow;
 
 use log::Level;
 
-/// Structured log event: one line of `event="action" key="value"` pairs
-/// emitted under a logical scope (the `log` target). Scopes use dotted
-/// lowercase names like `terminal.connection_service`, matching the
-/// frontend logger scopes (`frontend.*`).
+/// 结构化日志事件：在逻辑作用域（即 `log` target）下输出一行 `event="action" key="value"` 键值对。
+/// 作用域使用点分小写名称（如 `terminal.connection_service`），与前端日志作用域（`frontend.*`）一致。
 #[derive(Clone, Debug)]
 pub(crate) struct LogEvent {
     scope: &'static str,
@@ -72,8 +70,7 @@ impl LogEvent {
     }
 }
 
-/// Newlines/tabs would break the one-event-per-line contract or inject fake
-/// log lines, so they are flattened to spaces.
+/// 换行与制表符会破坏“一行一事件”约定或伪造日志行，因此压平为空格。
 fn sanitize_log_value(value: impl ToString) -> String {
     let text = value.to_string();
     let trimmed = text.trim();

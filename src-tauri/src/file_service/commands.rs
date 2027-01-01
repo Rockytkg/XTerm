@@ -98,10 +98,8 @@ pub(crate) async fn set_shared_dir(
         .map(Into::into)
 }
 
-/// `password` is optional: the frontend manages the secret only through
-/// `file_service_set_password` (keyring), so this command receives just the
-/// username. `None`/empty keeps the current keyring password, matching
-/// `update_credentials`' empty-password semantics.
+/// `password` 可选：口令仅由前端经 `file_service_set_password`（keyring）管理，
+/// 本命令只接收用户名。`None`/空串保留当前 keyring 口令，与 `update_credentials` 空口令语义一致。
 #[tauri::command]
 pub(crate) async fn set_credentials(
     app: AppHandle,
@@ -115,8 +113,7 @@ pub(crate) async fn set_credentials(
         .map(Into::into)
 }
 
-/// Stores the file service password in the OS credential vault. An empty
-/// password resets the service to the built-in default password.
+/// 将文件服务口令存入系统凭证库；空口令重置为内置默认口令。
 #[tauri::command]
 pub(crate) async fn file_service_set_password(
     app: AppHandle,

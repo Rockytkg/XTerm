@@ -202,8 +202,7 @@ pub(crate) async fn shutdown_proxy<R: tauri::Runtime>(app: &AppHandle<R>) {
     let Some(runtime) = runtime else {
         return;
     };
-    // Best effort on exit: stop_runtime also removes the firewall rule, so a
-    // stale inbound allow rule never outlives the application.
+    // 退出时尽力清理：stop_runtime 同时删除防火墙规则，避免残留入站放行规则。
     if let Err(error) = stop_runtime(runtime, port).await {
         logging::event("proxy.runtime", "proxy.shutdown.stop_failed")
             .field("error", error)
@@ -654,8 +653,7 @@ fn validate_target_host(host: &str) -> Result<(), String> {
     if is_denied_target(ip) {
         return Err("Proxy target host is not allowed.".to_string());
     }
-    // IPv4-compatible/mapped IPv6 literals are not loopback/link-local until
-    // viewed as IPv4: ::ffff:127.0.0.1 would slip through without this check.
+    // IPv4 映射/兼容的 IPv6 字面量按 IPv6 判断不算回环或链路本地地址，需转成 IPv4 复查（如 ::ffff:127.0.0.1）。
     if let IpAddr::V6(v6) = ip {
         if let Some(v4) = v6.to_ipv4() {
             if is_denied_target(IpAddr::V4(v4)) {

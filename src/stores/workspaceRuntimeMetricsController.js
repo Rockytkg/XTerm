@@ -53,7 +53,7 @@ export function createWorkspaceRuntimeMetricsController({
     const key = metricsStopKey(connectionId, sessionId);
     const pending = pendingStops.get(key);
     if (pending) return pending;
-    // Guard against unbounded Map growth during rapid session switches
+    // 防止快速切换会话时 pendingStops 无限增长。
     if (pendingStops.size >= MAX_PENDING_STOPS) {
       const oldest = pendingStops.keys().next().value;
       pendingStops.delete(oldest);

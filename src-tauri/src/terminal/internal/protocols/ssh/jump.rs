@@ -42,7 +42,7 @@ pub(crate) fn ssh_jump_answer(token: u64, answer: Answer) {
     }
 }
 
-// Dropping the open future (including cancellation) invalidates the UI challenge.
+// 丢弃 open future（含取消）即失效对应的 UI 质询。
 struct Pending<'a>(&'a AppHandle, u64);
 
 impl Drop for Pending<'_> {

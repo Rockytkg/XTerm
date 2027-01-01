@@ -11,15 +11,12 @@ function pressKey(event) {
 }
 
 /**
- * Adds idle hiding for xterm.js' public DOM output without reaching into its
- * private services. The state is kept on the terminal root because xterm.js
- * rewrites the scrollbar node's className whenever its visibility changes.
+ * 仅基于 xterm.js 的公开 DOM 实现闲置隐藏，不访问其私有服务。状态保存在终端根节点上，
+ * 因为 xterm.js 每次改变滚动条可见性都会重写滚动条节点的 className。
  *
- * "Idle" is not just "no events": a held pointer must keep the scrollbar
- * visible even when no activity reaches the terminal root. Selection drags
- * leave the element bounds, and xterm's scrollbar thumb holds pointer capture
- * while stationary, so presses are tracked separately and releases are
- * observed on the window (the pointer may come up outside the element).
+ * “闲置”不只是“没有事件”：按住指针不动时即使没有活动到达根节点，也必须保持滚动条可见。
+ * 选区拖拽会移出元素边界，而 xterm 滚动条滑块静止时也持有指针捕获，因此单独跟踪按下状态，
+ * 并在 window 上监听释放（指针可能在元素外松开）。
  */
 export class TerminalScrollbarAutoHideAddon {
   constructor({ idleTimeout = DEFAULT_IDLE_TIMEOUT_MS } = {}) {
@@ -43,8 +40,7 @@ export class TerminalScrollbarAutoHideAddon {
   activate(terminal) {
     this._terminalElement = terminal?.element || null;
 
-    // The addon is loaded after terminal.open(). Keep it safe if a future
-    // xterm.js version does not expose a root element at activation.
+    // addon 在 terminal.open() 之后加载；若未来 xterm.js 激活时未暴露根节点则安全退出。
     if (!this._terminalElement) return;
 
     this._activityHandler = (event) => {
@@ -65,10 +61,8 @@ export class TerminalScrollbarAutoHideAddon {
       this._scheduleHide();
     };
 
-    // Pointer Events unify mouse/pen/touch; the mouse fallbacks only matter
-    // for WebViews old enough to lack them. Activity and press listeners both
-    // pick one family — registering pointermove alongside mousemove would
-    // double-fire on every pointer movement in modern WebViews.
+    // Pointer Events 统一鼠标/手写笔/触摸，鼠标回退仅用于不支持它的旧 WebView。
+    // 活动与按下监听各选一族：现代 WebView 同时注册 pointermove 与 mousemove 会重复触发。
     const supportsPointerEvents = typeof PointerEvent !== "undefined";
     this._activityEvents = [
       supportsPointerEvents ? "pointermove" : "mousemove",
@@ -100,8 +94,7 @@ export class TerminalScrollbarAutoHideAddon {
     }
     this._releaseTarget.addEventListener("blur", this._windowBlurHandler, true);
 
-    // Content scrolling (scrollbar drags, keyboard scrolls, touch momentum)
-    // is activity even when no DOM event reaches the terminal root.
+    // 内容滚动（拖滚动条、键盘滚动、触摸惯性）也是活动，即使没有 DOM 事件到达终端根节点。
     this._scrollDisposable =
       typeof terminal?.onScroll === "function"
         ? terminal.onScroll(() => this._revealAndScheduleHide())
@@ -161,8 +154,7 @@ export class TerminalScrollbarAutoHideAddon {
   _hideWhenIdle() {
     this._hideTimer = undefined;
     if (this._pressedPointers.size > 0) {
-      // A held pointer with no activity is a stationary drag (e.g. a
-      // selection held outside the window); keep probing instead of hiding.
+      // 按住不动属于静止拖拽（如在窗口外按住选区），继续轮询而不隐藏。
       this._scheduleHide();
       return;
     }
@@ -178,8 +170,7 @@ export class TerminalScrollbarAutoHideAddon {
     }
   }
 
-  // A pointer released outside the window never dispatches its release event
-  // to us; the next move with no buttons pressed proves the drag is over.
+  // 在窗口外松开指针不会派发释放事件给我们；下一次移动时按键数为 0 即说明拖拽已结束。
   _reconcilePressedPointers(event) {
     if (this._pressedPointers.size === 0) return;
     if (event.type !== "pointermove" && event.type !== "mousemove") return;

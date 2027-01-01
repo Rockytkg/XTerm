@@ -14,7 +14,7 @@ import { languageOptions } from "../../i18n";
 import { getLogLevel, setLogLevel } from "../../services/logging";
 import { openDevTools } from "../../services/system";
 import { useToasts } from "../../composables/useToasts";
-// Per-view import: this component renders independently from other consumers of this stylesheet.
+// 本组件独立渲染，需单独引入该样式。
 import "../../styles/settings-tab-switcher.scss";
 import UiSelect from "../../components/UiSelect.vue";
 import UiSwitch from "../../components/UiSwitch.vue";

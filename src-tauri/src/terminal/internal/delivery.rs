@@ -75,8 +75,7 @@ pub(super) struct SessionDeliveryState {
     pub(super) next_offset: usize,
     cache: VecDeque<CachedOutputChunk>,
     cache_bytes: usize,
-    /// Index of the first cache chunk that may still hold undelivered bytes;
-    /// every chunk before it is fully delivered and skipped by emit scans.
+    /// 首个可能仍含未投递字节的缓存块下标；之前的块均已完整投递，发送扫描时跳过。
     delivery_cursor: usize,
 }
 
@@ -153,9 +152,8 @@ impl SessionDeliveryState {
         }
     }
 
-    /// Mirrors the preserve condition in `push_cached_output` so the codec only
-    /// copies raw bytes that the cache would actually keep: armed raw channel,
-    /// or a chunk carrying the trzsz trigger (which arms the channel).
+    /// 与 `push_cached_output` 的保留条件保持一致，让 codec 只复制缓存真正会保留的
+    /// 原始字节：raw 通道已武装，或块携带会武装该通道的 trzsz 触发序列。
     pub(super) fn raw_bytes_mode(&self) -> RawBytesMode {
         if !self.raw_bytes_supported {
             RawBytesMode::Disabled
@@ -319,8 +317,7 @@ fn prune_terminal_replay_cache_bytes(delivery: &mut SessionDeliveryState) {
         let chunk_bytes = chunk.cached_bytes();
         let trim_index = previous_char_boundary(&chunk.data, excess.min(chunk.data.len()));
         if chunk_bytes <= excess || trim_index == 0 || trim_index == chunk.data.len() {
-            // The whole chunk must go to get below the cap (or the cap cut
-            // lands inside a single leading multi-byte character).
+            // 必须整块移除才能降到上限以下（或裁剪点落在开头多字节字符内部）。
             delivery.cache_bytes = delivery.cache_bytes.saturating_sub(chunk_bytes);
             delivery.base_offset = chunk.end_offset;
             continue;
@@ -395,9 +392,8 @@ fn emit_output_batch(
     emitted
 }
 
-/// One planned output batch. `RawBytes` always carries the exact bytes the
-/// backend received; re-encoded text is never passed off as raw bytes because
-/// the frontend pipes `Bytes` payloads straight into binary consumers (trzsz).
+/// 规划好的一批输出。`RawBytes` 始终携带后端收到的原始字节；重编码文本绝不冒充
+/// 原始字节，因为前端会把 `Bytes` 载荷直接交给二进制消费者（trzsz）。
 enum OutputBatch {
     Text {
         data: String,
@@ -430,9 +426,8 @@ fn plan_output_batch(
     }
 
     delivery.sync_delivery_cursor();
-    // Offsets are byte-based, but a stale cursor can point into a multi-byte
-    // character (for example after replay-cache pruning). Drop the partial
-    // character and realign the cursor before taking any slices.
+    // 偏移以字节计，但过期游标可能指向多字节字符内部（如回放缓存裁剪后）；
+    // 切片前先丢掉残缺字符部分，把游标对齐到字符边界。
     if let Some(chunk) = delivery.cache.get(delivery.delivery_cursor) {
         let local = delivery.delivered_offset.saturating_sub(chunk.start_offset);
         let aligned = next_char_boundary(&chunk.data, local);
@@ -498,15 +493,12 @@ fn plan_text_output_batch(
     })
 }
 
-/// Raw-mode batching. Batch boundaries always align to chunk boundaries so the
-/// payload is a concatenation of the exact raw byte slices the backend
-/// received; a single chunk larger than `max_bytes` is emitted whole (the cap
-/// is a soft batching hint, not worth corrupting a binary stream for).
+/// raw 模式组批。批次边界始终对齐块边界，使载荷是后端收到的原始字节切片的拼接；
+/// 单个超过 `max_bytes` 的块也整块发出（上限只是软性组批提示，不值得为此破坏二进制流）。
 ///
-/// A chunk that cannot provide exact raw bytes (partially delivered before raw
-/// mode engaged, or raw bytes dropped by replay-cache pruning) is delivered as
-/// a `Text` batch instead, and the text run stops before the next raw-capable
-/// chunk so transfer bytes never leak into a decoded-text payload.
+/// 无法提供精确原始字节的块（进入 raw 模式前已部分投递，或原始字节被回放缓存裁剪丢弃）
+/// 改以 `Text` 批次投递；文本段在遇到下一个可携带原始字节的块之前停止，
+/// 避免传输字节混入解码文本载荷。
 fn plan_raw_output_batch(
     delivery: &SessionDeliveryState,
     start_offset: usize,
@@ -522,8 +514,7 @@ fn plan_raw_output_batch(
         if chunk.end_offset <= end_offset {
             continue;
         }
-        // `start_offset` is char-boundary aligned and chunk ranges are
-        // contiguous, so only the first chunk can be partially consumed.
+        // `start_offset` 已按字符边界对齐且各块区间连续，因此只有首个块可能被部分消费。
         let local_start = end_offset.saturating_sub(chunk.start_offset);
         if local_start >= chunk.data.len() {
             continue;
@@ -793,9 +784,8 @@ mod tests {
 
     #[test]
     fn raw_batches_align_to_chunk_boundaries_with_exact_bytes() {
-        // GBK-like chunks: the decoded text (6 UTF-8 bytes) is longer than the
-        // raw byte stream (4 bytes), so a text-byte batch cap must not split
-        // the raw payload.
+        // 类 GBK 块：解码后文本（6 个 UTF-8 字节）比原始字节流（4 字节）长，
+        // 因此按文本字节数设定的批次上限不能切开原始载荷。
         let mut delivery = raw_delivery();
         delivery.push_cached_output(
             "流量".to_string(),
@@ -877,8 +867,8 @@ mod tests {
     #[test]
     fn raw_mode_never_sends_recoded_text_as_bytes() {
         let mut delivery = raw_delivery();
-        // Chunk without raw bytes (cached before raw mode engaged, or raw
-        // dropped by replay-cache pruning) followed by a raw-capable chunk.
+        // 无原始字节的块（进入 raw 模式前已缓存，或原始字节被裁剪丢弃）
+        // 后跟一个带原始字节的块。
         delivery.push_cached_output("hello ".to_string(), "utf-8".to_string(), None);
         delivery.push_cached_output(
             "流量".to_string(),
@@ -895,7 +885,7 @@ mod tests {
                 end_offset,
                 ..
             } => {
-                // The text run must stop before the raw-capable chunk.
+                // 文本段必须在带原始字节的块之前停止。
                 assert_eq!(data, "hello ");
                 assert_eq!((start_offset, end_offset), (0, 6));
             }
@@ -929,9 +919,8 @@ mod tests {
             "gbk".to_string(),
             Some(vec![0xC1, 0xF7, 0xC1, 0xBF, 0xC9, 0xF3, 0xBC, 0xC6]),
         );
-        // The first half was already delivered before raw mode engaged, so the
-        // full-chunk raw bytes would duplicate output; the remainder goes out
-        // as text instead.
+        // 前半部分在进入 raw 模式前已投递，整块重发原始字节会造成重复输出，
+        // 因此剩余部分改以文本发出。
         delivery.delivered_offset = 6;
 
         let batch = plan_output_batch(&mut delivery, 7, 1024).expect("batch");

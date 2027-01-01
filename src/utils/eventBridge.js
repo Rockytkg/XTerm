@@ -53,8 +53,7 @@ export function createEventBridge({
       throw new TypeError(`${logName} observer must be a function`);
     }
 
-    // Register before starting the native bridge so an event emitted while the
-    // subscription promise resolves cannot fall into an observation gap.
+    // 先登记订阅再启动原生桥接，避免订阅 Promise resolve 期间派发的事件落入观察空窗。
     const subscription = { handler };
     subscriptions.add(subscription);
     try {

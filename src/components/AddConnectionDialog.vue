@@ -63,9 +63,8 @@ const dialogOpen = computed({
 });
 const activeProtocol = ref("ssh");
 const jumpHostEditorOpen = ref(false);
-// Stays false until the edit profile and credentials have loaded, so the
-// form is first rendered in its final state instead of flashing from
-// "password" to "saved credential" when async data arrives.
+// 等编辑配置和凭证加载完成后再置 true，让表单直接以最终状态首次渲染，
+// 避免异步数据返回时从“密码”闪烁切换到“已保存凭证”。
 const dialogReady = ref(false);
 const loadedEditProfile = ref(null);
 let dialogLoadToken = 0;

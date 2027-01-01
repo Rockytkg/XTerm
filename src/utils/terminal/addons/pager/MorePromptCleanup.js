@@ -31,9 +31,8 @@ export class MorePromptCleanup {
     if (data !== CONTINUE_INPUT) return;
 
     if (MORE_PROMPT_LINE_PATTERN.test(this._readCurrentLine?.() || "")) {
-      // Queue the local erase through the same output pipeline as backend data.
-      // xterm parsing, render events, and highlight refresh then observe a
-      // single ordered stream instead of racing a direct terminal.write().
+      // 本地擦除经由与后端数据相同的输出管道排队，使 xterm 解析、渲染事件与高亮刷新
+      // 看到单一有序流，避免与直接 terminal.write() 竞争。
       this._queueLocalClear?.(LOCAL_CLEAR_PROMPT);
       this._fillCredits += 1;
       this._creditsExpireAt = Date.now() + CREDIT_TTL_MS;
@@ -41,9 +40,8 @@ export class MorePromptCleanup {
     }
 
     if (!this._hasCredits()) return;
-    // A rapid extra space can be sent before the remote paints its next pager
-    // prompt. Record one future prompt/fill pair so output cleanup remains
-    // deterministic regardless of key repeat cadence.
+    // 连按空格可能赶在远端画出下一个分页提示符前发出。预记一对未来的提示符/填充
+    // 额度，使输出清理结果不受按键重复节奏影响。
     this._promptCredits += 1;
     this._fillCredits += 1;
     this._creditsExpireAt = Date.now() + CREDIT_TTL_MS;

@@ -18,17 +18,16 @@ pub(super) const NAWS: u8 = 31;
 pub(super) const NEW_ENVIRON: u8 = 39;
 pub(super) const ENVIRON: u8 = 36;
 pub(super) const STATUS: u8 = 5;
-/// RFC 1184 LINEMODE option and its subcommands.
+/// RFC 1184 LINEMODE 选项及其子命令。
 pub(super) const LINEMODE: u8 = 34;
 pub(super) const LINEMODE_MODE: u8 = 1;
-/// RFC 1184 MODE flag bits.
+/// RFC 1184 MODE 标志位。
 pub(super) const MODE_EDIT: u8 = 1;
 pub(super) const MODE_TRAPSIG: u8 = 2;
 pub(super) const MODE_ACK: u8 = 4;
 pub(super) const MODE_SOFT_TAB: u8 = 8;
 pub(super) const MODE_LIT_ECHO: u8 = 16;
-/// RFC 859 subnegotiation command byte; owned here so `status_payload` and
-/// the session layer cannot drift apart.
+/// RFC 859 子协商命令字节；集中在此处定义，避免 `status_payload` 与会话层取值漂移。
 pub(super) const STATUS_IS: u8 = 0;
 pub(super) const COMPRESS2: u8 = 86;
 const MCCP: u8 = 85;
@@ -43,9 +42,8 @@ pub(super) enum EngineEvent {
     Iac(u8),
     Negotiation { command: u8, option: u8 },
     Subnegotiation { option: u8, data: Vec<u8> },
-    // Peer input never produces a fatal event: anything undecodable degrades
-    // to a warning (and, for MCCP2, to plaintext passthrough) so a sloppy
-    // server cannot kill the session.
+    // 对端输入绝不产生致命事件：无法解码的内容降级为警告（MCCP2 回退为明文透传），
+    // 避免不规范的服务器导致会话中断。
     Warning(String),
 }
 
@@ -120,8 +118,7 @@ impl TelnetEngine {
             output.extend_from_slice(bytes);
             return;
         }
-        // RFC 854: emit CR immediately, discard only its NUL padding.
-        // The pair can span TCP reads and intervening Telnet commands.
+        // RFC 854：立即输出 CR，仅丢弃其 NUL 填充。该字节对可能跨 TCP 读取并被 Telnet 命令隔开。
         let mut start = 0;
         for index in memchr::memchr_iter(0, bytes) {
             let padded = if index == 0 {
@@ -161,9 +158,7 @@ impl TelnetEngine {
 
             match self.state {
                 ParseState::Data => {
-                    // Bulk path: the Data state only reacts to IAC, so copy the
-                    // whole run up to the next IAC in one memcpy instead of
-                    // pushing byte by byte.
+                    // 批量路径：Data 状态只响应 IAC，将下一个 IAC 之前的整段一次性拷贝，而非逐字节压入。
                     match memchr(IAC, &data[index..]) {
                         Some(offset) => {
                             self.append_application_data(
@@ -221,7 +216,7 @@ impl TelnetEngine {
                 }
                 ParseState::SubnegotiationData => {
                     if self.subnegotiation_option == MCCP && byte == WILL {
-                        // MCCP v1 used the malformed IAC SB 85 WILL SE marker.
+                        // MCCP v1 使用不规范的 IAC SB 85 WILL SE 标记。
                         self.state = ParseState::MccpV1Marker;
                     } else if byte == IAC {
                         self.state = ParseState::SubnegotiationIac;
@@ -297,10 +292,8 @@ impl TelnetEngine {
         pending_data: &mut Vec<u8>,
     ) {
         if self.compressed_input.len() + data.len() > MAX_COMPRESSED_INPUT_SIZE {
-            // The cap itself is a memory-DoS guard and stays; what changes on
-            // hitting it is the reaction: degrade to plaintext instead of
-            // killing the session.  The current batch is reprocessed as
-            // plain telnet so no received bytes are dropped.
+            // 上限本身是防内存 DoS 保护；触发后的处理改为降级为明文而非终止会话。
+            // 当前批次按普通 telnet 重新处理，不丢弃已接收字节。
             self.warning(
                 events,
                 "MCCP2 compressed input buffer limit reached; decompression disabled".to_string(),
@@ -313,8 +306,7 @@ impl TelnetEngine {
         self.compressed_input.extend_from_slice(data);
         let mut output = [0_u8; 8192];
 
-        // A full output buffer can leave decoded data pending even when
-        // zlib has consumed the entire TCP fragment.
+        // 即使 zlib 已消费完整个 TCP 分片，输出缓冲满时仍可能有已解码数据待产出。
         loop {
             let Some(decoder) = self.decompressor.as_mut() else {
                 let remaining = std::mem::take(&mut self.compressed_input);
@@ -330,11 +322,9 @@ impl TelnetEngine {
 
             let status = match result {
                 Err(error) => {
-                    // A broken zlib stream (or a peer that armed compression
-                    // without meaning it) must not kill the session: warn,
-                    // drop the decompressor and reparse ALL buffered bytes —
-                    // including what the failed call claimed to consume — as
-                    // plain telnet.
+                    // 损坏的 zlib 流（或对端误开启压缩）不应终止会话：告警、丢弃
+                    // 解压器，并把全部缓冲字节（含失败调用声称已消费的部分）按普通
+                    // telnet 重新解析。
                     self.warning(
                         events,
                         format!("MCCP2 decompression failed: {error}; decompression disabled"),
@@ -367,8 +357,7 @@ impl TelnetEngine {
                     if (consumed == 0 && produced == 0)
                         || (self.compressed_input.is_empty() && produced < output.len())
                     {
-                        // A compressed frame may end between any two TCP reads.
-                        // Retain the unconsumed prefix until the next read.
+                        // 压缩帧可能结束在任意两次 TCP 读取之间，保留未消费前缀等待下次读取。
                         return;
                     }
                 }
@@ -670,8 +659,7 @@ impl TelnetEngine {
     }
 
     fn emit_subnegotiation(&mut self, events: &mut Vec<EngineEvent>) {
-        // Retain the allocation for the next SB frame to avoid allocator
-        // churn when a peer sends many small sub-negotiations.
+        // 保留 self.subnegotiation 的底层分配供下一帧复用，避免对端频繁发送小段子协商时反复分配。
         let data = self.subnegotiation.clone();
         self.subnegotiation.clear();
         match self.subnegotiation_option {
@@ -685,12 +673,10 @@ impl TelnetEngine {
             data,
         });
         if compression_marker {
-            // MCCP2 carries a zlib-wrapped DEFLATE stream after IAC SB 86 IAC
-            // SE. Only honour the marker after the peer explicitly sent
-            // WILL COMPRESS2 (Q state Yes): this client offers DO COMPRESS2
-            // at startup, so WantYes is always armed and would let any five
-            // stray bytes silently corrupt the rest of the session by forcing
-            // us into decompression.
+            // MCCP2 在 IAC SB 86 IAC SE 之后承载 zlib 封装的 DEFLATE 流。仅在对方
+            // 显式发送 WILL COMPRESS2（Q 状态为 Yes）后才启用：本端启动时会主动
+            // 提供 DO COMPRESS2，WantYes 始终处于待命状态，若仅凭标记就解压，任意
+            // 五个杂散字节都可能让后续会话静默损坏。
             if self.options[COMPRESS2 as usize].him == QState::Yes {
                 self.decompressor = Some(Decompress::new(true));
             } else {
@@ -1009,10 +995,8 @@ mod tests {
         )));
     }
 
-    /// The MCCP2 handshake as it really happens: the server offers
-    /// WILL COMPRESS2, we answer DO, then the activation marker arms the
-    /// decompressor.  A marker arriving after only our startup DO offer
-    /// (WantYes) must NOT arm it.
+    /// 真实 MCCP2 握手流程：服务器发送 WILL COMPRESS2，本端回复 DO，随后激活
+    /// 标记启用解压器。仅凭本端启动时的 DO 提议（WantYes）后收到的标记不得启用解压。
     #[test]
     fn mccp2_decompresses_data_after_the_activation_marker() {
         use flate2::{write::ZlibEncoder, Compression};
@@ -1080,8 +1064,7 @@ mod tests {
             event,
             EngineEvent::Warning(message) if message.contains("MCCP2 decompression failed")
         )));
-        // The undecodable bytes are delivered as plain data and the session
-        // stays alive for whatever follows.
+        // 无法解码的字节按明文数据交付，后续会话保持存活。
         assert_eq!(data(&events), &[0xde, 0xad, 0xbe, 0xef]);
         let events = engine.receive(b"still alive");
         assert_eq!(data(&events), b"still alive");

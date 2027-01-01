@@ -256,14 +256,12 @@ fn valid_filename(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
 }
 
-/// Checks the GitHub releases feed and compares it with the compiled app
-/// version. This only detects availability; installation still belongs to a
-/// future signed updater pipeline.
+/// 查询 GitHub releases 并与编译时的应用版本比较；仅检测是否有可用更新，不负责安装。
 ///
-/// 通道规则:
-/// - stable:候选只含正式版,标准 semver 比较;
-/// - dev:候选含 prerelease 快照(`X-rc.N`,兼容旧 `X-dev.N`),同基版本快照
-///   视为比该正式版更新(快照构建自 tag 之后的提交)。
+/// 通道规则：
+/// - stable：候选只含正式版，按标准 semver 比较；
+/// - dev：候选含 prerelease 快照（`X-rc.N`，兼容旧 `X-dev.N`），同基版本快照
+///   视为比该正式版更新（快照构建自 tag 之后的提交）。
 #[tauri::command]
 pub async fn check_for_updates(channel: Option<String>) -> Result<UpdateStatus, String> {
     let channel = UpdateChannel::from_param(channel);
@@ -370,7 +368,7 @@ fn select_update(
     }
 }
 
-/// Restarts the app after a setting change that only takes effect at startup.
+/// 重启应用，使仅在启动时生效的设置变更生效。
 #[tauri::command]
 pub fn app_restart(app: tauri::AppHandle) {
     log::info!(target: "app.update", "restarting application by user request");

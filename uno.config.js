@@ -74,11 +74,11 @@ export default defineConfig({
     "text-md": "font-size-[var(--font-size-md)]",
     "text-lg": "font-size-[var(--font-size-lg)]",
     "text-xl": "font-size-[var(--font-size-xl)]",
-    // Nav rail
+    // 导航栏
     "ui-nav-item":
       "relative flex items-center gap-[8px] h-[36px] px-[7px] border-none rounded-[8px] bg-transparent text-[var(--text-tertiary)] transition-[background-color,color] duration-[var(--motion-duration-base)] ease-[var(--ease-default)] whitespace-nowrap overflow-hidden cursor-pointer hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]",
     "ui-nav-item-active": "bg-[var(--accent-light)]! text-[var(--accent)]!",
-    // Settings sidebar nav
+    // 设置侧边栏导航
     "ui-settings-nav-link":
       "flex items-center gap-[8px] h-[34px] px-[10px] border-none rounded-[8px] bg-transparent text-[var(--text-secondary)] text-md text-left cursor-pointer transition-[background-color,color] duration-[var(--motion-duration-base)] ease-[var(--ease-default)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]",
     "ui-settings-nav-link-active": "ui-nav-item-active font-500!",
@@ -96,7 +96,7 @@ export default defineConfig({
     "ui-overline": "text-sm font-500 uppercase tracking-[0.7px] text-[var(--text-tertiary)]",
     "ui-icon-button":
       "inline-flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-[8px] text-[var(--text-secondary)] transition-[background-color,color,box-shadow,transform] duration-[var(--motion-duration-base)] ease-[var(--ease-default)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:shadow-[var(--focus-ring)]",
-    // Shared layout primitives
+    // 共享布局基础类
     "ui-page-header":
       "shrink-0 flex items-center justify-between gap-[16px] border-b border-border-light bg-bg-secondary px-[24px] pb-[16px] pt-[20px]",
     "ui-page-header-main": "flex items-center gap-[12px]",
@@ -106,7 +106,7 @@ export default defineConfig({
     "ui-row-action":
       "inline-flex h-[28px] min-w-[28px] shrink-0 items-center justify-center gap-[5px] whitespace-nowrap rounded-[7px] border border-transparent bg-transparent px-[7px] text-text-tertiary transition-[background-color,color,border-color] duration-[var(--motion-duration-base)] hover:border-border hover:bg-bg-tertiary hover:text-text-primary",
     "ui-row-action-danger": "hover:border-transparent hover:bg-danger-bg hover:text-danger",
-    // Credentials view. 与 styles.scss / views-relationship.scss 的同名类按属性逐条
+    // 凭证视图：与 styles.scss / views-relationship.scss 的同名类按属性逐条
     // 去重（utilities 层在 components 层之前，SCSS 恒胜）：这里只保留 SCSS 中没有
     // 同名属性、当前实际生效的声明；与 SCSS 同值或被覆盖的均已删除。
     "cred-root": "flex ui-fill-block flex-col overflow-hidden bg-bg-primary",
@@ -120,7 +120,7 @@ export default defineConfig({
     "cred-card-icon": "mt-[1px] place-items-center [&>svg]:block",
     "cred-card-badge": "shrink-0",
     "cred-card-actions": "justify-items-end",
-    // SFTP panel
+    // SFTP 面板
     "sftp-root":
       "relative ui-fill-block min-h-0 ui-fill-inline overflow-hidden bg-bg-primary p-[10px] text-text-primary grid gap-[8px]",
     "sftp-toolbar":
@@ -186,7 +186,7 @@ export default defineConfig({
       "ml-auto inline-flex h-[20px] w-[20px] items-center justify-center rounded-[5px] bg-transparent p-0 text-text-tertiary leading-none transition-[background-color,color] duration-[var(--motion-duration-base)] hover:bg-danger-bg hover:text-danger",
     "sftp-progress-track": "h-[4px] overflow-hidden rounded-full bg-bg-tertiary",
     "sftp-progress-bar": "ui-fill-block rounded-[inherit] bg-accent",
-    // Connection dialog system
+    // 连接弹窗体系
     "conn-dialog-overlay": {
       "z-index": "30",
       background: "var(--overlay-bg)",

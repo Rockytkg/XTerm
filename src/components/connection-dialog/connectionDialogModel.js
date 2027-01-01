@@ -69,8 +69,8 @@ function commonDraftFromProfile(profile, protocol) {
 
 function profileDetails(profile) {
   const details = profile?.details ?? {};
-  // The backend serializes the tagged union as { protocol, ...fields }.
-  // We return the fields directly so callers can read authMethod, etc.
+  // 后端将带标签联合类型序列化为 { protocol, ...fields }，
+  // 这里剥掉 protocol 后直接返回字段，便于调用方读取 authMethod 等。
   const { protocol: _protocol, ...fields } = details;
   return fields;
 }
@@ -98,8 +98,7 @@ function serializeOptionalPort(value) {
   return Number.isFinite(numeric) ? String(numeric) : undefined;
 }
 
-// Shared "name · type" options for saved-credential pickers across the
-// connection dialog and the jump-host editor.
+// 连接弹窗与跳板主机编辑器共用的凭证下拉选项，格式为“名称 · 类型”。
 export function toCredentialOptions(credentials, t) {
   return credentials.map((credential) => ({
     label: `${credential.name} · ${t(`credentials.credTypes.${credential.credType}`)}`,

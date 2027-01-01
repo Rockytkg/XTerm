@@ -138,9 +138,8 @@ test("rendered rows refresh highlights without a parser notification", () => {
     frames.flush();
 
     harness.setText("prefix ERROR two");
-    // xterm emits onRender after the dirty rows have been committed. The addon
-    // intentionally does not scan onWriteParsed because parser slices are not
-    // renderer dirty ranges.
+    // xterm 在脏行提交后才触发 onRender；插件有意不在 onWriteParsed 时扫描，
+    // 因为解析器切片并不等同于渲染器的脏行范围
     harness.emitRender?.({ start: 0, end: 0 });
     frames.flush();
 

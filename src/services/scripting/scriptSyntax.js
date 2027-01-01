@@ -95,9 +95,8 @@ function createScope(scopeNames, values) {
   for (let index = 0; index < scopeNames.length; index += 1) {
     scope[scopeNames[index]] = values[index];
   }
-  // `with` consults `has` for every free identifier. Returning true only for
-  // names injected into this scope keeps unrelated globals on the normal
-  // sandboxed global path.
+  // `with` 对每个自由标识符都会查询 `has`；只对注入到本作用域的名字返回 true，
+  // 其余标识符仍走外层被沙盒屏蔽的全局作用域解析。
   return new Proxy(scope, {
     has(target, property) {
       return typeof property === "string" && Object.prototype.hasOwnProperty.call(target, property);
@@ -107,11 +106,9 @@ function createScope(scopeNames, values) {
 
 export function compileScript(code = "", scopeNames = []) {
   const source = String(code);
-  // The generated outer function is intentionally non-strict so it can create
-  // a lexical `with` environment.  User code itself remains strict inside the
-  // async function, preserving predictable `this`, octal and assignment rules.
-  // Unlike parameter injection, this permits normal top-level declarations such
-  // as `const console = ...` without colliding with runtime bindings.
+  // 外层包装函数刻意不用严格模式，以便创建词法 `with` 环境；
+  // 用户代码在内部 async 函数中仍为严格模式，`this`、八进制与赋值规则保持可预期。
+  // 相比形参注入，这种方式允许正常的顶层声明（如 `const console = ...`），不会与运行时绑定冲突。
   const createScript = new Function(
     "__scope",
     `with (__scope) { return async function __xterm_script__(${SANDBOX_BLOCKED_GLOBALS.join(",")}) { "use strict";\n${source}\n}; }`,

@@ -60,9 +60,8 @@ export function createWorkspaceSessionController({
   cancelTerminalPresentationWait,
 }) {
   const closingSessions = new Map();
-  // Parameters actually used to open each live serial session. Profiles are
-  // mutable, so comparing only the connection id can otherwise reuse a stale
-  // device handle after the user edits the saved serial settings.
+  // 各活跃串口会话实际打开时使用的参数。profile 可被修改，只比较连接 id
+  // 会在用户改完串口设置后错误复用旧设备句柄。
   const serialSessionProfiles = new Map();
   const connectionUpdateQueues = new Map();
   const optimisticConnectionPatches = new Map();
@@ -169,9 +168,8 @@ export function createWorkspaceSessionController({
   async function updateConnection(id, patch) {
     const current = getConnection(id);
     if (current?.external) {
-      // External (deep-link) connections have no persisted profile.
-      // Update the in-memory catalog directly so the UI reflects
-      // per-session overrides (encoding, terminal type, backspace, etc.).
+      // 外部（deep-link）连接没有持久化 profile，直接更新内存目录，
+      // 让界面反映会话级覆盖项（编码、终端类型、退格键等）。
       upsertExternalConnection?.({ ...current, ...patch });
       logger.info("connection.update.external_applied", {
         connectionId: id,
@@ -599,8 +597,8 @@ export function createWorkspaceSessionController({
     }
   }
 
-  // ── 脚本会话控制桥（xterm.redetectBaudRate）──────────────────────────────
-  // 注册时机与记录桥一致：store setup 同步注册，作用域销毁（HMR/测试重建）时注销。
+  // 脚本会话控制桥（xterm.redetectBaudRate）：
+  // 注册时机与记录桥一致，store setup 同步注册，作用域销毁（HMR/测试重建）时注销。
 
   function requireScriptTargetSession(frontendSessionId) {
     const session = getSessionInstance(frontendSessionId);

@@ -3,8 +3,7 @@ import { ToggleGroupItem, ToggleGroupRoot } from "reka-ui";
 import { KeyRound, Lock, ShieldCheck } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 
-// Shared auth-method segmented tabs: an optional "saved credential" entry
-// followed by the given inline methods ("password" / "key").
+// 认证方式分段选项：可选的“已保存凭证”项，后接给定的内联方式（`password` / `key`）。
 defineProps({
   modelValue: { type: String, required: true },
   showSaved: { type: Boolean, default: false },

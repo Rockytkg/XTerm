@@ -33,9 +33,7 @@ pub struct JumpHostHop {
     pub key_passphrase: Option<String>,
 }
 
-/// Protocol-agnostic options shared by all connection kinds. Kept separate
-/// from protocol-specific details so new protocols can be added without
-/// growing the profile struct.
+/// 所有连接类型共用的协议无关选项，与协议专属配置分离，避免新增协议时撑大主配置结构。
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionProfileOptions {
@@ -54,7 +52,7 @@ pub struct ConnectionProfileOptions {
     pub(crate) password_prompt_dismissed: Option<bool>,
 }
 
-/// Protocol-specific details for a connection profile.
+/// 连接配置的协议专属详情。
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "protocol", rename_all = "camelCase")]
 pub enum ConnectionProfileDetails {

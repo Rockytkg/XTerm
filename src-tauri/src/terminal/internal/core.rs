@@ -45,9 +45,8 @@ pub(super) const SERIAL_CONFIRMED_PROMPT_CONFIDENCE: f32 = 0.88;
 pub(super) const SERIAL_PROBE_SETTLE_MS: u64 = 15;
 pub(super) const SERIAL_PROBE_INTER_BYTE_TIMEOUT_MS: u64 = 90;
 pub(super) const SERIAL_PROBE_MAX_SAMPLE_MS: u64 = 520;
-/// Response window for the explicit deep-sleep retry phase. It is applied only
-/// after the bounded fast phase has failed, so normal consoles never pay this
-/// cost while every candidate gets a fair chance when the device is sleeping.
+/// 显式深睡眠重试阶段的响应窗口。只在限时快速阶段失败后应用，
+/// 正常控制台无需承担这段等待，而休眠设备的所有候选都能获得公平探测机会。
 pub(super) const SERIAL_DEEP_SLEEP_SAMPLE_MS: u64 = 1_500;
 pub(super) const SERIAL_WAKE_INTER_BYTE_TIMEOUT_MS: u64 = 220;
 pub(super) const SERIAL_RELIABLE_BAUD_SCORE: f32 = 0.52;
@@ -60,12 +59,11 @@ pub(super) const BAUD_CANDIDATES: &[u32] = &[
     921_600, 1_000_000, 2_000_000,
 ];
 
-/// Maximum bytes retained in the terminal replay cache. Older output is trimmed
-/// to keep reattached frontends responsive and bound backend memory.
+/// 终端回放缓存保留的最大字节数。裁剪较旧输出以限制后端内存占用，
+/// 并让重新接入的前端保持响应。
 pub(super) const REPLAY_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
 
-/// Time allowed for a transport write to make progress before it is considered
-/// stalled and the session is failed.
+/// 传输写入允许无进展的最长时间，超过即视为停滞并判定会话失败。
 pub(super) const WRITE_STALL_TIMEOUT: Duration = Duration::from_secs(8);
 
 pub(crate) type ConnectionResult<T> = Result<T, ConnectionError>;
@@ -82,9 +80,9 @@ pub struct ConnectionOpenRequest {
     pub(crate) cols: Option<u32>,
     pub(crate) rows: Option<u32>,
     pub(crate) ssh_credential: Option<SshCredentialOverride>,
-    /// Password supplied for a VNC auth retry; applied as `inline_password`.
+    /// VNC 认证重试提供的密码；作为 `inline_password` 应用。
     pub(crate) vnc_password: Option<String>,
-    /// Password supplied for an RDP auth retry; applied as `inline_password`.
+    /// RDP 认证重试提供的密码；作为 `inline_password` 应用。
     pub(crate) rdp_password: Option<String>,
 }
 
@@ -112,8 +110,8 @@ pub(crate) enum ConnectionOpenResult {
     },
 }
 
-/// Loopback WebSocket bridge endpoint for a VNC session. The frontend's RFB
-/// client connects here; the bridge forwards to the VNC server over TCP.
+/// VNC 会话的回环 WebSocket 桥接端点。前端 RFB 客户端连接到这里，
+/// 由桥接层经 TCP 转发到 VNC 服务器。
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VncBridgeInfo {
@@ -121,17 +119,15 @@ pub struct VncBridgeInfo {
     pub(crate) desktop_name: Option<String>,
     pub(crate) width: u32,
     pub(crate) height: u32,
-    /// True when the backend could not terminate the RFB security handshake
-    /// (server only offers security types other than None/VNC-auth). The
-    /// frontend RFB client must then answer the server's auth challenge
-    /// itself; stored credentials are never exposed for this.
+    /// 当后端无法终结 RFB 安全握手时为 true（服务器只提供 None/VNC-auth
+    /// 之外的安全类型）。此时前端 RFB 客户端必须自行应答服务器的认证质询；
+    /// 绝不会为此暴露已存储的凭据。
     pub(crate) auth_passthrough: bool,
 }
 
-/// Loopback WebSocket bridge endpoint for an RDP session. The frontend's RDP
-/// client connects here; the bridge speaks the custom binary frame protocol
-/// (see `internal::protocols::rdp::codec`) between the frontend and the
-/// backend-driven IronRDP session.
+/// RDP 会话的回环 WebSocket 桥接端点。前端 RDP 客户端连接到这里；
+/// 桥接层在前端与后端驱动的 IronRDP 会话之间使用自定义二进制帧协议
+/// （见 `internal::protocols::rdp::codec`）。
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RdpBridgeInfo {
@@ -210,9 +206,8 @@ pub struct ConnectionError {
     pub(crate) code: &'static str,
     pub(crate) detail: String,
     pub(crate) retryable: bool,
-    /// Structured arguments that the frontend can use to localize the error
-    /// message. Kept separate from `detail` so English debug details do not
-    /// pollute translated user-facing strings.
+    /// 前端用于本地化错误消息的结构化参数。与 `detail` 分开存放，
+    /// 避免英文调试细节混入翻译后的用户可见文案。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) args: Option<serde_json::Value>,
 }
@@ -611,8 +606,8 @@ pub struct TerminalSession {
     pub(crate) tx: tokio::sync::mpsc::UnboundedSender<SessionCommand>,
     pub(crate) capabilities: crate::terminal::domain::ConnectionCapabilities,
     pub(crate) resources: TerminalSessionResources,
-    /// Handle to the async worker task driving this session. Stored so callers
-    /// can observe task completion and enforce bounded shutdown waits.
+    /// 驱动本会话的异步 worker 任务句柄。保留它以便调用方观察任务完成
+    /// 并执行有界时间的关闭等待。
     pub(crate) worker: std::sync::Arc<tokio::task::JoinHandle<()>>,
 }
 
@@ -799,8 +794,8 @@ pub(super) enum TransportCapabilityCommand {
 pub(super) trait SessionTransportRuntime: Send {
     fn initial_size(&self) -> Option<TerminalSize>;
 
-    /// Whether pixel-only changes have transport meaning. Telnet/serial use
-    /// character geometry only; SSH forwards both dimensions to the PTY.
+    /// 仅像素尺寸变化对该传输是否有意义。Telnet/串口只使用字符行列尺寸；
+    /// SSH 会把两种尺寸都转发给 PTY。
     fn supports_pixel_resize(&self) -> bool {
         false
     }
@@ -887,12 +882,12 @@ pub(crate) struct ResolvedConnection {
     pub(crate) realtime_encoding_detection: Option<bool>,
     pub(crate) auth_method: Option<String>,
     pub(crate) saved_credential_id: Option<String>,
-    /// Inline password from a deep-link URI (`ssh://user:password@host`).
-    /// Takes precedence over `saved_credential_id` when present.
+    /// 来自 deep-link URI（`ssh://user:password@host`）的内联密码，
+    /// 存在时优先于 `saved_credential_id`。
     pub(crate) inline_password: Option<String>,
-    /// Inline private key from a transient resolved connection.
+    /// 来自临时解析连接的内联私钥。
     pub(crate) inline_private_key: Option<String>,
-    /// Passphrase for an inline private key.
+    /// 内联私钥的口令。
     pub(crate) inline_private_key_passphrase: Option<String>,
     pub(crate) trust_host_key: Option<bool>,
     pub(crate) accept_host_key_once: Option<bool>,
@@ -1029,9 +1024,8 @@ impl ResolvedConnection {
         self.open_request_id = request.open_request_id;
         self.trust_host_key = request.trust_host_key;
         self.accept_host_key_once = request.accept_host_key_once;
-        // None means "not specified by this request" (e.g. authenticate replay
-        // carries no terminal parameters); keep the transient connection's
-        // original values instead of silently discarding them.
+        // None 表示本次请求未指定（如认证重放不携带终端参数）；
+        // 保留临时连接原有的值，不静默丢弃。
         self.terminal_type = request.terminal_type.or(self.terminal_type);
         self.encoding = request.encoding.or(self.encoding);
         self.realtime_encoding_detection = request
@@ -1053,8 +1047,8 @@ impl ResolvedConnection {
         self
     }
 
-    /// VNC/RDP auth-retry password override; applied verbatim as
-    /// `inline_password` (an explicit empty password included).
+    /// VNC/RDP 认证重试的密码覆盖；原样作为 `inline_password` 应用
+    /// （包含显式空密码）。
     fn with_password_override(mut self, password: Option<String>) -> Self {
         if let Some(password) = password {
             self.auth_method = Some("password".to_string());
@@ -1262,8 +1256,7 @@ fn prime_serial_control_lines(
     settings: &SerialLineSettings,
     port: &mut tokio_serial::SerialStream,
 ) {
-    // Match common terminal programs: many USB serial devices only start output
-    // after DTR, and sometimes RTS, are asserted.
+    // 与常见终端程序保持一致：许多 USB 串口设备只有拉高 DTR（有时还有 RTS）后才开始输出。
     if let Err(error) = port.write_data_terminal_ready(true) {
         log::debug!(target: "terminal.core", "failed to assert DTR on serial port '{port_name}': {error}");
     }

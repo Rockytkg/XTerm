@@ -32,9 +32,8 @@ pub(super) fn write_platform_key(key: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Opens a keyring entry under the application service name.
-/// Other modules (e.g. the file service) use this instead of touching `keyring`
-/// directly so the store choice and error wording stay consistent.
+/// 在应用统一的 keyring service 名下打开条目。其它模块（如文件服务）复用此函数
+/// 而不直接调用 `keyring`，以保持存储位置与错误描述一致。
 pub(crate) fn keyring_entry(account: &str) -> Result<Entry, String> {
     Entry::new(KEYRING_SERVICE, account)
         .map_err(|error| format!("failed to open OS credential vault: {error}"))

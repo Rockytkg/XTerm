@@ -28,11 +28,11 @@ export function createWorkspaceConnectionOpener({
       module: "workspace.connection_opener",
     });
     const connection = getConnection?.(connectionId);
-    // Per-connection overrides take priority; fall back to global preferences.
+    // 连接级配置优先，未设置时回退到全局偏好。
     const terminalType = connection?.terminalType || preferences.value.terminalType;
-    // Coerce empty string → undefined so the backend receives None rather than Some("").
+    // 空字符串转为 undefined，使后端收到 None 而非 Some("")。
     const encoding = connection?.encoding || undefined;
-    // Detection ON when encoding is "auto" (falsy), OFF for a specific encoding.
+    // encoding 为 undefined/空串（自动编码）时默认开启实时编码检测，指定具体编码时关闭。
     const realtimeEncodingDetection = connection?.realtimeEncodingDetection ?? !encoding;
     let keepOpenForAuthentication = false;
 

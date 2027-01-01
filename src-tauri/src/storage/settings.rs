@@ -47,8 +47,8 @@ impl Store {
         self.set_settings(&[(key, value)])
     }
 
-    /// Writes several settings in a single transaction so a crash cannot leave
-    /// a half-applied pair (e.g. a new proxy port with the old bind IP).
+    /// 在单个事务中写入多个设置，避免中途失败或崩溃留下只生效一半的配置组合
+    /// （例如新代理端口搭配旧绑定 IP）。
     pub fn set_settings(&self, entries: &[(&str, &str)]) -> Result<(), String> {
         let write_txn = self
             .database

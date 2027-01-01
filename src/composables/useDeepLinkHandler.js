@@ -6,8 +6,8 @@ import { createLogger } from "../utils/logger";
 const logger = createLogger("frontend.deeplink");
 
 /**
- * Bridge the native deep-link plugin to the workspace-level connection flow.
- * Plugin lifecycle stays here; connection opening and navigation stay outside.
+ * 将原生 deep-link 插件桥接到工作区连接流程。
+ * 插件生命周期由这里管理，连接打开与导航交给外部处理。
  */
 export async function startDeepLinkHandler(handleUrl) {
   let active = true;
@@ -98,8 +98,7 @@ function normalizeUrls(urls) {
 
 function isSupportedUrl(url) {
   if (typeof url !== "string" || url.length === 0) return false;
-  // RFC 3986 §3.1: schemes are case-insensitive; Windows hand-off paths
-  // deliver the user's original casing.
+  // RFC 3986 §3.1：scheme 不区分大小写；Windows 移交路径会保留用户原始大小写。
   const schemeEnd = url.indexOf("://");
   if (schemeEnd <= 0) return false;
   const scheme = url.slice(0, schemeEnd).toLowerCase();

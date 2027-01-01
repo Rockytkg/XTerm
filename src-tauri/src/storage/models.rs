@@ -7,10 +7,8 @@ use super::schema::initialize_schema;
 
 pub(super) const DATABASE_FILE_NAME: &str = "data.redb";
 
-/// Failure modes of opening the persistent store. `AlreadyOpen` is redb's
-/// structured signal that another process holds the database file lock;
-/// matching on redb's display text instead would silently break the
-/// second-instance exit path on any redb wording change.
+/// 打开持久化存储的失败类型。`AlreadyOpen` 是 redb 表示另一进程持有数据库文件锁的
+/// 结构化错误；若改为匹配 redb 的错误文本，redb 一旦调整措辞就会静默破坏第二实例退出路径。
 #[derive(Debug)]
 pub enum StoreOpenError {
     AlreadyOpen,
@@ -37,6 +35,7 @@ impl Store {
     }
 }
 
+/// redb 中持久化的凭证记录，秘密字段为加密后的 hex 密文。
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct StoredCredential {
     #[serde(default)]
@@ -54,7 +53,7 @@ pub struct StoredCredentialRecord {
     pub credential: StoredCredential,
 }
 
-/// Common session options persisted independently of the connection protocol.
+/// 与连接协议无关、随连接持久化的通用会话选项。
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ConnectionOptions {
     pub terminal_type: Option<String>,
@@ -71,7 +70,7 @@ pub struct ConnectionOptions {
     pub password_prompt_dismissed: Option<bool>,
 }
 
-/// Protocol-specific details persisted for a connection.
+/// 随连接持久化的协议专属配置。
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "protocol", rename_all = "camelCase")]
 pub enum ConnectionDetails {
@@ -130,11 +129,9 @@ pub struct RdpConnectionDetails {
     pub resize_session: Option<bool>,
 }
 
-/// Persisted connection record, written and read in a nested shape with
-/// `options` and `details`. `password` holds the connection-scoped password
-/// encrypted with the credential vault key (empty string included, so
-/// empty-password servers reconnect without prompts); it is never a shared
-/// credential and dies with the connection record.
+/// 持久化的连接记录，以包含 `options` 和 `details` 的嵌套结构读写。
+/// `password` 是连接级密码，用凭证库密钥加密（含空串，使空密码服务器重连不再提示）；
+/// 它不属于共享凭证，随连接记录删除而销毁。
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct StoredConnection {
     pub protocol: String,

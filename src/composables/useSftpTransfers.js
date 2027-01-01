@@ -111,17 +111,15 @@ export function useSftpTransfers({
     });
   });
 
-  // Batch uploads finish many files in quick succession; merge the refreshes
+  // 批量上传会在短时间内连续完成多个文件，合并增量刷新请求。
   const scheduleIncrementalRefresh = createDebounced(() => {
     void refreshCurrentDirectoryIncremental();
   }, 500);
 
   function updateTransferItem(id, patch, index = transfers.value.findIndex((t) => t.id === id)) {
-    // Rebuild the array with a patched copy so the ref change is tracked,
-    // but skip no-op patches to avoid useless re-renders and GC pressure
+    // 通过替换数组触发 ref 更新；无变化的补丁直接跳过，避免无效重渲染与 GC 开销。
     if (index < 0) return;
     const existing = transfers.value[index];
-    // Skip no-op patches
     let changed = false;
     for (const key of Object.keys(patch)) {
       if (existing[key] !== patch[key]) {

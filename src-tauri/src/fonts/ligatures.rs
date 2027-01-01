@@ -22,8 +22,8 @@ pub struct FontLigaturesRequest {
     candidates: Vec<String>,
 }
 
-/// Resolves font-specific sequences once per font change. The renderer only receives
-/// compact strings, keeping synchronous character joining off the IPC boundary.
+/// 每次字体变更时解析一次该字体支持的连字序列。渲染端只接收紧凑字符串列表，
+/// 避免在 IPC 边界上做同步字符拼接。
 #[tauri::command]
 pub async fn font_ligatures_resolve(request: FontLigaturesRequest) -> Option<Vec<String>> {
     match tokio::task::spawn_blocking(move || resolve_ligatures(request)).await {

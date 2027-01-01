@@ -3,14 +3,10 @@
 //! Windows：命名 mutex 判定重复启动，窗口标记定位主窗口，WM_COPYDATA 转发
 //! deep-link 参数，全部在第二实例进程内完成（`run()` 开头，随后退出）。
 //!
-//! Linux/macOS：服务端由 tauri-plugin-single-instance 在首实例进程内提供
-//! （D-Bus 名 / Unix socket），但 `Store::open` 的 redb 文件锁先于插件
-//! setup 触发第二实例退出，插件自带的检测不可达——这里实现其客户端协议，
-//! 在 `StoreOpenError::AlreadyOpen` 分支把 argv/cwd 转发给首实例（窗口
-//! 恢复与 deep-link 入队由首实例侧回调执行）。
+//! Linux/macOS：由首个注册的 `tauri-plugin-single-instance` 插件在插件 setup 阶段完成
+//! 检测、参数转发并终止第二实例。`Store::open`（redb 独占文件锁）放在插件之后的 `.setup()` 中，
+//! 确保单实例判定先于数据库锁触发，第二实例不会争抢数据库锁或暴露未就绪界面。
 
-#[cfg(not(windows))]
-pub(crate) use relay::forward_to_running_instance;
 #[cfg(windows)]
 pub(crate) use windows_impl::{
     ensure_single_instance, handle_second_instance, install_deeplink_subclass,
@@ -51,12 +47,10 @@ mod windows_impl {
     const WINDOW_LOOKUP_ATTEMPTS: usize = 100;
     const WINDOW_LOOKUP_RETRY_DELAY: Duration = Duration::from_millis(100);
     const DEEPLINK_SUBCLASS_ID: usize = 1;
-    /// Magic value placed in `COPYDATASTRUCT.dwData` so the receiver can
-    /// distinguish our payloads from unrelated WM_COPYDATA messages.
-    const DEEPLINK_COPYDATA_MAGIC: usize = 0x4465_6570_4C69_6E6B; // "DeepLink"
+    /// WM_COPYDATA 负载标识（"DeepLink"），用于区分无关来源的消息。
+    const DEEPLINK_COPYDATA_MAGIC: usize = 0x4465_6570_4C69_6E6B;
 
-    /// Minimal `COPYDATASTRUCT` — avoids per-crate binding differences.
-    /// Layout matches the Win32 definition exactly.
+    /// 与 Win32 布局一致的 COPYDATASTRUCT，避免不同 crate 绑定差异。
     #[repr(C)]
     struct CopyData {
         dw_data: usize,
@@ -74,9 +68,6 @@ mod windows_impl {
         hwnd: HWND,
     }
 
-    // ── Helpers ──────────────────────────────────────────────────────────
-
-    /// Encode `s` as a null-terminated UTF-16 vector.
     fn wide_nullterm(s: &str) -> Vec<u16> {
         OsStr::new(s)
             .encode_wide()
@@ -84,8 +75,7 @@ mod windows_impl {
             .collect()
     }
 
-    /// Decode null-terminated UTF-16LE bytes. Returns `None` when the
-    /// content is not valid UTF-16.
+    /// 解码 NUL 结尾的 UTF-16LE；非法 UTF-16 返回 None。
     fn decode_utf16le_nullterm(bytes: &[u8]) -> Option<String> {
         let (pairs, _) = bytes.as_chunks::<2>();
         let words: Vec<u16> = pairs
@@ -96,13 +86,7 @@ mod windows_impl {
         String::from_utf16(&words).ok()
     }
 
-    // ── Second-instance guard ────────────────────────────────────────────
-
-    /// Returns `true` if another instance is already running.
-    ///
-    /// When a duplicate launch carries deep-link URLs they are forwarded
-    /// via `WM_COPYDATA`, the existing window is focused, and the caller
-    /// should exit.
+    /// 检测是否已有实例运行；重复实例在此转发 deep-link 并聚焦已有窗口，返回 true 后调用方退出。
     pub fn ensure_single_instance() -> bool {
         let name = wide_nullterm(MUTEX_NAME);
 
@@ -133,10 +117,7 @@ mod windows_impl {
         }
     }
 
-    /// Locate the existing window, restore and focus it, then forward any
-    /// deep-link URLs extracted from our command line. Also used as the
-    /// fallback when the store file lock detects a live instance whose
-    /// mutex could not be created in this process.
+    /// 恢复并聚焦已有主窗口、转发命令行中的 deep-link；兼作 Store 文件锁命中但本进程 mutex 未创建的兜底。
     pub fn handle_second_instance() {
         let Some(hwnd) = find_existing_main_window() else {
             log::warn!(
@@ -146,11 +127,8 @@ mod windows_impl {
             return;
         };
 
-        // 主实例启动门控期间窗口刻意保持隐藏（`"visible": false`），此时
-        // ShowWindow 会提前暴露未就绪界面，窗口应留给启动门控正常 reveal。
-        // 门控标志是主实例进程内状态，本进程（第二实例）读不到，直接以目标
-        // 窗口可见性判断；最小化不清除 WS_VISIBLE，不影响恢复。URL 转发不
-        // 受门控影响（入 pending 队列，前端就绪后 drain）。
+        // 主实例门控期间窗口刻意隐藏（visible:false），提前 show 会暴露未就绪界面；
+        // 以目标窗口可见性判断即可（最小化不清除 WS_VISIBLE）。URL 入队不受门控影响。
         if unsafe { IsWindowVisible(hwnd) } != 0 {
             restore_window(hwnd);
         } else {
@@ -299,11 +277,7 @@ mod windows_impl {
         });
     }
 
-    // ── First-instance subclass (WM_COPYDATA receiver) ───────────────────
-
-    /// Install a `WM_COPYDATA` handler on the main window via
-    /// [`SetWindowSubclass`], and mark the window so second instances can
-    /// find it. Forwarded URLs are pushed onto the deep-link pending queue.
+    /// 经 SetWindowSubclass 安装 WM_COPYDATA 接收端并写入窗口发现标记，收到的 URL 进入 pending 队列。
     pub fn install_deeplink_subclass<R: tauri::Runtime>(app_handle: tauri::AppHandle<R>) {
         let Some(window) = app_handle.get_webview_window(MAIN_WINDOW_LABEL) else {
             log::error!(target: "app.deep_link", "deep-link subclass: main window not found");
@@ -353,7 +327,7 @@ mod windows_impl {
         spawn_deeplink_forwarder(app_handle, rx);
     }
 
-    /// Subclass window procedure — runs on the UI thread.
+    /// 在主窗口 UI 线程执行的子类窗口过程。
     unsafe extern "system" fn subclass_proc(
         hwnd: HWND,
         msg: u32,
@@ -366,21 +340,18 @@ mod windows_impl {
             let state = unsafe { &*(dw_ref_data as *const SubclassState) };
             let cds = unsafe { &*(lparam as *const CopyData) };
 
-            // Validate magic so we don't process unrelated WM_COPYDATA.
             if cds.dw_data == DEEPLINK_COPYDATA_MAGIC && cds.cb_data > 0 && !cds.lp_data.is_null() {
                 let bytes =
                     unsafe { std::slice::from_raw_parts(cds.lp_data, cds.cb_data as usize) };
                 if let Some(url) = decode_utf16le_nullterm(bytes) {
                     if is_supported_deeplink(&url) {
                         let _ = state.tx.send(url);
-                        return 1; // processed — non-zero = success
+                        return 1; // 非零表示已处理
                     }
                 }
             }
         } else if msg == WM_NCDESTROY {
-            // WM_NCDESTROY — window is being destroyed. Recover and drop the
-            // sender (which signals the background thread to exit), remove
-            // our window marker, then remove the subclass.
+            // 窗口销毁时回收状态（drop sender 使转发线程退出）并移除标记与子类。
             unsafe {
                 let state = Box::from_raw(dw_ref_data as *mut SubclassState);
                 RemovePropW(hwnd, state.prop_name.as_ptr());
@@ -389,156 +360,5 @@ mod windows_impl {
         }
 
         DefSubclassProc(hwnd, msg, _wparam, lparam)
-    }
-}
-
-#[cfg(not(windows))]
-mod relay {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    use std::time::Duration;
-
-    /// 首实例单实例插件服务端的等待预算：AlreadyOpen 已证明主实例存活，但其
-    /// 插件 setup（注册 D-Bus 名 / 绑定 socket）可能尚未完成（启动竞态）。
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    const FORWARD_TIMEOUT: Duration = Duration::from_secs(10);
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    const FORWARD_RETRY_DELAY: Duration = Duration::from_millis(100);
-
-    // 阻塞式 D-Bus 和 Unix socket 调用可能一直等不到回应。调用方是即将
-    // 退出的第二实例，超时后直接返回，由进程退出回收阻塞线程。
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub fn forward_to_running_instance() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            forward();
-            let _ = tx.send(());
-        });
-        if let Err(error) = rx.recv_timeout(FORWARD_TIMEOUT) {
-            eprintln!("single-instance forwarding failed: {error}");
-        }
-    }
-
-    /// Store 文件锁证明另一实例存活时调用：按其单实例插件的服务端协议转发
-    /// argv/cwd（首实例回调负责恢复窗口并把 deep-link 入队），随后调用方退出。
-    #[cfg(target_os = "linux")]
-    fn forward() {
-        use tauri::async_runtime::block_on;
-
-        let connection = match block_on(zbus::Connection::session()) {
-            Ok(connection) => connection,
-            Err(error) => {
-                log::warn!(
-                    target: "app.single_instance",
-                    "D-Bus session bus unavailable; cannot reach the running instance: {error}"
-                );
-                return;
-            }
-        };
-
-        // 与插件的服务端命名保持一致：<identifier>.SingleInstance，路径 '.'→'/'。
-        const DBUS_NAME: &str = "com.liushicong.xterm.SingleInstance";
-        const DBUS_PATH: &str = "/com/liushicong/xterm/SingleInstance";
-        const DBUS_INTERFACE: &str = "org.SingleInstance.DBus";
-
-        let body = (argv(), cwd());
-        with_retry(|| {
-            block_on(connection.call_method(
-                Some(DBUS_NAME),
-                DBUS_PATH,
-                Some(DBUS_INTERFACE),
-                "ExecuteCallback",
-                &body,
-            ))
-            .map(|_| ())
-            .map_err(|error| {
-                // 仅在服务尚未注册时重试，响应丢失时重发会重复打开会话。
-                let retry = matches!(&error, zbus::Error::MethodError(name, ..)
-                        if matches!(name.as_str(), "org.freedesktop.DBus.Error.ServiceUnknown"
-                            | "org.freedesktop.DBus.Error.NameHasNoOwner"
-                            | "org.freedesktop.DBus.Error.UnknownObject"));
-                (retry, error.to_string())
-            })
-        });
-    }
-
-    /// Store 文件锁证明另一实例存活时调用：按插件的 socket 协议转发 argv/cwd。
-    #[cfg(target_os = "macos")]
-    fn forward() {
-        use std::io::Write;
-        use std::os::unix::net::UnixStream;
-
-        // 与插件的服务端命名一致：/tmp/<identifier 的 '.'/'-' 换成 '_'>_si.sock；
-        // 负载为 cwd + "\0\0" + argv.join("\0")，服务端读到 EOF 后解析。
-        const SOCKET_PATH: &str = "/tmp/com_liushicong_xterm_si.sock";
-
-        let payload = format!("{}\0\0{}", cwd(), argv().join("\0"));
-        with_retry(|| {
-            UnixStream::connect(SOCKET_PATH)
-                .map_err(|error| {
-                    use std::io::ErrorKind::{ConnectionRefused, NotFound};
-                    (
-                        matches!(error.kind(), ConnectionRefused | NotFound),
-                        error.to_string(),
-                    )
-                })?
-                .write_all(payload.as_bytes())
-                .map_err(|error| (false, error.to_string()))
-        });
-    }
-
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    pub fn forward_to_running_instance() {
-        log::warn!(
-            target: "app.single_instance",
-            "single-instance forwarding is not implemented on this platform"
-        );
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn with_retry(mut attempt: impl FnMut() -> Result<(), (bool, String)>) {
-        let deadline = std::time::Instant::now() + FORWARD_TIMEOUT;
-        loop {
-            match attempt() {
-                Ok(()) => return,
-                Err((true, _)) if std::time::Instant::now() + FORWARD_RETRY_DELAY < deadline => {
-                    std::thread::sleep(FORWARD_RETRY_DELAY);
-                }
-                Err((_, error)) => {
-                    // 第二实例尚未安装日志插件。
-                    eprintln!("single-instance forwarding failed: {error}");
-                    return;
-                }
-            }
-        }
-    }
-
-    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-    #[test]
-    fn retry_only_while_receiver_is_starting() {
-        let mut calls = 0;
-        with_retry(|| {
-            calls += 1;
-            match calls {
-                1 => Err((true, "starting".into())),
-                2 => Err((false, "reply lost".into())),
-                _ => panic!("duplicate delivery"),
-            }
-        });
-        assert_eq!(calls, 2);
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn argv() -> Vec<String> {
-        std::env::args_os()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect()
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn cwd() -> String {
-        std::env::current_dir()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned()
     }
 }

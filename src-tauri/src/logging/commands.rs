@@ -21,20 +21,18 @@ const MAX_TAIL_BYTES: u64 = 1024 * 1024;
 pub struct LogFileInfo {
     name: String,
     size_bytes: u64,
-    /// Local timestamp `YYYY-MM-DD HH:MM:SS`; `None` when mtime is unreadable.
+    /// 本地时间戳 `YYYY-MM-DD HH:MM:SS`；修改时间不可读时为 `None`。
     modified_at: Option<String>,
 }
 
 fn log_dir(state: &AppState) -> PathBuf {
-    // The file logger keeps writing to the startup log dir until restart, so
-    // listing/tailing must read the same directory — not the hot-replaced
-    // `paths()`, which already points at the next-launch location.
+    // 文件日志器在重启前始终写入启动时的日志目录，因此列表与尾部读取必须读同一目录，
+    // 而不是热替换后已指向下次启动位置的 `paths()`。
     state.startup_paths().log_dir().to_path_buf()
 }
 
-/// Resolves a user-supplied file name to a path inside `dir`, rejecting
-/// anything that is not a plain `*.log` file name (path traversal guard for
-/// `log_file_tail`).
+/// 将用户提供的文件名解析为 `dir` 内的路径，拒绝任何非纯 `*.log` 文件名
+/// （`log_file_tail` 的路径穿越防护）。
 fn validated_log_path(dir: &Path, name: &str) -> Result<PathBuf, String> {
     let valid = !name.is_empty()
         && name.ends_with(".log")
@@ -66,9 +64,8 @@ pub fn log_level_get(state: State<'_, AppState>) -> Result<String, String> {
 pub fn log_level_set(state: State<'_, AppState>, level: String) -> Result<String, String> {
     let parsed = parse_log_level(&level)?;
     let normalized = log_level_name(parsed).to_string();
-    // Update both the call-site gate (`log::set_max_level`, consulted by the
-    // `log` macros) and the shared runtime level (consulted by the
-    // daily-file dispatch's per-crate clamp), then persist.
+    // 同时更新调用点门槛（`log::set_max_level`，由 `log` 宏检查）和共享运行时级别
+    //（由按日文件分发中的按 crate 钳制读取），然后持久化。
     log::set_max_level(parsed);
     set_active_level(parsed);
     let store = state.store();

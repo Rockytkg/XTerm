@@ -11,8 +11,7 @@ use super::{
 };
 use crate::{logging, state::AppState, storage::StoredCredential};
 
-/// Lists saved credential metadata without returning passwords, private keys, or
-/// key passphrases to the frontend.
+/// 列出已保存凭证的元数据，不向前端返回密码、私钥或私钥密码。
 #[tauri::command]
 pub(crate) fn credentials_list(
     state: tauri::State<'_, AppState>,
@@ -90,9 +89,8 @@ pub(crate) async fn credentials_clear_references(
     Ok(cleared)
 }
 
-/// Creates a credential record and stores the secret material inside the
-/// encrypted Rust-owned document. The frontend supplies secrets only at creation
-/// time; subsequent reads expose metadata only.
+/// 创建凭证记录，密码/私钥/密码短语经 AES-256-GCM 加密后存入 redb（密钥保存在 OS keyring）。
+/// 前端仅在创建或更新时提交秘密，后续读取只返回元数据。
 #[tauri::command]
 pub(crate) fn credentials_create(
     state: tauri::State<'_, AppState>,
@@ -112,7 +110,7 @@ pub(crate) fn credentials_create(
     Ok(metadata)
 }
 
-/// Updates credential metadata and optionally replaces secret material.
+/// 更新凭证元数据，并可选替换秘密字段；返回脱敏后的元数据。
 #[tauri::command]
 pub(crate) fn credentials_update(
     state: tauri::State<'_, AppState>,
@@ -134,7 +132,7 @@ pub(crate) fn credentials_update(
     Ok(metadata)
 }
 
-/// Deletes one credential after checking the current workspace connections.
+/// 删除单个凭证；若仍被已存连接（含跳板机）引用则报错并列出引用方名称。
 #[tauri::command]
 pub(crate) async fn credentials_delete(
     state: tauri::State<'_, AppState>,
@@ -162,7 +160,7 @@ pub(crate) async fn credentials_delete(
     Ok(())
 }
 
-/// Opens an OS-native file picker and reads one SSH private key file.
+/// 打开系统原生文件选择器读取一个 SSH 私钥文件；用户取消时返回 `Ok(None)`。
 #[tauri::command]
 pub(crate) async fn credentials_choose_private_key(
     app: AppHandle,

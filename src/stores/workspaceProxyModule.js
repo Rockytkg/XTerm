@@ -12,9 +12,8 @@ import { createLogger } from "../utils/logger";
 const logger = createLogger("frontend.workspace.proxy");
 
 /**
- * Extracted proxy module — manages proxy config, stats, and control.
- * Kept as a plain module (not a separate Pinia store) so migration is
- * incremental and the workspaceStore API surface doesn't change.
+ * 代理模块：管理代理配置、统计与控制。
+ * 保持普通模块而非独立 Pinia store，使迁移可增量进行且不改变 workspaceStore 的接口面。
  */
 export function createWorkspaceProxyModule({ proxyConfig, proxyStats }) {
   let configRevision = 0;

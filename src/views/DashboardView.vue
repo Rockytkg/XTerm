@@ -30,13 +30,10 @@ const { activeConnectionId, sftpConnection, foregroundSessionId, terminalOptions
 // （useWorkspaceShellController 的 capabilities watch）统一负责，这里不再重复。
 
 /**
- * Handles terminal resize events from TerminalWorkspacePane.
- * Guards against invalid dimensions before updating the store.
- * Geometry reporting is a pure data flow: it must never trigger connection
- * lifecycle actions. Reconnects only come from explicit intents (Enter retry
- * via workspace.reconnectSession, session clicks, deep-links, credential prompts).
- * @param {string} sessionId - The terminal session ID that triggered the resize
- * @param {{ cols?: number, rows?: number }} size - The new terminal dimensions
+ * 处理终端尺寸上报：仅在校验尺寸有效且属于当前连接后更新 store，不触发重连等生命周期操作；
+ * 重连只由显式操作（回车重试、点击会话、深链、凭证弹窗）发起。
+ * @param {string} sessionId - 触发尺寸变化的终端会话 ID
+ * @param {{ cols?: number, rows?: number }} size - 新的终端尺寸
  */
 function handleTerminalResize(sessionId, size) {
   if (activeConnectionId.value !== sessionId) return;
@@ -48,10 +45,6 @@ function handleTerminalResize(sessionId, size) {
   }
 }
 
-/**
- * Checks whether a terminal session currently has an active recording.
- * @param {string} sessionId - The terminal session ID to check
- */
 function isRecordingActive(sessionId) {
   return !!sessionRecordings.value.get(sessionId)?.active;
 }
@@ -62,8 +55,7 @@ function isRecordingActive(sessionId) {
     <WorkspaceEmptyState v-if="!activeConnectionInfo" />
 
     <template v-else>
-      <!-- v-show (not v-if): xterm.js addon attaches to the DOM and cannot
-           tolerate being removed/re-added on tab switch. Pane stays mounted but hidden. -->
+      <!-- 用 v-show 而非 v-if：xterm.js 插件挂载在 DOM 上，切换标签时不能承受节点移除再插入，面板保持挂载仅隐藏。 -->
       <TerminalWorkspacePane
         v-show="activeTab === 'shell'"
         :active-connection-id="activeConnectionId"

@@ -10,11 +10,9 @@ use tauri_plugin_log::{fern, Target, TargetKind};
 
 use super::{level::active_level, retention::prune_daily_logs};
 
-/// Builds the daily-file log target. The wrapped fern dispatch carries a
-/// filter that clamps noisy dependency crates (`russh`, `keyring`, `mio`,
-/// `tao`) to a floor level unless the user explicitly raised the runtime
-/// level to Debug/Trace — replacing the plugin's static `level_for`, which
-/// cannot react to runtime level changes.
+/// 构建按日文件日志 target。内部 fern dispatch 带过滤器：除非用户显式把运行时级别调到 Debug/Trace，
+/// 否则将嘈杂依赖 crate（`russh`、`keyring`、`mio`、`tao`）钳制到各自的级别下限——替代插件静态的
+/// `level_for`（后者无法响应运行时级别变化）。
 pub fn daily_log_target(log_dir: PathBuf) -> Result<Target, String> {
     let writer = DailyLogWriter::new(log_dir)?;
     let dispatch = fern::Dispatch::new()
@@ -41,10 +39,8 @@ fn noisy_crate_allowed(metadata: &log::Metadata) -> bool {
     metadata.level() <= floor
 }
 
-/// Writes records to `<dir>/<yyyymmdd>.log`, rotating at local midnight.
-/// Writes go straight to the OS without in-process buffering and every
-/// record is flushed, so a crash never strands recent lines in a userspace
-/// buffer (the previous `BufWriter` could hold back 8 KiB indefinitely).
+/// 将日志写入 `<dir>/<yyyymmdd>.log`，在本地午夜轮转。写入直达操作系统、无进程内缓冲且逐条 flush，
+/// 崩溃时不会把近期日志滞留在用户态缓冲区（旧的 `BufWriter` 可能无限期扣住 8 KiB）。
 struct DailyLogWriter {
     dir: PathBuf,
     current_date: NaiveDate,
@@ -86,7 +82,7 @@ impl DailyLogWriter {
     }
 }
 
-/// Retention cleanup must never take logging (or startup) down with it.
+/// 日志保留清理失败绝不能连带拖垮日志记录（或启动流程）。
 fn prune_non_fatal(dir: &Path) {
     if let Err(error) = prune_daily_logs(dir) {
         // 轮转时 fern 已持有 writer 锁，递归记录警告会死锁。
@@ -117,8 +113,7 @@ mod tests {
         let dir = temp_test_dir("writer-unbuffered");
         let mut writer = DailyLogWriter::new(dir.clone()).expect("writer init failed");
         writer.write_all(b"hello log\n").expect("write failed");
-        // Read through a second handle while the writer is still open: the
-        // record must already be on disk (no userspace buffering).
+        // 在 writer 仍打开时用第二个句柄读取：记录必须已经落盘（无用户态缓冲）。
         let date = Local::now().format("%Y%m%d").to_string();
         let content = fs::read_to_string(dir.join(format!("{date}.log"))).unwrap();
         assert!(content.contains("hello log"));

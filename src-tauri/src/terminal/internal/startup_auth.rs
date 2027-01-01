@@ -8,9 +8,8 @@ use crate::{
     },
 };
 
-/// Bounded tail of recent session output scanned for login/password prompts.
-/// Peers may print banners first or split a prompt across transport reads, so
-/// detection cannot rely on individual output chunks.
+/// 近期会话输出的有界尾部缓冲，用于扫描登录/密码提示。对端可能先输出横幅或把
+/// 提示拆到多次传输读取中，因此检测不能依赖单个输出块。
 const PROMPT_SCAN_BUFFER_BYTES: usize = 512;
 
 /// 凭据行的缺省提交终止符（CR）：串口等无 NVT 层的链路直接使用；telnet 工厂
@@ -122,9 +121,8 @@ impl StartupAuthState {
         }
     }
 
-    /// Observes decoded session output and returns the credential line to write
-    /// once a login/password prompt is recognized. Keeps waiting until a prompt
-    /// matches or the deadline passes; once finished it stays finished.
+    /// 观察解码后的会话输出，识别到登录/密码提示时返回待写入的凭据行。在匹配
+    /// 提示或到达截止时间前持续等待；一旦结束则保持结束状态。
     fn observe(&mut self, text: &str) -> Option<Vec<u8>> {
         if self.phase == StartupAuthPhase::Done {
             return None;
@@ -250,7 +248,7 @@ fn resolve_startup_password_auth_inner(
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned);
 
-    // Inline password from a deep-link URI takes priority.
+    // deep-link URI 携带的内联密码优先。
     if let Some(password) = request.inline_password.as_deref() {
         return Ok(Some(StartupPasswordAuth {
             username: user,
@@ -259,7 +257,7 @@ fn resolve_startup_password_auth_inner(
         }));
     }
 
-    // Fall back to saved credential.
+    // 回退到已保存的凭据。
     let Some(credential_id) = request
         .saved_credential_id
         .as_deref()

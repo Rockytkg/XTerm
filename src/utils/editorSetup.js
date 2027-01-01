@@ -27,7 +27,7 @@ import {
 import { wordFallbackCompletion } from "./editorCompletions.js";
 import { syntaxErrorLinter } from "./editorDiagnostics.js";
 
-// basicSetup permanently enables both highlights. Keep them in the reconfigurable compartment.
+// basicSetup 会永久启用这两项高亮；单独拆出以放入可重配置的 compartment 按开关控制。
 const activeLine = [highlightActiveLine(), highlightActiveLineGutter()];
 export function activeLineExtension(enabled) {
   return enabled ? activeLine : [];

@@ -9,8 +9,7 @@ pub(super) fn read_path_settings(install_dir: &Path) -> Result<PersistedPathSett
     }
     let raw = std::fs::read_to_string(path)
         .map_err(|error| format!("failed to read path settings: {error}"))?;
-    // A torn or hand-edited file must not be a startup-fatal error: fall
-    // back to the default directories, exactly as if the file were missing.
+    // 文件写入不完整或被手工改坏不能导致启动失败：记录告警并回退默认目录，视同文件不存在。
     Ok(serde_json::from_str(&raw).unwrap_or_else(|error| {
         crate::logging::event("paths.persistence", "paths.settings.parse_failed")
             .field("error", error.to_string())
@@ -31,8 +30,7 @@ pub(super) async fn write_path_settings_async(
     }
     let raw = serde_json::to_string_pretty(settings)
         .map_err(|error| format!("failed to serialize path settings: {error}"))?;
-    // Write-then-rename so a crash mid-write never leaves a truncated file
-    // behind (which older builds then failed to start on).
+    // 先写临时文件再重命名，避免写入中途崩溃留下截断文件导致旧版本无法启动。
     let temporary = path.with_extension("json.tmp");
     tokio::fs::write(&temporary, raw)
         .await

@@ -129,7 +129,7 @@ export function summarizeValue(value, depth = 0, seen) {
     if (Array.isArray(value)) return `[Array(${value.length})]`;
     return "[Object]";
   }
-  // Lazy WeakSet — only create when we actually need cycle detection
+  // 惰性创建 WeakSet，仅在需要检测循环引用时分配
   const cycleGuard = seen || new WeakSet();
   return summarizeObject(value, depth, cycleGuard);
 }

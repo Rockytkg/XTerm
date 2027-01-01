@@ -1,7 +1,4 @@
 @layer components {
-  /* =============================================
-     Credential Card — Extended
-     ============================================= */
   .badge-pw {
     background: var(--success-bg);
     color: var(--success);
@@ -107,9 +104,6 @@
     padding: 2px;
   }
 
-  /* =============================================
-     Relationship Graph View
-     ============================================= */
   .relationship-error {
     position: absolute;
     inset-block-start: 72px;

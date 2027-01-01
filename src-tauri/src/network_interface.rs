@@ -18,7 +18,7 @@ pub(crate) fn resolve_network_interfaces() -> Result<Vec<NetworkInterface>, Stri
         std::collections::BTreeMap::<IpAddr, std::collections::BTreeSet<String>>::new();
     for interface in get_if_addrs().map_err(|error| format!("failed to enumerate NICs: {error}"))? {
         let ip = interface.ip();
-        // SocketAddr built from IpAddr cannot carry a link-local scope ID.
+        // 由 IpAddr 构造的 SocketAddr 无法携带链路本地地址的 scope ID，这类地址连同未指定与组播地址一起跳过。
         if ip.is_unspecified()
             || ip.is_multicast()
             || matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local())
@@ -37,7 +37,7 @@ pub(crate) fn resolve_network_interfaces() -> Result<Vec<NetworkInterface>, Stri
         .collect())
 }
 
-// A saved address can temporarily disappear. Only bind() can establish availability.
+// 保存的地址可能只是暂时从网卡消失，这里只校验 IP 格式，能否绑定由实际 bind() 决定。
 pub(crate) fn validate_bind_ip(bind_ip: &str) -> Result<IpAddr, String> {
     bind_ip
         .parse::<IpAddr>()

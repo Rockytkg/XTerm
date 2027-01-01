@@ -1,10 +1,7 @@
-//! System-level default-app deep-link support for `ssh://` and `telnet://`
-//! IETF-standard URIs.  Scheme registration is delegated to
-//! `tauri-plugin-deep-link` — no per-platform registry manipulation needed.
+//! 支持 `ssh://` 与 `telnet://` 系统级深链（分别遵循 draft-ietf-secsh-scp-sftp-ssh-uri 与 RFC 4248）。
+//! scheme 注册交给 `tauri-plugin-deep-link`，不直接改各平台注册表。
 //!
-//! ## URI format
-//! - `ssh://[user[:password]@]host[:port]`   (draft-ietf-secsh-scp-sftp-ssh-uri)
-//! - `telnet://[user[:password]@]host[:port]` (RFC 4248)
+//! URI 格式：`ssh://[user[:password]@]host[:port]`、`telnet://[user[:password]@]host[:port]`
 
 use crate::{
     ids, logging,
@@ -12,8 +9,6 @@ use crate::{
     terminal::{domain::ProtocolKind, internal::ResolvedConnection},
 };
 use serde::Serialize;
-
-// ── URI parsing ─────────────────────────────────────────────────────────────
 
 pub(crate) fn is_supported_deeplink(uri: &str) -> bool {
     split_scheme(uri).is_some()
@@ -31,8 +26,7 @@ fn split_scheme(uri: &str) -> Option<(Scheme, &str)> {
     Some((scheme, rest))
 }
 
-/// Compact parser for `ssh://` and `telnet://` URIs.  Single forward scan,
-/// zero-copy slice extraction, lazy percent-decode.
+/// 解析 `ssh://` 与 `telnet://` URI；先借用原串切片，仅对字段做按需百分号解码。
 fn parse_uri(uri: &str) -> Option<ParsedUri> {
     let (scheme, authority) = split_scheme(uri)?;
     let authority = match authority.find(['/', '?', '#']) {
@@ -40,17 +34,15 @@ fn parse_uri(uri: &str) -> Option<ParsedUri> {
         None => authority,
     };
 
-    // userinfo@hostport
+    // 密码里可能含未转义的 @，按最后一个 @ 切分。
     let (userinfo, hostport) = match authority.rfind('@') {
         Some(pos) => (Some(&authority[..pos]), &authority[pos + 1..]),
         None => (None, authority),
     };
 
-    // user[:password]
     let (user, password) = match userinfo {
         Some(raw) => match raw.find(':') {
-            // A colon with an empty password segment is an explicit empty
-            // password (ssh://user:@host), not a missing one.
+            // 冒号后为空是显式空密码（ssh://user:@host），区别于未提供密码。
             Some(colon) => (
                 non_empty(decode(&raw[..colon])?),
                 Some(decode(&raw[colon + 1..])?),
@@ -60,7 +52,7 @@ fn parse_uri(uri: &str) -> Option<ParsedUri> {
         None => (None, None),
     };
 
-    // host[:port] (IPv6 bracket-aware)
+    // IPv6 字面量带方括号，端口只能取 ] 之后的冒号。
     let (host_raw, port) = if hostport.starts_with('[') {
         match hostport.find(']') {
             Some(close) => {
@@ -131,8 +123,6 @@ fn hex(b: u8) -> Option<u8> {
         _ => None,
     }
 }
-
-// ── Internal types ──────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy)]
 enum Scheme {
@@ -217,8 +207,6 @@ impl ParsedUri {
     }
 }
 
-// ── Commands ────────────────────────────────────────────────────────────────
-
 #[tauri::command]
 pub(crate) fn terminal_resolve_uri(
     state: tauri::State<'_, AppState>,
@@ -285,8 +273,7 @@ mod tests {
 
     #[test]
     fn percent_decoding_reassembles_multibyte_utf8() {
-        // Regression: decoding each escaped byte into its own `char` turned
-        // %E4%B8%AD into "ä¸­" instead of "中".
+        // 回归测试：若把每个转义字节各自转成 char，%E4%B8%AD 会变成乱码而非“中”。
         assert_eq!(decode("%E4%B8%AD").as_deref(), Some("中"));
         assert_eq!(decode("user%40name").as_deref(), Some("user@name"));
         assert_eq!(decode("a+b%20").as_deref(), Some("a+b "));
@@ -307,8 +294,7 @@ mod tests {
 
     #[test]
     fn parse_uri_preserves_an_explicit_empty_password() {
-        // ssh://user:@host carries an explicit empty password; only a missing
-        // userinfo segment (no colon) means "no password".
+        // ssh://user:@host 表示显式空密码；只有无冒号的 userinfo 才算未提供密码。
         let parsed = parse_uri("ssh://root:@example.com").unwrap();
         assert_eq!(parsed.user.as_deref(), Some("root"));
         assert_eq!(parsed.password.as_deref(), Some(""));
@@ -318,8 +304,7 @@ mod tests {
 
     #[test]
     fn parse_uri_accepts_uppercase_schemes() {
-        // RFC 3986 §3.1: schemes are case-insensitive; Windows hand-off
-        // delivers the user's original casing.
+        // RFC 3986 §3.1 规定 scheme 不区分大小写，Windows 移交的 URI 保留用户原始大小写。
         let parsed = parse_uri("SSH://admin@example.com").unwrap();
         assert_eq!(parsed.host, "example.com");
         assert_eq!(parsed.port, 22);

@@ -16,11 +16,8 @@ pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
 
 static APP_SHUTDOWN_STARTED: AtomicBool = AtomicBool::new(false);
 
-// ── Deep-link pending queue ─────────────────────────────────────────────
-// 第二实例（Windows WM_COPYDATA 子类 / 非 Windows 单实例回调）转发的
-// deep-link URL 一律先入队，由前端 drain 消费：直接 emit 事件在 listener
-// 注册前到达会丢失，队列不会。emit 的 "deep-link://pending" 只是催 drain
-// 的通知，负载以队列为准。
+// 第二实例转发的 deep-link 一律先入队供前端 drain：直接 emit 可能在 listener 注册前丢失，
+// "deep-link://pending" 仅作触发 drain 的通知，数据以队列为准。
 static PENDING_DEEP_LINKS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 pub(crate) use crate::deep_link::is_supported_deeplink;
@@ -74,33 +71,6 @@ pub fn run() {
     let log_dir = paths.log_dir().to_path_buf();
     crate::logging::set_panic_log_dir(log_dir.clone());
 
-    let store = match Store::open(paths.data_dir()) {
-        Ok(store) => store,
-        // The redb file lock is released when a process exits, so this error
-        // means another instance is alive and owns the main window. Act as a
-        // second instance — restore/focus the existing window and forward any
-        // deep-link arguments — then exit instead of showing a fatal dialog.
-        // 非 Windows 上单实例插件的 setup 晚于 Store::open，其自带的第二实例
-        // 检测不可达，转发由 crate::single_instance 按插件协议完成。
-        Err(StoreOpenError::AlreadyOpen) => {
-            log::info!(
-                target: "app.lifecycle",
-                "another XTerm instance is already running; acting as second instance"
-            );
-            #[cfg(windows)]
-            crate::single_instance::handle_second_instance();
-            #[cfg(not(windows))]
-            crate::single_instance::forward_to_running_instance();
-            std::process::exit(0);
-        }
-        Err(StoreOpenError::Failed(error)) => startup_fatal(
-            Some(&log_dir),
-            &format!("failed to initialize application store: {error}"),
-        ),
-    };
-
-    let log_level = crate::logging::persisted_log_level(&store);
-    crate::logging::set_active_level(log_level);
     let log_target = match crate::logging::daily_log_target(log_dir.clone()) {
         Ok(target) => target,
         Err(error) => startup_fatal(
@@ -109,14 +79,27 @@ pub fn run() {
         ),
     };
 
-    let builder = tauri::Builder::default()
-        .manage(ImportDrops::default())
-        .manage(AppState::new(store, paths))
+    let builder = tauri::Builder::default().manage(ImportDrops::default());
+
+    // 单实例插件必须首个注册：其 setup 在窗口创建和 Store::open 之前执行，
+    // 第二实例在此直接转发参数并退出，不会争抢 redb 锁或创建隐藏窗口。
+    #[cfg(not(windows))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+        log::info!(
+            target: "app.single_instance",
+            "second launch detected with {} argument(s)",
+            args.len()
+        );
+        // 第二实例的 deep-link 由命令行参数转入 pending 队列（未开插件 deep-link feature，避免重复投递）。
+        for url in args.into_iter().filter(|arg| is_supported_deeplink(arg)) {
+            queue_deep_link(app, url);
+        }
+        restore_main_window(app);
+    }));
+
+    let builder = builder
         .plugin(
-            // The root dispatch stays at Trace so it never blocks records;
-            // the effective gate is `log::set_max_level` (set from the
-            // persisted level in `.setup` and updated by `log_level_set`)
-            // plus the per-crate clamp inside the daily-file dispatch.
+            // 根分发保持 Trace 不阻塞记录；实际生效级别由 log::set_max_level 与按 crate 钳制共同控制。
             tauri_plugin_log::Builder::new()
                 // 日志查看器按需读文件，无需为每条日志调度 WebView 事件。
                 .targets([log_target])
@@ -130,26 +113,11 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init());
 
-    #[cfg(not(windows))]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-        log::info!(
-            target: "app.single_instance",
-            "second launch detected with {} argument(s)",
-            args.len()
-        );
-        // Linux 上 deep link 经第二实例命令行传入（deep-link 插件的
-        // handle_cli_arguments 只覆盖首实例），转发进 pending 队列。
-        for url in args.into_iter().filter(|arg| is_supported_deeplink(arg)) {
-            queue_deep_link(app, url);
-        }
-        restore_main_window(app);
-    }));
-
     let builder = builder
         .plugin(tauri_plugin_deep_link::init())
         .invoke_handler(crate::command_registry::app_invoke_handler!());
 
-    let app = configure_builder(builder)
+    let app = configure_builder(builder, paths)
         .build(tauri::generate_context!())
         .unwrap_or_else(|error| {
             crate::logging::append_emergency_line(
@@ -222,11 +190,7 @@ mod linux_desktop_tests {
     }
 }
 
-/// Handles a startup failure that prevents the Tauri app from being built.
-/// The reason is always appended to `startup-error.log` (falling back to a
-/// best-effort log directory when the configured one is unavailable), a
-/// native error dialog is shown where the platform allows it, and the
-/// process exits with a non-zero code.
+/// 启动失败：写入 startup-error.log（目录解析失败时用兜底目录）并弹原生错误框，非零退出。
 fn startup_fatal(log_dir: Option<&Path>, message: &str) -> ! {
     let dir = log_dir
         .map(Path::to_path_buf)
@@ -239,10 +203,7 @@ fn startup_fatal(log_dir: Option<&Path>, message: &str) -> ! {
     std::process::exit(1);
 }
 
-/// Last-resort log directory used when `AppPaths::initialize` itself failed.
-/// Mirrors the same base-directory resolution (executable directory when
-/// writable, otherwise the OS per-user data directory) so the emergency log
-/// does not target the directory that just failed.
+/// AppPaths 初始化失败时的兜底日志目录，与实际 base dir 解析规则一致，避免写入刚失败的目录。
 fn fallback_startup_log_dir() -> Option<PathBuf> {
     let dir = crate::paths::fallback_base_dir()?.join("data").join("logs");
     std::fs::create_dir_all(&dir).ok()?;
@@ -297,9 +258,7 @@ fn show_startup_error_dialog(message: &str, log_dir: Option<&Path>) {
     show_desktop_error_dialog(&text);
 }
 
-/// Best-effort native error dialog for the pre-app startup phase, where the
-/// Tauri dialog plugin is not available yet. Failure just means the user
-/// only sees the stderr/log output.
+/// 应用构建前的原生错误提示；弹框失败时仍保留 stderr 与日志输出。
 #[cfg(target_os = "macos")]
 fn show_desktop_error_dialog(text: &str) {
     let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
@@ -336,7 +295,10 @@ fn show_desktop_error_dialog(text: &str) {
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn show_desktop_error_dialog(_text: &str) {}
 
-fn configure_builder<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
+fn configure_builder<R: tauri::Runtime>(
+    builder: tauri::Builder<R>,
+    paths: AppPaths,
+) -> tauri::Builder<R> {
     builder
         .on_window_event(|window, event| {
             if let WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
@@ -355,10 +317,31 @@ fn configure_builder<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
                 begin_application_shutdown(window.app_handle().clone());
             }
         })
-        .setup(|app| {
-            // The log plugin attached itself with max level Trace; restore
-            // the persisted level as the real call-site gate.
+        .setup(move |app| {
+            // Store::open 放在单实例插件之后：第二实例通常已被插件拦截退出；
+            // 若单实例通道本身不可用，redb 文件锁仍兜底阻止双开写库。
+            let store = match Store::open(paths.data_dir()) {
+                Ok(store) => store,
+                Err(StoreOpenError::AlreadyOpen) => {
+                    log::warn!(
+                        target: "app.lifecycle",
+                        "application store is already locked by a running instance; exiting"
+                    );
+                    #[cfg(windows)]
+                    crate::single_instance::handle_second_instance();
+                    std::process::exit(0);
+                }
+                Err(StoreOpenError::Failed(error)) => startup_fatal(
+                    Some(paths.log_dir()),
+                    &format!("failed to initialize application store: {error}"),
+                ),
+            };
+
+            let log_level = crate::logging::persisted_log_level(&store);
+            crate::logging::set_active_level(log_level);
+            // 日志插件默认以 Trace 挂载，这里恢复持久化级别作为调用点过滤门控。
             log::set_max_level(crate::logging::active_level());
+            app.manage(AppState::new(store, paths));
 
             #[cfg(windows)]
             crate::single_instance::install_deeplink_subclass(app.handle().clone());
@@ -373,26 +356,22 @@ fn configure_builder<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
         })
 }
 
-/// 前端在启动门控完成后经 `reveal_main_window` 显示窗口；若前端在到达门控
-/// 前崩溃（dist 损坏、模块加载失败、CSP 拦截），窗口会永远隐藏，进程成为
-/// 不可见僵尸。看门狗超时后强制走正常 reveal 路径，把致命错误浮层（或至少
-/// 一个可用窗口）呈现给用户。时长覆盖前端门控最坏预算（8s 门控 + 字体/样式
-/// 探测约 6s）并留有裕量；窗口已可见时看门狗不动作。
-const REVEAL_WATCHDOG_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+/// 前端门控（8s 上限）与显窗 IPC（3s 上限）共 11s 内自行完成显窗。看门狗只覆盖前端代码
+/// 未能执行到显窗流程的极端情况（dist 损坏、模块加载失败、CSP 拦截），避免进程持有数据库锁
+/// 成为不可见僵尸。15s 留有裕量；窗口是否已显窗以原生可见性为准，已可见时不动作。
+const REVEAL_WATCHDOG_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 fn spawn_reveal_watchdog<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(REVEAL_WATCHDOG_TIMEOUT).await;
-        // 关机流程进行中不再 reveal：清理最长 15s，看门狗若在清理期间触发，
-        // 把正在退出的应用重新显示出来。
+        // 关机清理期间不再显窗，避免正在退出的应用被重新显示。
         if APP_SHUTDOWN_STARTED.load(Ordering::SeqCst) {
             return;
         }
         let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
             return;
         };
-        // 可见性查询失败时按已可见处理：对已可见窗口重复 reveal 可能错误
-        // 应用缓存的最大化状态。
+        // 可见性查询失败时按已可见处理，避免重复显窗。
         if window.is_visible().unwrap_or(true) {
             return;
         }
@@ -401,7 +380,7 @@ fn spawn_reveal_watchdog<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
             "frontend reveal watchdog fired after {}s; showing window",
             REVEAL_WATCHDOG_TIMEOUT.as_secs()
         );
-        if let Err(error) = crate::window_state::reveal_main_window(app).await {
+        if let Err(error) = crate::window_state::reveal_main_window(app) {
             log::warn!(target: "app.lifecycle", "watchdog reveal failed: {error}");
         }
     });
@@ -432,10 +411,7 @@ fn begin_application_shutdown<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
                 log::warn!(target: "app.lifecycle", "resource shutdown exceeded budget; exiting anyway");
             }
         }
-        // The close request was deferred while resources shut down. Calling
-        // `window.close()` here can re-enter Tao's Windows runner after it has
-        // transitioned to Destroyed, which panics with "cannot move state from
-        // Destroyed". Exit the application once cleanup is complete instead.
+        // 清理完成后直接 exit(0) 而非 window.close()：后者在窗口已销毁后重入 Tao Windows runner 会 panic。
         app.exit(0);
     });
 }
@@ -480,9 +456,9 @@ fn restore_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         return;
     };
 
-    // 主实例仍在启动门控中时窗口刻意保持隐藏，提前 show 会把未就绪的界面
-    // 暴露给用户；启动完成后窗口会经正常 reveal 路径显示。
-    if !crate::window_state::main_window_revealed() {
+    // 启动门控期间窗口保持隐藏，提前 show 会暴露未就绪界面；原生可见性即是否已显窗的状态，
+    // 与前端显窗、看门狗显窗共用同一事实来源，无需额外原子标记同步。
+    if !window.is_visible().unwrap_or(false) {
         log::info!(
             target: "app.single_instance",
             "second launch during startup; leaving window reveal to the startup gate"
@@ -492,9 +468,6 @@ fn restore_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
 
     let mut errors: Vec<String> = Vec::new();
 
-    if let Err(e) = window.show() {
-        errors.push(format!("show: {e}"));
-    }
     if let Err(e) = window.unminimize() {
         errors.push(format!("unminimize: {e}"));
     }
@@ -583,7 +556,7 @@ fn configure_webview_permissions<R: tauri::Runtime>(window: &tauri::WebviewWindo
 #[cfg(not(windows))]
 fn configure_webview_permissions<R: tauri::Runtime>(_window: &tauri::WebviewWindow<R>) {}
 
-// Only allow paths from the latest native drop, once per file.
+// 仅放行最近一次原生拖入的文件路径，且每个路径只消费一次。
 #[derive(Default)]
 struct ImportDrops(std::sync::Mutex<Vec<std::path::PathBuf>>);
 

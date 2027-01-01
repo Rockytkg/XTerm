@@ -47,9 +47,8 @@ export function useTauriWindowController() {
     if (!currentWindow) return;
 
     try {
-      // Read the native state immediately before changing it. This keeps the
-      // titlebar action correct after Windows snap/restore gestures even when
-      // the reactive state has not observed the resize event yet.
+      // 修改前立即读取原生状态：Windows 吸附/还原手势后，即使响应式状态尚未收到 resize 事件，
+      // 标题栏按钮行为也能保持正确。
       const maximized = await currentWindow.isMaximized();
       if (maximized) {
         await currentWindow.unmaximize();

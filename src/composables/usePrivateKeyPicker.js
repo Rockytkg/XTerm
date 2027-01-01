@@ -1,10 +1,8 @@
 import { getCurrentInstance, onBeforeUnmount, ref } from "vue";
 import { choosePrivateKey } from "../services/credentials";
 
-// The native file picker steals focus, which reka-ui treats as an outside
-// interaction that would close the surrounding dialog. While a pick is in
-// flight (and briefly after, until focus settles) callers suppress dialog
-// dismissal via keepDialogOpen.
+// 原生文件选择器会抢走焦点，reka-ui 将其视为外部交互并关闭所在弹窗。
+// 选择期间（及结束后焦点恢复前的短暂冷却内）调用方通过 keepDialogOpen 阻止弹窗关闭。
 export function usePrivateKeyPicker({ cooldownMs = 150 } = {}) {
   const pickerOpen = ref(false);
   let resetTimer = null;
@@ -23,12 +21,11 @@ export function usePrivateKeyPicker({ cooldownMs = 150 } = {}) {
     pickerOpen.value = false;
   }
 
-  // Some callers use the state machine in plain tests or utility code. Only
-  // register the lifecycle hook when Vue has an owner instance; the disposed
-  // flag still closes the async completion race for real components.
+  // 测试或工具代码中可能没有 Vue 实例上下文，仅在存在当前实例时注册生命周期钩子；
+  // disposed 标志仍用于防止组件卸载后异步完成回调改写状态。
   if (getCurrentInstance()) onBeforeUnmount(dispose);
 
-  // Returns the key content, or null when cancelled/already picking.
+  // 返回选中的密钥内容；取消或已有选择进行中时返回 null。
   async function pickPrivateKey(title) {
     if (pickerOpen.value) return null;
     clearResetTimer();

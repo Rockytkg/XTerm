@@ -9,12 +9,9 @@ const KEY_BYTES: usize = 32;
 const NONCE_BYTES: usize = 12;
 const CREDENTIALS_AAD: &[u8] = b"xterm.credentials.v1";
 
-/// Process-local cache of the credential encryption key. Reading the OS
-/// credential vault on every encrypt/decrypt is expensive (and on some
-/// platforms prompts or serializes through a system service), so the key
-/// bytes are read once and reused. The cache is updated in place when a new
-/// key is generated, so it never goes stale: the platform key is only ever
-/// written by `credential_key_bytes` itself.
+/// 进程内的凭证加密密钥缓存。每次加解密都读 OS 凭证库开销大（部分平台还会弹窗确认
+/// 或经系统服务串行处理），因此密钥只读一次后复用。生成新密钥时会同步更新缓存，
+/// 且平台密钥仅由 `credential_key_bytes` 写入，缓存不会过期。
 static KEY_CACHE: parking_lot::RwLock<Option<Vec<u8>>> = parking_lot::RwLock::new(None);
 
 pub(crate) fn encrypt_secret(value: &str) -> Result<String, String> {
@@ -87,10 +84,8 @@ fn credential_key_bytes(create_if_missing: bool) -> Result<Vec<u8>, String> {
         return Ok(bytes.clone());
     }
 
-    // Load-or-generate must be serialized under the write lock: two
-    // concurrent first-run callers would otherwise generate different keys
-    // and overwrite each other's keyring entry, permanently orphaning any
-    // secret encrypted with the losing key in between.
+    // 加载或生成密钥必须在写锁内串行执行：否则两个并发首次调用方会生成不同密钥
+    // 并互相覆盖 keyring 条目，使其间用落选密钥加密的秘密永久无法解密。
     let mut cache = KEY_CACHE.write();
     if let Some(bytes) = cache.as_ref() {
         return Ok(bytes.clone());

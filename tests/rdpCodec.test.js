@@ -32,7 +32,7 @@ test("decodes Frame with multiple dirty rects sharing the buffer", () => {
   const buffer = bytes(
     0x02,
     0x02,
-    0x00, // count = 2
+    0x00, // 矩形数量 = 2
     0x00,
     0x00,
     0x00,

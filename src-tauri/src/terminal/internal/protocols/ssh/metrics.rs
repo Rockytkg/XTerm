@@ -130,7 +130,7 @@ fn derive_runtime_metrics(metrics: &mut SshRuntimeMetrics, raw: RawMetricsSample
     metrics.network_rx_bytes = raw.network_rx_bytes;
     metrics.network_tx_bytes = raw.network_tx_bytes;
 
-    // CPU totals
+    // CPU 时间汇总
     let total = [
         raw.cpu_user,
         raw.cpu_nice,
@@ -162,7 +162,7 @@ fn derive_runtime_metrics(metrics: &mut SshRuntimeMetrics, raw: RawMetricsSample
         (idle, _) => idle,
     };
 
-    // Memory
+    // 内存
     if let (Some(total), Some(free), Some(buffers), Some(cached)) = (
         metrics.memory_total,
         raw.memory_free,
@@ -217,7 +217,7 @@ fn derive_runtime_metrics(metrics: &mut SshRuntimeMetrics, raw: RawMetricsSample
         metrics.swap_percent = Some(percent(used, total));
     }
 
-    // Disk
+    // 磁盘容量
     if let (Some(total), Some(used)) = (raw.disk_total, raw.disk_used) {
         metrics.disk_total = Some(total);
         metrics.disk_used = Some(used);

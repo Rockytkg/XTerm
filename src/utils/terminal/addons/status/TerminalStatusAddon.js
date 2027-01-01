@@ -169,8 +169,7 @@ export class TerminalStatusAddon {
     const descriptor = this._statusDescriptor(status, detail, connection);
     if (!descriptor) return;
 
-    // Reactive updates can replay an unchanged state (for example after a
-    // locale refresh), so compare the rendered meaning before writing to xterm.
+    // 响应式更新会重放未变化的状态（如切换语言后），写入 xterm 前先比较实际渲染内容。
     descriptor.lines = normalizeLines(descriptor.lines);
     const fingerprint = `${status}|${descriptor.presentation}|${descriptor.title}|${descriptor.lines.join("\n")}`;
     if (fingerprint === this._fingerprint) return;

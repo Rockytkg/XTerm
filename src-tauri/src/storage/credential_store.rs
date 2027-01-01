@@ -64,7 +64,7 @@ fn decode_credential(id: &str, bytes: &[u8]) -> Result<StoredCredential, String>
     decode_record(&format!("credential '{id}'"), bytes)
 }
 
-/// Highest used position + 1 within an open credentials table.
+/// 凭证表中当前最大 position + 1（空表或无有效记录时为 0）。
 fn next_credential_position(table: &redb::Table<'_, &str, &[u8]>) -> Result<i64, String> {
     let mut next_position = 0;
     for row in table
@@ -73,8 +73,7 @@ fn next_credential_position(table: &redb::Table<'_, &str, &[u8]>) -> Result<i64,
     {
         let (key, value) =
             row.map_err(|error| format!("failed to read credential row: {error}"))?;
-        // Undecodable rows (see credentials()) do not contribute to position
-        // tracking; ties fall back to the name/id sort keys.
+        // 无法解码的行（见 credentials()）不参与 position 计算；position 相同时回退按名称/id 排序。
         if let Ok(credential) = decode_credential(key.value(), value.value()) {
             next_position = next_position.max(credential.position.saturating_add(1));
         }
@@ -101,8 +100,8 @@ impl Store {
             let id = key.value().to_string();
             match decode_credential(&id, value.value()) {
                 Ok(credential) => credentials.push(StoredCredentialRecord { id, credential }),
-                // One undecodable record (torn write, hand-edited, or from a
-                // newer schema version) must not hide every other credential.
+                // 单条记录无法解码（数据损坏、手工修改或来自更新版本的结构）时跳过并告警，
+                // 不能因整表报错而隐藏所有其它凭证。
                 Err(error) => {
                     crate::logging::event("storage.credential_store", "credentials.record.skipped")
                         .field("credential_id", &id)
@@ -184,9 +183,8 @@ impl Store {
             .map_err(|error| format!("failed to commit credential reorder: {error}"))
     }
 
-    /// Inserts a new credential, appending it at the end of the list. A row
-    /// already stored under the same id keeps its position (callers use
-    /// random ids, so this only happens on retries).
+    /// 插入新凭证并排到列表末尾；同 id 记录已存在时保留原 position
+    /// （调用方使用随机 id，通常仅在重试时发生）。
     pub fn insert_credential(&self, id: &str, c: &StoredCredential) -> Result<(), String> {
         let write_txn = self
             .database
@@ -407,7 +405,7 @@ impl Store {
                 let (key, value) =
                     row.map_err(|error| format!("failed to read credential row: {error}"))?;
                 let id = key.value();
-                // Keep unreadable records for recovery, as in the credential list.
+                // 与凭证列表一致，无法解码的记录保留不删，以便后续恢复。
                 if !used.contains(id) && decode_credential(id, value.value()).is_ok() {
                     unused.push(id.to_owned());
                 }

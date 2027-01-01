@@ -196,7 +196,7 @@ impl FileHandle {
     }
 
     async fn seek_to(&mut self, offset: u64) -> Result<(), StatusCode> {
-        // Leave position unknown on I/O failure or append.
+        // 先清除缓存位置再按需 seek，确保 seek 失败或追加写后位置不会被误记为已知。
         if self.position.take() != Some(offset) {
             self.file
                 .seek(std::io::SeekFrom::Start(offset))
@@ -220,7 +220,7 @@ impl FileHandle {
             .write_all(data)
             .await
             .map_err(|_| StatusCode::Failure)?;
-        // Tokio can defer the last write error until flush.
+        // Tokio 可能将部分写入错误延迟到 flush 时才报告。
         self.file.flush().await.map_err(|_| StatusCode::Failure)?;
         if !append {
             self.position = offset.checked_add(data.len() as u64);
@@ -477,9 +477,8 @@ impl SftpSession {
 async fn load_or_create_host_keys(
     state: &AppState,
 ) -> Result<Vec<russh::keys::PrivateKey>, String> {
-    // Host keys are the server's stable device fingerprint: keep them in the
-    // startup data dir so hot-replaced path settings do not silently
-    // regenerate them (changing the fingerprint) before restart.
+    // 主机密钥是服务端的稳定设备指纹：存放在启动数据目录中，避免路径配置热替换后、
+    // 重启前意外重新生成密钥导致指纹变化。
     let data_dir = state.startup_paths().data_dir().to_path_buf();
     // 首次生成 RSA 密钥耗时较长，解析和文件 I/O 一并放到阻塞池。
     tokio::task::spawn_blocking(move || {

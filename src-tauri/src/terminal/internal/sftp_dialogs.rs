@@ -29,10 +29,8 @@ pub(super) async fn choose_sftp_download_path(
     let title = dialog_label(&request.title, "Choose download destination");
     let safe_name = dialog_file_name(&request.default_file_name, "download");
 
-    // Keep SFTP path selection on Tauri's dialog plugin instead of launching a
-    // separate WinForms process. This keeps the panel parented to the app and
-    // lets the OS provide the same localized, app-branded file UI as other
-    // WebView/Tauri file pickers.
+    // 使用 Tauri 对话框插件而非另起 WinForms 进程：弹窗保持挂在应用窗口下，
+    // 并提供与其他 WebView/Tauri 文件选择器一致的本地化原生界面。
     if request.kind == "dir" {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         app.dialog()

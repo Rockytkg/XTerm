@@ -3,7 +3,7 @@ import AppTooltip from "./AppTooltip.vue";
 import { DialogContent } from "./ModalContent.js";
 import ModalPortal from "./ModalPortal.vue";
 import { computed, reactive, ref, watch } from "vue";
-// Per-view import: this component renders independently from other consumers of this stylesheet.
+// 本组件独立渲染，需单独引入该样式。
 import "../styles/settings-tab-switcher.scss";
 import {
   DialogDescription,

@@ -1,10 +1,8 @@
 /**
- * UI theme presets ("skins") applied on top of the base light/dark tokens.
+ * 叠加在基础明暗 token 之上的 UI 主题预设（皮肤）。
  *
- * A preset is selected independently for light and dark mode; the resolved
- * preset for the current effective mode is exposed to CSS as the
- * `data-ui-theme` attribute on <html> (`"<preset>-<mode>"`), so a preset can
- * ship distinct light and dark palettes.
+ * 亮色与暗色模式各自独立选择预设；当前生效模式对应的预设通过 `<html>` 上的
+ * `data-ui-theme` 属性（`"<preset>-<mode>"`）暴露给 CSS，使预设可提供不同的明暗配色。
  */
 
 const UI_THEME_PRESETS = ["default", "solarized", "github"];

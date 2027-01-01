@@ -33,7 +33,7 @@ def tracked(path):
     return path == "Cargo.toml" or path.startswith(("src/", "tests/", "benches/", "examples/"))
 
 
-# Read directly from the archive. Never write to the Cargo cache or the checkout.
+# 直接从压缩包读取，绝不写入 Cargo 缓存或本地检出目录
 with tarfile.open(archive, "r:gz") as tar:
     original = {
         member.name[len(prefix):]: tar.extractfile(member).read()

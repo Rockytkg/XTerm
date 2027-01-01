@@ -65,10 +65,8 @@ impl ConnectionApplicationService {
         self.connect(app, state, resolved, log).await
     }
 
-    /// Shared connection execution.  Once the `ResolvedConnection` is
-    /// available (from store lookup or direct construction), the protocol
-    /// dispatch, state emission, adapter call, and outcome handling are
-    /// the same regardless of how the connection was initiated.
+    /// 统一连接执行：拿到 `ResolvedConnection` 后（来自存储查询或直接构造），协议分发、
+    /// 状态发送、适配器调用与结果处理完全一致，与连接发起方式无关。
     async fn connect(
         &self,
         app: AppHandle,
@@ -166,10 +164,7 @@ impl ConnectionApplicationService {
                         fingerprint,
                     },
                 ) {
-                    // The frontend never saw the challenge, so it can neither
-                    // answer the pending connection nor recover the open
-                    // attempt: tear it down like a cancelled open instead of
-                    // leaking the open scope.
+                    // 前端未收到质询就无法应答或恢复该打开尝试：按已取消打开清理，避免泄漏 open scope。
                     log.clone()
                         .field("result", "host_key_challenge_emit_failed")
                         .field("error", &error)

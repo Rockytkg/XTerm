@@ -1,16 +1,14 @@
 use super::{AppPreferences, Store};
 
-/// Read/write access to the settings table. Kept as a trait so modules that
-/// only need settings (file service, proxy) can be tested against an
-/// in-memory fake instead of a real redb database.
+/// 设置表的读写接口。抽成 trait 是为了让只依赖设置的模块（文件服务、代理）
+/// 测试时可使用内存假实现，而不必打开真实的 redb 数据库。
 pub(crate) trait SettingsRepository {
     fn log_level(&self) -> Result<Option<String>, String>;
     fn set_log_level(&self, level: &str) -> Result<(), String>;
     fn preferences(&self) -> Result<AppPreferences, String>;
     fn setting_value(&self, key: &str) -> Result<Option<String>, String>;
     fn set_setting(&self, key: &str, value: &str) -> Result<(), String>;
-    /// Persists multiple settings as one unit. The default loops over
-    /// `set_setting`; backends with multi-key transactions override it.
+    /// 将多个设置作为整体持久化。默认逐项调用 `set_setting`；支持多键事务的后端会重写此方法。
     fn set_settings(&self, entries: &[(&str, &str)]) -> Result<(), String> {
         for (key, value) in entries {
             self.set_setting(key, value)?;

@@ -140,7 +140,7 @@ async fn run_serial_transport_actor(
     send_transport_failed(event_tx, write_error).await;
 }
 
-/// ERROR_OPERATION_ABORTED (995) only exists on Windows.
+/// ERROR_OPERATION_ABORTED (995) 仅存在于 Windows。
 fn is_windows_operation_aborted(error: &std::io::Error) -> bool {
     cfg!(windows) && error.raw_os_error() == Some(995)
 }
@@ -155,9 +155,8 @@ async fn handle_serial_transport_capability(
 ) -> Result<TransportCommandOutcome, String> {
     match command {
         TransportCapabilityCommand::RedetectSerialBaud { encoding, reply } => {
-            // Keep the probe future cancellable. The old inline await blocked
-            // this actor from receiving Close, so the fd stayed exclusively
-            // open until every baud and sleep window had elapsed.
+            // 探测 future 必须保持可取消：此前内联 await 会阻塞 actor 接收 Close，
+            // 导致所有波特率与等待窗口耗尽前 fd 一直处于独占打开状态。
             let mut probe = Box::pin(redetect_serial_baud_on_open_port(
                 port_name,
                 port,

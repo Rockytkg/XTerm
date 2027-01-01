@@ -11,10 +11,8 @@ pub(super) fn save_host_key(
     Ok(())
 }
 
-/// Removes a saved SSH host-key trust record for a connection profile.
-///
-/// The frontend calls this when a saved SSH connection profile is deleted so
-/// stale trust is not kept after the user removes that session configuration.
+/// 删除连接配置保存的 SSH 主机公钥信任记录。前端删除 SSH 连接配置时调用，
+/// 避免会话配置移除后残留过期的信任记录。
 #[tauri::command]
 pub(crate) fn ssh_host_key_delete(
     state: tauri::State<'_, AppState>,

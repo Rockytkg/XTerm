@@ -53,9 +53,8 @@ impl Store {
             let id = key.value().to_string();
             match decode_connection_entry(&id, value.value()) {
                 Ok(entry) => entries.push((id, entry)),
-                // One undecodable record (written by a newer version with an
-                // unknown protocol, hand-edited, torn write) must not hide
-                // every other connection behind a whole-table error.
+                // 单条记录无法解码（新版写入的未知协议、手工修改或数据损坏）时跳过并告警，
+                // 不能让整表读取失败而隐藏所有其它连接。
                 Err(error) => {
                     logging::event("storage.connection_store", "connections.record.skipped")
                         .field("connection_id", &id)
@@ -149,9 +148,8 @@ impl Store {
             {
                 let (key, value) =
                     row.map_err(|error| format!("failed to read connection row: {error}"))?;
-                // Undecodable rows (see connections()) simply do not
-                // contribute to position tracking; ties fall back to the
-                // name/id sort keys.
+                // 无法解码的行（见 connections()）不参与 position 计算；
+                // position 相同时回退按名称/id 排序。
                 if let Ok(entry) = decode_connection_entry(key.value(), value.value()) {
                     next_position = next_position.max(entry.position + 1);
                 }

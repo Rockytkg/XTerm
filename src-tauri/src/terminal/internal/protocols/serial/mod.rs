@@ -30,9 +30,8 @@ use crate::{
     },
 };
 
-/// A serial port candidate for auto detection. `usb` marks USB-to-serial
-/// converters, which are probed first: onboard/PCI ports are frequently
-/// openable but have no device attached, and scanning them wastes seconds.
+/// 自动检测的串口候选。`usb` 标记 USB 转串口转换器，会被优先探测：
+/// 板载/PCI 串口常常能打开但未接设备，扫描它们会白白耗费数秒。
 #[derive(Clone)]
 pub(crate) struct SerialPortCandidate {
     pub(crate) name: String,
@@ -86,13 +85,11 @@ struct SerialProbeScore {
     can_open: bool,
     sample: Vec<u8>,
     strong_evidence: bool,
-    /// Prompt evidence carried by the sample. `Bare` (`>`, `#`) is weak on its
-    /// own and needs repeated wake-up confirmation; `Named` (`P>`, `login:`)
-    /// is strong by itself.
+    /// 样本携带的提示符证据。`Bare`（`>`、`#`）单独出现时较弱，需要反复唤醒确认；
+    /// `Named`（`P>`、`login:`）本身即为强证据。
     prompt: SerialPromptKind,
-    /// The sample came from the device's own output, without a wake-up CR.
-    /// Such a sample is real console text at the right baud, so it can be
-    /// accepted without a confirmation round.
+    /// 样本来自设备自身输出，未经过唤醒回车触发。这种样本是正确波特率下的
+    /// 真实控制台文本，无需确认轮即可接受。
     passive: bool,
 }
 
@@ -351,9 +348,8 @@ pub(crate) async fn redetect_serial_baud_on_open_port(
     })
 }
 
-/// Redetection quick round: the current baud, then the common quick rates.
-/// Most redetects confirm within these; otherwise the full candidate list is
-/// probed unconditionally (see `redetect_serial_baud_on_open_port`).
+/// 重检快速轮：先当前波特率，再常用快速波特率。多数重检在这几档内即可确认；
+/// 否则无条件探测完整候选列表（见 `redetect_serial_baud_on_open_port`）。
 fn redetect_quick_baud_candidates(current_baud_rate: u32) -> Vec<u32> {
     let mut candidates = vec![current_baud_rate];
     for baud_rate in SERIAL_QUICK_AUTO_BAUD_CANDIDATES {
@@ -470,11 +466,9 @@ fn normalized_serial_port_name(port: &str) -> String {
 fn is_reliable_serial_probe(score: &SerialProbeScore) -> bool {
     score.can_open
         && score.strong_evidence
-        // Prompt evidence can legitimately ride on a one-byte sample (`>`,
-        // `#`) after repeated wake-up rounds confirmed it; a merged pair also
-        // carries the stronger round's prompt kind while keeping the second
-        // round's byte count. Single-round probes cannot abuse the exemption:
-        // one byte never produces strong evidence on its own.
+        // 经多轮唤醒确认后，提示符证据可以合法地落在一字节样本（`>`、`#`）上；
+        // 合并后的轮次对也保留较强那轮的提示符类型和第二轮的字节数。
+        // 单轮探测无法滥用此豁免：一字节样本本身绝不会产生强证据。
         && (score.bytes_read >= 2 || score.prompt != SerialPromptKind::None)
         && score.score >= SERIAL_RELIABLE_BAUD_SCORE
 }
@@ -863,8 +857,8 @@ async fn resolve_auto_baud(
     }))
 }
 
-/// Probe `baud_candidates` on an already open port and retain the strongest
-/// independent evidence instead of accepting the first printable sample.
+/// 在已打开的端口上探测 `baud_candidates`，保留最强的独立证据，
+/// 而不是接受第一个可打印样本。
 async fn detect_serial_baud(
     port: &mut tokio_serial::SerialStream,
     port_name: &str,
@@ -889,9 +883,8 @@ async fn detect_serial_baud(
         let candidate = if probe.passive {
             Some(probe)
         } else if is_reliable_serial_probe(&probe) || probe.prompt == SerialPromptKind::Named {
-            // A named prompt earns a second round even when noise keeps the
-            // first sample just below the reliability threshold; two prompt
-            // responses are conclusive on their own.
+            // 带主机名的提示符值得追加一轮确认，即便噪声让首个样本略低于可靠阈值；
+            // 两次提示符响应本身就足以定论。
             let confirmation =
                 confirm_serial_baud(port, port_name, *baud_rate, encoding, phase).await;
             let merged = merge_serial_probe_confirmation(&probe, &confirmation);
@@ -960,8 +953,7 @@ async fn detect_serial_baud_with_escalation(
     deep
 }
 
-/// Restore the original baud and drain probe noise after a redetect round
-/// failed, so the port returns to the caller in its previous line state.
+/// 重检轮失败后恢复原波特率并排掉探测噪声，使端口以原先线路状态交还调用方。
 async fn restore_serial_probe_port(
     port: &mut tokio_serial::SerialStream,
     port_name: &str,
@@ -992,11 +984,9 @@ fn merge_serial_probe_confirmation(
     probe: &SerialProbeScore,
     confirmation: &SerialProbeScore,
 ) -> Option<SerialProbeScore> {
-    // A prompt in both rounds means the wake-up CR was understood twice. The
-    // second prompt may be a bare marker that is unreliable on its own (for
-    // example a banner-style first response followed by `>`), so give the pair
-    // a confidence floor instead of demanding two independently reliable
-    // samples.
+    // 两轮都出现提示符说明唤醒回车被正确理解了两次。第二次提示符可能是单独不可靠的
+    // 裸标记（如首轮响应横幅、次轮只剩 `>`），因此给这一对响应设置信度下限，
+    // 而不强求两份样本各自都可靠。
     let prompt_pair =
         probe.prompt != SerialPromptKind::None && confirmation.prompt != SerialPromptKind::None;
     if !prompt_pair && !is_reliable_serial_probe(confirmation) {
@@ -1022,8 +1012,7 @@ fn is_better_serial_probe(candidate: &SerialProbeScore, current: &SerialProbeSco
     is_decisive_serial_probe(candidate)
         .cmp(&is_decisive_serial_probe(current))
         .then_with(|| candidate.score.total_cmp(&current.score))
-        // Scores saturate at 1.0 for clean prompts; a prompt-shaped sample is
-        // stronger evidence than equally-scored generic text.
+        // 干净提示符的分数会封顶在 1.0；同分时提示符形状的样本比通用文本证据更强。
         .then_with(|| candidate.prompt.cmp(&current.prompt))
         .then_with(|| candidate.bytes_read.cmp(&current.bytes_read))
         .is_gt()
@@ -1093,14 +1082,12 @@ async fn probe_open_serial_port(
     let started_at = Instant::now();
     set_serial_probe_baud(port, port_name, baud_rate)?;
     prepare_serial_probe_port(port).await;
-    // Prefer natural console output. Silent devices (common for network equipment)
-    // receive one controlled CR for this candidate instead of repeated wakeups.
+    // 优先利用控制台自然输出。对静默设备（网络设备常见）只针对该候选发送一次受控回车，
+    // 而非反复唤醒。
     let passive_sample = read_serial_sample_async(port, phase.passive_sample_for()).await;
     let passive_quality = analyze_serial_sample(&passive_sample, encoding);
-    // A hostname prompt is structural evidence even at two bytes (`P>`), so it
-    // does not need the minimum length that guards unstructured printable
-    // noise. A bare marker never qualifies here: it is confirmed later by
-    // repeated wake-up rounds instead.
+    // 主机名提示符即便只有两字节（`P>`）也是结构性证据，不受防范无结构可打印噪声的
+    // 最小长度限制。裸标记在此不合格，留待后续多轮唤醒确认。
     let passive = passive_quality.strong_evidence
         && passive_quality.confidence >= SERIAL_RELIABLE_BAUD_SCORE
         && (passive_sample.len() >= SERIAL_MIN_DETECT_BYTES
@@ -1108,9 +1095,8 @@ async fn probe_open_serial_port(
     let (sample, quality) = if passive {
         (passive_sample, passive_quality)
     } else {
-        // The settle step above already established a quiet baseline. Drain
-        // only bytes produced during passive sampling; sleeping again here
-        // adds latency and can discard the beginning of a prompt.
+        // 上面的稳定步骤已建立静默基线，这里只排掉被动采样期间产生的字节；
+        // 再睡眠等待会增加延迟，并可能丢掉提示符开头。
         drain_serial_probe_input(port);
         wake_serial_console(port).await;
         let sample = read_serial_sample_async(port, phase.wake_sample_for()).await;
@@ -1147,8 +1133,8 @@ fn set_serial_probe_baud(
         .map_err(|error| classify_serial_config_error(port_name, baud_rate, error))
 }
 
-/// Open the port once at the initial candidate baud. Open failures depend on
-/// the port/driver, not the baud rate, so retrying other bauds is pointless.
+/// 以初始候选波特率只打开一次端口。打开失败取决于端口/驱动而非波特率，
+/// 换其它波特率重试没有意义。
 async fn open_serial_probe_handle(
     port_name: &str,
     initial_baud: u32,
@@ -1284,17 +1270,14 @@ async fn stabilize_serial_console(
     port: &mut tokio_serial::SerialStream,
     sample_for: Duration,
 ) -> Vec<u8> {
-    // A wrong-baud probe can leave bytes in the host buffer. Clear those bytes,
-    // settle once, then issue one clean wake-up. A second throw-away round was
-    // previously used here, but it doubled confirmation latency and could
-    // generate two commands on devices with a line-oriented console.
+    // 错误波特率探测可能在主机缓冲留下字节。先清空并等待稳定一次，再发一次干净的唤醒。
+    // 此前这里还有第二轮丢弃式探测，但它使确认延迟翻倍，还可能在按行处理的控制台上生成两条命令。
     prepare_serial_probe_port(port).await;
     wake_serial_console(port).await;
     read_serial_sample_async(port, sample_for).await
 }
 
-/// Confirmation runs at the same baud as the probe round that just succeeded,
-/// so the port is already configured; only the console needs stabilizing.
+/// 确认在与刚成功的探测轮相同的波特率下进行，端口无需重新配置，只需稳定控制台。
 async fn confirm_serial_baud(
     port: &mut tokio_serial::SerialStream,
     port_name: &str,
@@ -1321,11 +1304,9 @@ async fn confirm_serial_baud(
     }
 }
 
-/// Confirm a bare prompt (`>`, `#`, `<>`) that carries no hostname. A single
-/// marker is too weak to identify a rate, but each wake-up CR that draws
-/// another marker is causal evidence that the device decoded our write at
-/// this baud. A richer response (hostname prompt or structured text)
-/// confirms at once.
+/// 确认不含主机名的裸提示符（`>`、`#`、`<>`）。单个标记不足以确定波特率，
+/// 但每次唤醒回车都能引出另一个标记，就是设备在该波特率下正确解码了我们写入的因果证据。
+/// 若响应更丰富（主机名提示符或结构化文本）则立即确认。
 async fn confirm_bare_serial_prompt(
     port: &mut tokio_serial::SerialStream,
     port_name: &str,
@@ -1336,8 +1317,7 @@ async fn confirm_bare_serial_prompt(
     scores: &mut Vec<SerialProbeLogEntry>,
 ) -> Option<SerialProbeScore> {
     let mut accepted = first;
-    // The probe round already observed one marker; the remaining wake-up CRs
-    // bring the total to SERIAL_BARE_PROMPT_OBSERVATIONS.
+    // 探测轮已观测到一个标记；其余唤醒回车把总观测次数补足到 SERIAL_BARE_PROMPT_OBSERVATIONS。
     for _ in 1..SERIAL_BARE_PROMPT_OBSERVATIONS {
         let confirmation = confirm_serial_baud(port, port_name, baud_rate, encoding, phase).await;
         scores.push((&confirmation).into());
@@ -1586,8 +1566,7 @@ mod tests {
 
     #[test]
     fn two_byte_hostname_prompt_is_reliable_and_decisive() {
-        // `P>` carries no line structure; the prompt shape itself is the
-        // evidence, so it must not be filtered by the four-byte text minimum.
+        // `P>` 不带换行结构，提示符形状本身就是证据，不应被 4 字节文本最小长度过滤掉。
         let mut prompt = score(115_200, 0.97, 2);
         prompt.strong_evidence = true;
         prompt.prompt = SerialPromptKind::Named;
@@ -1602,12 +1581,11 @@ mod tests {
         bare.strong_evidence = false;
         bare.prompt = SerialPromptKind::Bare;
 
-        // A single `>`/`#` is weak: it must not confirm a rate on its own.
+        // 单个 `>`/`#` 属于弱证据：不能单独确认波特率。
         assert!(!is_reliable_serial_probe(&bare));
         assert!(!is_decisive_serial_probe(&bare));
 
-        // After the configured number of causal wake-up rounds the probe
-        // layer raises the confidence to a decisive level.
+        // 完成设定次数的有因果关联的唤醒轮后，探测层会把置信度提升到决定性水平。
         bare.score = bare.score.max(SERIAL_CONFIRMED_PROMPT_CONFIDENCE);
         bare.strong_evidence = true;
         assert!(is_reliable_serial_probe(&bare));
@@ -1616,10 +1594,8 @@ mod tests {
 
     #[test]
     fn named_probe_confirmed_by_one_byte_marker_stays_reliable() {
-        // The confirmation round may shrink to a lone marker (a banner-style
-        // first response followed by `>`). The prompt pair is conclusive even
-        // though the merged sample keeps the second round's one-byte length
-        // while carrying the stronger round's prompt kind.
+        // 确认轮可能只剩单个标记（首轮响应横幅、次轮只剩 `>`）。尽管合并样本保留第二轮的
+        // 一字节长度并携带较强那轮的提示符类型，这一对提示符响应仍具结论性。
         let mut probe = score(115_200, 0.97, 2);
         probe.strong_evidence = true;
         probe.prompt = SerialPromptKind::Named;

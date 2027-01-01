@@ -82,8 +82,8 @@ function applyCurrentTheme() {
 
 /**
  * webview 默认背景在 resize 重绘间隙与页面绘制前可见，与 --bg-primary
- * 保持同步避免暗色/preset 主题下闪浅色。全局样式就绪前 body 背景还是
- * transparent，cssColorToRgb 返回 null 跳过；main.js 在样式门控后补一次。
+ * 保持同步避免暗色/preset 主题下闪浅色。main.js 在显窗前调用一次，内部
+ * getComputedStyle 同步完成样式解析，无需额外等待 rAF 或样式轮询。
  */
 export function syncWindowBackgroundColor() {
   windowBackgroundReady = true;

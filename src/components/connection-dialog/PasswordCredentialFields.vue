@@ -22,8 +22,7 @@ const emit = defineEmits([
 
 const { t } = useI18n();
 const hasFilteredCredentials = computed(() => props.filteredCredentials.length > 0);
-// Telnet/serial only have the inline password method; the tabs are only
-// meaningful when a saved credential can be picked or is still referenced.
+// Telnet/串口仅支持内联密码；只有可选已保存凭证或仍引用已保存凭证时才显示切换标签。
 const showAuthMethodTabs = computed(
   () => hasFilteredCredentials.value || Boolean(props.form.savedCredentialId),
 );

@@ -27,7 +27,7 @@ import {
   X,
 } from "@lucide/vue";
 import "../styles/connection-dialog.scss";
-// Per-view import: this component renders independently from other consumers of this stylesheet.
+// 本组件独立渲染，需单独引入该样式。
 import "../styles/settings-tab-switcher.scss";
 import "../styles/views-relationship.scss";
 import AppTooltip from "../components/AppTooltip.vue";
@@ -281,7 +281,7 @@ function credentialUsagesFor(credentialId) {
   return credentialUsageMap.value.get(credentialId) || [];
 }
 
-// 卡片渲染用的装饰列表：usage 预计算一次，模板不再重复查 Map。
+// 预计算每个凭证的使用方列表，避免模板重复查 Map。
 const credentialCards = computed(() =>
   credentials.value.map((credential) => ({
     ...credential,

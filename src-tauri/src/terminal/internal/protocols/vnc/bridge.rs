@@ -1,15 +1,12 @@
-//! Loopback WebSocket ↔ TCP bridge for VNC sessions.
+//! VNC 会话的本地回环 WebSocket ↔ TCP 桥。
 //!
-//! The frontend RFB client (noVNC) cannot open raw TCP sockets, so each VNC
-//! session owns a WebSocket listener on 127.0.0.1 that splices the frontend
-//! onto the VNC server's TCP stream. Access is gated by a per-session random
-//! token in the URL query so no other local process can hijack the bridge.
+//! 前端 RFB 客户端（noVNC）无法直接打开原始 TCP 套接字，因此每个 VNC 会话在
+//! 127.0.0.1 上持有独立的 WebSocket 监听器，将前端与 VNC 服务器的 TCP 流对接。
+//! 访问由 URL 查询参数中每会话随机 token 把关，防止本机其他进程劫持桥接。
 //!
-//! In "terminated" mode the backend already completed the RFB handshake with
-//! the server; the bridge replays a synthetic security=None handshake to the
-//! frontend and then splices bytes. In "passthrough" mode (server offers
-//! only security types the backend cannot answer) the buffered server
-//! handshake is replayed and the stream is forwarded untouched.
+//! “terminated”模式下后端已与服务器完成 RFB 握手，桥接向前端重放合成的
+//! security=None 握手后再转发字节；“passthrough”模式（服务器仅提供后端无法
+//! 应答的安全类型）则重放已缓存的服务器握手，并原样转发后续字节流。
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use futures_util::{SinkExt, StreamExt};
@@ -25,10 +22,9 @@ use crate::terminal::internal::{
 
 use super::handshake::ServerHandshake;
 
-/// Bytes the frontend sends before the streams are spliced and that must be
-/// swallowed because the backend already sent them to the server:
-/// terminated mode = client version (12) + security selection (1) +
-/// ClientInit (1); passthrough mode = client version (12).
+/// 流对接前前端会发送、但需由桥接吞掉的字节数（后端已代发给服务器）：
+/// terminated 模式为客户端版本（12）+ 安全类型选择（1）+ ClientInit（1）；
+/// passthrough 模式为客户端版本（12）。
 const TERMINATED_CLIENT_PREAMBLE_LEN: usize = 14;
 const PASSTHROUGH_CLIENT_PREAMBLE_LEN: usize = 12;
 
@@ -188,9 +184,8 @@ async fn read_server(
     }
 }
 
-/// Sends the replayed handshake to a freshly connected frontend client and
-/// returns the client state with the number of client preamble bytes to
-/// swallow before splicing the streams.
+/// 向新接入的前端客户端重放握手，并返回桥接客户端状态及对接前需吞掉的
+/// 客户端前导字节数。
 async fn prepare_client(
     mut ws: WebSocketStream<TcpStream>,
     handshake: &ServerHandshake,
@@ -198,12 +193,10 @@ async fn prepare_client(
 ) -> Result<BridgeClient, String> {
     let swallow = match handshake {
         ServerHandshake::Terminated(terminated) => {
-            // Emulate an RFB 3.8 server that requires no authentication; the
-            // real handshake (including any password auth) already happened
-            // between the backend and the server.
+            // 模拟免认证的 RFB 3.8 服务器；真实握手（含密码认证）已由后端与服务器完成。
             send_binary(&mut ws, b"RFB 003.008\n").await?;
-            send_binary(&mut ws, &[1, 1]).await?; // one security type: None
-            send_binary(&mut ws, &[0, 0, 0, 0]).await?; // SecurityResult: OK
+            send_binary(&mut ws, &[1, 1]).await?; // 一种安全类型：None
+            send_binary(&mut ws, &[0, 0, 0, 0]).await?; // SecurityResult：成功
             send_binary(&mut ws, &terminated.server_init).await?;
             TERMINATED_CLIENT_PREAMBLE_LEN
         }

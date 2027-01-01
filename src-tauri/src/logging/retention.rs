@@ -6,16 +6,14 @@ use std::{
 
 use chrono::{Duration, Local, NaiveDate};
 
-/// Daily log files older than this many days are removed.
+/// 超过该天数保留期的按日日志文件会被删除。
 pub(crate) const DAILY_LOG_RETENTION_DAYS: i64 = 7;
-/// Upper bound on kept daily files, applied on top of the date rule so a
-/// clock skew or a flood of rotated files cannot fill the disk.
+/// 保留按日文件的数量上限，叠加在日期规则之上，防止时钟偏差或轮转文件激增写满磁盘。
 pub(crate) const DAILY_LOG_MAX_FILES: usize = 14;
-/// `panic.log` / `startup-error.log` are append-only emergency files; they
-/// are truncated to their tail once they exceed this size.
+/// `panic.log` / `startup-error.log` 为只追加的应急文件，超过此大小后截断只保留尾部。
 pub(crate) const EMERGENCY_FILE_MAX_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Extracts the date from a daily log file name (`YYYYMMDD.log`).
+/// 从按日日志文件名（`YYYYMMDD.log`）中提取日期。
 pub(crate) fn daily_log_date(name: &str) -> Option<NaiveDate> {
     let stem = name.strip_suffix(".log")?;
     if stem.len() == 8 && stem.starts_with("20") && stem.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -42,14 +40,13 @@ fn daily_log_files(dir: &Path) -> Result<Vec<(NaiveDate, PathBuf)>, String> {
     Ok(logs)
 }
 
-/// Deletes daily log files outside the retention window. Returns the number
-/// of removed files. Emergency files (`panic.log`, `startup-error.log`) do
-/// not match the daily pattern and are never touched here.
+/// 删除保留窗口之外的按日日志文件，返回删除数量。应急文件（`panic.log`、`startup-error.log`）
+/// 不匹配按日文件名模式，不会在此被删除。
 pub fn prune_daily_logs(dir: &Path) -> Result<usize, String> {
     let today = Local::now().date_naive();
     let oldest_kept = today - Duration::days(DAILY_LOG_RETENTION_DAYS);
     let mut logs = daily_log_files(dir)?;
-    // Reserve the first slot for today's writer even after a clock rollback.
+    // 即使时钟回拨，也为今天的写入器预留第一个槽位。
     logs.sort_unstable_by_key(|(date, _)| (*date != today, std::cmp::Reverse(*date)));
     remove_logs(
         logs.into_iter()
@@ -90,9 +87,8 @@ fn remove_logs(paths: impl Iterator<Item = PathBuf>) -> Result<usize, String> {
     }
 }
 
-/// Reads up to `max_bytes` from the end of `path`, aligned to the next line
-/// boundary so the tail never begins with a partial line; files without
-/// newlines fall back to the raw tail.
+/// 从 `path` 末尾读取最多 `max_bytes` 字节，并对齐到下一个换行边界，确保结果不以半行开头；
+/// 文件无换行符时回退为原始字节尾部。
 pub(crate) fn read_file_tail(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
     let mut file = fs::File::open(path)?;
     let len = file.metadata()?.len();
@@ -101,7 +97,7 @@ pub(crate) fn read_file_tail(path: &Path, max_bytes: u64) -> std::io::Result<Vec
     let mut tail = Vec::new();
     file.read_to_end(&mut tail)?;
     if start > 0 {
-        // Skip the partial first line produced by seeking into the middle.
+        // 跳过从文件中间定位产生的首行残片。
         if let Some(position) = tail.iter().position(|byte| *byte == b'\n') {
             tail.drain(..=position);
         }
@@ -109,9 +105,8 @@ pub(crate) fn read_file_tail(path: &Path, max_bytes: u64) -> std::io::Result<Vec
     Ok(tail)
 }
 
-/// Keeps an append-only emergency log under `max_bytes` by rewriting it with
-/// its tail. Best-effort: callers are already on a failure path, so all
-/// errors are ignored on purpose.
+/// 用尾部内容重写应急日志，使其大小控制在 `max_bytes` 内。尽力而为：调用方本已处于失败路径，
+/// 所有错误均有意忽略。
 pub(crate) fn cap_emergency_file(path: &Path, max_bytes: u64) {
     let Ok(metadata) = fs::metadata(path) else {
         return;
@@ -119,8 +114,7 @@ pub(crate) fn cap_emergency_file(path: &Path, max_bytes: u64) {
     if metadata.len() <= max_bytes {
         return;
     }
-    // Keep only half the budget worth of tail so the file does not sit right
-    // at the cap after the next append.
+    // 只保留一半配额的尾部内容，避免下次追加后文件又贴近上限。
     let Ok(tail) = read_file_tail(path, max_bytes / 2) else {
         return;
     };
@@ -199,8 +193,7 @@ mod tests {
         }
 
         let removed = prune_daily_logs(&dir).expect("prune failed");
-        // Offsets 0..=7 survive the date rule; the count rule only kicks in
-        // below that, so the 8 most recent files remain.
+        // 偏移 0..=7 满足日期保留规则，数量上限 14 不会先生效，因此最近 8 个文件都会保留。
         let expected_kept = (DAILY_LOG_RETENTION_DAYS as usize + 1).min(DAILY_LOG_MAX_FILES);
         assert_eq!(removed, total - expected_kept);
         assert_eq!(daily_log_files(&dir).unwrap().len(), expected_kept);
@@ -226,7 +219,7 @@ mod tests {
         assert!(capped.contains("line 99"));
         assert!(!capped.contains("first line"));
 
-        // Small files are untouched.
+        // 小文件保持原样不动。
         let before = fs::read(&path).unwrap();
         cap_emergency_file(&path, 1024);
         assert_eq!(fs::read(&path).unwrap(), before);

@@ -1,12 +1,9 @@
-//! RFB (VNC) protocol handshake: version negotiation, security selection,
-//! and VNC-auth (DES challenge-response, RFC 6143 section 7.2.2).
+//! RFB（VNC）协议握手：版本协商、安全类型选择以及 VNC-auth（DES 挑战-应答，
+//! RFC 6143 第 7.2.2 节）。
 //!
-//! The backend terminates the handshake for the security types it can answer
-//! with stored credentials (None and VNC-auth). When the server only offers
-//! other security types (TLS, RA2, Tight, ...), the handshake falls back to
-//! passthrough: every byte read so far is replayed to the frontend RFB
-//! client, which then negotiates with the server directly. Stored
-//! credentials are never used in passthrough mode.
+//! 对可用已存凭据应答的安全类型（None 和 VNC-auth），由后端终止握手。当服务器
+//! 仅提供其他安全类型（TLS、RA2、Tight 等）时回退为透传：已读取的全部字节重放给
+//! 前端 RFB 客户端，由前端直接与服务器协商。透传模式下绝不使用已存凭据。
 
 use des::cipher::{BlockCipherEncrypt, KeyInit};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -16,32 +13,29 @@ use crate::terminal::internal::core::{ConnectionError, ConnectionResult};
 const PROTOCOL_VERSION_LEN: usize = 12;
 const MAX_DESKTOP_NAME_LEN: u32 = 4096;
 
-/// RFB security type: no authentication.
+/// RFB 安全类型：无认证。
 const SECURITY_NONE: u8 = 1;
-/// RFB security type: VNC authentication (DES challenge-response).
+/// RFB 安全类型：VNC 认证（DES 挑战-应答）。
 const SECURITY_VNC_AUTH: u8 = 2;
 
 pub(super) enum ServerHandshake {
-    /// The backend completed the security handshake with the server; the
-    /// bridge replays a synthetic "None" handshake to the frontend client.
+    /// 后端已与服务器完成安全握手；桥接向前端客户端重放合成的 None 握手。
     Terminated(TerminatedHandshake),
-    /// The server only offers security types the backend cannot answer.
-    /// Holds every byte already read from the server (protocol version +
-    /// security type list); the bridge replays them to the frontend and
-    /// forwards the rest of the stream untouched.
+    /// 服务器仅提供后端无法应答的安全类型。保存已从服务器读取的全部字节
+    /// （协议版本 + 安全类型列表），由桥接重放给前端，并原样转发后续字节流。
     Passthrough(Vec<u8>),
 }
 
 pub(super) struct TerminatedHandshake {
-    /// Raw ServerInit message (framebuffer size, pixel format, desktop name).
+    /// 原始 ServerInit 消息（帧缓冲尺寸、像素格式、桌面名称）。
     pub server_init: Vec<u8>,
     pub desktop_name: String,
     pub width: u16,
     pub height: u16,
 }
 
-/// Runs the RFB handshake on an established TCP connection. `password` is the
-/// resolved VNC password (inline or from the saved credential), if any.
+/// 在已建立的 TCP 连接上执行 RFB 握手。`password` 为解析出的 VNC 密码
+/// （内联或来自已存凭据），如有。
 pub(super) async fn probe_server_handshake(
     stream: &mut tokio::net::TcpStream,
     password: Option<&str>,
@@ -59,7 +53,7 @@ pub(super) async fn probe_server_handshake(
             ),
         )
     })?;
-    // Answer with the highest mutually supported version (3.3, 3.7, or 3.8).
+    // 回复双方共同支持的最高版本（3.3、3.7 或 3.8）。
     let minor = if server_minor >= 8 {
         8
     } else if server_minor == 7 {
@@ -74,10 +68,9 @@ pub(super) async fn probe_server_handshake(
 
     let vnc_auth_offered = security_types.contains(&SECURITY_VNC_AUTH);
     let none_offered = security_types.contains(&SECURITY_NONE);
-    // VNC auth is preferred while we hold a password.  Without one, a server
-    // that also offers None (x11vnc, some embedded VNC) is still reachable:
-    // the server itself declared passwordless access acceptable, and a list
-    // tampered mid-flight cannot forge a DES answer anyway.
+    // 持有密码时优先 VNC 认证；无密码但服务器同时提供 None（如 x11vnc、部分
+    // 嵌入式 VNC）时仍可连接：服务器自身声明允许免密访问，且中途篡改列表也无法
+    // 伪造 DES 应答。
     if vnc_auth_offered && (!none_offered || password.is_some_and(|p| !p.is_empty())) {
         return complete_terminated_handshake(
             stream,
@@ -104,9 +97,8 @@ pub(super) async fn probe_server_handshake(
     Ok(ServerHandshake::Passthrough(buffered))
 }
 
-/// Selects `security_type`, performs authentication when required, sends
-/// ClientInit, and reads ServerInit. RFB 3.3 is server-dictated: the client
-/// must NOT answer with a security selection byte.
+/// 选择 `security_type`，按需完成认证，发送 ClientInit 并读取 ServerInit。
+/// RFB 3.3 的安全类型由服务器指定：客户端不得回复安全选择字节。
 async fn complete_terminated_handshake(
     stream: &mut tokio::net::TcpStream,
     minor: u8,
@@ -126,8 +118,7 @@ async fn complete_terminated_handshake(
         write_all(stream, &response, target).await?;
     }
 
-    // RFB 3.7+ sends a SecurityResult; 3.3 reports auth failure by closing
-    // the connection, which surfaces as EOF while reading ServerInit below.
+    // RFB 3.7+ 发送 SecurityResult；3.3 认证失败直接断开连接，在下方读取 ServerInit 时表现为 EOF。
     if minor >= 7 {
         let mut result = [0_u8; 4];
         read_exact(stream, &mut result, target, "security result", true).await?;
@@ -174,8 +165,7 @@ async fn complete_terminated_handshake(
     }))
 }
 
-/// Returns the offered security types plus the raw bytes as read (needed to
-/// replay the handshake in passthrough mode).
+/// 返回服务器提供的安全类型列表及原始读取字节（透传模式重放握手时需要）。
 async fn read_security_types(
     stream: &mut tokio::net::TcpStream,
     minor: u8,
@@ -204,8 +194,7 @@ async fn read_security_types(
     Ok((types, raw))
 }
 
-/// A zero security type / empty type list means the server refused the
-/// connection and follows up with a reason string.
+/// 安全类型为 0 或类型列表为空表示服务器拒绝连接，随后会跟一段原因字符串。
 async fn read_refusal_reason(stream: &mut tokio::net::TcpStream, target: &str) -> ConnectionError {
     let reason = read_reason_string(stream, target)
         .await
@@ -232,9 +221,8 @@ async fn read_reason_string(
     Ok(String::from_utf8_lossy(&reason).into_owned())
 }
 
-/// `eof_is_auth_failure`: RFB 3.3 has no SecurityResult, so a failed VNC-auth
-/// attempt ends with the server closing the connection. An EOF at that point
-/// means the password was rejected, not that the transport broke.
+/// `eof_is_auth_failure`：RFB 3.3 没有 SecurityResult，VNC-auth 失败时服务器直接
+/// 关闭连接。此处的 EOF 表示密码被拒绝，而非传输层故障。
 async fn read_exact(
     stream: &mut tokio::net::TcpStream,
     buffer: &mut [u8],
@@ -291,11 +279,9 @@ fn parse_server_version(raw: &[u8; PROTOCOL_VERSION_LEN]) -> Option<u8> {
     }
     let major = ascii_number(&raw[4..7])?;
     let minor = ascii_number(&raw[8..11])?;
-    // Newer-than-3.x servers (Intel AMT KVM sends 004.000, RealVNC 4.6
-    // 004.001, RealVNC 5.3 005.000) keep the 3.8 handshake shape, so clamp
-    // them to 3.8 — the same thing noVNC has done in production for years.
-    // Older-than-3 banners stay rejected: a pre-3.3 peer cannot parse our
-    // 003.00x answer.
+    // 高于 3.x 的服务器（Intel AMT KVM 发 004.000，RealVNC 4.6 发 004.001，
+    // RealVNC 5.3 发 005.000）沿用 3.8 握手格式，统一按 3.8 处理（与 noVNC 一致）。
+    // 低于 3 的版本仍拒绝：3.3 之前的对端无法解析我们的 003.00x 应答。
     if major > 3 {
         return Some(8);
     }
@@ -305,9 +291,8 @@ fn parse_server_version(raw: &[u8; PROTOCOL_VERSION_LEN]) -> Option<u8> {
     Some(minor)
 }
 
-/// Parses a three-digit version field, saturating on overflow: Apple Remote
-/// Desktop's 003.889 must not fail the u8 accumulation — only the 3 / 7 /
-/// >=8 distinction matters to version negotiation.
+/// 解析三位数字版本字段，溢出时饱和到 `u8::MAX`：Apple Remote Desktop 的
+/// 003.889 不能因累加溢出失败，版本协商只需区分 3 / 7 / >=8。
 fn ascii_number(digits: &[u8]) -> Option<u8> {
     let mut value = 0_u32;
     for digit in digits {
@@ -319,9 +304,8 @@ fn ascii_number(digits: &[u8]) -> Option<u8> {
     Some(value.min(u32::from(u8::MAX)) as u8)
 }
 
-/// VNC authentication response (RFC 6143 7.2.2): the password is truncated or
-/// NUL-padded to 8 bytes, each byte's bits are reversed, and the result is
-/// used as a DES key to encrypt the 16-byte challenge (two ECB blocks).
+/// VNC 认证应答（RFC 6143 7.2.2）：密码截断或用 NUL 补齐至 8 字节，每字节位序
+/// 反转后作为 DES 密钥，加密 16 字节挑战（两个 ECB 分组）。
 fn vnc_des_response(password: &str, challenge: &[u8; 16]) -> [u8; 16] {
     let mut key = [0_u8; 8];
     for (slot, byte) in key.iter_mut().zip(password.as_bytes().iter().take(8)) {
@@ -346,15 +330,12 @@ mod tests {
         assert_eq!(parse_server_version(b"RFB 003.008\n"), Some(8));
         assert_eq!(parse_server_version(b"RFB 003.007\n"), Some(7));
         assert_eq!(parse_server_version(b"RFB 003.003\n"), Some(3));
-        // 003.889 is Apple Remote Desktop; the minor saturates at u8::MAX,
-        // which the caller maps to the 3.8 handshake.
+        // Apple Remote Desktop 的次版本号饱和到 u8::MAX，由调用方映射到 3.8 握手。
         assert_eq!(parse_server_version(b"RFB 003.889\n"), Some(255));
-        // Newer majors clamp to the 3.8 handshake shape (Intel AMT KVM,
-        // RealVNC 4.6/5.3), mirroring noVNC.
+        // 更高主版本同样收敛到 3.8 握手格式（Intel AMT KVM、RealVNC 4.6/5.3）。
         assert_eq!(parse_server_version(b"RFB 004.000\n"), Some(8));
         assert_eq!(parse_server_version(b"RFB 005.000\n"), Some(8));
-        // Pre-3.3 peers cannot parse our 003.00x answer; non-RFB banners
-        // (wrong port) keep the clear error.
+        // 3.3 之前的对端或非 RFB 标识（连错端口）均拒绝。
         assert_eq!(parse_server_version(b"RFB 002.000\n"), None);
         assert_eq!(parse_server_version(b"SSH-2.0-xxx\n"), None);
     }
@@ -368,17 +349,14 @@ mod tests {
 
     #[test]
     fn vnc_des_matches_rfc_example() {
-        // Reference vector: password "password" with a fixed challenge,
-        // cross-checked against a standalone pycryptodome computation.
+        // 参考向量：密码 "password" 配固定挑战，已与独立 pycryptodome 计算交叉核对。
         let challenge = [
             0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54,
             0x32, 0x10,
         ];
         let response = vnc_des_response("password", &challenge);
         assert_eq!(response.len(), 16);
-        // The same password must always produce the same response.
         assert_eq!(response, vnc_des_response("password", &challenge));
-        // A different password must produce a different response.
         assert_ne!(response, vnc_des_response("passwore", &challenge));
     }
 }

@@ -86,8 +86,7 @@ test("hides the scrollbar after inactivity and reveals it on activity", () => {
   mock.timers.tick(1);
   assert.equal(terminalElement.classList.contains(HIDDEN_CLASS), true);
 
-  // xterm.js may replace the scrollbar node's className while rendering; the
-  // addon state survives because it lives on the terminal root.
+  // xterm.js 渲染时可能替换滚动条节点的 className；插件状态挂在终端根节点上所以不受影响
   terminalElement.dispatch("keydown");
   assert.equal(terminalElement.classList.contains(HIDDEN_CLASS), true);
 
@@ -114,7 +113,7 @@ test("keeps the scrollbar visible while a press is held and hides after release"
   terminalElement.dispatch("mousedown");
   assert.equal(terminalElement.classList.contains(HIDDEN_CLASS), false);
 
-  // A stationary drag fires no activity; the scrollbar must stay visible.
+  // 按住不动不会触发活动事件，滚动条必须保持可见
   mock.timers.tick(5000);
   assert.equal(terminalElement.classList.contains(HIDDEN_CLASS), false);
 
@@ -138,7 +137,7 @@ test("tracks pointer presses per pointerId and honors pointercancel", () => {
     mock.timers.tick(5000);
     assert.equal(terminalElement.classList.contains(HIDDEN_CLASS), false);
 
-    // One pointer released, another still held: still not idle.
+    // 一个指针松开但另一个仍按住：仍未进入空闲状态
     terminalElement.dispatch("pointerup", { pointerId: 1 });
     mock.timers.tick(5000);
     assert.equal(terminalElement.classList.contains(HIDDEN_CLASS), false);
@@ -162,8 +161,7 @@ test("reconciles a missed release when the pointer moves without buttons", () =>
   mock.timers.tick(5000);
   assert.equal(terminalElement.classList.contains(HIDDEN_CLASS), false);
 
-  // Released outside the window: no mouseup reaches the addon, but the next
-  // move with buttons === 0 ends the press and re-arms the idle hide.
+  // 在窗口外松开时 mouseup 到不了插件，但下一次 buttons === 0 的移动会结束按压并重新启用空闲隐藏
   terminalElement.dispatch("mousemove", { buttons: 0 });
   mock.timers.tick(1000);
   assert.equal(terminalElement.classList.contains(HIDDEN_CLASS), true);

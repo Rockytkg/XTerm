@@ -12,7 +12,7 @@ import {
 } from "../../composables/useUpdateChecker";
 import { showToast } from "../../composables/useToasts";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
-// Per-view import: this component renders independently from other consumers of this stylesheet.
+// 本组件独立渲染，需单独引入该样式。
 import "../../styles/settings-tab-switcher.scss";
 import UiSwitch from "../../components/UiSwitch.vue";
 import { createLogger } from "../../utils/logger";
@@ -32,7 +32,7 @@ const channelOptions = computed(() => [
   { label: t("settings.about.updateChannelDev"), value: "dev" },
 ]);
 
-// 外链行数据驱动渲染：release 行仅在有可展示的发布时出现，其余行依赖元数据。
+// 发布页链接仅在存在 releaseUrl 时展示，其余外链依赖应用元数据。
 const linkRows = computed(() => {
   const rows = [];
   const meta = metadata.value;

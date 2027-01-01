@@ -211,7 +211,6 @@ async function handleRuntimeMetricsChange(enabled) {
       </div>
 
       <div class="workspace-sidebar-metric-grid">
-        <!-- SSH -->
         <template v-if="isRemoteShell">
           <div class="workspace-sidebar-metric">
             <span>{{ t("overview.session.user") }}</span>
@@ -235,7 +234,6 @@ async function handleRuntimeMetricsChange(enabled) {
           </div>
         </template>
 
-        <!-- Serial -->
         <template v-else-if="isSerial">
           <div class="workspace-sidebar-metric">
             <span>{{ t("overview.session.serialPort") }}</span>
@@ -247,7 +245,6 @@ async function handleRuntimeMetricsChange(enabled) {
           </div>
         </template>
 
-        <!-- VNC -->
         <template v-else-if="isVnc">
           <div class="workspace-sidebar-metric">
             <span>{{ t("overview.session.desktopName") }}</span>
@@ -265,7 +262,6 @@ async function handleRuntimeMetricsChange(enabled) {
           </div>
         </template>
 
-        <!-- RDP -->
         <template v-else-if="isRdp">
           <div class="workspace-sidebar-metric">
             <span>{{ t("overview.session.user") }}</span>
@@ -283,7 +279,6 @@ async function handleRuntimeMetricsChange(enabled) {
           </div>
         </template>
 
-        <!-- Telnet -->
         <template v-else>
           <div class="workspace-sidebar-metric">
             <span>{{ t("overview.session.terminalType") }}</span>

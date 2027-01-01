@@ -1,10 +1,5 @@
 @layer tokens {
-  /* ===============================================
-     Design Tokens — single source of truth
-     =============================================== */
-
   :root {
-    /* --- Typography --- */
     --font-sans:
       "Ubuntu", "Cantarell", "Noto Sans", -apple-system, blinkmacsystemfont, "Segoe UI",
       "Microsoft YaHei", "PingFang SC", sans-serif;
@@ -21,9 +16,8 @@
     --font-size-xl: 1.0714rem;
     --font-weight-normal: 400;
 
-    /* --- Spacing ---
-       Each cqi clamp keeps a fixed px fallback first: old webviews without
-       container query units drop the clamp and keep the fallback. */
+    /* 每个 cqi clamp 前都先写固定 px 兜底：不支持容器查询单位的旧 WebView 会丢弃
+       clamp 声明并保留兜底值 */
     --space-1: 4px;
     --space-2: 6px;
     --space-3: 10px;
@@ -35,8 +29,6 @@
     --space-6: 24px;
     /* stylelint-disable-next-line declaration-block-no-duplicate-custom-properties */
     --space-6: clamp(20px, 14px + 0.78cqi, 28px);
-
-    /* --- Layout --- */
     --viewport-min-inline: 960px;
     /* stylelint-disable-next-line declaration-block-no-duplicate-custom-properties */
     --viewport-min-inline: min(960px, 100dvi);
@@ -45,23 +37,17 @@
     --viewport-min-block: min(600px, 100dvb);
     --shell-titlebar-height: 48px;
     --shell-statusbar-height: 28px;
-
-    /* --- Radii --- */
     --radius-sm: 4px;
     --radius-md: 6px;
     --radius-lg: 8px;
     --radius-xl: 12px;
     --radius-2xl: 14px;
     --radius-pill: 999px;
-
-    /* --- Shadows --- */
     --shadow-sm: 0 1px 3px oklch(0% 0 0deg / 8%);
     --shadow-md: 0 4px 12px oklch(0% 0 0deg / 10%);
     --shadow-lg: 0 12px 32px oklch(0% 0 0deg / 14%);
     --shadow-xl: 0 24px 70px oklch(0% 0 0deg / 20%), 0 6px 18px oklch(0% 0 0deg / 12%);
     --focus-ring: 0 0 0 3px var(--accent-glow);
-
-    /* --- Motion --- */
     --motion-ease: cubic-bezier(0.25, 0.1, 0.25, 1);
     --motion-ease-exit: cubic-bezier(0.42, 0, 1, 1);
     --motion-duration-quick: 70ms;
@@ -70,15 +56,12 @@
 
     /* 加载指示循环周期，统一各处 spinner */
     --motion-duration-spin: 800ms;
-
-    /* --- Motion Aliases --- */
     --ease-default: var(--motion-ease);
 
     /* 全屏径向扩散需要比面板过渡更长的时长才能被感知；且首帧前的快照捕获会
        消耗一部分动画预算，过短会显得"没有扩散过程"。 */
     --theme-transition-duration: 300ms;
 
-    /* --- Root Defaults --- */
     color: var(--text-primary);
     background: var(--bg-primary);
     font-family: var(--font-sans);
@@ -91,29 +74,21 @@
      模式相同时直接继承当前界面预设。 */
   :root,
   :root[data-theme="dark"] [data-editor-theme="light"] {
-    /* --- Color Scheme --- */
     color-scheme: light;
 
-    /* --- Semantic Colors: Surface --- */
     --bg-primary: oklch(98.2% 0.005 255deg);
     --bg-secondary: oklch(100% 0 0deg);
     --bg-tertiary: oklch(95.3% 0.006 255deg);
     --overlay-bg: oklch(20% 0.01 260deg / 34%);
-
-    /* --- Semantic Colors: Text --- */
     --text-primary: oklch(23.5% 0.018 260deg);
     --text-secondary: oklch(54% 0.025 260deg);
     --text-tertiary: oklch(69% 0.02 260deg);
-
-    /* --- Semantic Colors: Accent --- */
     --accent: oklch(62% 0.18 258deg);
     --accent-hover: oklch(57% 0.19 258deg);
     --accent-active: oklch(51% 0.2 258deg);
     --accent-light: oklch(94% 0.035 258deg);
     --accent-glow: oklch(62% 0.18 258deg / 16%);
     --accent-shadow: oklch(62% 0.18 258deg / 30%);
-
-    /* --- Semantic Colors: Semantic --- */
     --success: oklch(72% 0.16 160deg);
     --success-bg: oklch(92% 0.045 160deg);
     --success-glow: oklch(72% 0.16 160deg / 46%);
@@ -124,12 +99,8 @@
     --danger-bg: oklch(94% 0.035 25deg);
     --info: oklch(70% 0.14 245deg);
     --info-bg: oklch(94% 0.034 245deg);
-
-    /* --- Semantic Colors: Border --- */
     --border: oklch(90% 0.007 260deg);
     --border-light: oklch(95% 0.004 260deg);
-
-    /* --- Semantic Colors: Terminal --- */
     --bg-terminal: oklch(97% 0.004 260deg);
     --terminal-border: oklch(20% 0.01 260deg / 8%);
     --terminal-chip-bg: oklch(20% 0.01 260deg / 5%);
@@ -173,12 +144,9 @@
     --text-terminal-dim: oklch(68% 0.018 260deg);
   }
 
-  /* --- UI Theme Presets ---
-     Selected per light/dark mode in appearance settings; applied as
-     `data-ui-theme="<preset>-<mode>"` on :root. Must stay after the base
-     `:root` / `[data-theme="dark"]` blocks so attribute selectors win.
-     Each preset overrides the full semantic surface/text/accent/status set
-     plus the terminal pane tokens, so every panel reads as one palette. */
+  /* UI 主题预设：在外观设置中按明暗模式选择，以 `data-ui-theme="<preset>-<mode>"` 应用到 :root。
+     必须放在基础 `:root` / `[data-theme="dark"]` 块之后，确保属性选择器生效。
+     每个预设覆盖整套语义背景/文字/强调/状态色及终端面板 token，使各面板配色一致。 */
   :root[data-ui-theme="solarized-light"] {
     --bg-primary: #fdf6e3;
     --bg-secondary: #eee8d5;

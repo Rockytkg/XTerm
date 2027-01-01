@@ -241,10 +241,8 @@ impl TerminalRuntimeRegistry {
         let mut payload = Some(payload);
         let target_count = targets.len();
         for (index, (subscription_id, subscription)) in targets.into_iter().enumerate() {
-            // Channel::send consumes its payload. Move the original into the
-            // final subscriber and clone only for earlier fan-out targets;
-            // the common single-subscriber path is therefore allocation-free
-            // for the large terminal data fields.
+            // Channel::send 会消耗 payload：最后一个订阅者直接移动原值，仅前面的
+            // 分发目标克隆，使常见的单订阅者路径无需克隆大型终端数据字段。
             let outbound = if index + 1 == target_count {
                 payload
                     .take()

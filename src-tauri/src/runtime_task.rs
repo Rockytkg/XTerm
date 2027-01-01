@@ -1,19 +1,17 @@
-//! Shared teardown for long-running service runtime tasks.
+//! 长驻服务运行时任务的统一关停收尾。
 
 use std::time::Duration;
 
-/// Outcome of waiting for a service task after shutdown was signalled. How an
-/// outcome is recorded or surfaced differs per service (structured warn,
-/// silent, hard error), so that choice stays with the caller.
+/// 发出关停信号后等待服务任务退出的结果。各服务对结果的记录与上报方式不同
+/// （结构化 warn、静默或硬错误），交由调用方决定。
 pub(crate) enum RuntimeTaskOutcome {
     Completed,
     JoinFailed(tauri::Error),
     TimedOut,
 }
 
-/// Waits for a service task to finish after shutdown was signalled, aborting
-/// it once `drain_timeout` elapses so a stuck task cannot hang the stop path
-/// forever.
+/// 发出关停信号后等待服务任务完成；超过 `drain_timeout` 则中止任务，
+/// 避免卡死的任务永远挂住停止流程。
 pub(crate) async fn await_runtime_task(
     mut task: tauri::async_runtime::JoinHandle<()>,
     drain_timeout: Duration,

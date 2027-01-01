@@ -35,18 +35,16 @@ pub async fn reset_path_settings(state: &AppState) -> Result<PathSettings, Strin
     Ok(next_paths.settings())
 }
 
-/// Returns the active database and log directories used by Rust-owned output.
+/// 返回当前配置的数据库与日志目录（用于设置页展示）。
 #[tauri::command]
 pub(crate) fn path_settings_get(state: tauri::State<'_, AppState>) -> Result<PathSettings, String> {
     logging::event("paths.commands", "path_settings.get").trace();
     Ok(state.paths().settings())
 }
 
-/// Saves the next Rust-owned data and log directories. The running local store
-/// and file logger keep using their startup paths until restart; the hot
-/// replacement below only feeds persistence and the settings display. Runtime
-/// consumers that must agree with the live store/logger (log viewer, SFTP host
-/// key) read `AppState::startup_paths()` instead.
+/// 保存新的数据与日志目录。运行中的本地存储和文件日志器在重启前仍沿用启动路径；
+/// 此处的热更新只影响持久化配置与设置页展示。必须与在线存储/日志器保持一致的消费方
+/// （日志查看器、SFTP host key）读取 `AppState::startup_paths()`。
 #[tauri::command]
 pub(crate) async fn path_settings_set(
     state: tauri::State<'_, AppState>,
@@ -85,7 +83,7 @@ pub(crate) async fn path_settings_set(
     Ok(next_paths.settings())
 }
 
-/// Opens a native directory picker and returns the selected directory path.
+/// 打开原生目录选择对话框，返回所选目录路径。
 #[tauri::command]
 pub(crate) async fn path_settings_choose_directory(
     app: AppHandle,

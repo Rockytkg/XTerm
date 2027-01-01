@@ -554,7 +554,7 @@ fn finish_download(
     download: TrzszDownloadSession,
     request: TrzszFinishDownloadRequest,
 ) -> Result<(), String> {
-    // std::fs::File is unbuffered. Release the handle before renaming or removing on Windows.
+    // std::fs::File 无缓冲；Windows 上重命名或删除前必须先释放文件句柄。
     let bytes_written = download
         .session
         .lock()
@@ -586,7 +586,7 @@ fn finish_download(
     Ok(())
 }
 
-// Create exclusively so simultaneous downloads and leftover partial files never share a handle.
+// 排他创建，避免并发下载与残留 .part 文件共用同一句柄。
 fn create_download_part(final_path: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
     let mut name = final_path.as_os_str().to_owned();
     name.push(".part");
