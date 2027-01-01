@@ -2,6 +2,7 @@
 import AppTooltip from "./AppTooltip.vue";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { useRoute } from "vue-router";
 import { AlertCircle, File, Folder } from "@lucide/vue";
 import { storeToRefs } from "pinia";
 import ConfirmDialog from "./ConfirmDialog.vue";
@@ -12,21 +13,25 @@ import "../styles/sftp.scss";
 import SftpToolbar from "./sftp/SftpToolbar.vue";
 import SftpTransferSplit from "./sftp/SftpTransferSplit.vue";
 import SftpTransferQueue from "./sftp/SftpTransferQueue.vue";
-import { useSftpBrowser } from "../composables/useSftpBrowser";
+import { isSftpShortcutInScope, useSftpBrowser } from "../composables/useSftpBrowser";
+import { modalStack } from "../composables/modalStack";
 import { createSftpSessionScope } from "../composables/sftpSessionScope";
 import { useSftpDialogStates } from "../composables/useSftpDialogStates";
 import { useSftpDragDrop } from "../composables/useSftpDragDrop";
 import { useSftpMoveDrag } from "../composables/useSftpMoveDrag";
 import { useSftpOpenFiles } from "../composables/useSftpOpenFiles";
 import { useSftpTransfers } from "../composables/useSftpTransfers";
-import { dismissContextMenu, openContextMenu } from "../services/contextMenu";
+import {
+  contextMenuState,
+  dismissContextMenu,
+  openContextMenu,
+} from "../services/contextMenu";
 import { writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
 import { closeSftpSession } from "../services/sftp";
 import { useWorkspaceStore } from "../stores/workspaceStore";
 import { contextMenuItem, isEditableContextTarget } from "../utils/editableContext";
 import { resolveEditorTheme } from "../utils/editorThemeMode";
 import { classifySftpPreview } from "../utils/filePreview";
-import { blurActiveElement } from "../utils/focusGuards";
 import { createShortcutRegistry } from "../utils/shortcutRegistry";
 import { createLogger } from "../utils/logger";
 
@@ -38,10 +43,13 @@ const props = defineProps({
 });
 
 const { t, locale } = useI18n();
-const { preferences, resolvedTheme } = storeToRefs(useWorkspaceStore());
+const route = useRoute();
+const workspace = useWorkspaceStore();
+const { activeTab, preferences, resolvedTheme } = storeToRefs(workspace);
 const logger = createLogger("frontend.sftp.panel");
 
 const queueCollapsed = ref(true);
+const sftpRootRef = ref(null);
 
 const endpointLabel = computed(() => {
   if (!props.connection) return "-";
@@ -209,12 +217,8 @@ const deleteDialogDescription = computed(() => {
 });
 
 function requestDeleteEntries(entries = selectedEntries.value) {
-  releaseSftpDeleteSourceFocus();
+  // 不能提前 blur 触发元素：否则 Reka 记录的打开前焦点变成 body，取消弹窗后无法回到列表。
   requestBrowserDeleteEntries(entries);
-}
-
-function releaseSftpDeleteSourceFocus() {
-  blurActiveElement({ within: ".sftp-root" });
 }
 
 function contextMenuSeparator() {
@@ -381,8 +385,15 @@ function clearSelectionOnBlankClick(event) {
 }
 
 function sftpShortcutScopeEnabled(event) {
-  if (!props.visible) return false;
-  return !(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement);
+  return isSftpShortcutInScope({
+    event,
+    visible: props.visible,
+    routeActive: route.name === "workspace",
+    activeTab: activeTab.value,
+    modalOpen: Boolean(modalStack.active.value),
+    contextMenuOpen: contextMenuState.visible,
+    insidePanel: !!sftpRootRef.value?.contains(event?.target),
+  });
 }
 
 const sftpShortcuts = createShortcutRegistry();
@@ -395,21 +406,44 @@ sftpShortcuts.register({
   run: () => {
     dismissContextMenu();
     if (inlineEdit.value.active) cancelInlineEdit();
-    if (deleteDialog.value.open) closeDeleteDialog();
   },
 });
 sftpShortcuts.register({
   id: "sftp.delete",
   shortcut: "Delete",
-  when: (event) => sftpShortcutScopeEnabled(event) && selectedEntries.value.length > 0,
+  when: (event) =>
+    sftpShortcutScopeEnabled(event) &&
+    !hasOpenFile.value &&
+    !inlineEdit.value.active &&
+    selectedEntries.value.length > 0,
   run: () => requestDeleteEntries(selectedEntries.value),
 });
 sftpShortcuts.register({
   id: "sftp.rename",
   shortcut: "F2",
-  when: (event) => sftpShortcutScopeEnabled(event) && selectedEntries.value.length === 1,
+  when: (event) =>
+    sftpShortcutScopeEnabled(event) &&
+    !hasOpenFile.value &&
+    !inlineEdit.value.active &&
+    selectedEntries.value.length === 1,
   run: () => startRenameEntry(selectedEntries.value[0]),
 });
+sftpShortcuts.register({
+  id: "sftp.selectAll",
+  shortcut: "Ctrl+A",
+  when: (event) =>
+    sftpShortcutScopeEnabled(event) &&
+    !hasOpenFile.value &&
+    !inlineEdit.value.active &&
+    filteredRemoteFiles.value.length > 0,
+  run: () => selectAllFiles(),
+});
+
+// 删除成功后原触发行可能已销毁：显式把回焦目标交给弹窗栈统一调度。
+function sftpListFocusTarget() {
+  const root = sftpRootRef.value;
+  return root?.querySelector('.sftp-row[data-path][tabindex]') || root;
+}
 
 watch(
   () => props.visible,
@@ -604,11 +638,13 @@ function setTableBodyRef(element) {
 
 <template>
   <div
+    ref="sftpRootRef"
     class="sftp-root"
     :class="{
       'is-dragging': dragActive || moveDragActive,
       'sftp-root-editor-mode': hasOpenFile,
     }"
+    tabindex="-1"
     @contextmenu="provideContextMenu"
   >
     <template v-if="!hasOpenFile">
@@ -751,6 +787,7 @@ function setTableBodyRef(element) {
       :open="deleteDialog.open"
       tone="danger"
       :loading="deleteDialog.deleting"
+      :fallback-focus="sftpListFocusTarget"
       :title="deleteDialogTitle"
       :description="deleteDialogDescription"
       :confirm-text="t('sftp.deleteAction')"

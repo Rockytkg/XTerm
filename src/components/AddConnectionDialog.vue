@@ -2,7 +2,7 @@
 import { DialogContent } from "./ModalContent.js";
 import ModalPortal from "./ModalPortal.vue";
 import "../styles/connection-dialog.scss";
-import { computed, reactive, ref, useSlots, watch } from "vue";
+import { computed, nextTick, reactive, ref, useSlots, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   DialogClose,
@@ -18,6 +18,7 @@ import { listSerialPorts } from "../services/system";
 import { useDialogExitTeardown } from "../composables/useDialogExitTeardown";
 import { usePrivateKeyPicker } from "../composables/usePrivateKeyPicker";
 import { createConnection, getConnection, updateConnectionProfile } from "../services/workspace";
+import { findAutofocusTarget } from "../utils/focusTarget.js";
 import {
   CONNECTION_PROTOCOLS,
   isRdpProtocol,
@@ -66,7 +67,21 @@ const jumpHostEditorOpen = ref(false);
 // 等编辑配置和凭证加载完成后再置 true，让表单直接以最终状态首次渲染，
 // 避免异步数据返回时从“密码”闪烁切换到“已保存凭证”。
 const dialogReady = ref(false);
+const dialogFormEl = ref(null);
 const loadedEditProfile = ref(null);
+
+// 加载期仅表单区隐藏，弹窗壳先完成初始聚焦；就绪后把焦点交给主输入框，
+// 但不打断用户已聚焦的表单控件或上层弹窗内的焦点。
+watch(
+  dialogReady,
+  (ready) => {
+    if (!ready) return;
+    nextTick(() => {
+      if (!dialogOpen.value || dialogFormEl.value?.contains(document.activeElement)) return;
+      findAutofocusTarget(dialogFormEl.value)?.focus({ preventScroll: true });
+    });
+  },
+);
 let dialogLoadToken = 0;
 
 const { pickPrivateKey, keepDialogOpen: keepDialogOpenForPrivateKeyPicker } = usePrivateKeyPicker();
@@ -469,7 +484,6 @@ async function saveConnection() {
       <DialogOverlay class="dialog-overlay conn-dialog-overlay" />
       <DialogContent
         class="dialog-content conn-dialog"
-        :data-dialog-loading="!dialogReady"
         @pointer-down-outside="keepDialogOpenForPrivateKeyPicker"
         @interact-outside="keepDialogOpenForPrivateKeyPicker"
       >
@@ -507,7 +521,9 @@ async function saveConnection() {
         </header>
 
         <form
+          ref="dialogFormEl"
           class="conn-dialog-body"
+          :data-form-loading="!dialogReady"
           autocomplete="off"
           @submit.prevent="saveConnection"
         >

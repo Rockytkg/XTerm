@@ -10,6 +10,14 @@ import {
   normalizeContextMenuItems,
 } from "../utils/contextMenu";
 import { isMacPlatform, isPrimaryModifier } from "../utils/platform";
+import { isInteractiveFocusTarget, isVisibleFocusTarget } from "../utils/focusTarget";
+import {
+  canApplyAsyncClipboardEdit,
+  isKeyboardContextMenuEvent,
+  resolveContextMenuAnchor,
+  resolveContextMenuKeyAction,
+  shouldRestoreMenuTarget,
+} from "../utils/contextMenuKeys";
 import { createLogger } from "../utils/logger";
 
 const logger = createLogger("frontend.context_menu.service");
@@ -17,6 +25,9 @@ const logger = createLogger("frontend.context_menu.service");
 const { maxHeight: MENU_MAX_HEIGHT, width: MENU_WIDTH } = CONTEXT_MENU_LAYOUT;
 
 let menuListeners = null;
+let menuKeyHandler = null;
+let menuReturnFocusTarget = null;
+let menuRestoreTarget = null;
 let activeMenuActions = new Map();
 // 递增令牌：菜单被关闭或出现新的打开请求时，使进行中的异步打开（剪贴板读取）失效。
 let openToken = 0;
@@ -105,7 +116,7 @@ function restoreContentEditableRange(target, context) {
   if (!range) return;
   const selection = window.getSelection?.();
   if (!selection) return;
-  target.focus();
+  target.focus({ preventScroll: true });
   selection.removeAllRanges();
   selection.addRange(range);
 }
@@ -116,12 +127,13 @@ function notifyInput(target) {
 }
 
 function insertTextIntoTarget(target, text, context) {
-  if (!target?.isConnected || editableTargetFrom(target) !== target) return;
+  if (!canApplyAsyncClipboardEdit(target, globalThis.document?.activeElement)) return;
+  if (editableTargetFrom(target) !== target) return;
 
   if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
     const start = context.selection?.selectionStart ?? target.selectionStart ?? target.value.length;
     const end = context.selection?.selectionEnd ?? target.selectionEnd ?? start;
-    target.focus();
+    target.focus({ preventScroll: true });
     if (target.selectionStart === null) {
       if (target.value || !["number", "email"].includes(target.type)) return;
       const probe = target.cloneNode();
@@ -190,12 +202,12 @@ function deleteSelection(context) {
 function selectAll(context) {
   const target = context.editableTarget;
   if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
-    target.focus();
+    target.focus({ preventScroll: true });
     target.select();
     return;
   }
   if (target?.isContentEditable) {
-    target.focus();
+    target.focus({ preventScroll: true });
     const range = document.createRange();
     range.selectNodeContents(target);
     const selection = window.getSelection?.();
@@ -222,7 +234,7 @@ function runEditHistoryCommand(context, command) {
 
   if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
     const before = target.value;
-    target.focus();
+    target.focus({ preventScroll: true });
     document.execCommand?.(command);
     if (target.value !== before) notifyInput(target);
     return;
@@ -335,11 +347,6 @@ function defaultEditItems(context) {
   ];
 }
 
-function finiteNumber(value, fallback) {
-  const number = Number(value);
-  return Number.isFinite(number) ? number : fallback;
-}
-
 /** 菜单项的纯展示视图（剥离动作回调），回调只存在 activeMenuActions 里。 */
 function menuItemView(item) {
   if (item.type === "separator") return { id: item.id, type: "separator" };
@@ -382,12 +389,35 @@ function preserveModalForMenuInteraction(event) {
   }
 }
 
-function dismissMenu() {
+// 由 ContextMenu 的 FocusScope unmount-auto-focus 调用：此刻菜单自身的焦点圈定监听已移除，
+// 同步回焦不会与菜单 FocusScope 争抢；菜单动作已主动聚焦新控件时不覆盖。
+export function restoreDismissedMenuFocus() {
+  const target = menuRestoreTarget;
+  menuRestoreTarget = null;
+  const doc = globalThis.document;
+  if (!isVisibleFocusTarget(target)) return;
+  if (!shouldRestoreMenuTarget(doc?.activeElement, doc?.body)) return;
+  target.focus({ preventScroll: true });
+}
+
+export function registerContextMenuKeyHandler(fn) {
+  menuKeyHandler = typeof fn === "function" ? fn : null;
+  return () => {
+    if (menuKeyHandler === fn) menuKeyHandler = null;
+  };
+}
+
+function dismissMenu({ restoreFocus = false } = {}) {
   if (!contextMenuState.visible) return;
+  const doc = globalThis.document;
+  const menuHadFocus = isContextMenuTarget(doc?.activeElement);
+  const returnTarget = menuReturnFocusTarget;
+  menuRestoreTarget = menuHadFocus && restoreFocus ? returnTarget : null;
   menuListeners.abort();
   menuListeners = null;
   openToken += 1;
   activeMenuActions.clear();
+  menuReturnFocusTarget = null;
   contextMenuState.visible = false;
   contextMenuState.items = [];
   contextMenuState.preserveFocus = false;
@@ -398,19 +428,29 @@ function dismissMenu() {
  * 与收拢规则见 contextMenuPosition。
  */
 function openMenu(items, context, nativeEvent, preserveFocus) {
+  menuRestoreTarget = null;
   activeMenuActions = menuActionMap(items, context);
   const width = MENU_WIDTH;
   const height = contextMenuHeight(items);
   const viewWidth = window.innerWidth || 0;
   const viewHeight = window.innerHeight || 0;
+  const anchor = resolveContextMenuAnchor(nativeEvent, globalThis.document?.activeElement, {
+    fallbackX: (viewWidth - width) / 2,
+    fallbackY: (viewHeight - height) / 2,
+  });
   const { x, y } = contextMenuPosition({
-    x: finiteNumber(nativeEvent?.clientX, (viewWidth - width) / 2),
-    y: finiteNumber(nativeEvent?.clientY, (viewHeight - height) / 2),
+    ...anchor,
     width,
     height,
     viewWidth,
     viewHeight,
   });
+  const doc = globalThis.document;
+  const activeElement = doc?.activeElement;
+  menuReturnFocusTarget =
+    activeElement && activeElement !== doc?.body && !isContextMenuTarget(activeElement)
+      ? activeElement
+      : null;
   contextMenuState.items = items.map(menuItemView);
   contextMenuState.width = width;
   contextMenuState.maxHeight = height;
@@ -425,7 +465,7 @@ function openMenu(items, context, nativeEvent, preserveFocus) {
 /** 菜单项激活：先收起再执行动作。 */
 export async function activateContextMenuItem(id) {
   const entry = activeMenuActions.get(id);
-  dismissMenu();
+  dismissMenu({ restoreFocus: true });
   if (entry?.enabled) {
     await entry.action?.(entry.context);
   }
@@ -447,32 +487,55 @@ export function initializeContextMenuService() {
   document.addEventListener("click", preserveModalForMenuInteraction, { signal });
   return () => {
     controller.abort();
+    menuRestoreTarget = null;
     dismissMenu();
   };
 }
 
 function bindMenuDismissal(signal) {
   const capture = { capture: true, signal };
-  // 终端保留焦点时，按键不会到达菜单面板。
+  // 终端保留焦点时按键到不了菜单面板，capture 只接管导航与 Esc，其余放行。
   document.addEventListener(
     "keydown",
     (event) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-      }
-      if (event.key === "Escape" || event.key === "Tab" || contextMenuState.preserveFocus) {
-        dismissMenu();
+      const action = resolveContextMenuKeyAction(event, {
+        preserveFocus: contextMenuState.preserveFocus,
+        menuHasFocus: isContextMenuTarget(document.activeElement),
+      });
+      switch (action.type) {
+        case "dismiss-escape":
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          dismissMenu({ restoreFocus: true });
+          break;
+        case "dismiss-tab":
+          dismissMenu({ restoreFocus: true });
+          break;
+        case "navigate-preserve":
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          menuKeyHandler?.(event);
+          break;
+        case "dismiss-and-pass":
+          dismissMenu();
+          break;
+        default:
+          break;
       }
     },
     capture,
   );
 
-  // DialogOverlay 会取消 pointerdown，后续兼容鼠标事件可能不会派发。
+  // 点菜单外不可聚焦空白处时 preventDefault 阻止浏览器默认把焦点清到 body，关闭后同步归还原焦点；
+  // 点按钮/输入框等可交互目标则不阻止默认聚焦，焦点自然交给点击目标。
   document.addEventListener(
     "pointerdown",
     (event) => {
-      if (event.button !== 2 && !isContextMenuTarget(event.target)) dismissMenu();
+      if (event.button !== 2 && !isContextMenuTarget(event.target)) {
+        const restoreFocus = !isInteractiveFocusTarget(event.target);
+        if (restoreFocus) event.preventDefault();
+        dismissMenu({ restoreFocus });
+      }
     },
     capture,
   );
@@ -487,8 +550,8 @@ function bindMenuDismissal(signal) {
   window.addEventListener("resize", dismissMenu, { signal });
 }
 
-export function dismissContextMenu() {
-  dismissMenu();
+export function dismissContextMenu({ restoreFocus = false } = {}) {
+  dismissMenu({ restoreFocus });
 }
 
 export async function openContextMenu(
@@ -519,7 +582,9 @@ export async function openContextMenu(
   // 先渲染菜单，剪贴板 IPC 只更新粘贴项，不阻塞其他动作。
   const index = nextItems.findIndex((item) => item.id === "global-paste" && item.enabled);
   if (index >= 0) nextItems[index].enabled = false;
-  openMenu(nextItems, context, nativeEvent, preserveFocus);
+  // 键盘唤出（ContextMenu 键 / Shift+F10）时坐标常为 (0,0)，强制菜单持焦以支持方向键导航。
+  const nextPreserveFocus = isKeyboardContextMenuEvent(nativeEvent) ? false : preserveFocus;
+  openMenu(nextItems, context, nativeEvent, nextPreserveFocus);
   if (index < 0) return;
 
   const token = openToken;

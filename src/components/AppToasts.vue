@@ -17,10 +17,19 @@ const icons = {
   success: CheckCircle2,
   warning: AlertTriangle,
 };
+
+// Reka Toast 的 type 只接受 foreground/background，且非法值会直接抛错。
+function rekaToastType(type) {
+  return type === "error" ? "foreground" : "background";
+}
 </script>
 
 <template>
-  <ToastViewport class="toast-viewport">
+  <!-- F8 留给远端程序；禁用 ToastViewport 默认抢焦热键。 -->
+  <ToastViewport
+    class="toast-viewport"
+    :hotkey="[]"
+  >
     <!-- duration 固定 Infinity（禁用 reka 内建关闭定时器）：倒计时由 useToasts 单一持有，
          因为 updateToast 需要在时长不变时也重新计时（如 loading→success 同默认时长），
          库内定时器只在 duration 变化时重排，无法表达该语义；此前双计时并存还会在
@@ -30,6 +39,7 @@ const icons = {
       v-for="toast in toasts"
       :key="toast.id"
       :open="toast.open"
+      :type="rekaToastType(toast.type)"
       class="toast-root"
       :class="`toast-${toast.type}`"
       :duration="Infinity"

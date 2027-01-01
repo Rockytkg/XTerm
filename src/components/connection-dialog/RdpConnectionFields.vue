@@ -38,6 +38,7 @@ const scaleModeOptions = computed(() => [
     <span class="conn-field-label">{{ t("connectionDialog.fields.name") }}</span>
     <input
       :value="props.form.name"
+      data-autofocus
       class="ui-input ui-fill-inline"
       :class="errors.name ? 'conn-input-error' : ''"
       :placeholder="t('connectionDialog.fields.namePlaceholder')"

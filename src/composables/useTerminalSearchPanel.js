@@ -82,11 +82,12 @@ export function useTerminalSearchPanel({
     return true;
   }
 
-  function closeSearchPanel() {
+  function closeSearchPanel(options) {
+    const restoreFocus =
+      options && typeof options === "object" ? options.restoreFocus !== false : true;
     resetSearchState();
-    nextTick(() => {
-      if (!searchOpen.value && isForegroundRuntime()) focusTerminal();
-    });
+    // 搜索浮层不遮挡终端本体，关闭搜索状态后终端立即可聚焦，直接同步回焦。
+    if (restoreFocus && isForegroundRuntime()) focusTerminal();
   }
 
   function runSearch({ previous = false } = {}) {

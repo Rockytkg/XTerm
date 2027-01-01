@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from "vue";
+import { computed, nextTick } from "vue";
 import { RouterView, useRoute } from "vue-router";
 import { storeToRefs } from "pinia";
 import { SplitterGroup, SplitterPanel, SplitterResizeHandle } from "reka-ui";
@@ -7,8 +7,7 @@ import { useI18n } from "vue-i18n";
 import WorkspaceSidebar from "../../components/WorkspaceSidebar.vue";
 import WorkspaceTabbar from "../../components/WorkspaceTabbar.vue";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
-import { focusTerminal } from "../../services/scripting/bridges";
-import { blurActiveElement } from "../../utils/focusGuards";
+import { focusSessionInputSurface } from "../../services/sessionFocusRegistry.js";
 import {
   WORKSPACE_SIDEBAR_MAX_WIDTH,
   WORKSPACE_SIDEBAR_MIN_WIDTH,
@@ -44,15 +43,11 @@ const isShellWorkspace = computed(() => isWorkspace.value && activeTab.value ===
 const showRightSidebar = computed(() => isShellWorkspace.value && props.rightSidebarOpen);
 
 function selectSession(id) {
-  // 标签阻止了鼠标默认聚焦，主动选择会话时需结束侧栏编辑。
-  if (isShellWorkspace.value) {
-    blurActiveElement({ within: ".app-right-sidebar-shell" });
-    if (id === activeConnection.value) {
-      focusTerminal(id);
-      return;
-    }
-  }
   workspace.selectConnection(id);
+  // 标签阻止了 mousedown 默认聚焦；点击标签是显式切换会话意图，DOM 提交后把焦点交给目标输入面。
+  if (isShellWorkspace.value) {
+    nextTick(() => focusSessionInputSurface(id, { recover: false }));
+  }
 }
 </script>
 

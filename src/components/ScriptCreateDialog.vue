@@ -114,6 +114,7 @@ function submit() {
             </span>
             <input
               v-model="form.name"
+              data-autofocus
               class="ui-input"
               :placeholder="t('scripts.fields.namePlaceholder')"
               autocomplete="off"

@@ -136,7 +136,12 @@ export function useRemoteDesktopPane({
     }
   });
 
-  const overlayNeedsPassword = computed(() => overlayKind.value === "credentials");
+  // 仅当服务器挑战类型确实包含 password 时才渲染密码框，避免纯 username 等提示多出密码输入。
+  const overlayNeedsPassword = computed(
+    () =>
+      overlayKind.value === "credentials" &&
+      Boolean(credentialsPrompt?.value?.types?.includes("password")),
+  );
 
   function retryConnection(options = {}) {
     sessionError.value = "";

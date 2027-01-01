@@ -412,7 +412,7 @@ function onPreviewKey(event) {
             :disabled="paging"
             :aria-label="t('sftp.preview.page')"
             @change="showPage(+$event.target.value); $event.target.value = page"
-            @keydown.enter="$event.target.blur()"
+            @keydown.enter.prevent="showPage(+$event.target.value); $event.target.value = page"
           >
           / {{ pageCount }}
           <AppTooltip

@@ -1,7 +1,7 @@
 <script setup>
 import { answerJump, listenForJumpPrompts } from "../services/jumpPrompts";
 import { computed, ref, onBeforeUnmount, onMounted } from "vue";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { storeToRefs } from "pinia";
 import HostKeyDialog from "../components/HostKeyDialog.vue";
 import PasswordSavePromptDialog from "../components/PasswordSavePromptDialog.vue";
@@ -12,9 +12,9 @@ import { useI18n } from "vue-i18n";
 import { useWorkspaceShellController } from "../composables/useWorkspaceShellController";
 import { openDevTools } from "../services/system";
 import { useWorkspaceStore } from "../stores/workspaceStore";
-import { blurActiveElement, releaseTerminalFocus } from "../utils/focusGuards";
+import { releaseTerminalFocus } from "../utils/focusGuards";
 import { connectionCan } from "../utils/connectionCapabilities";
-import { createShortcutRegistry } from "../utils/shortcutRegistry";
+import { createShortcutRegistry, isAppShortcutAllowed } from "../utils/shortcutRegistry";
 import { createLogger } from "../utils/logger";
 import ShellPrimaryNav from "./shell/ShellPrimaryNav.vue";
 import ShellStatusBar from "./shell/ShellStatusBar.vue";
@@ -24,6 +24,7 @@ import "../styles/shell-layout.scss";
 
 const { t } = useI18n();
 const logger = createLogger("frontend.shell.app");
+const route = useRoute();
 const router = useRouter();
 const workspace = useWorkspaceStore();
 const {
@@ -72,6 +73,8 @@ const globalShortcuts = createShortcutRegistry();
 globalShortcuts.register({
   id: "open-devtools",
   shortcut: () => preferences.value.openDevToolsShortcut,
+  when: (event) =>
+    isAppShortcutAllowed(event, { allowInModal: true, allowInEditable: false }),
   run: () => {
     openDevTools().catch((error) => {
       logger.error("devtools.open.failed", error);
@@ -81,26 +84,25 @@ globalShortcuts.register({
 globalShortcuts.register({
   id: "serial-redetect-baud",
   shortcut: () => preferences.value.serialRedetectBaudShortcut,
-  when: () =>
+  when: (event) =>
+    route.name === "workspace" &&
+    activeTab.value === "shell" &&
     connectionCan(activeConnectionInfo.value, "serialBaudDetection") &&
-    activeConnectionInfo.value?.baudRate === "auto",
+    activeConnectionInfo.value?.baudRate === "auto" &&
+    isAppShortcutAllowed(event),
   run: () => handleWorkspaceTabbarAction("quick-redetect-baud"),
 });
 globalShortcuts.register({
   id: "session-recording",
   shortcut: () => preferences.value.sessionRecordingShortcut,
-  when: () => !!activeConnectionInfo.value && activeTab.value === "shell",
+  when: (event) =>
+    route.name === "workspace" &&
+    activeTab.value === "shell" &&
+    !!activeConnectionInfo.value &&
+    connectionCan(activeConnectionInfo.value, "shell") &&
+    isAppShortcutAllowed(event),
   run: () => toggleActiveSessionRecording(),
 });
-
-// 菜单服务已同步处理窗口失焦。异步原生通知可能晚于下一次聚焦，
-// 此处只在 WebView 实际失焦时释放普通控件，保留正在编辑的输入框。
-function dismissTransientFocus() {
-  blurActiveElement({
-    exclude: (element) => element.isContentEditable ||
-      element.closest(".dialog-content, .terminal-workspace, input, textarea, select"),
-  });
-}
 
 const jumpQueue = ref([]);
 const jump = computed(() => jumpQueue.value[0]);
@@ -152,19 +154,17 @@ const responses = computed(() => {
 
 onMounted(() => {
   globalShortcuts.attach(document);
-  window.addEventListener("blur", dismissTransientFocus);
 });
 
 onBeforeUnmount(() => {
   globalShortcuts.dispose();
-  window.removeEventListener("blur", dismissTransientFocus);
 });
 </script>
 
 <template>
   <div
     class="shell-root"
-    @pointerdown.capture="releaseTerminalFocus"
+    @mousedown="releaseTerminalFocus"
   >
     <ShellTitlebar />
 

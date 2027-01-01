@@ -5,8 +5,7 @@
 // - 输出由 TerminalPanel 在数据写入终端时经 notifyOutput 喂入（与渲染同源），
 //   脚本侧的 waitFor/read 通过 onOutput 订阅。
 export class ScriptBridgeAddon {
-  constructor(focusTerminal) {
-    this._focusTerminal = focusTerminal;
+  constructor() {
     this._terminal = null;
     this._outputListeners = new Set();
   }
@@ -56,11 +55,6 @@ export class ScriptBridgeAddon {
     const lines = this._readBufferLines(0, buffer.length, true);
     while (lines.length && !lines[lines.length - 1]) lines.pop();
     return lines.join("\n");
-  }
-
-  // 快捷按钮等终端外 UI 触发输入后，把焦点交还给终端。
-  focus() {
-    this._focusTerminal?.();
   }
 
   notifyOutput(data) {

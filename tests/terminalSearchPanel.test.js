@@ -13,6 +13,7 @@ function createSearchHarness({
   const state = {
     clearCalls: 0,
     selectionClears: 0,
+    terminalFocusCalls: 0,
     nextCalls: [],
     previousCalls: [],
   };
@@ -38,7 +39,9 @@ function createSearchHarness({
       props.searchRequest = null;
     },
     t: (key) => key,
-    focusTerminal: () => {},
+    focusTerminal: () => {
+      state.terminalFocusCalls += 1;
+    },
     focusSearchInput,
     isForegroundRuntime: () => props.visible,
     getSearchAddon: () => searchAddon,
@@ -223,4 +226,53 @@ test("未打开搜索时切换标签保留普通选区，不触发装饰清理",
   panel.resetSearchState();
   assert.equal(state.selectionClears, 0);
   assert.equal(state.clearCalls, 0);
+});
+
+test("Esc/关闭按钮默认回焦终端，外部 dismiss 不抢焦点回终端", async () => {
+  const harness = createSearchHarness();
+  const { panel, state } = harness;
+
+  panel.openSearchPanel();
+  panel.searchTerm.value = "needle";
+  panel.closeSearchPanel();
+  assert.equal(panel.searchOpen.value, false);
+  assert.equal(panel.searchTerm.value, "");
+  await nextTick();
+  assert.equal(state.terminalFocusCalls, 1);
+
+  panel.openSearchPanel();
+  panel.closeSearchPanel({ restoreFocus: false });
+  assert.equal(panel.searchOpen.value, false);
+  assert.equal(panel.searchTerm.value, "");
+  await nextTick();
+  assert.equal(state.terminalFocusCalls, 1);
+});
+
+test("closeSearchPanel 对空对象/非对象参数同步回焦，外部 dismiss 不回焦", async () => {
+  const harness = createSearchHarness();
+  const { panel, props, state } = harness;
+
+  panel.openSearchPanel();
+  panel.closeSearchPanel({});
+  await nextTick();
+  assert.equal(state.terminalFocusCalls, 1);
+
+  panel.openSearchPanel();
+  panel.closeSearchPanel(null);
+  await nextTick();
+  assert.equal(state.terminalFocusCalls, 2);
+
+  // 回焦同步完成，不留延迟回调，因此不存在“关闭后立即重开被旧回调抢焦”的窗口。
+  panel.openSearchPanel();
+  panel.closeSearchPanel();
+  assert.equal(state.terminalFocusCalls, 3);
+  panel.closeSearchPanel({ restoreFocus: false });
+  await nextTick();
+  assert.equal(state.terminalFocusCalls, 3);
+
+  panel.openSearchPanel();
+  props.visible = false;
+  panel.closeSearchPanel();
+  await nextTick();
+  assert.equal(state.terminalFocusCalls, 3);
 });

@@ -1,93 +1,18 @@
-import { onScopeDispose, watch } from "vue";
-import { modalStack } from "./modalStack.js";
+import { useSessionInputFocus } from "./useSessionInputFocus.js";
 
-function shouldKeepFocus(current, recover) {
-  // 隐藏面板和正在退场的弹窗可能暂时仍持有焦点。
-  if (!current || current.closest("[inert]") || !current.getClientRects().length) return false;
-  // 连接完成只补回丢失的焦点，不打断用户正在操作的控件。
-  return (
-    recover ||
-    current.isContentEditable ||
-    current.closest('input, textarea, select, [role="menu"], [role="dialog"], [role="alertdialog"]')
-  );
-}
-
-export function useTerminalFocus({ getTerminal, isForeground, searchOpen, isConnected }) {
-  let disposed = false;
-  let frame = null;
-  let foregroundWindow = null;
-  let restoreOnFocus = false;
-
-  function cancelPendingFocus() {
-    if (frame !== null) cancelAnimationFrame(frame);
-    frame = null;
-    foregroundWindow?.removeEventListener("blur", rememberTerminalFocus);
-    foregroundWindow?.removeEventListener("focus", restorePendingFocus);
-    foregroundWindow = null;
-    restoreOnFocus = false;
-  }
-
-  // 等 v-show、终端尺寸和 WebView 焦点更新后再聚焦。
-  function scheduleFocus(recover = false) {
-    if (frame !== null) return;
-    frame = requestAnimationFrame(() => {
-      frame = null;
-      focus({ recover });
-    });
-  }
-
-  function rememberTerminalFocus() {
-    const input = getTerminal()?.textarea;
-    restoreOnFocus = !!input && input.ownerDocument.activeElement === input;
-  }
-
-  function restorePendingFocus() {
-    if (!restoreOnFocus) return;
-    restoreOnFocus = false;
-    // 让 WebView 先恢复原有输入控件。只补回仍然缺失的焦点。
-    scheduleFocus(true);
-  }
-
-  onScopeDispose(() => {
-    disposed = true;
-    cancelPendingFocus();
+export function useTerminalFocus({
+  getTerminal,
+  isForeground,
+  searchOpen,
+  isConnected,
+  frontendSessionId,
+}) {
+  return useSessionInputFocus({
+    getElement: () => getTerminal()?.textarea,
+    focusElement: () => getTerminal()?.focus(),
+    isForeground,
+    isBlocked: () => !!searchOpen?.value,
+    isConnected,
+    sessionId: frontendSessionId,
   });
-
-  function focus({ recover = false } = {}) {
-    if (disposed || !isForeground() || modalStack.active.value || searchOpen.value) return;
-    const terminal = getTerminal();
-    const input = terminal?.textarea;
-    if (!input?.isConnected) return;
-
-    const doc = input.ownerDocument;
-    const { activeElement: current, body } = doc;
-    // 只监听前台会话，切回应用时保留用户离开前的焦点归属。
-    if (!foregroundWindow) {
-      foregroundWindow = doc.defaultView;
-      foregroundWindow.addEventListener("blur", rememberTerminalFocus);
-      foregroundWindow.addEventListener("focus", restorePendingFocus);
-    }
-    if (!doc.hasFocus()) {
-      restoreOnFocus = true;
-      return;
-    }
-    if (current === input || input.closest("[inert]") || !input.getClientRects().length) return;
-    if (current !== body && shouldKeepFocus(current, recover)) return;
-    terminal.focus();
-  }
-
-  watch(
-    [isForeground, modalStack.active, isConnected],
-    ([foreground, modal, connected], [wasForeground, previousModal, wasConnected]) => {
-      if (!foreground || modal) {
-        cancelPendingFocus();
-        return;
-      }
-      if (!wasForeground || previousModal) scheduleFocus();
-      else if (connected && !wasConnected) scheduleFocus(true);
-    },
-    { immediate: true, flush: "post" },
-  );
-
-  return focus;
 }

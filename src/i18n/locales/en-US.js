@@ -1199,6 +1199,11 @@ export default {
     },
   },
   vncDesktop: {
+    credentialsTitle: "Remote desktop credentials",
+    credentialsDescription:
+      "The server requested authentication. Enter your credentials to continue.",
+    connectionError: "Remote desktop connection error",
+    sessionClosed: "Remote desktop session closed",
     disconnectedUnexpectedly: "The connection to the VNC bridge dropped unexpectedly.",
     ctrlAltDel: "Send Ctrl+Alt+Del",
     sendClipboard: "Send local clipboard to remote",
@@ -1206,6 +1211,11 @@ export default {
     fullscreen: "Fullscreen",
   },
   rdpDesktop: {
+    credentialsTitle: "Remote desktop credentials",
+    credentialsDescription:
+      "The server requested authentication. Enter your credentials to continue.",
+    connectionError: "Remote desktop connection error",
+    sessionClosed: "Remote desktop session closed",
     clipboardTimeout:
       "Remote copy is paused until the delayed reply arrives. Click to reconnect the entire desktop.",
     reconnectClipboard: "Clipboard timed out · Reconnect desktop",

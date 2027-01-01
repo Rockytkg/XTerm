@@ -1,5 +1,6 @@
 <script setup>
 import AppTooltip from "../AppTooltip.vue";
+import { nextTick, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { ChevronRight, ChevronUp, LoaderCircle, Search } from "@lucide/vue";
 
@@ -18,7 +19,7 @@ defineProps({
   setPathInputRef: { type: Function, default: () => {} },
 });
 
-defineEmits([
+const emit = defineEmits([
   "cancelPathEdit",
   "editPath",
   "navigate",
@@ -27,6 +28,24 @@ defineEmits([
   "update:editablePath",
   "update:remoteQuery",
 ]);
+
+const pathTriggerRef = ref(null);
+
+// 只有 Enter 提交与 Esc 取消是显式离开输入框动作，焦点交给替代它的触发按钮；
+// blur 提交不接管焦点，让焦点自然落在用户点击或 Tab 到达的元素上。
+function focusTriggerAfterCommit() {
+  nextTick(() => pathTriggerRef.value?.focus({ preventScroll: true }));
+}
+
+function submitFromInput() {
+  emit("submitPathEdit");
+  focusTriggerAfterCommit();
+}
+
+function cancelFromInput() {
+  emit("cancelPathEdit");
+  focusTriggerAfterCommit();
+}
 </script>
 
 <template>
@@ -56,7 +75,7 @@ defineEmits([
       <form
         v-if="editingPath"
         class="sftp-path-edit"
-        @submit.prevent="$emit('submitPathEdit')"
+        @submit.prevent="submitFromInput"
       >
         <input
           :ref="setPathInputRef"
@@ -65,7 +84,7 @@ defineEmits([
           :aria-label="remotePathLabel"
           @input="$emit('update:editablePath', $event.target.value)"
           @click.stop
-          @keydown.esc.stop.prevent="$emit('cancelPathEdit')"
+          @keydown.esc.stop.prevent="cancelFromInput"
           @blur="$emit('submitPathEdit')"
         >
       </form>
@@ -108,6 +127,7 @@ defineEmits([
       </nav>
       <button
         v-if="!editingPath"
+        ref="pathTriggerRef"
         type="button"
         class="sftp-path-text-button"
         @click.stop="$emit('editPath')"

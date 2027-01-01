@@ -188,16 +188,71 @@ test("菜单只在打开时监听外部交互，卸载服务后释放全部监�
   assert.deepEqual(counts(), idle);
   const open = (preserveFocus = false) =>
     menu.openContextMenu(null, { items: [{ id: "test" }], preserveFocus });
-  const typeKey = () => document.dispatchEvent(Object.assign(new Event("keydown"), { key: "a" }));
+  const pressKey = (key, extra = {}) => {
+    const event = Object.assign(new Event("keydown", { cancelable: true }), {
+      key,
+      isComposing: false,
+      keyCode: 0,
+      ...extra,
+    });
+    document.dispatchEvent(event);
+    return event;
+  };
   await open();
   await open();
   assert.deepEqual(counts(), [2, 2, 1, 1, 1, 1, 1]);
-  typeKey();
+  pressKey("ArrowDown");
   assert.equal(menu.contextMenuState.visible, true);
-  await open(true);
-  typeKey();
+  assert.equal(pressKey("Tab").defaultPrevented, false);
   assert.equal(menu.contextMenuState.visible, false);
+
+  // preserveFocus：方向键与 Enter 由菜单消费且不关闭，打字/组合键关闭并放行给终端。
+  const forwarded = [];
+  const unregister = menu.registerContextMenuKeyHandler((event) => {
+    forwarded.push(event.key);
+    return true;
+  });
+  await open(true);
+  const arrow = pressKey("ArrowDown");
+  assert.equal(arrow.defaultPrevented, true);
+  assert.deepEqual(forwarded, ["ArrowDown"]);
+  assert.equal(menu.contextMenuState.visible, true);
+  assert.equal(pressKey("a").defaultPrevented, false);
+  assert.equal(menu.contextMenuState.visible, false);
+  await open(true);
+  assert.equal(pressKey("c", { ctrlKey: true }).defaultPrevented, false);
+  assert.equal(menu.contextMenuState.visible, false);
+
+  // Escape 关闭并拦截防穿透，IME 组合输入中的 Escape 交给输入法。
+  await open(true);
+  const escape = pressKey("Escape");
+  assert.equal(escape.defaultPrevented, true);
+  assert.equal(menu.contextMenuState.visible, false);
+  await open(true);
+  assert.equal(pressKey("Escape", { isComposing: true }).defaultPrevented, false);
+  assert.equal(menu.contextMenuState.visible, true);
+  unregister();
+
+  // 键盘唤出（坐标 0,0）强制菜单接管焦点。
+  document.activeElement = null;
+  window.innerWidth = 1024;
+  window.innerHeight = 768;
+  await menu.openContextMenu(
+    {
+      type: "contextmenu",
+      detail: 0,
+      clientX: 0,
+      clientY: 0,
+      preventDefault() {},
+      stopPropagation() {},
+    },
+    { items: [{ id: "kbd" }], preserveFocus: true },
+  );
+  assert.equal(menu.contextMenuState.preserveFocus, false);
+  assert.notDeepEqual([menu.contextMenuState.x, menu.contextMenuState.y], [0, 0]);
+  menu.dismissContextMenu();
   assert.deepEqual(counts(), idle);
+
   await open();
   window.dispatchEvent(new Event("blur"));
   assert.equal(menu.contextMenuState.visible, false);

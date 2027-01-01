@@ -21,7 +21,8 @@ const titlebarThemeIcon = computed(() => {
 
 function titlebarAction(action) {
   return (event) => {
-    event.currentTarget.blur();
+    // 鼠标点击后释放按钮焦点；键盘 Enter/Space（detail 为 0）保留按钮焦点便于连续操作。
+    if (event?.detail > 0) event.currentTarget.blur();
     return action(event);
   };
 }

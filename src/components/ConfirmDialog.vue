@@ -2,7 +2,7 @@
 import { AlertDialogContent } from "./ModalContent.js";
 import ModalPortal from "./ModalPortal.vue";
 import "../styles/confirm-dialog.scss";
-import { computed, nextTick, ref } from "vue";
+import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   AlertDialogCancel,
@@ -27,6 +27,7 @@ const props = defineProps({
     validator: (value) => ["danger", "warning", "info", "success"].includes(value),
   },
   loading: { type: Boolean, default: false },
+  fallbackFocus: { type: [Function, Object], default: null },
   icon: { type: [Object, Function], default: null },
   confirmIcon: { type: [Object, Function], default: null },
 });
@@ -76,12 +77,10 @@ function preventCloseWhileLoading(event) {
 
 function focusInitialAction(event) {
   event.preventDefault();
-  nextTick(() => {
-    const content = latchedContent.value;
-    const target =
-      content?.tone === "danger" && content?.showCancel ? cancelButton.value : confirmButton.value;
-    target?.focus?.();
-  });
+  const content = latchedContent.value;
+  const target =
+    content?.tone === "danger" && content?.showCancel ? cancelButton.value : confirmButton.value;
+  target?.focus({ preventScroll: true });
 }
 </script>
 
@@ -90,7 +89,7 @@ function focusInitialAction(event) {
     :open="open"
     @update:open="setOpen"
   >
-    <ModalPortal>
+    <ModalPortal :fallback-focus="fallbackFocus">
       <AlertDialogOverlay
         class="dialog-overlay confirm-dialog-overlay z-[70] bg-[color-mix(in_oklch,var(--overlay-bg)_90%,transparent)]"
       />

@@ -1,8 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createShortcutRegistry } from "../src/utils/shortcutRegistry.js";
+import { modalStack } from "../src/composables/modalStack.js";
+import { createShortcutRegistry, isAppShortcutAllowed } from "../src/utils/shortcutRegistry.js";
 
-function keydownEvent({ key, ctrlKey = false, shiftKey = false, altKey = false, metaKey = false }) {
+function keydownEvent({
+  key,
+  ctrlKey = false,
+  shiftKey = false,
+  altKey = false,
+  metaKey = false,
+  target = null,
+}) {
   return {
     type: "keydown",
     key,
@@ -11,6 +19,7 @@ function keydownEvent({ key, ctrlKey = false, shiftKey = false, altKey = false, 
     shiftKey,
     altKey,
     metaKey,
+    target,
     defaultPrevented: false,
     propagationStopped: false,
     preventDefault() {
@@ -19,6 +28,22 @@ function keydownEvent({ key, ctrlKey = false, shiftKey = false, altKey = false, 
     stopPropagation() {
       this.propagationStopped = true;
     },
+  };
+}
+
+function targetInChain(selectors = [], extra = {}) {
+  const chain = new Set(selectors);
+  return {
+    nodeType: 1,
+    tagName: "DIV",
+    closest(selector) {
+      const parts = selector.split(",").map((part) => part.trim());
+      for (const part of parts) {
+        if (chain.has(part)) return this;
+      }
+      return null;
+    },
+    ...extra,
   };
 }
 
@@ -163,4 +188,113 @@ test("组合输入按键不触发全局快捷键", () => {
     assert.equal(event.defaultPrevented, false);
     assert.equal(event.propagationStopped, false);
   }
+});
+
+test("defaultPrevented events are skipped unless allowDefaultPrevented is set", () => {
+  const registry = createShortcutRegistry();
+  const calls = [];
+  registry.register({
+    id: "normal",
+    shortcut: "Ctrl+Alt+B",
+    run: () => calls.push("normal"),
+  });
+  registry.register({
+    id: "opt-in",
+    shortcut: "Ctrl+Alt+R",
+    allowDefaultPrevented: true,
+    run: () => calls.push("opt-in"),
+  });
+
+  const handled = keydownEvent({ key: "b", ctrlKey: true, altKey: true });
+  handled.preventDefault();
+  assert.equal(registry.handleEvent(handled), true);
+  assert.deepEqual(calls, []);
+
+  const optedIn = keydownEvent({ key: "r", ctrlKey: true, altKey: true });
+  optedIn.preventDefault();
+  assert.equal(registry.handleEvent(optedIn), false);
+  assert.deepEqual(calls, ["opt-in"]);
+});
+
+test("AltGraph modifier state bypasses Ctrl+Alt shortcuts", () => {
+  const registry = createShortcutRegistry();
+  const run = () => assert.fail("AltGraph shortcut must not run");
+  registry.register({ id: "baud", shortcut: "Ctrl+Alt+B", run });
+  registry.register({ id: "record", shortcut: "Ctrl+Alt+R", run });
+
+  for (const key of ["b", "r"]) {
+    const event = Object.assign(keydownEvent({ key, ctrlKey: true, altKey: true }), {
+      getModifierState: (name) => name === "AltGraph",
+    });
+    assert.equal(registry.handleEvent(event), true);
+    assert.equal(event.defaultPrevented, false);
+  }
+});
+
+test("preventDefault and stopPropagation run before handler even if handler throws", () => {
+  const registry = createShortcutRegistry();
+  registry.register({
+    id: "boom",
+    shortcut: "Ctrl+Shift+X",
+    stopPropagation: true,
+    run: () => {
+      throw new Error("boom");
+    },
+  });
+  const event = keydownEvent({ key: "X", ctrlKey: true, shiftKey: true });
+  assert.throws(() => registry.handleEvent(event), /boom/);
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(event.propagationStopped, true);
+});
+
+test("isAppShortcutAllowed checks modal stack, menus, dialogs and editable targets", () => {
+  const plainTarget = targetInChain();
+  const insideModal = (fn) => {
+    modalStack.push("test-modal");
+    try {
+      return fn();
+    } finally {
+      modalStack.remove("test-modal", false);
+    }
+  };
+
+  assert.equal(isAppShortcutAllowed({ defaultPrevented: true, target: plainTarget }), false);
+  assert.equal(isAppShortcutAllowed({ defaultPrevented: false, target: plainTarget }), true);
+  assert.equal(isAppShortcutAllowed({ defaultPrevented: false, target: null }), true);
+
+  insideModal(() => {
+    assert.equal(isAppShortcutAllowed({ defaultPrevented: false, target: plainTarget }), false);
+    assert.equal(
+      isAppShortcutAllowed(
+        { defaultPrevented: false, target: plainTarget },
+        { allowInModal: true },
+      ),
+      true,
+    );
+  });
+
+  const inMenu = targetInChain(["[role='menu']"]);
+  assert.equal(isAppShortcutAllowed({ defaultPrevented: false, target: inMenu }), false);
+  const inMenuRoot = targetInChain(["[data-context-menu-root]"]);
+  assert.equal(isAppShortcutAllowed({ defaultPrevented: false, target: inMenuRoot }), false);
+
+  const inDialog = targetInChain(["[role='dialog']"]);
+  assert.equal(isAppShortcutAllowed({ defaultPrevented: false, target: inDialog }), false);
+  assert.equal(
+    isAppShortcutAllowed({ defaultPrevented: false, target: inDialog }, { allowInModal: true }),
+    true,
+  );
+
+  const inputTarget = targetInChain([], { tagName: "INPUT", type: "text" });
+  assert.equal(isAppShortcutAllowed({ defaultPrevented: false, target: inputTarget }), false);
+  assert.equal(
+    isAppShortcutAllowed(
+      { defaultPrevented: false, target: inputTarget },
+      { allowInEditable: true },
+    ),
+    true,
+  );
+
+  const codeMirrorTarget = targetInChain([".cm-editor"]);
+  assert.equal(isAppShortcutAllowed({ defaultPrevented: false, target: codeMirrorTarget }), false);
 });

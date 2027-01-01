@@ -19,7 +19,7 @@ import { createLogger } from "../utils/logger";
 import { connectionCan } from "../utils/connectionCapabilities";
 import { formatConnectionError } from "../services/ipc/errors.js";
 import { openScriptRunPicker } from "../services/scripting/scriptRunPicker";
-import { focusTerminal } from "../services/scripting/bridges";
+import { focusSessionInputSurface } from "../services/sessionFocusRegistry";
 
 const SIDEBAR_PANELS = [
   {
@@ -201,7 +201,7 @@ export function useWorkspaceShellController({
     if (!sessionId || activeConnection.value !== sessionId || activeTab.value !== "shell") {
       return false;
     }
-    return focusTerminal(sessionId);
+    return focusSessionInputSurface(sessionId, { recover: false });
   }
 
   async function redetectActiveSerialBaud() {
@@ -216,8 +216,6 @@ export function useWorkspaceShellController({
     });
     pendingSerialRedetect.value = { connectionId, toastId };
 
-    // 状态栏按钮会抢走焦点；先立即交还一次，结束后在 finally 再兜底恢复。
-    restoreTerminalFocus(sessionId);
     try {
       const result = await reconnectSerialAutoBaud(connectionId);
       if (!result) {
@@ -248,6 +246,7 @@ export function useWorkspaceShellController({
       });
     } finally {
       pendingSerialRedetect.value = null;
+      // 触发按钮已用 @mousedown.prevent 避免抢焦点；动作结束后统一交还焦点，避免中途切换会话被抢回。
       restoreTerminalFocus(sessionId);
     }
   }

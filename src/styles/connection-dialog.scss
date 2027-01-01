@@ -3,8 +3,8 @@
     container: connection-dialog / inline-size;
   }
 
-  // 异步资源确定最终表单尺寸前保持弹窗不可见，避免临时加载壳撑大时居中位置跳动
-  .conn-dialog[data-dialog-loading="true"] {
+  // 仅隐藏内部表单区而非 DialogContent 本体，避免 FocusScope 初始聚焦失败、Tab 陷阱失效。
+  .conn-dialog-body[data-form-loading="true"] {
     visibility: hidden;
   }
 

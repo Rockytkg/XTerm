@@ -1,10 +1,12 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { ClipboardPaste, Keyboard, Maximize } from "@lucide/vue";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import AppTooltip from "./AppTooltip.vue";
+import { modalStack } from "../composables/modalStack.js";
 import { useRemoteDesktopPane } from "../composables/useRemoteDesktopPane";
+import { useSessionInputFocus } from "../composables/useSessionInputFocus.js";
 import { useWorkspaceStore } from "../stores/workspaceStore";
 import { createLogger } from "../utils/logger";
 import { scancodeForKeyEvent } from "../utils/rdpScancodeMap";
@@ -29,6 +31,7 @@ const props = defineProps({
     type: Object,
     default: () => ({ status: "idle", phase: null, error: null }),
   },
+  foreground: { type: Boolean, default: true },
   frontendSessionId: { type: String, default: "" },
   rdpBridge: { type: Object, default: null },
 });
@@ -98,7 +101,7 @@ function releasePointerButtons() {
 }
 
 function handleDesktopWheel(event) {
-  if (!bridgeConnected.value) return;
+  if (!bridgeConnected.value || props.foreground === false) return;
   // 横向滚动不转发（RDP 桥协议只有垂直 Wheel）。
   if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
   event.preventDefault();
@@ -132,9 +135,9 @@ const {
   effectiveScaleMode,
   scaleModeLabel,
   scaleModeIcon,
-  cycleScaleMode,
-  toggleFullscreen,
-  sendLocalClipboard,
+  cycleScaleMode: cycleScaleModeBase,
+  toggleFullscreen: toggleFullscreenBase,
+  sendLocalClipboard: sendLocalClipboardBase,
 } = useRemoteDesktopPane({
   protocol: "rdp",
   props,
@@ -149,6 +152,49 @@ const {
   canSendClipboard: () => bridgeConnected.value && clipboardSyncEnabled.value,
   sendClipboardText: (text) => sendFrame(encodeClipboardText(text)),
 });
+
+const focusDesktop = useSessionInputFocus({
+  getElement: () => desktopCanvas.value,
+  focusElement: (el) => el.focus({ preventScroll: true }),
+  isForeground: () => props.foreground !== false,
+  isBlocked: () => Boolean(overlayKind.value),
+  isConnected: () => bridgeConnected.value,
+  onWindowBlur: () => releaseAllInputs(),
+  sessionId: () => props.frontendSessionId,
+});
+
+// 切标签、切 SFTP、弹窗或本地浮层打开时主动释放远端按住的键鼠，避免后台残留输入。
+watch(
+  [() => props.foreground !== false, () => modalStack.active.value, overlayKind],
+  ([foreground, modal, overlay]) => {
+    if (foreground && modal === null && !overlay) return;
+    releaseAllInputs();
+    const canvas = desktopCanvas.value;
+    if (canvas && canvas.ownerDocument?.activeElement === canvas) canvas.blur();
+  },
+);
+
+watch(overlayKind, (kind, previousKind) => {
+  if (kind || !previousKind) return;
+  nextTick(() => focusDesktop({ recover: false }));
+});
+
+function handleCycleScaleMode() {
+  cycleScaleModeBase();
+  focusDesktop({ recover: false });
+}
+
+function handleToggleFullscreen() {
+  toggleFullscreenBase();
+  focusDesktop({ recover: false });
+}
+
+async function sendLocalClipboard() {
+  await sendLocalClipboardBase();
+  if (props.foreground !== false && !overlayKind.value) {
+    focusDesktop({ recover: false });
+  }
+}
 
 function applyDesktopSize(width, height) {
   desktopSize.value = { width, height };
@@ -284,9 +330,10 @@ function pressKey(code, pressed) {
 
 // 远端登录界面需要 Ctrl+Alt+Del 解锁；浏览器拿不到这个组合，由工具栏合成。
 function sendCtrlAltDel() {
-  if (!bridgeConnected.value) return;
+  if (!bridgeConnected.value || props.foreground === false) return;
   for (const code of ["ControlLeft", "AltLeft", "Delete"]) pressKey(code, true);
   for (const code of ["Delete", "AltLeft", "ControlLeft"]) pressKey(code, false);
+  focusDesktop({ recover: false });
 }
 
 // fit 模式按容器等比缩放画布（CSS 尺寸缩放，像素仍由桥帧填充）。
@@ -322,7 +369,7 @@ function desktopPointFromEvent(event) {
 }
 
 function handlePointerMove(event) {
-  if (!bridgeConnected.value) return;
+  if (!bridgeConnected.value || props.foreground === false) return;
   const point = desktopPointFromEvent(event);
   if (!point) return;
   sendPointerMove(point.x, point.y);
@@ -331,7 +378,7 @@ function handlePointerMove(event) {
 const RDP_BUTTON_BY_POINTER = { 0: 0, 1: 2, 2: 1 };
 
 function handlePointerButton(event, pressed) {
-  if (!bridgeConnected.value) return;
+  if (!bridgeConnected.value || props.foreground === false) return;
   const button = RDP_BUTTON_BY_POINTER[event.button];
   if (button === undefined) return;
   event.preventDefault();
@@ -347,25 +394,26 @@ function handlePointerButton(event, pressed) {
   } else {
     pressedButtons.delete(button);
   }
-  desktopCanvas.value?.focus();
+  focusDesktop({ recover: false });
   handlePointerMove(event);
   sendPointerMove.flush();
   sendFrame(encodePointerButton(button, pressed));
 }
 
 function handleKeyEvent(event, pressed) {
-  if (!bridgeConnected.value) return;
   const entry = scancodeForKeyEvent(event);
-  if (!entry) return;
-  // 已映射的键一律吞掉浏览器默认行为（Ctrl+W 关窗、Ctrl+Tab 切页等），
-  // 让焦点内的组合键全部直达远端。未映射的键放行。
-  event.preventDefault();
-  const key = `${entry.extended}:${entry.scancode}`;
-  if (pressed) {
-    pressedKeys.set(key, entry);
-  } else {
-    pressedKeys.delete(key);
+  const key = entry ? `${entry.extended}:${entry.scancode}` : "";
+  // 本地按下表无论桥接状态都要在 keyup 清理，断线期间残留键会在下次连接后卡键。
+  if (!pressed && key) pressedKeys.delete(key);
+  if (!bridgeConnected.value || props.foreground === false) {
+    if (entry) event.preventDefault();
+    return;
   }
+  if (!entry) return;
+  // 已映射的键同时阻止浏览器默认动作（Ctrl+W 关窗等）和冒泡到 document 触发本地全局快捷键。
+  event.preventDefault();
+  event.stopPropagation();
+  if (pressed) pressedKeys.set(key, entry);
   sendFrame(encodeKey(entry.scancode, pressed, entry.extended));
 }
 
@@ -488,7 +536,7 @@ onBeforeUnmount(() => {
             type="button"
             class="ui-icon-button"
             :aria-label="t('rdpDesktop.scaleMode', { mode: scaleModeLabel })"
-            @click="cycleScaleMode"
+            @click="handleCycleScaleMode"
           >
             <component
               :is="scaleModeIcon"
@@ -505,7 +553,7 @@ onBeforeUnmount(() => {
             type="button"
             class="ui-icon-button"
             :aria-label="t('rdpDesktop.fullscreen')"
-            @click="toggleFullscreen"
+            @click="handleToggleFullscreen"
           >
             <Maximize
               :size="15"
@@ -533,6 +581,8 @@ onBeforeUnmount(() => {
           class="rdp-canvas"
           :style="canvasStyle"
           tabindex="0"
+          data-session-input="rdp"
+          :data-frontend-session-id="props.frontendSessionId"
           @contextmenu.prevent
           @keydown="handleKeyEvent($event, true)"
           @keyup="handleKeyEvent($event, false)"
@@ -541,6 +591,7 @@ onBeforeUnmount(() => {
           @pointerdown="handlePointerButton($event, true)"
           @pointerup="handlePointerButton($event, false)"
           @pointercancel="releasePointerButtons"
+          @lostpointercapture="releasePointerButtons"
         />
       </div>
 
@@ -612,6 +663,10 @@ onBeforeUnmount(() => {
   display: block;
   outline: none;
   background: #000;
+
+  &:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
 }
 
 .rdp-toolbar {

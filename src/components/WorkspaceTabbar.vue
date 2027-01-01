@@ -123,6 +123,7 @@ function openConnectDialog() {
         <button
           type="button"
           class="tab-close-btn"
+          :tabindex="tab.id === activeId ? 0 : -1"
           :aria-label="closeLabel"
           @pointerdown.stop
           @mousedown.left.stop.prevent

@@ -3,7 +3,8 @@ export function isEditableContextTarget(target) {
   return (
     target instanceof HTMLInputElement ||
     target instanceof HTMLTextAreaElement ||
-    target?.isContentEditable
+    target?.isContentEditable ||
+    !!target?.closest?.('[contenteditable]:not([contenteditable="false"]), .cm-editor')
   );
 }
 

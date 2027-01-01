@@ -1,5 +1,5 @@
 <script setup>
-import { shouldCommitEnter } from "../utils/keyboardComposition.js";
+import { isCompositionKey, shouldCommitEnter } from "../utils/keyboardComposition.js";
 import { computed, onBeforeUnmount, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { PopoverAnchor, PopoverContent, PopoverRoot } from "reka-ui";
@@ -12,7 +12,7 @@ const props = defineProps({
   isEmpty: { type: Boolean, default: false },
 });
 
-const emit = defineEmits(["update:term", "run", "close"]);
+const emit = defineEmits(["update:term", "run", "close", "dismiss"]);
 const { t } = useI18n();
 const debouncedRunSearch = createDebounced(() => run(false), 120);
 const inputRef = ref(null);
@@ -38,7 +38,22 @@ function closeSearch() {
 }
 
 function updateOpen(value) {
-  if (!value) closeSearch();
+  if (!value) {
+    debouncedRunSearch.cancel();
+    emit("dismiss");
+  }
+}
+
+// 先接管 Reka 的 Esc dismiss：IME 组合输入中只让输入法取消候选，普通 Esc 走 close 回焦终端。
+function onEscapeKeyDown(event) {
+  event.preventDefault();
+  if (isCompositionKey(event)) return;
+  closeSearch();
+}
+
+function onCloseAutoFocus(event) {
+  // 阻止 Popover 卸载时聚焦不存在的 trigger；显式关闭的终端聚焦由 closeSearchPanel 负责。
+  event.preventDefault();
 }
 
 // 原生 input 的 v-model 会等输入法确认后才写入，避免搜索未上屏的拼音。
@@ -69,6 +84,8 @@ onBeforeUnmount(debouncedRunSearch.cancel);
       align="end"
       :side-offset="0"
       :collision-padding="10"
+      @escape-key-down="onEscapeKeyDown"
+      @close-auto-focus="onCloseAutoFocus"
     >
       <form
         class="terminal-search-popover"
@@ -104,6 +121,7 @@ onBeforeUnmount(debouncedRunSearch.cancel);
             class="terminal-search-button"
             :aria-label="t('terminal.searchPrevious')"
             :disabled="!props.term"
+            @mousedown.prevent
             @click="runNow(true)"
           >
             <ChevronUp
@@ -116,6 +134,7 @@ onBeforeUnmount(debouncedRunSearch.cancel);
             class="terminal-search-button"
             :aria-label="t('terminal.searchNext')"
             :disabled="!props.term"
+            @mousedown.prevent
             @click="runNow(false)"
           >
             <ChevronDown

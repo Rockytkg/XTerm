@@ -284,6 +284,7 @@ const focusTerminal = useTerminalFocus({
   isForeground: isForegroundRuntime,
   searchOpen,
   isConnected: () => props.connectionState?.status === "connected",
+  frontendSessionId: () => props.activeConnection?.id,
 });
 
 const shouldListenForDrop = () =>
@@ -381,7 +382,7 @@ const morePromptCleanup = new MorePromptCleanup({
 });
 
 // 脚本桥接：脚本引擎的输入/屏幕/输出能力都经这个 xterm 插件暴露。
-const scriptBridgeAddon = new ScriptBridgeAddon(focusTerminal);
+const scriptBridgeAddon = new ScriptBridgeAddon();
 
 const terminalStatusAddon = new TerminalStatusAddon({
   getConnection: () => props.activeConnection,
@@ -594,6 +595,8 @@ function setupTerminal() {
   terminal = new Terminal(createXtermOptions(props, isForegroundRuntime()));
   installStableTerminalAddons();
   terminal.open(terminalMount.value);
+  // xterm textarea 已挂载，首次聚焦直接在此处同步发起（弱恢复不抢输入框）。
+  focusTerminal({ recover: true });
   loadTerminalAddon("scrollbar-auto-hide", () => new TerminalScrollbarAutoHideAddon());
   syncSearchOpenRequest();
   syncTerminalRuntimeResources();
@@ -955,9 +958,12 @@ onBeforeUnmount(() => {
         :is-empty="searchEmpty"
         @run="runSearch"
         @close="closeSearchPanel"
+        @dismiss="closeSearchPanel({ restoreFocus: false })"
       />
       <div
         ref="terminalMount"
+        data-session-input="terminal"
+        :data-frontend-session-id="activeConnection.id"
         :data-session-id="activeConnection.id"
         class="terminal-mount ui-fill-block ui-fill-inline"
         @wheel.capture="handleTerminalWheel"

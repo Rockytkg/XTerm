@@ -13,9 +13,24 @@ import {
   resolveNameConflict,
 } from "./sftpRemoteOperations";
 import { createSftpSessionScope } from "./sftpSessionScope";
+import { isTextEntryTarget } from "../utils/focusTarget.js";
 import { createLogger } from "../utils/logger";
 
 const logger = createLogger("frontend.sftp.browser");
+
+// 抽成纯函数便于单测：KeepAlive 缓存时面板仍挂载且 visible 为 true，
+// 必须同时约束路由、标签页、弹窗/菜单与事件目标范围。
+export function isSftpShortcutInScope(
+  { event, visible, routeActive, activeTab, modalOpen, contextMenuOpen = false, insidePanel },
+  { allowInTextEditor = false } = {},
+) {
+  if (!visible || !routeActive || activeTab !== "sftp") return false;
+  if (modalOpen || contextMenuOpen || !insidePanel) return false;
+  const target = event?.target;
+  if (target?.closest?.("[role='dialog'], [role='alertdialog'], [role='menu']")) return false;
+  if (!allowInTextEditor && isTextEntryTarget(target)) return false;
+  return true;
+}
 
 function sameRemoteEntry(previous, next) {
   return (

@@ -70,34 +70,57 @@ function onKeydown(event) {
     case "ArrowDown":
       event.preventDefault();
       moveActive(nextActivatableMenuIndex(items, activeIndex.value, 1));
-      return;
+      return true;
     case "ArrowUp":
       event.preventDefault();
       moveActive(nextActivatableMenuIndex(items, activeIndex.value, -1));
-      return;
+      return true;
+    case "ArrowLeft":
+    case "ArrowRight":
+      // 无子菜单，但必须消费掉，避免 preserveFocus 模式下漏进终端改光标。
+      event.preventDefault();
+      return true;
     case "Home":
       event.preventDefault();
       moveActive(nextActivatableMenuIndex(items, -1, 1));
-      return;
+      return true;
     case "End":
       event.preventDefault();
       moveActive(nextActivatableMenuIndex(items, items.length, -1));
-      return;
-    case "Enter":
+      return true;
+    case "Enter": {
+      // 尚未高亮时激活首项，避免键盘打开后第一次 Enter 无反应。
+      event.preventDefault();
+      const index =
+        activeIndex.value >= 0 ? activeIndex.value : nextActivatableMenuIndex(items, -1, 1);
+      activateItem(items[index]);
+      return true;
+    }
     case " ":
       // 阻止按钮聚焦时的原生 click 触发，激活只走这里一次。
       event.preventDefault();
       activateItem(items[activeIndex.value]);
-      return;
+      return true;
     default:
       // 首字符跳转（typeahead），与原生菜单的按键搜索一致。
-      if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (
+        event.key.length === 1 &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey
+      ) {
         moveActive(typeaheadMenuIndex(items, activeIndex.value, event.key, itemLabel));
+        return true;
       }
+      return false;
   }
 }
 
-defineExpose({ focus, containsFocusedElement });
+function handleNavigationKey(event) {
+  return onKeydown(event);
+}
+
+defineExpose({ focus, containsFocusedElement, handleNavigationKey });
 </script>
 
 <template>

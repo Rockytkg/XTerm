@@ -107,6 +107,7 @@ deep-link 支持 `ssh://` 与 `telnet://`（scheme 大小写不敏感）。
 - 最小窗口基准：`tauri.conf.json` 窗口 `minWidth: 960`、`minHeight: 600`（初始 1180×720）；全局最小画布用 `--viewport-min-inline` / `--viewport-min-block`。填充容器宽度用 logical size shortcut（如 `ui-fill-inline`），不用百分比宽度工具类或内联百分比宽度。
 - 适配手段：优先 Flex/Grid、`clamp()`、Container Queries、Anchor Positioning（带回退）与 View Transitions；布局分支用 Container Queries，不新增 `@media` 布局断点。
 - 组件与交互：按钮用 lucide 图标 + `ui-button-*`（图标继承当前文本色，图标按钮给 `aria-label`）；输入复用 `ui-input`、`UiSelect.vue`；表单/连接配置/host-key 确认用弹窗，短反馈用 Toast；卡片不套大卡片；焦点态保留 `--accent-glow`。原生元素不写 `title` 属性（用 `AppTooltip`）。
+- 弹窗焦点：所有 Dialog/AlertDialog 统一经 `ModalPortal` + `ModalContent.js`（`DialogContent`/`AlertDialogContent`）接入 `modalStack`。初始主输入用 `data-autofocus`（由 `ModalContent` 在 open-auto-focus 同步处理），关闭/回父窗的焦点交接只由 `services/modalFocusManager.js` 在 `modalStack.active` 的 post-flush 监听里执行一次，弹窗自身和业务代码不再加 `setTimeout`/延迟回焦。IME 组合态 Esc 由 `ModalContent` 统一拦截。会话键盘输入面（xterm、RDP、VNC）统一用 `useSessionInputFocus` 注册到 `sessionFocusRegistry` 并标 `data-session-input`；全局/SFTP 快捷键经 `isAppShortcutAllowed` 避开模态、菜单、文本输入与已消费事件。
 
 ## 动效与国际化
 
