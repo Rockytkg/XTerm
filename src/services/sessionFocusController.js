@@ -52,7 +52,8 @@ export function createSessionFocusController({
       restoreOnWindowFocus = false;
       if (!foreground) activeElementInside()?.blur?.();
     } else if (!prevForeground || (connected && !prevConnected)) {
-      focus({ force: false });
+      // 进入前台是显式导航，覆盖导航按钮残留焦点；已在前台的连接建立仅弱恢复，不抢用户当前控件。
+      focus({ force: !prevForeground });
     }
 
     prevForeground = foreground;

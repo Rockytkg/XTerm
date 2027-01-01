@@ -60,6 +60,26 @@ test("KeepAlive deactivate/activate 幂等切换并恢复前台输入面焦点",
   assert.equal(h.input.focused, 2);
 });
 
+test("重新进入前台时覆盖可见导航按钮焦点，弹窗与窗口失焦仍拦截", () => {
+  const h = makeHarness({ foreground: false });
+  h.ctrl.sync();
+  const button = { isConnected: true, getClientRects: () => [1], matches: () => false };
+  h.input.ownerDocument.activeElement = button;
+
+  h.setForeground(true);
+  h.ctrl.sync();
+  assert.equal(h.input.ownerDocument.activeElement, h.input);
+  assert.equal(h.input.focused, 1);
+
+  h.setForeground(false);
+  h.ctrl.sync();
+  h.setForeground(true);
+  h.setModal(true);
+  h.ctrl.sync();
+  assert.notEqual(h.input.ownerDocument.activeElement, h.input);
+  assert.equal(h.input.focused, 1);
+});
+
 test("模态打开时不聚焦，后台时松开自身焦点且取消挂起的窗口恢复", () => {
   const h = makeHarness({ foreground: true });
   h.ctrl.sync();

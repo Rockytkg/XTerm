@@ -58,7 +58,7 @@ function createFocusHarness(t, active = false) {
   };
 }
 
-test("输入面挂载且前台可见后自动弱恢复聚焦，切后台松开自身焦点", async (t) => {
+test("输入面进入前台后自动聚焦，切后台松开自身焦点", async (t) => {
   const { foreground, doc, input } = createFocusHarness(t, false);
   await nextTick();
   assert.equal(doc.activeElement, doc.body);
@@ -73,19 +73,45 @@ test("输入面挂载且前台可见后自动弱恢复聚焦，切后台松开�
   assert.equal(doc.activeElement, doc.body);
 });
 
-test("弱恢复保留可见控件焦点，显式聚焦默认覆盖焦点且不重复 focus", async (t) => {
-  const { doc, input, focus, events, connected } = createFocusHarness(t, true);
-  const field = { focus() {}, closest: () => null, getClientRects: () => [1] };
-  doc.activeElement = field;
+test("进入前台覆盖触发按钮焦点，前台内连接建立保留可见控件焦点", async (t) => {
+  const { foreground, doc, input, connected } = createFocusHarness(t, false);
   input.isConnected = true;
+  const navButton = { focus() {}, closest: () => null, getClientRects: () => [1] };
+
+  doc.activeElement = navButton;
+  foreground.value = true;
+  await nextTick();
+  assert.equal(doc.activeElement, input);
+
+  foreground.value = false;
+  await nextTick();
+  doc.activeElement = navButton;
+  foreground.value = true;
+  await nextTick();
+  assert.equal(doc.activeElement, input);
+
+  doc.activeElement = navButton;
   connected.value = true;
   await nextTick();
+  assert.equal(doc.activeElement, navButton);
+});
+
+test("弱恢复保留可见控件焦点，显式聚焦默认覆盖焦点且不重复 focus", async (t) => {
+  const { foreground, doc, input, focus, events } = createFocusHarness(t, false);
+  input.isConnected = true;
+  foreground.value = true;
+  await nextTick();
+  assert.equal(doc.activeElement, input);
+
+  const field = { focus() {}, closest: () => null, getClientRects: () => [1] };
+  doc.activeElement = field;
+  focus({ force: false });
   assert.equal(doc.activeElement, field);
 
   focus();
   focus({ force: false });
   assert.equal(doc.activeElement, input);
-  assert.deepEqual(events, ["focus"]);
+  assert.deepEqual(events, ["focus", "focus"]);
 });
 
 test("隐藏焦点元素可被弱恢复替换，搜索框阻止显式聚焦", async (t) => {
