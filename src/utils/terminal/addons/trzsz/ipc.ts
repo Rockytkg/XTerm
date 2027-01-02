@@ -1,31 +1,95 @@
-import { invokeIpc } from "../../../../services/ipc/core.ts";
+import { createLogger } from "../../../logger.ts";
+import { createServiceRunner } from "../../../../services/ipc/serviceRunner.ts";
 
-const cmd =
-  <T = any>(name: string) =>
-  (request: Record<string, unknown> = {}) =>
-    invokeIpc<T>(name, { request }, { level: "info" });
+const runTrzszRequest = createServiceRunner({
+  logger: createLogger("frontend.terminal.trzsz.ipc"),
+  module: "trzsz",
+});
 
-export function registerDragPaths(paths: unknown) {
-  return invokeIpc<any[]>("trzsz_register_drag_paths", { paths }, { level: "info" });
+export interface TrzszEntryDescriptor {
+  entryId: string;
+  kind: string;
+  name: string;
+  size: number;
+  modified?: number | null;
 }
 
-export const chooseUploadEntries = cmd("trzsz_choose_upload_entries");
-export const chooseDownloadDirectory = cmd("trzsz_choose_download_directory");
-export const listDirectory = (entryId: unknown) =>
-  invokeIpc<any[]>("trzsz_list_directory", { request: { entryId } }, { level: "info" });
-export const readFileChunk = cmd("trzsz_read_file_chunk");
-export const ensureDirectory = cmd("trzsz_ensure_directory");
-export const beginDownload = cmd("trzsz_begin_download");
-export const writeDownloadChunk = cmd("trzsz_write_download_chunk");
-export const finishDownload = ({
-  transferId,
-  aborted = false,
-}: {
-  transferId: unknown;
-  aborted?: boolean;
-}) =>
-  invokeIpc<any>("trzsz_finish_download", { request: { transferId, aborted } }, { level: "info" });
-export const finishUploadChecksum = (entryId: unknown) =>
-  invokeIpc<any>("trzsz_finish_upload_checksum", { request: { entryId } }, { level: "info" });
-export const getDownloadChecksum = (checksumId: unknown) =>
-  invokeIpc<any>("trzsz_get_download_checksum", { request: { checksumId } }, { level: "info" });
+interface TrzszChunkResult {
+  dataBase64: string;
+  bytesRead: number;
+}
+
+interface TrzszBeginDownloadResult {
+  transferId: string;
+  entry: TrzszEntryDescriptor;
+}
+
+interface TrzszChecksumResult {
+  checksumId: string;
+  digestBase64: string;
+}
+
+export function registerDragPaths(paths: string[]): Promise<TrzszEntryDescriptor[]> {
+  return runTrzszRequest("trzsz_register_drag_paths", { paths });
+}
+
+export function chooseUploadEntries(request: {
+  directory?: boolean;
+  title?: string;
+  allFilesLabel?: string;
+}): Promise<TrzszEntryDescriptor[]> {
+  return runTrzszRequest("trzsz_choose_upload_entries", { request });
+}
+
+export function chooseDownloadDirectory(request: {
+  title?: string;
+}): Promise<TrzszEntryDescriptor | null> {
+  return runTrzszRequest("trzsz_choose_download_directory", { request });
+}
+
+export function listDirectory(entryId: string): Promise<TrzszEntryDescriptor[]> {
+  return runTrzszRequest("trzsz_list_directory", { request: { entryId } });
+}
+
+export function readFileChunk(request: {
+  entryId: string;
+  offset: number;
+  length: number;
+}): Promise<TrzszChunkResult> {
+  return runTrzszRequest("trzsz_read_file_chunk", { request });
+}
+
+export function ensureDirectory(request: {
+  directoryId: string;
+  name: string;
+}): Promise<TrzszEntryDescriptor> {
+  return runTrzszRequest("trzsz_ensure_directory", { request });
+}
+
+export function beginDownload(request: {
+  directoryId: string;
+  fileName: string;
+}): Promise<TrzszBeginDownloadResult> {
+  return runTrzszRequest("trzsz_begin_download", { request });
+}
+
+export function writeDownloadChunk(request: {
+  transferId: string;
+  dataBase64: string;
+}): Promise<void> {
+  return runTrzszRequest("trzsz_write_download_chunk", { request });
+}
+
+export function finishDownload(request: { transferId: string; aborted?: boolean }): Promise<void> {
+  return runTrzszRequest("trzsz_finish_download", {
+    request: { transferId: request.transferId, aborted: request.aborted ?? false },
+  });
+}
+
+export function finishUploadChecksum(entryId: string): Promise<TrzszChecksumResult> {
+  return runTrzszRequest("trzsz_finish_upload_checksum", { request: { entryId } });
+}
+
+export function getDownloadChecksum(checksumId: string): Promise<TrzszChecksumResult> {
+  return runTrzszRequest("trzsz_get_download_checksum", { request: { checksumId } });
+}

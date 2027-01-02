@@ -12,7 +12,7 @@ export type HostKeyPrompt = {
   [key: string]: unknown;
 };
 
-export type HostKeyPromptAnswerMode = "save" | "once" | "cancel";
+type HostKeyPromptAnswerMode = "save" | "once" | "cancel";
 
 export function createHostKeyPromptController() {
   const queue = createSessionPromptQueue<HostKeyPrompt>();

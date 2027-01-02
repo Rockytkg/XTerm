@@ -1,7 +1,7 @@
 import { createLogger } from "../utils/logger.ts";
 import { createServiceRunner } from "./ipc/serviceRunner.ts";
 
-export interface PathSettings {
+interface PathSettings {
   installDir: string;
   dataDir: string;
   logDir: string;

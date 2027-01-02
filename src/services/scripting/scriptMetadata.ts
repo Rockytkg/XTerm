@@ -2,7 +2,7 @@
 // 名称/作者/主页/备注/版本/更新地址都从 ==XTermScript== 头块解析，
 // 新建时按模板生成，导入/编辑后重新解析同步。
 
-export interface ScriptMetadata {
+interface ScriptMetadata {
   name: string;
   author: string;
   homepage: string;

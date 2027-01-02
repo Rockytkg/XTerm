@@ -56,7 +56,7 @@ export function normalizeUnsubscribe(
   };
 }
 
-export interface SubscribeNativeOptions {
+interface SubscribeNativeOptions {
   onError?: (error: unknown) => void;
   onReady?: () => void;
 }

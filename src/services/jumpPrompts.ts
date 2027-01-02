@@ -23,7 +23,7 @@ export type JumpPrompt =
       invalidKey?: boolean;
     };
 
-export type JumpAnswer =
+type JumpAnswer =
   | { mode: "cancel" | "once" | "save" }
   | { mode: "password"; username: string; password: string }
   | { mode: "key"; username: string; privateKey: string; passphrase: string };

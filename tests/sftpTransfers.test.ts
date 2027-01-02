@@ -4,7 +4,7 @@ import test from "node:test";
 
 register("./helpers/sftpTransfersTestLoader.ts", import.meta.url);
 
-const { createRenderer, nextTick, reactive, ref } = await import("vue");
+const { createRenderer, nextTick, reactive, ref, watch } = await import("vue");
 const { mockSftpState, resetMockSftpState } = await import("./helpers/mockSftpService.ts");
 const {
   emitSftpTransferProgress,
@@ -649,4 +649,52 @@ test("当前目录上传冲突预检直接读已加载列表，不发额外 list
 
   assert.equal(calls("listRemoteSftp").length, 0);
   assert.equal(calls("transferSftp").length, 1);
+});
+
+test("同一帧多个进度合并为一次列表更新，未命中条目在无列表请求时丢弃", async () => {
+  const { api } = await mountTransfers();
+  const first = await startItem(api, "batch-1.txt");
+  const second = await startItem(api, "batch-2.txt");
+  const third = await startItem(api, "batch-3.txt");
+
+  let updates = 0;
+  const stop = watch(
+    api.transfers,
+    () => {
+      updates += 1;
+    },
+    { flush: "sync" },
+  );
+  try {
+    for (const item of [first, second, third]) {
+      emitSftpTransferProgress({
+        transferId: item.id,
+        transferred: 5,
+        total: 10,
+        done: false,
+        status: "running",
+        error: null,
+      });
+    }
+    emitSftpTransferProgress({
+      transferId: "missing-id",
+      transferred: 1,
+      total: 10,
+      done: false,
+      status: "running",
+      error: null,
+    });
+    flushSftpTransferFrames();
+
+    assert.equal(updates, 1);
+    for (const id of [first.id, second.id, third.id]) {
+      const current = api.transfers.value.find((item) => item.id === id)!;
+      assert.equal(current.transferred, 5);
+      assert.equal(current.progress, 50);
+      assert.equal(current.status, "running");
+    }
+    assert.equal(api.transfers.value.length, 3);
+  } finally {
+    stop();
+  }
 });

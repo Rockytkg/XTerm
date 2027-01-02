@@ -10,7 +10,7 @@ export interface ScriptPromptField {
   [key: string]: unknown;
 }
 
-export interface ScriptPromptData {
+interface ScriptPromptData {
   kind: string;
   scriptName?: string;
   title?: string;
@@ -25,7 +25,7 @@ export interface ScriptPromptData {
   [key: string]: unknown;
 }
 
-export interface ScriptPromptRequest extends ScriptPromptData {
+interface ScriptPromptRequest extends ScriptPromptData {
   runId?: string;
 }
 

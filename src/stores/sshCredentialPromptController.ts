@@ -1,4 +1,5 @@
 import { formatConnectionError } from "../services/ipc/errors.ts";
+import type { ConnectionErrorInfo } from "../services/ipc/errors.ts";
 import { createSessionPromptQueue } from "./sessionPromptQueue.ts";
 import type { CatalogConnection } from "./connectionTypes.ts";
 
@@ -51,7 +52,7 @@ export type SshCredentialPrompt = {
   canUpdateCredential: boolean;
   usernameRequired: boolean;
   onAnswer: ((input: SshCredentialInput) => unknown) | null;
-  error: unknown;
+  error: ConnectionErrorInfo;
   typeChangeConfirm?: unknown;
   pendingInput?: SshCredentialInput;
   connection: {
@@ -72,9 +73,12 @@ export type CredentialPromptContext = {
   onAnswer?(input: SshCredentialInput): unknown;
 };
 
-export function isCredentialPromptError(error: unknown, protocol?: string): boolean {
-  const { code } = formatConnectionError(error);
+function isCredentialPromptCode(code: string, protocol?: string): boolean {
   return CREDENTIAL_PROMPT_CODES[String(protocol || "")]?.has(code) ?? false;
+}
+
+export function isCredentialPromptError(error: unknown, protocol?: string): boolean {
+  return isCredentialPromptCode(formatConnectionError(error).code, protocol);
 }
 
 export function createSshCredentialPromptController({
@@ -92,8 +96,9 @@ export function createSshCredentialPromptController({
     const connection = getConnection?.(connectionId);
     const protocol = connection?.protocol || "";
     if (!connection) return null;
-    const { code } = formatConnectionError(error);
-    if (!isCredentialPromptError({ code }, protocol)) return null;
+    const formatted = formatConnectionError(error);
+    const { code } = formatted;
+    if (!isCredentialPromptCode(code, protocol)) return null;
     const saveAllowed = !connection.external && connection.source !== "transient";
     const currentCredentialId = connection.savedCredentialId || "";
     return {
@@ -107,7 +112,7 @@ export function createSshCredentialPromptController({
         saveAllowed && !!currentCredentialId && !NEW_CREDENTIAL_ONLY_CODES.has(code),
       usernameRequired: context.usernameRequired ?? protocol !== "vnc",
       onAnswer: typeof context.onAnswer === "function" ? context.onAnswer : null,
-      error,
+      error: formatted,
       connection: {
         id: connection.id,
         protocol,

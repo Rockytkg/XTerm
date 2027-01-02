@@ -128,3 +128,17 @@ test("reorder rollback preserves edits and ignores missing and duplicate IDs", (
   assert.equal(catalog.getConnection("a")!.name, "new");
   assert.equal(catalog.reorderProfiles(["a"]), null);
 });
+
+test("setProfiles keeps unchanged record and list references to avoid cascading renders", () => {
+  const catalog = createWorkspaceConnectionCatalog();
+  catalog.setProfiles([{ id: "p1", name: "one", protocol: "ssh" }]);
+  const firstRecord = catalog.getConnection("p1");
+  const firstList = catalog.profileConnections.value;
+
+  catalog.setProfiles([{ id: "p1", name: "one", protocol: "ssh" }]);
+  assert.strictEqual(catalog.getConnection("p1"), firstRecord);
+  assert.strictEqual(catalog.profileConnections.value, firstList);
+
+  catalog.patchRecord("p1", { name: "one" });
+  assert.strictEqual(catalog.getConnection("p1"), firstRecord);
+});

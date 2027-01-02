@@ -23,7 +23,7 @@ import type {
 const MAX_RETIRED_BACKEND_SESSIONS = 512;
 const MAX_PENDING_BACKEND_SESSIONS = 128;
 
-export type SessionRecord = {
+type SessionRecord = {
   activeChannel: SessionChannelLease | null;
   attemptToken: number | null;
   backendSessionId: string;
@@ -40,7 +40,7 @@ export type SessionRecord = {
   workingDirectory: string;
 };
 
-export type BackendEventDispatchResult = {
+type BackendEventDispatchResult = {
   routing: "invalid" | "mismatch" | "applied" | "stale" | "buffered";
   ended?: boolean;
   frontendSessionId?: string;
@@ -52,9 +52,13 @@ type BufferedBackendEvent = {
 };
 
 function hasStateChanges(previous: ConnectionState, next: ConnectionState): boolean {
-  const prevRecord = previous as unknown as Record<string, unknown>;
-  const nextRecord = next as unknown as Record<string, unknown>;
-  return Object.keys(nextRecord).some((key) => !sameValue(prevRecord[key], nextRecord[key]));
+  if (previous === next) return false;
+  for (const key in next) {
+    if (!Object.prototype.hasOwnProperty.call(next, key)) continue;
+    const typedKey = key as keyof ConnectionState;
+    if (!sameValue(previous[typedKey], next[typedKey])) return true;
+  }
+  return false;
 }
 
 function sameValue(a: unknown, b: unknown): boolean {
@@ -90,7 +94,7 @@ export function createWorkspaceSessionRegistry({
       activeChannel: null,
       attemptToken: null,
       backendSessionId: "",
-      capabilities: { ...EMPTY_CONNECTION_CAPABILITIES },
+      capabilities: EMPTY_CONNECTION_CAPABILITIES,
       connectionId: "",
       connectionState: IDLE_CONNECTION_STATE,
       finalOutput: null,
@@ -144,7 +148,7 @@ export function createWorkspaceSessionRegistry({
     patchRecord(frontendSessionId, {
       activeChannel: null,
       backendSessionId: "",
-      capabilities: { ...EMPTY_CONNECTION_CAPABILITIES },
+      capabilities: EMPTY_CONNECTION_CAPABILITIES,
       rdpBridge: null,
       runtimeMetrics: null,
       vncBridge: null,
@@ -158,12 +162,10 @@ export function createWorkspaceSessionRegistry({
     const previous = getConnectionState(frontendSessionId);
     const next = reduceConnectionState(previous, event);
     if (!hasStateChanges(previous, next)) return false;
-    const finalOutput = event.payload?.finalOutput;
-    patchRecord(frontendSessionId, {
-      connectionState: next,
-      ...(event.type === CONNECTION_EVENT.OPEN_REQUESTED && { finalOutput: null }),
-      ...(finalOutput && { finalOutput }),
-    });
+    const patch: Partial<SessionRecord> = { connectionState: next };
+    if (event.type === CONNECTION_EVENT.OPEN_REQUESTED) patch.finalOutput = null;
+    if (event.payload?.finalOutput) patch.finalOutput = event.payload.finalOutput;
+    patchRecord(frontendSessionId, patch);
     return true;
   }
 
@@ -180,9 +182,9 @@ export function createWorkspaceSessionRegistry({
 
   function applyBackendEvent(frontendSessionId: string, event: ConnectionEvent): boolean {
     dispatchConnectionEvent(frontendSessionId, event);
-    const ended = (
-      [CONNECTION_EVENT.SESSION_CLOSED, CONNECTION_EVENT.SESSION_FAILED] as string[]
-    ).includes(event.type);
+    const ended =
+      event.type === CONNECTION_EVENT.SESSION_CLOSED ||
+      event.type === CONNECTION_EVENT.SESSION_FAILED;
     // 会话已由后端终结，无需再释放（避免一次必然失败的 close IPC）。
     if (ended) unbindBackendSession(frontendSessionId, { releaseBackend: false });
     return ended;
@@ -368,9 +370,17 @@ export function createWorkspaceSessionRegistry({
     capabilities: Partial<ConnectionCapabilities> | null | undefined,
   ): void {
     if (!frontendSessionId) return;
-    patchRecord(frontendSessionId, {
-      capabilities: normalizeConnectionCapabilities(capabilities) as ConnectionCapabilities,
-    });
+    const current = recordFor(frontendSessionId)?.capabilities;
+    const next = normalizeConnectionCapabilities(capabilities);
+    if (
+      current &&
+      (Object.keys(next) as (keyof ConnectionCapabilities)[]).every(
+        (key) => current[key] === next[key],
+      )
+    ) {
+      return;
+    }
+    patchRecord(frontendSessionId, { capabilities: next });
   }
 
   function getVncBridge(frontendSessionId: string): VncBridge | null {
@@ -445,7 +455,6 @@ export function createWorkspaceSessionRegistry({
     setRuntimeMetrics,
     setSerialProfileKey,
     setSessionRdpBridge,
-    setSessionVncBridge,
     setSessionWorkingDirectory,
     takeFinalOutput,
     unbindBackendSession,

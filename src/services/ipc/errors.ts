@@ -29,7 +29,7 @@ const CONNECTION_ERROR_FALLBACK: ConnectionErrorInfo = {
 const objectParseCache = new WeakMap<object, ConnectionErrorInfo>();
 
 function tryParseJson(value: unknown): unknown {
-  if (typeof value !== "string") return null;
+  if (typeof value !== "string" || !value.trim()) return null;
   try {
     return JSON.parse(value) as unknown;
   } catch {
@@ -62,7 +62,7 @@ function errorFromObject(value: unknown): ConnectionErrorInfo | null {
   };
 }
 
-function parseConnectionError(error: unknown): ConnectionErrorInfo {
+export function formatConnectionError(error: unknown): ConnectionErrorInfo {
   if (!error) return { ...CONNECTION_ERROR_FALLBACK };
 
   if (typeof error === "object") {
@@ -78,7 +78,9 @@ function parseConnectionError(error: unknown): ConnectionErrorInfo {
         message: rawMessage || String(error),
         detail: rawMessage || String(error),
       };
+    // 归一化结果再次传入时直接命中缓存，避免重复构造同一份对象。
     objectParseCache.set(error, formatted);
+    objectParseCache.set(formatted, formatted);
     return formatted;
   }
 
@@ -94,19 +96,15 @@ function parseConnectionError(error: unknown): ConnectionErrorInfo {
   return { ...CONNECTION_ERROR_FALLBACK, message: String(error), detail: String(error) };
 }
 
-export function formatConnectionError(error: unknown): ConnectionErrorInfo {
-  return parseConnectionError(error);
-}
-
 /**
  * 后端会话/连接已不在活跃状态——属于预期内的关闭竞态，调用方应静默容错。
  */
 export function isConnectionNotActiveError(error: unknown): boolean {
-  return parseConnectionError(error).code === "connection_not_active";
+  return formatConnectionError(error).code === "connection_not_active";
 }
 
-export type ConnectionErrorTranslate = (key: string, args?: Record<string, unknown>) => string;
-export type ConnectionErrorTe = (key: string) => boolean;
+type ConnectionErrorTranslate = (key: string, args?: Record<string, unknown>) => string;
+type ConnectionErrorTe = (key: string) => boolean;
 
 /**
  * 将错误本地化为连接错误提示文案：命中 `connectionErrors.${code}` 词条时按词条渲染，

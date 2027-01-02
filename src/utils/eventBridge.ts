@@ -1,10 +1,10 @@
 import { normalizeUnsubscribe, type Unsubscribe } from "../services/nativeEvents.ts";
 
-export interface EventBridgeLogger {
+interface EventBridgeLogger {
   error(...args: unknown[]): void;
 }
 
-export interface EventBridgeOptions<TPayload> {
+interface EventBridgeOptions<TPayload> {
   eventName: string;
   logName: string;
   logger: EventBridgeLogger;
@@ -12,31 +12,23 @@ export interface EventBridgeOptions<TPayload> {
     eventName: string,
     handler: (event: { payload?: TPayload }) => void,
   ) => Unsubscribe | Promise<Unsubscribe>;
-  onStart?: (consumerCount: number) => void;
-  onStarted?: (consumerCount: number) => void;
-  onStop?: () => void;
 }
 
-/**
- * 多观察者共享单个原生监听的事件桥：先登记订阅再启动原生桥接防观察空窗，
- * 末订阅退订时停桥；停桥发生在原生 listen 在途时会通过轮次标记作废迟到结果。
- */
+// 多观察者共享单个原生监听的事件桥：先登记订阅再启动原生桥接防观察空窗，
+// 末订阅退订时停桥；停桥发生在原生 listen 在途时会通过轮次标记作废迟到结果。
 export function createEventBridge<TPayload = unknown>({
   eventName,
   logName,
   logger,
   subscribe,
-  onStart,
-  onStarted,
-  onStop,
 }: EventBridgeOptions<TPayload>): (handler: (payload: TPayload) => void) => Promise<Unsubscribe> {
-  const subscriptions = new Set<{ handler: (payload: TPayload) => void }>();
+  let subscriptions: ReadonlyArray<{ handler: (payload: TPayload) => void }> = [];
   let startPromise: Promise<void> | null = null;
   let stopBridge: Unsubscribe | null = null;
   let generation = 0;
 
   function dispatch(payload: TPayload): void {
-    for (const subscription of [...subscriptions]) {
+    for (const subscription of subscriptions) {
       try {
         subscription.handler(payload);
       } catch (error) {
@@ -48,7 +40,6 @@ export function createEventBridge<TPayload = unknown>({
   function start(): Promise<void> {
     if (startPromise) return startPromise;
     const gen = ++generation;
-    onStart?.(subscriptions.size);
 
     let rawSubscription: Unsubscribe | Promise<Unsubscribe>;
     try {
@@ -68,7 +59,6 @@ export function createEventBridge<TPayload = unknown>({
           return;
         }
         stopBridge = release;
-        onStarted?.(subscriptions.size);
       },
       (error: unknown) => {
         if (gen === generation) startPromise = null;
@@ -79,8 +69,7 @@ export function createEventBridge<TPayload = unknown>({
   }
 
   function stop(): void {
-    if (subscriptions.size > 0 || !startPromise) return;
-    onStop?.();
+    if (subscriptions.length > 0 || !startPromise) return;
     generation += 1;
     startPromise = null;
     const release = stopBridge;
@@ -94,11 +83,11 @@ export function createEventBridge<TPayload = unknown>({
     }
 
     const subscription = { handler };
-    subscriptions.add(subscription);
+    subscriptions = [...subscriptions, subscription];
     try {
       await start();
     } catch (error) {
-      subscriptions.delete(subscription);
+      subscriptions = subscriptions.filter((item) => item !== subscription);
       stop();
       throw error;
     }
@@ -107,7 +96,7 @@ export function createEventBridge<TPayload = unknown>({
     return () => {
       if (!active) return;
       active = false;
-      subscriptions.delete(subscription);
+      subscriptions = subscriptions.filter((item) => item !== subscription);
       stop();
     };
   };

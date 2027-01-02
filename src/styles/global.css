@@ -583,7 +583,7 @@
 
   .cred-root {
     container: credentials-view / inline-size;
-    block-size: stretch;
+    block-size: 100%;
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -594,7 +594,7 @@
     position: relative;
     display: grid;
     grid-template-rows: minmax(0, 1fr);
-    block-size: stretch;
+    block-size: 100%;
     min-block-size: 0;
     overflow: hidden;
     background: var(--bg-primary);
@@ -994,7 +994,7 @@
 
     .conn-browse-btn {
       justify-content: center;
-      inline-size: stretch;
+      inline-size: 100%;
     }
   }
 

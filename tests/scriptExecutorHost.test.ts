@@ -66,3 +66,57 @@ test("Worker startup message failure terminates the partially created Worker", (
   );
   assert.equal(terminated, true);
 });
+
+test("worker host dispatches discriminated RPC results and ignores malformed calls", async () => {
+  class FakeWorker {
+    static instance: FakeWorker | null = null;
+    posted: Array<Record<string, unknown>> = [];
+    onmessage: ((event: { data: unknown }) => void) | null = null;
+    onerror: ((event: { message: string }) => void) | null = null;
+
+    constructor(..._args: unknown[]) {
+      FakeWorker.instance = this;
+    }
+    postMessage(message: Record<string, unknown>) {
+      this.posted.push(message);
+    }
+    terminate() {}
+    emit(data: unknown) {
+      this.onmessage?.({ data });
+    }
+  }
+
+  await withWorker(FakeWorker, async () => {
+    const host = createScriptExecutorHost({
+      code: "",
+      api: { session: {}, echo: (value: unknown) => value },
+      run: { aborted: false },
+      scriptConsole: { log() {} },
+      hostRuntime: { fail() {} },
+      formatBlockedMessage: (name: string) => name,
+    } as unknown as ScriptExecutorHostOptions);
+    const worker = FakeWorker.instance!;
+    assert.deepEqual(worker.posted[0], {
+      type: "start",
+      code: "",
+      methods: ["echo"],
+      session: {},
+      scriptName: "",
+      blockedTemplate: "{api}",
+    });
+
+    worker.emit({ type: "call", id: 1, method: "echo", args: "bad" });
+    worker.emit({ type: "call", id: 2, method: "echo", args: ["ok"] });
+    worker.emit({ type: "call", id: 3, method: "missing", args: [] });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const results = worker.posted.filter((message) => message.type === "result");
+    assert.equal(results.length, 2);
+    const byId = new Map(results.map((message) => [message.id, message]));
+    assert.deepEqual(byId.get(2), { type: "result", id: 2, ok: true, value: "ok" });
+    assert.equal(byId.get(3)?.ok, false);
+
+    worker.emit({ type: "done" });
+    await host.finished;
+  });
+});

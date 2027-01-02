@@ -103,7 +103,7 @@ export function contextMenuHeight(items: unknown[]) {
  * 菜单定位：优先落在指针右下方；视口边缘空间不足时翻到指针另一侧展开
  * （与原生菜单一致），最后收拢进可视区安全边距内。
  */
-export interface ContextMenuPositionInput {
+interface ContextMenuPositionInput {
   x: number;
   y: number;
   width: number;

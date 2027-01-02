@@ -2,22 +2,25 @@ import { loadCredentialUsages, loadCredentials } from "./credentials.ts";
 import { loadWorkspaceBootstrap } from "./workspace.ts";
 import { createSingleFlight } from "./ipc/singleFlight.ts";
 
-export interface CredentialContext {
-  credentials: any;
-  usages: any;
-  connections: any;
+import type { Credential, CredentialUsage } from "./credentials.ts";
+import type { ConnectionListItem } from "../stores/connectionTypes.ts";
+
+interface CredentialContext {
+  credentials: Credential[];
+  usages: CredentialUsage[];
+  connections: ConnectionListItem[];
 }
 
-export interface CredentialRelations {
-  usages: any;
-  connections: any;
+interface CredentialRelations {
+  usages: CredentialUsage[];
+  connections: ConnectionListItem[];
 }
 
 function normalizeList<T>(value: T[] | null | undefined): T[] {
   return Array.isArray(value) ? value : [];
 }
 
-const loadContextSingleFlight = createSingleFlight<CredentialContext>(() =>
+export const loadCredentialContext = createSingleFlight<CredentialContext>(() =>
   Promise.all([loadCredentials(), loadCredentialUsages(), loadWorkspaceBootstrap()]).then(
     ([credentials, usages, workspace]) => ({
       credentials: normalizeList(credentials),
@@ -27,17 +30,9 @@ const loadContextSingleFlight = createSingleFlight<CredentialContext>(() =>
   ),
 );
 
-const loadRelationsSingleFlight = createSingleFlight<CredentialRelations>(() =>
+export const loadCredentialRelations = createSingleFlight<CredentialRelations>(() =>
   Promise.all([loadCredentialUsages(), loadWorkspaceBootstrap()]).then(([usages, workspace]) => ({
     usages: normalizeList(usages),
     connections: normalizeList(workspace?.connections),
   })),
 );
-
-export function loadCredentialContext(): Promise<CredentialContext> {
-  return loadContextSingleFlight();
-}
-
-export function loadCredentialRelations(): Promise<CredentialRelations> {
-  return loadRelationsSingleFlight();
-}

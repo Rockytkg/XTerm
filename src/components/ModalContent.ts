@@ -6,9 +6,9 @@ import type { DialogContentProps, FocusOutsideEvent, PointerDownOutsideEvent } f
 import { findAutofocusTarget } from "../utils/focusTarget.ts";
 import { isCompositionKey } from "../utils/keyboardComposition.ts";
 
-export type ModalContentOutsideEvent = PointerDownOutsideEvent | FocusOutsideEvent;
+type ModalContentOutsideEvent = PointerDownOutsideEvent | FocusOutsideEvent;
 
-export interface ModalContentEmits {
+interface ModalContentEmits {
   openAutoFocus: [event: Event];
   closeAutoFocus: [event: Event];
   escapeKeyDown: [event: KeyboardEvent];

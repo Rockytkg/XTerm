@@ -8,7 +8,7 @@ interface GestureEventLike {
   deltaMode?: number;
 }
 
-export interface PreviewGestureOptions {
+interface PreviewGestureOptions {
   image?: boolean;
   zoom: { value: number };
   apply: (percent: number, event?: GestureEventLike) => void;

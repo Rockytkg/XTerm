@@ -29,7 +29,7 @@ import {
   X,
 } from "@lucide/vue";
 import { appFieldNames, NO_NATIVE_AUTOCOMPLETE } from "../../utils/autocomplete.ts";
-import { requiresHostKeyVerification } from "../../utils/connectionProtocols.ts";
+import { isSshProtocol } from "../../utils/connectionProtocols.ts";
 import type { Credential } from "../../services/credentials.ts";
 import UiSelect from "../UiSelect.vue";
 import CredentialModeTabs from "./CredentialModeTabs.vue";
@@ -90,7 +90,7 @@ watch(
 const sshConnections = computed(() =>
   props.connections.filter((connection) => {
     const protocol = (connection.protocol || "ssh").toLowerCase();
-    return requiresHostKeyVerification(protocol) && connection.id !== props.currentConnectionId;
+    return isSshProtocol(protocol) && connection.id !== props.currentConnectionId;
   }),
 );
 const selectedHop = computed(() => hops.value[selectedIndex.value] ?? null);

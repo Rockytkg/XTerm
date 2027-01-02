@@ -15,7 +15,7 @@ export interface ShortcutEventLike extends ShortcutKeyEventLike {
   stopPropagation?: () => void;
 }
 
-export interface AppShortcutGuardOptions {
+interface AppShortcutGuardOptions {
   allowInModal?: boolean;
   allowInEditable?: boolean;
   isModalOpen?: () => boolean;
@@ -41,7 +41,7 @@ export function isAppShortcutAllowed(
   return true;
 }
 
-export interface ShortcutRegistration {
+interface ShortcutRegistration {
   id: string;
   shortcut?: string | (() => string);
   run: (event: ShortcutEventLike) => unknown;

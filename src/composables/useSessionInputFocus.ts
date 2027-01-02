@@ -4,7 +4,7 @@ import { registerSessionInputSurface } from "../services/sessionFocusRegistry.ts
 import { createSessionFocusController } from "../services/sessionFocusController.ts";
 import type { SessionFocusElement } from "../services/sessionFocusController.ts";
 
-export interface UseSessionInputFocusOptions {
+interface UseSessionInputFocusOptions {
   getElement: () => SessionFocusElement | null | undefined;
   focusElement?: (el: SessionFocusElement) => unknown;
   isForeground: () => boolean;

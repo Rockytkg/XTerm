@@ -11,7 +11,7 @@ const REMOVAL_DELAY_MS = readMotionDurationMs("--motion-duration-quick", 70) + 5
 // 超限优先移除已关闭和普通通知，最后才移除带控制按钮的脚本通知。
 const MAX_TOASTS = 5;
 
-export interface ToastItem {
+interface ToastItem {
   id: string;
   open: boolean;
   type: string;
@@ -22,7 +22,7 @@ export interface ToastItem {
   [key: string]: any;
 }
 
-export interface ShowToastOptions {
+interface ShowToastOptions {
   id?: string;
   type?: string;
   title?: string;

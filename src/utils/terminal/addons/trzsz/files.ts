@@ -13,6 +13,7 @@ import {
   registerDragPaths,
   writeDownloadChunk,
 } from "./ipc.ts";
+import type { TrzszEntryDescriptor } from "./ipc.ts";
 
 export interface TrzszMessages {
   chooseUploadTitle: string;
@@ -49,7 +50,7 @@ export interface TrzszClosableFile {
 }
 
 export interface TrzszSaveParam {
-  root: { entryId: unknown; [key: string]: unknown };
+  root: TrzszEntryDescriptor;
   maps: Map<unknown, string>;
 }
 
@@ -65,12 +66,12 @@ export function checkDuplicateNames(files: Array<{ getRelPath: () => string[] }>
 class TauriFileReader implements TrzszFileReader {
   _pathId: number;
   _relPath: string[];
-  _entry: Record<string, any>;
+  _entry: TrzszEntryDescriptor;
   _directory: boolean;
   _offset = 0;
   _closed = false;
 
-  constructor(pathId: number, relPath: string[], entry: Record<string, any>, directory = false) {
+  constructor(pathId: number, relPath: string[], entry: TrzszEntryDescriptor, directory = false) {
     this._pathId = pathId;
     this._relPath = relPath;
     this._entry = entry;
@@ -122,8 +123,8 @@ class TauriFileWriter implements TrzszFileWriter {
   _fileName: string;
   _localName: string;
   _directory: boolean;
-  _directoryId: unknown;
-  _transfer: any;
+  _directoryId: string;
+  _transfer: Awaited<ReturnType<typeof beginDownload>> | null;
   _closed = false;
   _chain: Promise<unknown> = Promise.resolve();
 
@@ -137,8 +138,8 @@ class TauriFileWriter implements TrzszFileWriter {
     fileName: string;
     localName: string;
     directory?: boolean;
-    directoryId?: unknown;
-    transfer?: unknown;
+    directoryId?: string;
+    transfer?: Awaited<ReturnType<typeof beginDownload>> | null;
   }) {
     this._fileName = fileName;
     this._localName = localName;
@@ -162,9 +163,9 @@ class TauriFileWriter implements TrzszFileWriter {
   async writeFile(bytes: Uint8Array): Promise<void> {
     if (this._directory || !bytes?.length) return;
     this._chain = this._chain.then(async () => {
-      await this._ensureTransfer();
+      const transfer = await this._ensureTransfer();
       await writeDownloadChunk({
-        transferId: this._transfer.transferId,
+        transferId: transfer.transferId,
         dataBase64: bytesToBase64(bytes, true),
       });
     });
@@ -172,12 +173,14 @@ class TauriFileWriter implements TrzszFileWriter {
   }
 
   async _ensureTransfer() {
-    if (this._transfer) return;
-    this._transfer = await beginDownload({
-      directoryId: this._directoryId,
-      fileName: this._fileName,
-    });
-    this._localName = this._transfer?.entry?.name || this._localName;
+    if (!this._transfer) {
+      this._transfer = await beginDownload({
+        directoryId: this._directoryId,
+        fileName: this._fileName,
+      });
+      this._localName = this._transfer.entry?.name || this._localName;
+    }
+    return this._transfer;
   }
 
   async closeFile(): Promise<void> {
@@ -186,8 +189,8 @@ class TauriFileWriter implements TrzszFileWriter {
     await this._chain;
     // 零字节文件不会触发任何 writeFile，关闭时补建空文件再走完成流程，
     // 对齐上游 trzsz.js 打开保存句柄即创建本地文件的语义
-    await this._ensureTransfer();
-    await finishDownload({ transferId: this._transfer.transferId, aborted: false });
+    const transfer = await this._ensureTransfer();
+    await finishDownload({ transferId: transfer.transferId, aborted: false });
   }
 
   async getDigest(): Promise<Uint8Array> {
@@ -208,7 +211,7 @@ class TauriFileWriter implements TrzszFileWriter {
 }
 
 async function collectTauriReaders(
-  entry: Record<string, any>,
+  entry: TrzszEntryDescriptor,
   pathId: number,
   relPath: string[],
   output: TauriFileReader[],
@@ -222,9 +225,11 @@ async function collectTauriReaders(
   }
 }
 
-async function entriesToReaders(entries: unknown): Promise<TauriFileReader[]> {
+async function entriesToReaders(
+  entries: readonly TrzszEntryDescriptor[],
+): Promise<TauriFileReader[]> {
   const readers: TauriFileReader[] = [];
-  for (const [index, entry] of (Array.isArray(entries) ? entries : []).entries()) {
+  for (const [index, entry] of entries.entries()) {
     await collectTauriReaders(entry, index, [entry.name], readers);
   }
   return readers;
@@ -246,7 +251,7 @@ export async function chooseSendFiles({
   return entriesToReaders(entries);
 }
 
-export async function parseDragPaths(paths: unknown): Promise<TauriFileReader[]> {
+export async function parseDragPaths(paths: string[]): Promise<TauriFileReader[]> {
   return entriesToReaders(await registerDragPaths(paths));
 }
 
@@ -270,7 +275,7 @@ export async function openSaveFile(
     info.path_name[0],
     overwrite,
   );
-  let parent: { entryId: unknown; [key: string]: any } = saveParam.root;
+  let parent: TrzszEntryDescriptor = saveParam.root;
   const localName = rootName;
   if (info.path_name.length > 1) {
     parent = await ensureNamedDirectory(parent.entryId, rootName);
@@ -329,7 +334,7 @@ async function resolveDownloadRootName(
 }
 
 async function getAvailableDirectoryName(
-  directoryId: unknown,
+  directoryId: string,
   preferredName: string,
 ): Promise<string> {
   const entries = await listDirectory(directoryId);
@@ -343,9 +348,9 @@ async function getAvailableDirectoryName(
 }
 
 async function ensureNamedDirectory(
-  directoryId: unknown,
+  directoryId: string,
   name: string,
-): Promise<{ entryId: unknown; [key: string]: any }> {
+): Promise<TrzszEntryDescriptor> {
   const entries = await listDirectory(directoryId);
   const existing = entries.find((entry) => entry.kind === "directory" && entry.name === name);
   if (existing) return existing;

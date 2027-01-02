@@ -107,8 +107,8 @@ export default defineConfig({
     "text-md": "font-size-[var(--font-size-md)]",
     "text-lg": "font-size-[var(--font-size-lg)]",
     "text-xl": "font-size-[var(--font-size-xl)]",
-    "ui-fill-inline": "[inline-size:stretch]",
-    "ui-fill-block": "[block-size:stretch]",
+    "ui-fill-inline": "[inline-size:100%]",
+    "ui-fill-block": "[block-size:100%]",
     // 直接输出原生属性，不走 preset 的 --un-shadow/--un-numeric 变量链（省去预检变量依赖）。
     "shadow-sm": "[box-shadow:var(--shadow-sm)]",
     "shadow-md": "[box-shadow:var(--shadow-md)]",

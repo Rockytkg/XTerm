@@ -203,7 +203,13 @@ export async function renderDocument(
     formulas?.length && import("katex/dist/katex.min.css"),
   ]);
   signal.throwIfAborted();
-  return sanitizeMarkdownHtml(purifier, html ?? "", formulas ?? []);
+  const fragment = sanitizeMarkdownHtml(purifier, html ?? "", formulas ?? []);
+  if (kind === "markdown") {
+    const { highlightMarkdownCodeBlocks } = await import("./markdownCodeHighlight.ts");
+    await highlightMarkdownCodeBlocks(fragment);
+    signal.throwIfAborted();
+  }
+  return fragment;
 }
 
 // 工作表所有内容均按文本插入，不接受单元格自带的 HTML、超链接或样式字符串。

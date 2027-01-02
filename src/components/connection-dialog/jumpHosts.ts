@@ -1,4 +1,4 @@
-import { requiresHostKeyVerification } from "../../utils/connectionProtocols.ts";
+import { isSshProtocol } from "../../utils/connectionProtocols.ts";
 
 export interface JumpHostDraft {
   source: string;
@@ -26,7 +26,7 @@ export interface JumpHostConnection {
   port?: string | number | null;
 }
 
-export type JumpHostIssueKey =
+type JumpHostIssueKey =
   | "jumpHostSelfReference"
   | "jumpHostSelectionRequired"
   | "jumpHostsRequired"
@@ -35,7 +35,7 @@ export type JumpHostIssueKey =
   | "keyRequired"
   | "jumpHostCredentialRequired";
 
-export type JumpHostIssue = { index: number; key: JumpHostIssueKey } | null;
+type JumpHostIssue = { index: number; key: JumpHostIssueKey } | null;
 
 export function normalizeJumpHost(hop: JumpHostInput = {}): JumpHostDraft {
   const connectionId = hop.connectionId?.trim() || "";
@@ -63,7 +63,7 @@ export function validateJumpHosts(
     const id = hop.connectionId?.trim();
     if (hop.source === "connection" || id) {
       if (id && id === currentId) return { index, key: "jumpHostSelfReference" };
-      if (!id || !connections.some((c) => c.id === id && requiresHostKeyVerification(c.protocol)))
+      if (!id || !connections.some((c) => c.id === id && isSshProtocol(c.protocol)))
         return { index, key: "jumpHostSelectionRequired" };
       continue;
     }

@@ -8,7 +8,7 @@ export interface SessionFocusElement {
   blur?: () => void;
 }
 
-export interface SessionFocusControllerOptions {
+interface SessionFocusControllerOptions {
   getElement: () => SessionFocusElement | null | undefined;
   focusElement?: (el: SessionFocusElement) => unknown;
   isForeground: () => boolean;

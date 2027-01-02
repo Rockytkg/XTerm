@@ -96,7 +96,7 @@
     grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
     gap: var(--space-4);
-    inline-size: stretch;
+    inline-size: 100%;
     min-height: 64px;
     padding: 11px 12px;
     border: 1px solid color-mix(in oklch, var(--border-light) 92%, transparent);
@@ -219,7 +219,7 @@
 
     .connect-dialog-footer > button {
       justify-content: center;
-      inline-size: stretch;
+      inline-size: 100%;
     }
   }
 }

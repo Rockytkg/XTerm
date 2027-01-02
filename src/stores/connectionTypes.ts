@@ -1,20 +1,11 @@
 import type { ConnectionState } from "./connectionStateMachine.ts";
 
-export type ConnectionCapabilities = {
-  shell: boolean;
-  exec: boolean;
-  subsystem: boolean;
-  sftp: boolean;
-  metrics: boolean;
-  resize: boolean;
-  encodingDetection: boolean;
-  serialSignals: boolean;
-  rawOutput: boolean;
-  serialBaudDetection: boolean;
-  video: boolean;
-};
+import type { ConnectionCapabilities } from "../utils/connectionCapabilities.ts";
+import type { ConnectionOptionPatchKey } from "../utils/connectionProfileOptions.ts";
 
-export type JumpHostHop = {
+export type { ConnectionCapabilities } from "../utils/connectionCapabilities.ts";
+
+type JumpHostHop = {
   privateKey?: string;
   keyPassphrase?: string;
   source?: string;
@@ -122,8 +113,7 @@ export type CatalogConnection = ConnectionListItem & {
   external: boolean;
 };
 
-// 会话开关补丁：同时接受列表项的拍平字段与部分原始字段，由 mergeConnectionProfileOptions 白名单映射。
-export type ConnectionListItemPatch = Partial<ConnectionListItem> & Record<string, unknown>;
+export type ConnectionListItemPatch = Partial<Pick<ConnectionListItem, ConnectionOptionPatchKey>>;
 
 export type SessionChannelLease = {
   sessionId: string;

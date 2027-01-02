@@ -1,14 +1,14 @@
 import { invokeIpc, type IpcLogger, type IpcRequestOptions } from "./core.ts";
 
-export interface ServiceRunnerConfig {
+interface ServiceRunnerConfig {
   logger: IpcLogger;
   module: string;
   defaults?: IpcRequestOptions;
 }
 
-export type ServiceRequestRunner = <T = unknown>(
+type ServiceRequestRunner = <T = unknown>(
   command: string,
-  payload?: Record<string, unknown> | undefined,
+  payload?: object | undefined,
   options?: IpcRequestOptions,
 ) => Promise<T>;
 
@@ -24,15 +24,16 @@ export function createServiceRunner({
 }: ServiceRunnerConfig): ServiceRequestRunner {
   return function runServiceRequest<T = unknown>(
     command: string,
-    payload?: Record<string, unknown> | undefined,
+    payload?: object | undefined,
     options?: IpcRequestOptions,
   ): Promise<T> {
     const level = options?.level ?? defaults?.level ?? "info";
+    const hasExtraContext = Boolean(defaults?.context || options?.context);
     return invokeIpc<T>(command, payload, {
       ...defaults,
       ...options,
       scope: logger,
-      context: { ...defaults?.context, module, ...options?.context },
+      context: hasExtraContext ? { ...defaults?.context, module, ...options?.context } : { module },
       action: options?.action || defaults?.action || command,
       level,
       successLevel: options?.successLevel ?? defaults?.successLevel ?? level,

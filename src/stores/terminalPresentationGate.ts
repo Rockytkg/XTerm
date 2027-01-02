@@ -1,13 +1,11 @@
 const DEFAULT_PRESENTATION_TIMEOUT_MS = 3_000;
 
-export type PresentationWaitResult = "invalid" | "superseded" | "ready" | "timeout" | "cancelled";
+type PresentationWaitResult = "invalid" | "superseded" | "ready" | "timeout" | "cancelled";
 
 type Waiter = {
   resolve: (result: PresentationWaitResult) => void;
   timer: ReturnType<typeof setTimeout>;
 };
-
-export type TerminalPresentationGate = ReturnType<typeof createTerminalPresentationGate>;
 
 export function createTerminalPresentationGate({
   timeoutMs = DEFAULT_PRESENTATION_TIMEOUT_MS,

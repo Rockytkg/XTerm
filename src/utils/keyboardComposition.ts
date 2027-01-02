@@ -1,4 +1,4 @@
-export interface CompositionKeyEventLike {
+interface CompositionKeyEventLike {
   isComposing?: boolean;
   keyCode?: number;
 }

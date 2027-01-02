@@ -26,7 +26,7 @@ import {
   isSerialProtocol,
   isVncProtocol,
   requiresPasswordCredential,
-  requiresHostKeyVerification,
+  isSshProtocol,
   supportsSavedCredential,
 } from "../utils/connectionProtocols.ts";
 import { createLogger } from "../utils/logger.ts";
@@ -133,7 +133,7 @@ const credentials = ref<Credential[]>([]);
 const activeForm = computed(() => protocolDrafts[activeProtocol.value]);
 const activeErrors = computed(() => fieldErrors[activeProtocol.value]);
 const isEdit = computed(() => !!props.editConnection);
-const isSSH = computed(() => requiresHostKeyVerification(activeProtocol.value));
+const isSSH = computed(() => isSshProtocol(activeProtocol.value));
 const isSerial = computed(() => isSerialProtocol(activeProtocol.value));
 const isVnc = computed(() => isVncProtocol(activeProtocol.value));
 const isRdp = computed(() => isRdpProtocol(activeProtocol.value));
@@ -333,7 +333,7 @@ function validateConnection(commitErrors = true) {
       nextErrors.user = t("connectionDialog.validation.userRequired");
     }
 
-    if (requiresHostKeyVerification(protocol)) {
+    if (isSshProtocol(protocol)) {
       if (!user) nextErrors.user = t("connectionDialog.validation.userRequired");
       const jumpHosts = Array.isArray(form.jumpHosts) ? form.jumpHosts : [];
       const currentConnectionId = (

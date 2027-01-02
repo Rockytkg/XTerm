@@ -20,6 +20,7 @@ import type { ScriptItem } from "../stores/scriptsStore.ts";
 import { useWorkspaceStore } from "../stores/workspaceStore.ts";
 import { resolveEditorTheme } from "../utils/editorThemeMode.ts";
 import { createLogger } from "../utils/logger.ts";
+import { errorMessage } from "../utils/errorReporter.ts";
 
 const logger = createLogger("frontend.scripts.view");
 
@@ -85,13 +86,6 @@ function onScriptCreated(script: ScriptItem | null) {
 
 function onEditorContent(code: string) {
   editorContent.value = code;
-}
-
-function errorMessage(error: unknown) {
-  if (error && typeof error === "object" && "message" in error && error.message) {
-    return String(error.message);
-  }
-  return String(error);
 }
 
 function onFormatError(error: unknown) {

@@ -28,11 +28,19 @@ const interpreters: Array<[RegExp, string]> = [
   [/^(?:node|nodejs|bun)$/, "JavaScript"],
   [/^(?:deno|ts-node|tsx)$/, "TypeScript"],
   [/^ruby[\d.]*$/, "Ruby"],
-  [/^perl$/, "Perl"],
-  [/^lua[\d.]*$/, "Lua"],
+  [/^perl[\d.]*$/, "Perl"],
+  [/^lua$/, "Lua"],
   [/^php[\d.]*$/, "PHP"],
   [/^pwsh$/, "PowerShell"],
 ];
+
+function findByName(name: string): LanguageDescription | undefined {
+  return languages.find((language) => language.name === name);
+}
+
+export function matchEditorLanguage(name: string): LanguageDescription | null {
+  return LanguageDescription.matchLanguageName(languages, name, false);
+}
 
 export function resolveLanguageDescription(
   path: unknown,
@@ -40,16 +48,14 @@ export function resolveLanguageDescription(
   content = "",
 ): LanguageDescription | null | undefined {
   if (override === PLAIN_LANGUAGE_VALUE) return null;
-  if (override) {
-    return languages.find((language) => language.name === override) || null;
-  }
+  if (override) return findByName(override) ?? null;
 
   const basename =
     String(path || "")
       .split(/[\\/]/)
       .pop() || "";
   const special = FILENAME_LANGUAGES.find((entry) => entry.pattern.test(basename));
-  if (special) return languages.find((language) => language.name === special.name);
+  if (special) return findByName(special.name);
   const matched = LanguageDescription.matchFilename(languages, basename);
   if (matched) return matched;
 
@@ -57,5 +63,5 @@ export function resolveLanguageDescription(
   const interpreter = header.match(/^#!\s*(?:[^\s/]*\/)*(?:env\s+(?:-S\s+)?)?([\w.-]+)/)?.[1];
   if (!interpreter) return null;
   const entry = interpreters.find(([pattern]) => pattern.test(interpreter));
-  return entry ? languages.find((language) => language.name === entry[1]) : null;
+  return entry ? findByName(entry[1]) : null;
 }

@@ -124,7 +124,7 @@
   }
 
   .conn-advanced-summary {
-    inline-size: stretch;
+    inline-size: 100%;
     min-height: 32px;
     display: flex;
     align-items: center;
@@ -449,7 +449,7 @@
   }
 
   .conn-host-row {
-    inline-size: stretch;
+    inline-size: 100%;
     display: grid;
     grid-template-columns: minmax(0, 1fr) 112px;
     min-width: 0;
@@ -660,7 +660,7 @@
   }
 
   .ui-input-port {
-    inline-size: stretch;
+    inline-size: 100%;
     text-align: center;
     appearance: textfield;
   }

@@ -1,4 +1,4 @@
-export type MarkdownHrefTarget =
+type MarkdownHrefTarget =
   | { type: "blocked" }
   | { type: "anchor"; fragment: string }
   | { type: "external"; url: string }

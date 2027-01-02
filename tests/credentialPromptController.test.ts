@@ -109,6 +109,21 @@ test("VNC and RDP prompts retain protocol-specific credential requirements", () 
   assert.equal(controller.sshCredentialPrompt.value!.connection.port, "3389");
 });
 
+test("credential prompt stores normalized ConnectionErrorInfo once", () => {
+  const connection = { id: "ssh-conn", protocol: "ssh", source: "saved" };
+  const controller = createSshCredentialPromptController({
+    getConnection: () => connection as unknown as CatalogConnection,
+  });
+  assert.equal(
+    controller.setPromptForError("ssh-conn", { code: "SSH_AUTH_REJECTED", detail: "denied" }),
+    true,
+  );
+  const prompt = controller.sshCredentialPrompt.value!;
+  assert.equal(prompt.error.code, "ssh_auth_rejected");
+  assert.equal(prompt.error.detail, "denied");
+  assert.equal(prompt.reason, "rejected");
+});
+
 for (const protocol of ["vnc", "rdp"]) {
   test(`${protocol} temporary credential answers reconnect with the protocol password option`, async () => {
     const connection = {

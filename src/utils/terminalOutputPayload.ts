@@ -3,7 +3,7 @@ import { createLogger } from "./logger.ts";
 
 const logger = createLogger("frontend.terminal.output-payload");
 
-export interface TerminalOutputChannelState {
+interface TerminalOutputChannelState {
   sessionId?: string | null;
   sessionChannelId?: number | null;
   closingSessionId?: string | null;
@@ -23,62 +23,12 @@ export interface TerminalOutputRawPayload {
   endOffset?: number;
 }
 
-interface OutputRange {
-  startOffset: number;
-  endOffset: number;
-}
-
-export interface NormalizedTextOutput {
-  data: string;
-  dataBase64?: string;
-  bytes?: Uint8Array;
-  outputKind: "text";
-  endOffset: number;
-}
-
-export interface NormalizedBytesOutput {
-  dataBase64?: string;
-  bytes?: Uint8Array;
-  data?: string;
-  outputKind: "bytes";
-  endOffset: number;
-}
-
 export type TerminalOutputDecision =
-  | { kind: "ignore"; normalized: null }
-  | { kind: "raw"; normalized: NormalizedBytesOutput }
-  | { kind: "text"; normalized: NormalizedTextOutput };
+  | { kind: "ignore" }
+  | { kind: "text"; data: string; endOffset: number }
+  | { kind: "raw"; dataBase64?: string; bytes?: Uint8Array; endOffset: number };
 
-function isTerminalOutputChannelAccepted(
-  payload: TerminalOutputRawPayload | null | undefined,
-  state: TerminalOutputChannelState = {},
-): boolean {
-  const payloadChannelId = payload?.channelId;
-  if (!Number.isSafeInteger(payloadChannelId)) return false;
-  // 会话身份必须先一致：A→B 直切时旧 channel 的在途 payload 既不属于新会话，
-  // 也不能让 A 的 offset 记到 B 名下（否则 B 的回放会被 isStaleRange 整批吞掉）。
-  if (!state.sessionId || payload?.sessionId !== state.sessionId) return false;
-  if (state.sessionChannelId && payloadChannelId === state.sessionChannelId) return true;
-  return (
-    !!state.closingSessionId &&
-    state.closingSessionId === state.sessionId &&
-    state.closingSessionChannelId === payloadChannelId
-  );
-}
-
-function outputRange(payload: TerminalOutputRawPayload | null | undefined): OutputRange | null {
-  const startOffset = payload?.startOffset;
-  const endOffset = payload?.endOffset;
-  if (
-    !Number.isSafeInteger(startOffset) ||
-    !Number.isSafeInteger(endOffset) ||
-    (startOffset as number) < 0 ||
-    (endOffset as number) < (startOffset as number)
-  ) {
-    return null;
-  }
-  return { startOffset: startOffset as number, endOffset: endOffset as number };
-}
+const IGNORE_DECISION: TerminalOutputDecision = Object.freeze({ kind: "ignore" });
 
 export function decodeTerminalOutputBytes(dataBase64: string = ""): Uint8Array {
   return base64ToBytes(dataBase64, { loose: true });
@@ -130,115 +80,123 @@ function sliceUtf8ByByteOffset(text: string, byteOffset: number): string {
     else if (codePoint <= 0x7ff) byteLength = 2;
     else if (codePoint <= 0xffff) byteLength = 3;
     const next = consumed + byteLength;
-    if (next > byteOffset) {
-      return text.slice(codeUnitIndex);
-    }
+    if (next > byteOffset) return text.slice(codeUnitIndex);
     consumed = next;
     codeUnitIndex += char.length;
   }
   return "";
 }
 
-function normalizeTextOutput(
+function classifyText(
   rawData: string,
-  range: OutputRange | null,
+  startOffset: number,
+  endOffset: number,
   cursor: number,
   sameSession: boolean,
-): NormalizedTextOutput | null {
-  if (!range || (sameSession && range.endOffset <= cursor)) return null;
-  const trimBytes = sameSession ? Math.max(0, cursor - range.startOffset) : 0;
-  return {
-    data: sliceUtf8ByByteOffset(rawData, trimBytes),
-    outputKind: "text",
-    endOffset: range.endOffset,
-  };
+): TerminalOutputDecision {
+  if (sameSession && endOffset <= cursor) return IGNORE_DECISION;
+  const trimBytes = sameSession ? Math.max(0, cursor - startOffset) : 0;
+  const data = sliceUtf8ByByteOffset(rawData, trimBytes);
+  return data ? { kind: "text", data, endOffset } : IGNORE_DECISION;
+}
+
+function classifyBytes(
+  rawBase64: string,
+  startOffset: number,
+  endOffset: number,
+  cursor: number,
+  sameSession: boolean,
+  encoding?: string,
+): TerminalOutputDecision {
+  if (sameSession && endOffset <= cursor) return IGNORE_DECISION;
+  const trimBytes = sameSession ? Math.max(0, cursor - startOffset) : 0;
+  if (trimBytes <= 0) return { kind: "raw", dataBase64: rawBase64, endOffset };
+
+  const normalizedEncoding = String(encoding || "utf-8").toLowerCase();
+  if (normalizedEncoding !== "utf-8" && normalizedEncoding !== "utf8") {
+    logger.warn("output-payload.bytes.trim_non_utf8", { encoding: normalizedEncoding, trimBytes });
+  }
+  const bytes = decodeTerminalOutputBytes(rawBase64);
+  const visibleBytes = bytes.subarray(Math.min(trimBytes, bytes.length));
+  if (visibleBytes.length === 0) return IGNORE_DECISION;
+  return { kind: "raw", bytes: visibleBytes, endOffset };
 }
 
 // 关闭事件已由会话注册表按后端 ID 路由，此时输出订阅可能尚未建立或已解绑。
 export function remainingTerminalText(
-  output: (TerminalOutputRawPayload & { sessionId?: string | null }) | null | undefined,
+  output: TerminalOutputRawPayload | null | undefined,
   cursorSessionId: string,
   cursor: number,
 ): string {
   if (!output?.sessionId || typeof output.data !== "string") return "";
-  return (
-    normalizeTextOutput(
-      output.data,
-      outputRange(output),
-      cursor,
-      output.sessionId === cursorSessionId,
-    )?.data ?? ""
+  const { startOffset, endOffset } = output;
+  if (
+    typeof startOffset !== "number" ||
+    typeof endOffset !== "number" ||
+    !Number.isSafeInteger(startOffset) ||
+    !Number.isSafeInteger(endOffset) ||
+    startOffset < 0 ||
+    endOffset < startOffset
+  ) {
+    return "";
+  }
+  const decision = classifyText(
+    output.data,
+    startOffset,
+    endOffset,
+    cursor,
+    output.sessionId === cursorSessionId,
   );
-}
-
-function normalizeBytesOutput(
-  rawBase64: string,
-  range: OutputRange | null,
-  cursor: number,
-  sameSession: boolean,
-  encoding?: string,
-): NormalizedBytesOutput | null {
-  if (!range || (sameSession && range.endOffset <= cursor)) return null;
-  const trimBytes = sameSession ? Math.max(0, cursor - range.startOffset) : 0;
-  if (trimBytes <= 0) {
-    // 无裁剪时直接透传原始 base64：下游的字节解码器只做唯一一次解码。
-    return {
-      dataBase64: rawBase64,
-      outputKind: "bytes",
-      endOffset: range.endOffset,
-    };
-  }
-  const normalizedEncoding = String(encoding || "utf-8").toLowerCase();
-  if (normalizedEncoding !== "utf-8" && normalizedEncoding !== "utf8") {
-    // 非 UTF-8 编码下 offset 坐标与原始字节坐标可能不一致，留日志便于定位。
-    logger.warn("output-payload.bytes.trim_non_utf8", {
-      encoding: normalizedEncoding,
-      trimBytes,
-    });
-  }
-  const bytes = decodeTerminalOutputBytes(rawBase64);
-  const visibleBytes = bytes.subarray(Math.min(trimBytes, bytes.length));
-  if (visibleBytes.length === 0) return null;
-  return {
-    bytes: visibleBytes,
-    outputKind: "bytes",
-    endOffset: range.endOffset,
-  };
-}
-
-function normalizeTerminalOutputPayload(
-  payload: TerminalOutputRawPayload | null | undefined,
-  state: TerminalOutputChannelState = {},
-): NormalizedTextOutput | NormalizedBytesOutput | null {
-  const payloadKind = payload?.kind;
-  const rawData = payloadKind === "text" && typeof payload?.data === "string" ? payload.data : "";
-  const rawBase64 =
-    payloadKind === "bytes" && typeof payload?.dataBase64 === "string" ? payload.dataBase64 : "";
-  if (!rawData && !rawBase64) return null;
-
-  if (!isTerminalOutputChannelAccepted(payload, state)) {
-    return null;
-  }
-
-  const sameSession = state.terminalOutputCursorSessionId === state.sessionId;
-  const cursor = sameSession ? (state.terminalOutputCursor ?? 0) : 0;
-  const range = outputRange(payload);
-  if (!rawData && rawBase64) {
-    return normalizeBytesOutput(rawBase64, range, cursor, sameSession, payload?.encoding);
-  }
-
-  return normalizeTextOutput(rawData, range, cursor, sameSession);
+  return decision.kind === "text" ? decision.data : "";
 }
 
 export function classifyTerminalOutputPayload(
   payload: TerminalOutputRawPayload | null | undefined,
   state: TerminalOutputChannelState = {},
 ): TerminalOutputDecision {
-  const normalized = normalizeTerminalOutputPayload(payload, state);
-  if (!normalized) return { kind: "ignore", normalized: null };
-  if (normalized.outputKind === "bytes") {
-    return { kind: "raw", normalized };
+  if (
+    !payload ||
+    typeof payload.channelId !== "number" ||
+    !Number.isSafeInteger(payload.channelId)
+  ) {
+    return IGNORE_DECISION;
   }
-  if (!normalized.data) return { kind: "ignore", normalized: null };
-  return { kind: "text", normalized };
+  // 会话身份必须先一致：A→B 直切时旧 channel 的在途 payload 不能记到 B 名下。
+  if (!state.sessionId || payload.sessionId !== state.sessionId) return IGNORE_DECISION;
+  const channelId = payload.channelId;
+  const activeChannel = state.sessionChannelId && channelId === state.sessionChannelId;
+  const closingChannel =
+    state.closingSessionId === state.sessionId &&
+    !!state.closingSessionChannelId &&
+    state.closingSessionChannelId === channelId;
+  if (!activeChannel && !closingChannel) return IGNORE_DECISION;
+
+  const { startOffset, endOffset } = payload;
+  if (
+    typeof startOffset !== "number" ||
+    typeof endOffset !== "number" ||
+    !Number.isSafeInteger(startOffset) ||
+    !Number.isSafeInteger(endOffset) ||
+    startOffset < 0 ||
+    endOffset < startOffset
+  ) {
+    return IGNORE_DECISION;
+  }
+
+  const sameSession = state.terminalOutputCursorSessionId === state.sessionId;
+  const cursor = sameSession ? (state.terminalOutputCursor ?? 0) : 0;
+  if (payload.kind === "bytes" && typeof payload.dataBase64 === "string" && payload.dataBase64) {
+    return classifyBytes(
+      payload.dataBase64,
+      startOffset,
+      endOffset,
+      cursor,
+      sameSession,
+      payload.encoding,
+    );
+  }
+  if (payload.kind === "text" && typeof payload.data === "string" && payload.data) {
+    return classifyText(payload.data, startOffset, endOffset, cursor, sameSession);
+  }
+  return IGNORE_DECISION;
 }

@@ -244,7 +244,7 @@
   }
 
   .sftp-name-cell {
-    inline-size: stretch;
+    inline-size: 100%;
     min-width: 0;
     display: flex;
     align-items: center;
@@ -446,8 +446,8 @@
     container: sftp-panel / inline-size;
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto auto minmax(0, 1fr);
-    block-size: stretch;
-    inline-size: stretch;
+    block-size: 100%;
+    inline-size: 100%;
     position: relative;
     display: grid;
     min-height: 0;
@@ -601,7 +601,7 @@
     }
 
     .sftp-toolbar-actions {
-      inline-size: stretch;
+      inline-size: 100%;
       margin-inline-start: 0;
     }
 
@@ -646,7 +646,7 @@
   }
 
   .sftp-path-input {
-    inline-size: stretch;
+    inline-size: 100%;
     block-size: 100%;
     border: 0;
     border-radius: 5px;
@@ -694,7 +694,7 @@
   .sftp-browser {
     position: relative;
     container: sftp-browser / inline-size;
-    block-size: stretch;
+    block-size: 100%;
     contain: layout paint;
     min-height: 0;
     cursor: default;
@@ -986,7 +986,7 @@
     transform: scaleX(var(--sftp-progress-scale, 0));
     transform-origin: left center;
     transition: transform var(--motion-duration-base) linear;
-    block-size: stretch;
+    block-size: 100%;
     border-radius: inherit;
     background-color: var(--accent);
   }

@@ -1,17 +1,24 @@
 import { listen } from "@tauri-apps/api/event";
 import { createLogger } from "../utils/logger.ts";
 import { createEventBridge } from "../utils/eventBridge.ts";
+import type { FileServiceConfig } from "../services/fileService.ts";
 
 const logger = createLogger("frontend.file_service.events");
 
 export interface FileServiceTransferEvent {
   transferId?: string;
-  [key: string]: any;
+  name?: string;
+  direction?: string;
+  peer?: string;
+  transferred?: number;
+  total?: number;
+  startedAtMs?: number;
+  updatedAtMs?: number;
+  done?: boolean;
+  error?: string | null;
 }
 
-export interface FileServiceConfigEvent {
-  [key: string]: any;
-}
+type FileServiceConfigEvent = Partial<FileServiceConfig>;
 
 export const observeFileTransfers = createEventBridge<FileServiceTransferEvent>({
   eventName: "file-transfer",

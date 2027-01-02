@@ -2,6 +2,7 @@ import type { ScriptSessionInfo } from "./scriptApi.ts";
 import { reactive, ref } from "vue";
 import { i18n } from "../../i18n/index.ts";
 import { createLogger } from "../../utils/logger.ts";
+import { errorMessage } from "../../utils/errorReporter.ts";
 import { createRuntimeId } from "../../utils/runtimeIds.ts";
 import { getScriptBridge } from "./bridges.ts";
 import { createScriptApi } from "./scriptApi.ts";
@@ -21,12 +22,12 @@ export const SCRIPT_RUN_STATUS = Object.freeze({
   STOPPED: "stopped",
 });
 
-export type ScriptRunStatus = (typeof SCRIPT_RUN_STATUS)[keyof typeof SCRIPT_RUN_STATUS];
+type ScriptRunStatus = (typeof SCRIPT_RUN_STATUS)[keyof typeof SCRIPT_RUN_STATUS];
 
 const MAX_RUN_HISTORY = 50;
 const MAX_QUEUED_RUNS_PER_SESSION = 20;
 
-export interface ScriptRunRecord {
+interface ScriptRunRecord {
   runId: string;
   scriptId: string;
   scriptName: string;
@@ -40,9 +41,7 @@ export interface ScriptRunRecord {
   aborted: boolean;
 }
 
-export type { ScriptSessionInfo };
-
-export interface ScriptRunContextInput {
+interface ScriptRunContextInput {
   targetSessionId?: string;
   targetLabel?: string;
   sessionInfo?: ScriptSessionInfo;
@@ -82,11 +81,6 @@ interface SessionQueue {
 export const scriptRuns = ref<ScriptRunRecord[]>([]);
 const runControls = new Map<string, ScriptRunJob>();
 const sessionQueues = new Map<string, SessionQueue>();
-
-function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message || error.name;
-  return String(error || i18n.global.t("scripts.errors.unknownError"));
-}
 
 export function isActiveRun(run: ScriptRunRecord): boolean {
   return run.status === SCRIPT_RUN_STATUS.QUEUED || isExecuting(run);
@@ -172,7 +166,11 @@ function drainSessionQueue(queue: SessionQueue): void {
         await executeScriptJob(job);
       } catch (error) {
         runnerLogger.error("run.unhandled.failure", error);
-        settleRun(job, SCRIPT_RUN_STATUS.ERROR, errorMessage(error));
+        settleRun(
+          job,
+          SCRIPT_RUN_STATUS.ERROR,
+          errorMessage(error, i18n.global.t("scripts.errors.unknownError")),
+        );
       }
     }
   })()
@@ -185,14 +183,6 @@ function drainSessionQueue(queue: SessionQueue): void {
         sessionQueues.delete(queue.sessionId);
       }
     });
-}
-
-// 在指定终端会话上执行脚本；返回运行记录（status 为 done/error/stopped）。
-export function runScript(
-  script: { id?: string; name?: string; code?: string } | null | undefined,
-  context?: ScriptRunContextInput | null,
-): Promise<ScriptRunRecord> {
-  return startScript(script, context).finished;
 }
 
 export function startScript(
@@ -305,7 +295,10 @@ async function executeScriptJob(job: ScriptRunJob): Promise<ScriptRunRecord> {
       await finish(SCRIPT_RUN_STATUS.STOPPED);
     } else {
       runnerLogger.warn("run.failed", error);
-      await finish(SCRIPT_RUN_STATUS.ERROR, errorMessage(error));
+      await finish(
+        SCRIPT_RUN_STATUS.ERROR,
+        errorMessage(error, i18n.global.t("scripts.errors.unknownError")),
+      );
     }
   }
   return run;

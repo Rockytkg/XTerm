@@ -16,19 +16,19 @@ interface TerminalEnvelope {
   payload?: unknown;
 }
 
-type TerminalHandler = (payload: unknown) => void;
+type TerminalHandler = (payload: any) => void;
 
-const topicSubscribers = new Map<string, Set<TerminalHandler>>();
+const topicSubscribers = new Map<string, readonly TerminalHandler[]>();
 let subscriberCount = 0;
 let stopBridge: Unsubscribe | null = null;
 
-// 单次 envelope 桥按 envelope.name 派发到 topic Map，避免每个订阅者各建一次过滤闭包。
+// 订阅变更时更新快照数组，高频输出/传输事件派发不复制监听者数组。
 function dispatchEnvelope(envelope: TerminalEnvelope | undefined): void {
   const name = envelope?.name;
   if (!name) return;
   const handlers = topicSubscribers.get(name);
   if (!handlers) return;
-  for (const handler of [...handlers]) {
+  for (const handler of handlers) {
     try {
       handler(envelope.payload);
     } catch (error) {
@@ -62,12 +62,8 @@ export function observeTerminalEvent<T = unknown>(
     return Promise.reject(new TypeError("terminalEventBus observer must be a function"));
   }
   const topicHandler: TerminalHandler = handler as TerminalHandler;
-  let handlers = topicSubscribers.get(type);
-  if (!handlers) {
-    handlers = new Set();
-    topicSubscribers.set(type, handlers);
-  }
-  handlers.add(topicHandler);
+  const current = topicSubscribers.get(type) ?? [];
+  topicSubscribers.set(type, [...current, topicHandler]);
   subscriberCount += 1;
   startBridgeIfNeeded();
 
@@ -76,9 +72,11 @@ export function observeTerminalEvent<T = unknown>(
     if (!active) return;
     active = false;
     subscriberCount -= 1;
-    const current = topicSubscribers.get(type);
-    current?.delete(topicHandler);
-    if (current && current.size === 0) topicSubscribers.delete(type);
+    const latest = topicSubscribers.get(type);
+    if (!latest) return;
+    const next = latest.filter((item) => item !== topicHandler);
+    if (next.length) topicSubscribers.set(type, next);
+    else topicSubscribers.delete(type);
     stopBridgeIfIdle();
   });
 }

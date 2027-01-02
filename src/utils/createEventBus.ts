@@ -1,44 +1,37 @@
-/**
- * 通用轻量事件总线。
- *
- * 与 Tauri 的 event bridge 解耦：仅负责同一线程内的订阅/派发，
- * 不处理跨 WebView/Rust 边界的事件传输。
- */
 type EventBusHandler = (payload: any) => void;
 
+// 订阅关系变动时才复制数组，emit 直接遍历快照：既无逐次派发分配，也保持派发中退订不影响本轮语义。
 export function createEventBus({
   logger,
 }: { logger?: { error?: (...args: unknown[]) => void } } = {}) {
-  const listeners = new Map<string, Set<EventBusHandler>>();
+  const listeners = new Map<string, readonly EventBusHandler[]>();
 
   function on(type: string, handler: EventBusHandler) {
-    const set = listeners.get(type) ?? new Set<EventBusHandler>();
-    set.add(handler);
-    listeners.set(type, set);
+    const current = listeners.get(type) ?? [];
+    listeners.set(type, [...current, handler]);
+    let active = true;
     return () => {
-      off(type, handler);
+      if (!active) return;
+      active = false;
+      const latest = listeners.get(type);
+      if (!latest) return;
+      const next = latest.filter((item) => item !== handler);
+      if (next.length) listeners.set(type, next);
+      else listeners.delete(type);
     };
   }
 
-  function off(type: string, handler: EventBusHandler) {
-    const set = listeners.get(type);
-    if (!set) return;
-    set.delete(handler);
-    if (set.size === 0) listeners.delete(type);
-  }
-
-  function emit(type: string, payload?: unknown) {
-    const set = listeners.get(type);
-    const listenerCount = set?.size ?? 0;
-    if (!listenerCount || !set) return 0;
-    for (const handler of [...set]) {
+  function emit(type: string, payload?: unknown): number {
+    const current = listeners.get(type);
+    if (!current?.length) return 0;
+    for (const handler of current) {
       try {
         handler(payload);
       } catch (error) {
         logger?.error?.("eventBus listener failed:", type, error);
       }
     }
-    return listenerCount;
+    return current.length;
   }
 
   return { emit, on };

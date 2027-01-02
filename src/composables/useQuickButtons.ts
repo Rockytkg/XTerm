@@ -4,8 +4,6 @@ import { createRuntimeId } from "../utils/runtimeIds.ts";
 import { createResourceList } from "../services/resourceList.ts";
 import { normalizeQuickButton } from "../utils/quickButtons.ts";
 
-export { DEFAULT_COLOR, normalizeQuickButton } from "../utils/quickButtons.ts";
-
 const quickButtonsLogger = createLogger("frontend.statusbar.quickButtons");
 
 const quickButtonsPersistence = createResourceList({

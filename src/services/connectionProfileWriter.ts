@@ -2,7 +2,7 @@ import { getConnection as getConnectionProfile, updateConnectionProfile } from "
 import { mergeConnectionProfileOptions } from "../utils/connectionProfileOptions.ts";
 import type { ConnectionListItemPatch, ConnectionProfile } from "../stores/connectionTypes.ts";
 
-export type ConnectionProfileMutator = (
+type ConnectionProfileMutator = (
   profile: ConnectionProfile,
 ) => ConnectionProfile | null | undefined | Promise<ConnectionProfile | null | undefined>;
 
@@ -13,7 +13,7 @@ export type ConnectionProfileWriter = ReturnType<typeof createConnectionProfileW
  * 避免侧边栏选项开关与凭证保存/免询问开关并发读改写互相覆盖。
  */
 export function createConnectionProfileWriter({
-  fetchProfile = async (id: string) => (await getConnectionProfile(id)) as ConnectionProfile | null,
+  fetchProfile = (id: string) => getConnectionProfile(id),
   saveProfile = async (id: string, profile: ConnectionProfile) => {
     await updateConnectionProfile(id, profile);
   },
@@ -96,7 +96,7 @@ export function createConnectionProfileWriter({
       async () => {
         const profile = await fetchProfile(id);
         if (!profile) throw new Error(`Connection '${id}' not found`);
-        const next = mergeConnectionProfileOptions(profile, patch) as ConnectionProfile;
+        const next = mergeConnectionProfileOptions(profile, patch);
         await saveProfile(id, next);
         return true;
       },

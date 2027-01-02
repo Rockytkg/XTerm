@@ -1,4 +1,4 @@
-export interface TerminalConnectionPresenterOptions {
+interface TerminalConnectionPresenterOptions {
   resetViewport?: () => void;
   getState?: () => { status?: string; phase?: string | null } | null | undefined;
   handleStatus?: (status: string, phase: string | null) => void;

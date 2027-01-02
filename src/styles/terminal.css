@@ -1,6 +1,6 @@
 @layer components {
   .terminal-workspace {
-    min-block-size: stretch;
+    min-block-size: 100%;
   }
 
   .terminal-surface {
@@ -86,7 +86,7 @@
   }
 
   .terminal-search-input {
-    inline-size: stretch;
+    inline-size: 100%;
     block-size: 30px;
     min-width: 0;
     border: 1px solid transparent;

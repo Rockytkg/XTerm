@@ -36,8 +36,8 @@ test("raw output trims bytes already covered by the cursor", () => {
 
   assert.equal(decision.kind, "raw");
   // 裁剪后直接携带字节，不再做 decode→encode 往返。
-  assert.deepEqual(decision.normalized.bytes, Uint8Array.from([67, 68]));
-  assert.equal(decision.normalized.endOffset, 14);
+  assert.deepEqual(decision.bytes, Uint8Array.from([67, 68]));
+  assert.equal(decision.endOffset, 14);
 });
 
 test("large raw output trimming decodes base64 exactly once", () => {
@@ -55,7 +55,7 @@ test("large raw output trimming decodes base64 exactly once", () => {
   );
 
   assert.equal(decision.kind, "raw");
-  const trimmed = decision.normalized.bytes!;
+  const trimmed = decision.bytes!;
   assert.equal(trimmed.length, bytes.length - 1);
   assert.equal(trimmed[0], 65);
   assert.equal(trimmed.at(-1), 65);
@@ -83,7 +83,7 @@ test("text replay trimming respects UTF-8 byte offsets without splitting code po
       outputState({ terminalOutputCursor: cursor }),
     );
     assert.equal(decision.kind, "text");
-    assert.equal(decision.normalized.data, expected);
+    assert.equal(decision.data, expected);
   }
 });
 
@@ -99,7 +99,6 @@ test("raw output without the required range is rejected", () => {
   );
 
   assert.equal(decision.kind, "ignore");
-  assert.equal(decision.normalized, null);
 });
 
 test("terminal output channel rejects control-plane payloads", () => {
@@ -110,7 +109,6 @@ test("terminal output channel rejects control-plane payloads", () => {
     );
 
     assert.equal(decision.kind, "ignore");
-    assert.equal(decision.normalized, null);
   }
 });
 
@@ -130,7 +128,6 @@ test("payloads from another session are rejected to protect the output cursor", 
   );
 
   assert.equal(decision.kind, "ignore");
-  assert.equal(decision.normalized, null);
 });
 
 test("closing channel tail output of the same session is still accepted", () => {
@@ -151,7 +148,7 @@ test("closing channel tail output of the same session is still accepted", () => 
   );
 
   assert.equal(decision.kind, "text");
-  assert.equal(decision.normalized.data, "bye");
+  assert.equal(decision.data, "bye");
 });
 
 test("raw output without trimming passes the base64 payload through unchanged", () => {
@@ -170,8 +167,8 @@ test("raw output without trimming passes the base64 payload through unchanged", 
 
   assert.equal(decision.kind, "raw");
   // trimBytes === 0 时不做 decode→encode 往返，输出与输入恒等。
-  assert.equal(decision.normalized.dataBase64, dataBase64);
-  assert.equal(decision.normalized.endOffset, 14);
+  assert.equal(decision.dataBase64, dataBase64);
+  assert.equal(decision.endOffset, 14);
 });
 
 test("raw output already fully covered by the cursor is ignored", () => {
@@ -188,7 +185,6 @@ test("raw output already fully covered by the cursor is ignored", () => {
   );
 
   assert.equal(decision.kind, "ignore");
-  assert.equal(decision.normalized, null);
 });
 
 test("streaming byte decoder preserves UTF-8 characters split across payloads", () => {

@@ -1,6 +1,6 @@
 import type { MaybeAsyncUnsubscribe, Unsubscribe } from "../services/nativeEvents.ts";
 
-export interface AsyncListenerLifecycleOptions {
+interface AsyncListenerLifecycleOptions {
   canAttach?: () => boolean;
   subscribe: () => MaybeAsyncUnsubscribe;
   onSubscribeError?: (error: unknown) => void;

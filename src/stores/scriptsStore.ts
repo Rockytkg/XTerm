@@ -33,7 +33,7 @@ export type ScriptItem = {
   updatedAt: number;
 };
 
-export type ScriptMetadataDraft = {
+type ScriptMetadataDraft = {
   name?: string;
   author?: string;
   homepage?: string;

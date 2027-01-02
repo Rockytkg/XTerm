@@ -8,7 +8,7 @@ const runRecordingRequest = createServiceRunner({
   module: "recording",
 });
 
-export interface RecordingFileDialogRequest {
+interface RecordingFileDialogRequest {
   defaultFileName?: string;
   title?: string;
   textFilesLabel?: string;
@@ -16,7 +16,7 @@ export interface RecordingFileDialogRequest {
   [key: string]: unknown;
 }
 
-export interface RecordingAppendRequest {
+interface RecordingAppendRequest {
   path: string;
   data: string;
 }

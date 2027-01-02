@@ -14,7 +14,7 @@ export interface LiteralMatcher {
   maxLength: number;
 }
 
-export interface LiteralMatchResult extends LiteralPatternMatch {
+interface LiteralMatchResult extends LiteralPatternMatch {
   index: number;
   groups: string[];
 }

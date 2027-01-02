@@ -9,7 +9,7 @@ import {
   CREDENTIAL_TYPE_CHANGE_ACTION,
 } from "../utils/credentialTypeChange.ts";
 import { CONNECTION_EVENT } from "./connectionStateMachine.ts";
-import type { ConnectionErrorInfo, ConnectionEvent } from "./connectionStateMachine.ts";
+import type { ConnectionEvent } from "./connectionStateMachine.ts";
 import { isCredentialPromptError } from "./sshCredentialPromptController.ts";
 import type {
   CredentialPromptContext,
@@ -48,7 +48,7 @@ type SshCredentialOverride = {
   passphrase?: string;
 };
 
-export type PrepareOpenOptionsInput = {
+type PrepareOpenOptionsInput = {
   sessionId?: string;
   sshCredential?: SshCredentialOverride | Record<string, unknown>;
   vncPassword?: string;
@@ -498,7 +498,7 @@ export function createSshConnectionFlow({
         });
         dispatchConnectionEvent(eventTargetForPrompt(prompt), {
           type: CONNECTION_EVENT.OPEN_FAILED,
-          payload: { error: (prompt.error ?? null) as ConnectionErrorInfo },
+          payload: { error: prompt.error },
         });
         return false;
       }
@@ -524,7 +524,7 @@ export function createSshConnectionFlow({
     pendingProvenCredentials.delete(eventTargetForPrompt(prompt));
     dispatchConnectionEvent(eventTargetForPrompt(prompt), {
       type: CONNECTION_EVENT.OPEN_FAILED,
-      payload: { error: (prompt.error ?? null) as ConnectionErrorInfo },
+      payload: { error: prompt.error },
     });
     return true;
   }

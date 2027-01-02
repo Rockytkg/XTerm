@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   SCRIPT_RUN_STATUS,
-  runScript,
+  startScript,
   scriptRuns,
   stopScript,
 } from "../src/services/scripting/scriptRunner.ts";
 import { publishTerminalOutput, registerScriptBridge } from "../src/services/scripting/bridges.ts";
 import { captureScriptConsole } from "./helpers/scriptConsoleCapture.ts";
+
+const runScript = (...args: Parameters<typeof startScript>) => startScript(...args).finished;
 
 const TARGET = "sandbox-session";
 
@@ -23,6 +25,10 @@ function createFakeBridge() {
     getScreenText: () => "",
     getBufferText() {
       return this.bufferText;
+    },
+    getBufferLines() {
+      const text = this.bufferText.replace(/\n+$/, "");
+      return text ? text.split("\n") : [];
     },
     notifyOutput(data: string) {
       for (const listener of [...listeners]) listener(data);

@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { utils, write } from "@stackline/xlsx";
+import {
+  highlightMarkdownCode,
+  highlightMarkdownCodeBlocks,
+} from "../src/components/sftp/markdownCodeHighlight.ts";
 
 interface WorkerStub {
   onmessage: ((event: { data: { file: Blob; kind: string } }) => Promise<void>) | null;
@@ -50,10 +54,15 @@ test("稀疏工作表在展开超大区域前停止", async () => {
 test("Markdown 代码高亮保留原文并转义 HTML", async () => {
   const code = 'const title = "<b>&amp;</b>";';
   const { html } = await convert("markdown", "```js\n" + code + "\n```");
-  assert.match(html, /class="tok-keyword">const/);
-  assert.match(html, /class="tok-string"/);
+  assert.match(html, /class="language-js"/);
   assert.ok(html.includes("&lt;b&gt;&amp;amp;&lt;/b&gt;"));
   assert.ok(!html.includes("<b>"));
+
+  const highlighted = await highlightMarkdownCode(code, "js");
+  assert.match(highlighted ?? "", /class="tok-keyword">const/);
+  assert.match(highlighted ?? "", /class="tok-string"/);
+  assert.ok(highlighted?.includes("&lt;b&gt;"));
+  assert.ok(!highlighted?.includes("<b>"));
 });
 
 test("Markdown 未知语言及超长代码块保留普通代码格式", async () => {
@@ -66,6 +75,18 @@ test("Markdown 未知语言及超长代码块保留普通代码格式", async ()
     assert.ok(!html.includes("<span"));
     assert.ok(!html.includes("<div>"));
   }
+
+  const oversized = {
+    getAttribute: () => "language-js",
+    textContent: "const x = 1;".repeat(10000),
+    innerHTML: "untouched",
+  };
+  const normal = { getAttribute: () => "language-js", textContent: "const ok = 1;", innerHTML: "" };
+  await highlightMarkdownCodeBlocks({
+    querySelectorAll: () => [oversized, normal],
+  } as unknown as DocumentFragment);
+  assert.equal(oversized.innerHTML, "untouched");
+  assert.match(normal.innerHTML, /tok-keyword/);
 });
 
 test("Markdown 行内、独立公式按顺序渲染，跳过行内代码和围栏", async () => {

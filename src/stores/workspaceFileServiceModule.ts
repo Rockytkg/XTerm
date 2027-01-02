@@ -1,4 +1,4 @@
-import { ref } from "vue";
+import { ref, shallowRef } from "vue";
 import {
   getFileServiceConfig,
   setFileServiceBindIp,
@@ -8,22 +8,15 @@ import {
   startFileService,
   stopFileService,
 } from "../services/fileService.ts";
+import type { FileServiceConfig } from "../services/fileService.ts";
 import { observeFileServiceConfig, observeFileTransfers } from "../events/fileServiceEventBus.ts";
+import type { FileServiceTransferEvent } from "../events/fileServiceEventBus.ts";
 import { createLogger } from "../utils/logger.ts";
 import { createConfigMutator } from "./configMutationRunner.ts";
 
 const logger = createLogger("frontend.workspace.file_service");
 
-export type FileServiceConfig = {
-  protocol: string;
-  bindIp: string;
-  port: number;
-  sharedDir: string;
-  username: string;
-  // 口令不明文持有：只记录后端是否已配置（新快照契约的 passwordSet）。
-  passwordSet: boolean;
-  running: boolean;
-};
+export type { FileServiceConfig } from "../services/fileService.ts";
 
 export type FileServiceTransfer = {
   id: string;
@@ -40,18 +33,7 @@ export type FileServiceTransfer = {
   speedBytesPerSec: number;
 };
 
-type TransferPayload = {
-  transferId?: string;
-  name?: string;
-  direction?: string;
-  peer?: string;
-  transferred?: number;
-  total?: number;
-  startedAtMs?: number;
-  updatedAtMs?: number;
-  done?: boolean;
-  error?: string;
-};
+type TransferPayload = FileServiceTransferEvent;
 
 function numeric(value: unknown, fallback = 0): number {
   const next = Number(value);
@@ -92,7 +74,7 @@ export function createWorkspaceFileServiceModule() {
     passwordSet: false,
     running: false,
   });
-  const fileServiceTransfers = ref<FileServiceTransfer[]>([]);
+  const fileServiceTransfers = shallowRef<FileServiceTransfer[]>([]);
 
   const { beginExternalUpdate, currentRevision, isStale, mutate } = createConfigMutator({
     applyConfig: applyFileServiceConfig,
@@ -135,34 +117,42 @@ export function createWorkspaceFileServiceModule() {
       bindIp: fileServiceConfig.value.bindIp,
       sharedDir: fileServiceConfig.value.sharedDir,
     };
-    return mutate(async () => (await startFileService(request)) as FileServiceConfig);
+    return mutate(() => startFileService(request));
   }
 
   function stopFileServiceServer() {
-    return mutate(async () => (await stopFileService()) as FileServiceConfig);
+    return mutate(() => stopFileService());
   }
 
   function updateFileServiceBindIp(bindIp: string) {
-    return mutate(async () => (await setFileServiceBindIp(bindIp)) as FileServiceConfig);
+    return mutate(() => setFileServiceBindIp(bindIp));
   }
 
   function updateFileServiceSharedDir(sharedDir: string) {
-    return mutate(async () => (await setFileServiceSharedDir(sharedDir)) as FileServiceConfig);
+    return mutate(() => setFileServiceSharedDir(sharedDir));
   }
 
   function updateFileServiceUsername(username: string) {
-    return mutate(async () => (await setFileServiceCredentials(username)) as FileServiceConfig);
+    return mutate(() => setFileServiceCredentials(username));
   }
 
   function updateFileServicePassword(password: string) {
     // file_service_set_password 直接返回 FileServicePublicConfig 快照（含 passwordSet），
     // 与其他配置写操作一样无需再拉取。
-    return mutate(async () => (await setFileServicePassword(password)) as FileServiceConfig);
+    return mutate(() => setFileServicePassword(password));
   }
 
   function applyTransfer(payload: TransferPayload | null | undefined) {
     if (!payload?.transferId) return;
-    const existing = fileServiceTransfers.value.find((item) => item.id === payload.transferId);
+    const current = fileServiceTransfers.value;
+    let index = -1;
+    for (let i = 0; i < current.length; i += 1) {
+      if (current[i]?.id === payload.transferId) {
+        index = i;
+        break;
+      }
+    }
+    const existing = index >= 0 ? current[index] : undefined;
     const updatedAtMs = numeric(payload.updatedAtMs, Date.now());
     if (existing) {
       const existingUpdatedAtMs = numeric(existing.updatedAtMs);
@@ -191,14 +181,13 @@ export function createWorkspaceFileServiceModule() {
       error: payload.error || "",
       ...metrics,
     };
-    const transfers = [...fileServiceTransfers.value];
-    const index = transfers.findIndex((item) => item.id === payload.transferId);
+    const transfers = [...current];
     if (index >= 0) {
-      transfers[index] = { ...transfers[index], ...next };
+      transfers[index] = next;
     } else {
       transfers.unshift(next);
     }
-    fileServiceTransfers.value = transfers.slice(0, 24);
+    fileServiceTransfers.value = transfers.length > 24 ? transfers.slice(0, 24) : transfers;
   }
 
   async function startObserving(): Promise<() => void> {

@@ -7,7 +7,11 @@ import { indentUnit } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { wordFallbackCompletion, wordFallbackSource } from "../src/utils/editorCompletions.ts";
 import { collectSyntaxDiagnostics } from "../src/utils/editorDiagnostics.ts";
-import { PLAIN_LANGUAGE_VALUE, resolveLanguageDescription } from "../src/utils/editorLanguages.ts";
+import {
+  PLAIN_LANGUAGE_VALUE,
+  matchEditorLanguage,
+  resolveLanguageDescription,
+} from "../src/utils/editorLanguages.ts";
 import { scriptCompletionSource } from "../src/services/scripting/scriptCompletions.ts";
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -67,6 +71,11 @@ test("syntax diagnostics report non-empty ranges for broken JSON and none for va
 
   const valid = EditorState.create({ doc: '{"a": [1, 2]}', extensions: [support] });
   assert.deepEqual(collectSyntaxDiagnostics(valid), []);
+});
+
+test("full language-data catalog is shared for markdown code highlighting", () => {
+  assert.equal(matchEditorLanguage("nginx")?.name, "Nginx");
+  assert.equal(matchEditorLanguage("brainfuck")?.name, "Brainfuck");
 });
 
 test("language resolution handles dotfiles, explicit overrides, and plain text", () => {

@@ -41,3 +41,8 @@ test("suffix slicing starts on a complete grapheme boundary", () => {
   assert.equal(sliceGraphemeSuffix("x👨‍👩‍👧‍👦y", 11), "y");
   assert.equal(sliceGraphemeSuffix("abc", 0), "");
 });
+
+test("suffix slicing handles clusters longer than the fast lookback window", () => {
+  const text = "ba" + "\u0301".repeat(200) + "c";
+  assert.equal(sliceGraphemeSuffix(text, 50), "c");
+});

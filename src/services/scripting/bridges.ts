@@ -6,23 +6,24 @@ export interface ScriptBridge {
   send(data: unknown): boolean;
   getScreenText(): string;
   getBufferText(): string;
+  getBufferLines(): string[];
   notifyOutput?(data: string): void;
   onOutput(listener: (data: string) => void): () => void;
 }
 
-export interface RecordingBridge {
+interface RecordingBridge {
   start(sessionId: string): Promise<string>;
   stop(sessionId: string): Promise<string>;
   isActive(sessionId: string): boolean;
 }
 
-export interface ScriptBaudRateResult {
+interface ScriptBaudRateResult {
   serialPort: string;
   baudRate: number;
   confirmed: boolean;
 }
 
-export interface SessionControlBridge {
+interface SessionControlBridge {
   redetectBaudRate(sessionId: string): Promise<ScriptBaudRateResult>;
 }
 

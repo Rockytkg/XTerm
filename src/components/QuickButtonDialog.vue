@@ -8,7 +8,8 @@ import { DialogClose, DialogDescription, DialogOverlay, DialogRoot, DialogTitle 
 import { Zap } from "@lucide/vue";
 import UiSelect from "./UiSelect.vue";
 import { useScriptsStore } from "../stores/scriptsStore.ts";
-import { DEFAULT_COLOR, useQuickButtons } from "../composables/useQuickButtons.ts";
+import { useQuickButtons } from "../composables/useQuickButtons.ts";
+import { DEFAULT_COLOR } from "../utils/quickButtons.ts";
 
 interface QuickButtonDraft {
   id?: string;

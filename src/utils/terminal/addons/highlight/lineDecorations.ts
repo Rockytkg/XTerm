@@ -7,7 +7,7 @@ interface CellSpan {
   width: number;
 }
 
-export interface LineMatch {
+interface LineMatch {
   index: number;
   length: number;
   rule: { foregroundColor?: string; backgroundColor?: string };

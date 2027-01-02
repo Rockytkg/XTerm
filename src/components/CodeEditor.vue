@@ -132,7 +132,12 @@ const cursorCount = ref(1);
 const selectionLength = ref(0);
 const lineCount = ref(1);
 const problemCount = ref(0);
-const detectedLanguage = computed(() => resolveLanguageDescription(props.path, "", props.content));
+function firstLineOf(content: string): string {
+  const lineEnd = content.search(/[\r\n]/);
+  return content.slice(0, lineEnd < 0 ? 256 : Math.min(lineEnd, 256));
+}
+const firstLine = shallowRef(firstLineOf(props.content));
+const detectedLanguage = computed(() => resolveLanguageDescription(props.path, "", firstLine.value));
 // "" 自动检测；PLAIN_LANGUAGE_VALUE 强制纯文本；其余为 language-data 语言名。
 const languageOverride = ref("");
 
@@ -322,6 +327,8 @@ function createEditorState(): EditorState {
       EditorView.updateListener.of((update) => {
         if (update.docChanged) {
           lastEmittedContent = update.state.doc.toString();
+          const header = firstLineOf(lastEmittedContent);
+          if (header !== firstLine.value) firstLine.value = header;
           if (!syncingExternalContent) emit("update:content", lastEmittedContent);
         }
         if (update.docChanged || update.selectionSet) syncStatus(update.state);
@@ -595,6 +602,7 @@ onBeforeUnmount(() => {
               <option
                 v-for="option in languageSelectOptions"
                 :key="option.value || 'auto'"
+                v-memo="[option]"
                 :value="option.value"
               >
                 {{ option.label }}

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createErrorReporter } from "../src/utils/errorReporter.ts";
+import { createErrorReporter, errorMessage } from "../src/utils/errorReporter.ts";
 
 test("repeated failures are counted separately for each component", () => {
   let time = 0;
@@ -73,4 +73,13 @@ test("clock rollback cannot silence repeated failures indefinitely", () => {
   time = 10;
   report("window", "failed");
   assert.equal(shown.length, 2);
+});
+
+test("errorMessage extracts readable messages without falling back to [object Object]", () => {
+  assert.equal(errorMessage(new Error("boom")), "boom");
+  assert.equal(errorMessage({ message: "ipc failed" }), "ipc failed");
+  assert.equal(errorMessage("plain"), "plain");
+  assert.equal(errorMessage(null, "未知错误"), "未知错误");
+  assert.equal(errorMessage(new Error("")), "Error");
+  assert.equal(errorMessage({}, "回退"), "回退");
 });

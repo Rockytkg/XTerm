@@ -3,7 +3,7 @@
  * 工厂在调用时同步执行，保证 IPC 请求立即发出（调用方可在同一 tick 断言请求已发起）。
  */
 
-export interface CachedPromiseAccessor<T> {
+interface CachedPromiseAccessor<T> {
   (): Promise<T>;
   clear(): void;
 }

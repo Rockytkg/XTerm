@@ -11,7 +11,7 @@ export interface SftpRemoteEntry {
   [key: string]: any;
 }
 
-export interface SftpListResult {
+interface SftpListResult {
   entries: SftpRemoteEntry[];
   parent: string | null;
   path: string;
@@ -42,14 +42,14 @@ export interface SftpBackendTransfer {
   [key: string]: any;
 }
 
-export interface SftpFileStat {
+interface SftpFileStat {
   size?: number;
   modified?: number;
   mime?: string;
   [key: string]: any;
 }
 
-export interface SftpPreviewHandle {
+interface SftpPreviewHandle {
   id: string;
   url?: string | null;
   [key: string]: any;

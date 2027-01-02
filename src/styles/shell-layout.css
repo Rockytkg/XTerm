@@ -3,8 +3,8 @@
     display: grid;
     grid-template-rows: var(--shell-titlebar-height) 1fr var(--shell-statusbar-height);
     grid-template-columns: minmax(0, 1fr);
-    inline-size: stretch;
-    block-size: stretch;
+    inline-size: 100%;
+    block-size: 100%;
     overflow: hidden;
     background: var(--bg-primary);
   }
@@ -117,7 +117,7 @@
     display: flex;
     align-items: center;
     gap: 2px;
-    block-size: stretch;
+    block-size: 100%;
     padding: 0;
   }
 
@@ -150,10 +150,10 @@
   .app-right-sidebar-shell {
     display: flex;
     flex: 1 1 auto;
-    inline-size: stretch;
+    inline-size: 100%;
     min-width: 0;
     min-height: 0;
-    block-size: stretch;
+    block-size: 100%;
     overflow: hidden;
     background: var(--bg-secondary);
   }

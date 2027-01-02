@@ -10,30 +10,43 @@ export const EMPTY_CONNECTION_CAPABILITIES = Object.freeze({
   rawOutput: false,
   serialBaudDetection: false,
   video: false,
-});
+} as const);
 
-export type ConnectionCapabilities = Record<keyof typeof EMPTY_CONNECTION_CAPABILITIES, boolean> &
-  Record<string, boolean>;
+export type ConnectionCapabilities = {
+  [K in keyof typeof EMPTY_CONNECTION_CAPABILITIES]: boolean;
+};
+
+export type ConnectionCapability = keyof ConnectionCapabilities;
 
 export function normalizeConnectionCapabilities(
-  capabilities?: Partial<ConnectionCapabilities> | null,
+  capabilities?: Partial<Record<ConnectionCapability, unknown>> | null,
 ): ConnectionCapabilities {
   return Object.freeze({
-    ...EMPTY_CONNECTION_CAPABILITIES,
-    ...(capabilities || {}),
+    shell: Boolean(capabilities?.shell),
+    exec: Boolean(capabilities?.exec),
+    subsystem: Boolean(capabilities?.subsystem),
+    sftp: Boolean(capabilities?.sftp),
+    metrics: Boolean(capabilities?.metrics),
+    resize: Boolean(capabilities?.resize),
+    encodingDetection: Boolean(capabilities?.encodingDetection),
+    serialSignals: Boolean(capabilities?.serialSignals),
+    rawOutput: Boolean(capabilities?.rawOutput),
+    serialBaudDetection: Boolean(capabilities?.serialBaudDetection),
+    video: Boolean(capabilities?.video),
   });
 }
 
 export function capabilitiesCan(
-  capabilities: Record<string, unknown> | null | undefined,
-  capability: string,
+  capabilities: Partial<Record<ConnectionCapability, unknown>> | null | undefined,
+  capability: ConnectionCapability,
 ): boolean {
-  return !!capabilities?.[capability];
+  return Boolean(capabilities?.[capability]);
 }
 
 export function connectionCan(
-  connection: { capabilities?: Record<string, unknown> | null } | null | undefined,
-  capability: string,
+  connection:
+    { capabilities?: Partial<Record<ConnectionCapability, unknown>> | null } | null | undefined,
+  capability: ConnectionCapability,
 ): boolean {
   return capabilitiesCan(connection?.capabilities, capability);
 }

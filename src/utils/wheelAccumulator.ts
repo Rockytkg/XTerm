@@ -6,7 +6,7 @@ const DEFAULT_LINE_HEIGHT_PX = 19;
 const DEFAULT_THRESHOLD_PX = 100;
 const DEFAULT_PAGE_HEIGHT_PX = 600;
 
-export interface WheelAccumulatorOptions {
+interface WheelAccumulatorOptions {
   send?: (direction: number, event: { deltaMode?: number; deltaY: number }) => unknown;
   lineHeightPx?: number;
   thresholdPx?: number;

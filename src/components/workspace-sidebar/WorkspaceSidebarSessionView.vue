@@ -10,7 +10,9 @@ import {
   setBackendRuntimeMetricsEnabled,
 } from "../../services/terminalSessions.ts";
 import { connectionCan } from "../../utils/connectionCapabilities.ts";
+import type { ConnectionListItemPatch } from "../../stores/connectionTypes.ts";
 import { createLogger } from "../../utils/logger.ts";
+import { errorMessage } from "../../utils/errorReporter.ts";
 import {
   isRdpProtocol,
   isSerialProtocol,
@@ -146,15 +148,14 @@ const scaleModeOptions = computed(() => {
   }));
 });
 
-function errorMessage(error: unknown): string {
-  const message = (error as { message?: unknown } | null | undefined)?.message;
-  return typeof message === "string" && message ? message : String(error);
-}
-
-async function persistProfileField(field: string, value: unknown): Promise<void> {
+async function persistProfileField<K extends keyof ConnectionListItemPatch>(
+  field: K,
+  value: ConnectionListItemPatch[K],
+): Promise<void> {
   if (!profileConnectionId.value) return;
   try {
-    await updateConnection(profileConnectionId.value, { [field]: value });
+    const patch: ConnectionListItemPatch = { [field]: value };
+    await updateConnection(profileConnectionId.value, patch);
   } catch (error) {
     logger.warn("sidebar-session.profile.persist.failed", error);
     showToast({

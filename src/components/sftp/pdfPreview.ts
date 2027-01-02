@@ -6,7 +6,7 @@ import "pdfjs-dist/web/pdf_viewer.css";
 GlobalWorkerOptions.workerSrc = workerSrc;
 const assetRoot = import.meta.env.DEV ? "/node_modules/pdfjs-dist" : "/pdfjs";
 
-export interface PdfFindMatches {
+interface PdfFindMatches {
   current: number;
   total: number | string;
 }

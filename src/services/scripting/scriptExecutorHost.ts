@@ -2,15 +2,18 @@ import { createLogger } from "../../utils/logger.ts";
 import { executeScript } from "./scriptExecutor.ts";
 import { deserializeScriptError, serializeScriptError } from "./scriptErrors.ts";
 import type { ScriptConsole } from "./scriptConsole.ts";
+import type { ScriptHostApi } from "./scriptApi.ts";
 
 const hostLogger = createLogger("frontend.scripting.host");
 
-export interface ScriptErrorPayload {
+interface ScriptErrorPayload {
   name?: string;
   message?: string;
   code?: string;
   capability?: string;
 }
+
+type WorkerResultPayload = { ok: true; value: unknown } | ({ ok: false } & ScriptErrorPayload);
 
 export type MainToWorkerMessage =
   | {
@@ -22,27 +25,16 @@ export type MainToWorkerMessage =
       blockedTemplate: string;
     }
   | { type: "pause"; paused: boolean }
-  | {
-      type: "result";
-      id: number;
-      ok: boolean;
-      value?: unknown;
-      name?: string;
-      message?: string;
-      code?: string;
-      capability?: string;
-    };
+  | ({ type: "result"; id: number } & WorkerResultPayload);
 
 export type WorkerToMainMessage =
   | { type: "call"; id: number; method: string; args: unknown[] }
   | { type: "done" }
   | ({ type: "error" } & ScriptErrorPayload);
 
-type WorkerResultPayload = Omit<Extract<MainToWorkerMessage, { type: "result" }>, "type" | "id">;
-
 export interface ScriptExecutorHostOptions {
   code: string;
-  api: object;
+  api: ScriptHostApi;
   run: { aborted: boolean };
   scriptConsole: ScriptConsole;
   scriptName?: string;
@@ -50,7 +42,7 @@ export interface ScriptExecutorHostOptions {
   formatBlockedMessage: (name: string) => string;
 }
 
-export interface ScriptExecutorHostHandle {
+interface ScriptExecutorHostHandle {
   finished: Promise<void>;
   setPaused: (paused: boolean) => void;
   dispose: () => void;
@@ -60,65 +52,43 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function isCallable(value: unknown): value is (...args: unknown[]) => unknown {
-  return typeof value === "function";
+function hasOptionalErrorFields(value: Record<string, unknown>): boolean {
+  return (
+    (value.name === undefined || typeof value.name === "string") &&
+    (value.message === undefined || typeof value.message === "string") &&
+    (value.code === undefined || typeof value.code === "string") &&
+    (value.capability === undefined || typeof value.capability === "string")
+  );
 }
 
-function optionalString(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
+// 消息来自本应用另一线程的同构发送端，校验通过即原样使用，避免每条 RPC 重建包装对象。
+export function isMainToWorkerMessage(value: unknown): value is MainToWorkerMessage {
+  if (!isRecord(value)) return false;
+  if (value.type === "pause") return typeof value.paused === "boolean";
+  if (value.type === "result") {
+    if (typeof value.id !== "number" || typeof value.ok !== "boolean") return false;
+    return value.ok || hasOptionalErrorFields(value);
+  }
+  if (value.type !== "start") return false;
+  return (
+    typeof value.code === "string" &&
+    Array.isArray(value.methods) &&
+    value.methods.every((method) => typeof method === "string") &&
+    isRecord(value.session) &&
+    typeof value.scriptName === "string" &&
+    typeof value.blockedTemplate === "string"
+  );
 }
 
-export function parseMainToWorkerMessage(value: unknown): MainToWorkerMessage | null {
-  if (!isRecord(value)) return null;
-  if (value.type === "pause") {
-    return { type: "pause", paused: value.paused === true };
+function isWorkerToMainMessage(value: unknown): value is WorkerToMainMessage {
+  if (!isRecord(value)) return false;
+  if (value.type === "call") {
+    return (
+      typeof value.id === "number" && typeof value.method === "string" && Array.isArray(value.args)
+    );
   }
-  if (value.type === "result" && typeof value.id === "number") {
-    return {
-      type: "result",
-      id: value.id,
-      ok: value.ok === true,
-      value: value.value,
-      name: optionalString(value.name),
-      message: optionalString(value.message),
-      code: optionalString(value.code),
-      capability: optionalString(value.capability),
-    };
-  }
-  if (value.type === "start" && typeof value.code === "string" && Array.isArray(value.methods)) {
-    return {
-      type: "start",
-      code: value.code,
-      methods: value.methods.filter((method): method is string => typeof method === "string"),
-      session: isRecord(value.session) ? value.session : {},
-      scriptName: optionalString(value.scriptName) ?? "",
-      blockedTemplate: optionalString(value.blockedTemplate) ?? "",
-    };
-  }
-  return null;
-}
-
-function parseWorkerToMainMessage(value: unknown): WorkerToMainMessage | null {
-  if (!isRecord(value)) return null;
-  if (value.type === "call" && typeof value.id === "number" && typeof value.method === "string") {
-    return {
-      type: "call",
-      id: value.id,
-      method: value.method,
-      args: Array.isArray(value.args) ? value.args : [],
-    };
-  }
-  if (value.type === "done") return { type: "done" };
-  if (value.type === "error") {
-    return {
-      type: "error",
-      name: optionalString(value.name),
-      message: optionalString(value.message),
-      code: optionalString(value.code),
-      capability: optionalString(value.capability),
-    };
-  }
-  return null;
+  if (value.type === "done") return true;
+  return value.type === "error" && hasOptionalErrorFields(value);
 }
 
 // 直连执行宿主只用于无 Worker 的 Node 测试环境；浏览器中不回退到主线程，
@@ -138,15 +108,11 @@ function createDirectHost({
     formatBlockedMessage,
     createApi: () => api,
   });
-  // 脚本侧零散异步的失败转发给主运行时，统一走 run 的失败路径。
   exec.failure.catch((error: unknown) => hostRuntime.fail(error));
   return { finished: exec.done, setPaused: exec.setPaused, dispose: exec.dispose };
 }
 
-// Worker 执行宿主：脚本主体在独立 Worker 线程运行，主线程仅通过 RPC 提供
-// xterm.* 能力。停止脚本 = worker.terminate()，可即时杀死死循环且不会波及
-// 界面；Worker 退出后其全部内存由 JS 引擎整体回收。脚本日志在 Worker 线程内
-// 直接打印到 Web 控制台，不经消息通道。
+// Worker 执行宿主：脚本主体在独立 Worker 线程运行，主线程仅通过 RPC 提供 xterm.* 能力。
 function createWorkerHost({
   code,
   api,
@@ -154,7 +120,13 @@ function createWorkerHost({
   formatBlockedMessage,
 }: ScriptExecutorHostOptions): ScriptExecutorHostHandle {
   const worker = new Worker(new URL("./scriptWorker.ts", import.meta.url), { type: "module" });
-  const apiMethods = api as Record<string, unknown>;
+  const apiMethods = new Map<string, (...args: unknown[]) => unknown>();
+  for (const [key, value] of Object.entries(api)) {
+    if (key !== "session" && typeof value === "function") {
+      apiMethods.set(key, value as (...args: unknown[]) => unknown);
+    }
+  }
+  const session = isRecord(api.session) ? api.session : {};
   let settled = false;
   let resolveFinished: (value?: void | PromiseLike<void>) => void = () => {};
   let rejectFinished: (reason?: unknown) => void = () => {};
@@ -165,9 +137,8 @@ function createWorkerHost({
 
   function respondResult(id: number, payload: WorkerResultPayload) {
     try {
-      worker.postMessage({ type: "result", id, ...payload });
+      worker.postMessage({ type: "result", id, ...payload } satisfies MainToWorkerMessage);
     } catch {
-      // 返回值无法结构化克隆（如出现函数句柄）时按调用失败回报，不让主线程抛错。
       try {
         worker.postMessage({
           type: "result",
@@ -175,7 +146,7 @@ function createWorkerHost({
           ok: false,
           name: "DataCloneError",
           message: "script api result is not serializable",
-        });
+        } satisfies MainToWorkerMessage);
       } catch {
         // Worker 已终止：结果无处可去，直接丢弃。
       }
@@ -183,15 +154,15 @@ function createWorkerHost({
   }
 
   worker.onmessage = (event: MessageEvent) => {
-    const message = parseWorkerToMainMessage(event.data);
-    if (!message) return;
+    const message: unknown = event.data;
+    if (!isWorkerToMainMessage(message)) return;
     if (message.type === "call") {
-      const fn = apiMethods[message.method];
-      if (!isCallable(fn)) {
+      const fn = apiMethods.get(message.method);
+      if (!fn) {
         respondResult(message.id, {
           ok: false,
           name: "Error",
-          message: `unknown script api: ${String(message.method)}`,
+          message: `unknown script api: ${message.method}`,
         });
         return;
       }
@@ -205,13 +176,9 @@ function createWorkerHost({
       return;
     }
     if (settled) return;
-    if (message.type === "done") {
-      settled = true;
-      resolveFinished();
-    } else if (message.type === "error") {
-      settled = true;
-      rejectFinished(deserializeScriptError(message));
-    }
+    settled = true;
+    if (message.type === "done") resolveFinished();
+    else rejectFinished(deserializeScriptError(message));
   };
 
   worker.onerror = (event) => {
@@ -224,10 +191,8 @@ function createWorkerHost({
     worker.postMessage({
       type: "start",
       code,
-      // 方法清单与静态会话数据随启动消息下发；Worker 侧据此生成 RPC 版 xterm 对象。
-      methods: Object.keys(apiMethods).filter((key) => key !== "session"),
-      session: isRecord(apiMethods.session) ? { ...apiMethods.session } : {},
-      // 脚本名随启动消息下发：Worker 线程内直接打印控制台日志时使用。
+      methods: [...apiMethods.keys()],
+      session: { ...session },
       scriptName: scriptName ?? "",
       blockedTemplate: formatBlockedMessage("{api}"),
     } satisfies MainToWorkerMessage);

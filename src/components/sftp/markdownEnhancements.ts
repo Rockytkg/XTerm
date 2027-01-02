@@ -11,7 +11,7 @@ const logger = createLogger("frontend.sftp.markdownPreview");
 
 type Translate = (key: string) => string;
 
-export interface EnhanceMarkdownOptions {
+interface EnhanceMarkdownOptions {
   t?: Translate;
   signal?: AbortSignal;
   loadImage?: (path: string) => string | null | undefined | Promise<string | null | undefined>;

@@ -21,6 +21,7 @@ import { createWorkspaceFileServiceModule } from "./workspaceFileServiceModule.t
 import { createWorkspaceConnectionCatalog } from "./workspaceConnectionCatalog.ts";
 import { createWorkspaceExternalSessionController } from "./workspaceExternalSessions.ts";
 import { createLogger } from "../utils/logger.ts";
+import { errorMessage } from "../utils/errorReporter.ts";
 import { normalizeOrder, sameOrder } from "../utils/listOrder.ts";
 import { i18n } from "../i18n/index.ts";
 import { showToast } from "../composables/useToasts.ts";
@@ -31,16 +32,11 @@ import type {
   SessionChannelLease,
   SessionFinalOutput,
   SessionInstance,
-  VncBridge,
 } from "./connectionTypes.ts";
 import type { ConnectionListItemPatch } from "./connectionTypes.ts";
 import type { CatalogConnection } from "./connectionTypes.ts";
 
 const logger = createLogger("frontend.workspace.store");
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 function notifyInitStepFailed(name: string, error: unknown) {
   // 初始化失败此前只写日志，用户看到的是半初始化界面；这里补一条 toast。
@@ -179,16 +175,25 @@ export const useWorkspaceStore = defineStore("workspace", () => {
 
   const profileWriter = createConnectionProfileWriter({
     refreshList: refreshConnectionList,
-    patchCatalog: (id, patch: ConnectionListItemPatch) =>
-      patchConnection(id, patch as Partial<CatalogConnection>),
+    patchCatalog: (id, patch: ConnectionListItemPatch) => patchConnection(id, patch),
   });
+
+  const projectionCache = new Map<
+    string,
+    { session: SessionInstance; connection: CatalogConnection; projected: ProjectedSession }
+  >();
+  let lastOpenSessions: ProjectedSession[] = [];
 
   function projectSession(id: string): ProjectedSession | null {
     const session = sessionInstances.get(id);
     if (!session) return null;
     const connection = getConnection(session.connectionId);
     if (!connection) return null;
-    return {
+    const cached = projectionCache.get(id);
+    if (cached && cached.session === session && cached.connection === connection) {
+      return cached.projected;
+    }
+    const projected: ProjectedSession = {
       ...connection,
       id,
       get sessionId() {
@@ -207,6 +212,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
         return deriveConnectionRuntimeStatus(sessionRegistry.getConnectionState(id).status);
       },
     };
+    projectionCache.set(id, { session, connection, projected });
+    return projected;
   }
 
   const openSessions = computed(() => {
@@ -215,6 +222,16 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       const projected = projectSession(session.id);
       if (projected) list.push(projected);
     }
+    for (const key of projectionCache.keys()) {
+      if (!sessionInstances.has(key)) projectionCache.delete(key);
+    }
+    if (
+      list.length === lastOpenSessions.length &&
+      list.every((item, index) => item === lastOpenSessions[index])
+    ) {
+      return lastOpenSessions;
+    }
+    lastOpenSessions = list;
     return list;
   });
 
@@ -349,10 +366,6 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     sessionRegistry.setSessionRdpBridge(frontendSessionId, bridge);
   }
 
-  function setSessionVncBridge(frontendSessionId: string, bridge: VncBridge | null) {
-    sessionRegistry.setSessionVncBridge(frontendSessionId, bridge);
-  }
-
   function updateSessionCapability(
     frontendSessionId: string,
     patch: Partial<ConnectionCapabilities>,
@@ -438,7 +451,6 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     selectTab,
     setSessionChannel,
     setSessionRdpBridge,
-    setSessionVncBridge,
     updateSessionCapability,
     markTerminalPresentationReady: terminalPresentationGate.ready,
     sessionRecordings,

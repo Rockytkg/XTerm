@@ -1,10 +1,10 @@
-export interface ScriptRuntimeConsole {
+interface ScriptRuntimeConsole {
   log: (...args: unknown[]) => void;
   warn: (...args: unknown[]) => void;
   error: (...args: unknown[]) => void;
 }
 
-export interface ScriptRuntimeRunState {
+interface ScriptRuntimeRunState {
   aborted?: boolean;
 }
 
@@ -24,7 +24,7 @@ interface RuntimeTimer {
 
 // await/then/catch 会消费子类 Promise 的 then；原生 Promise 的 await 则不会经过可覆写方法。
 // 利用这一差异，运行时只对脚本未消费的拒绝执行 fail，已捕获的 API 超时可以正常继续。
-export class ScriptTaskPromise<T = unknown> extends Promise<T> {
+class ScriptTaskPromise<T = unknown> extends Promise<T> {
   consumerHandled: boolean;
   tracker: TaskTracker | null;
 

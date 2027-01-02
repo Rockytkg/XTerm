@@ -18,6 +18,7 @@ import { useWorkspaceSidebar } from "./useWorkspaceSidebar.ts";
 import { useWorkspaceUiStore } from "../stores/workspaceUiStore.ts";
 import { createLogger } from "../utils/logger.ts";
 import { connectionCan } from "../utils/connectionCapabilities.ts";
+import type { ConnectionCapability } from "../utils/connectionCapabilities.ts";
 import { formatConnectionError } from "../services/ipc/errors.ts";
 import { openScriptRunPicker } from "../services/scripting/scriptRunPicker.ts";
 import { focusSessionInputSurface } from "../services/sessionFocusRegistry.ts";
@@ -26,7 +27,7 @@ interface ReadonlyValue<T> {
   readonly value: T;
 }
 
-export interface ActiveSessionSummary {
+interface ActiveSessionSummary {
   id?: string | null;
   connectionId?: string | null;
   baudRate?: string | null;
@@ -41,7 +42,7 @@ export interface WorkspaceShellPreferences extends Record<string, unknown> {
   sessionRecordingShortcut?: string;
 }
 
-export interface SessionRecordingSummary {
+interface SessionRecordingSummary {
   active?: boolean;
   path?: string;
 }
@@ -51,7 +52,7 @@ interface SerialRedetectOutcome {
   baudRate: number | string;
 }
 
-export interface WorkspaceShellControllerOptions {
+interface WorkspaceShellControllerOptions {
   activeConnection: ReadonlyValue<string>;
   activeConnectionInfo: ReadonlyValue<ActiveSessionSummary | null>;
   activeTab: ReadonlyValue<string>;
@@ -71,7 +72,7 @@ interface SidebarPanel {
   view: string;
   icon: Component;
   labelKey: string;
-  capability?: string;
+  capability?: ConnectionCapability;
   preference?: string;
   requiresSession?: boolean;
 }

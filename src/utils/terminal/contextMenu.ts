@@ -1,6 +1,6 @@
 import { createContextMenuItem } from "../contextMenu.ts";
 
-export interface TerminalContextMenuActions {
+interface TerminalContextMenuActions {
   t: (key: string) => string;
   hasSelection: boolean;
   canPaste: boolean;

@@ -132,7 +132,7 @@
   .highlight-settings-section {
     display: flex;
     flex-direction: column;
-    block-size: stretch;
+    block-size: 100%;
     overflow: hidden;
     border-bottom: none;
   }

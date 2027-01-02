@@ -30,7 +30,7 @@ test("行号忽略末尾换行，保留空白行并跨位数连续编号", () =>
   assert.equal(buildLineNumbers("\n"), "1");
 });
 
-test("代码高亮往返保留原文，HTML 片段与标签字符串不被当作标签过滤", async () => {
+test("代码文本往返保留原文，HTML 片段与标签字符串不被当作标签过滤", async () => {
   const code = [
     'const html = "<script>alert(1)</script><div class=\\"tok-key\\">&amp;</div>";',
     "/* 多行注释 <b> 不会被拆标签",

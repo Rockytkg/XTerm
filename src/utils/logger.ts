@@ -7,7 +7,7 @@ const LOG_LEVEL_PRIORITY = Object.freeze({
   debug: 3,
   trace: 4,
 });
-type LogLevel = keyof typeof LOG_LEVEL_PRIORITY;
+export type LogLevel = keyof typeof LOG_LEVEL_PRIORITY;
 
 const DEV_CONSOLE_ENABLED = import.meta.env?.DEV === true;
 const DEFAULT_LOG_LEVEL: LogLevel = DEV_CONSOLE_ENABLED ? "debug" : "error";
@@ -185,7 +185,7 @@ function consoleMethod(level: LogLevel): (...args: unknown[]) => void {
   return (console[level] || console.log).bind(console);
 }
 
-export class ScopedLogger {
+class ScopedLogger {
   scope: string;
   context: Record<string, unknown>;
 

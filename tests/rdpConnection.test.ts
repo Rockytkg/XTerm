@@ -3,7 +3,7 @@ import test from "node:test";
 import {
   CONNECTION_PROTOCOLS,
   isRdpProtocol,
-  requiresHostKeyVerification,
+  isSshProtocol,
   requiresPasswordCredential,
   supportsSavedCredential,
 } from "../src/utils/connectionProtocols.ts";
@@ -20,7 +20,7 @@ test("rdp is a first-class password-only protocol", () => {
   assert.equal(isRdpProtocol("vnc"), false);
   assert.equal(requiresPasswordCredential("rdp"), true);
   assert.equal(supportsSavedCredential("rdp"), true);
-  assert.equal(requiresHostKeyVerification("rdp"), false);
+  assert.equal(isSshProtocol("rdp"), false);
 });
 
 test("rdp protocol draft carries display defaults", () => {

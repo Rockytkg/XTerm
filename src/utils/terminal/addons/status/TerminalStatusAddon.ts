@@ -4,7 +4,7 @@ import { getTerminalTextWidth } from "../../unicodeWidth.ts";
 import {
   isSerialProtocol,
   isTelnetProtocol,
-  requiresHostKeyVerification,
+  isSshProtocol,
   terminalTargetLine,
 } from "../../../connectionProtocols.ts";
 
@@ -303,7 +303,7 @@ export class TerminalStatusAddon implements ITerminalAddon {
   }
 
   _connectingTitle(connection: Record<string, any>): string {
-    if (requiresHostKeyVerification(connection.protocol)) {
+    if (isSshProtocol(connection.protocol)) {
       return this._t("terminal.connectionConnectingSsh");
     }
     if (isTelnetProtocol(connection.protocol))

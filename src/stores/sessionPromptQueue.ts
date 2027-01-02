@@ -1,7 +1,7 @@
 import { ref } from "vue";
 import type { Ref } from "vue";
 
-export type SessionPromptIdentity = {
+type SessionPromptIdentity = {
   connectionId: string;
   sessionId?: string;
 };

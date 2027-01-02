@@ -35,10 +35,7 @@ type RecordingState = {
   recordingNormalizer: ReturnType<typeof createTerminalRecordingNormalizer>;
 };
 
-export type SessionRecordingSnapshot = Pick<
-  RecordingState,
-  "active" | "path" | "error" | "startedAt"
->;
+type SessionRecordingSnapshot = Pick<RecordingState, "active" | "path" | "error" | "startedAt">;
 
 function createBlankRecording(): RecordingState {
   return {

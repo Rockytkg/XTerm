@@ -7,24 +7,14 @@ import {
   stopProxy,
   updateProxyPort,
 } from "../services/proxy.ts";
+import type { ProxyConfig, ProxyStats } from "../services/proxy.ts";
 import { observeProxyStats } from "../events/proxyEventBus.ts";
 import { createLogger } from "../utils/logger.ts";
 import { createConfigMutator } from "./configMutationRunner.ts";
 
 const logger = createLogger("frontend.workspace.proxy");
 
-export type ProxyConfig = {
-  bindIp: string;
-  port: number;
-  running: boolean;
-};
-
-export type ProxyStats = {
-  uploadBytesTotal: number;
-  downloadBytesTotal: number;
-  uploadBytesPerSec: number;
-  downloadBytesPerSec: number;
-};
+export type { ProxyConfig, ProxyStats } from "../services/proxy.ts";
 
 /**
  * 代理模块：自持响应式配置与统计状态，管理代理控制。
@@ -71,45 +61,64 @@ export function createWorkspaceProxyModule() {
   }
 
   function applyProxyConfig(config: Partial<ProxyConfig> | null | undefined): ProxyConfig {
-    proxyConfig.value = {
-      bindIp: config?.bindIp || proxyConfig.value.bindIp,
-      port: config?.port ?? proxyConfig.value.port,
+    const current = proxyConfig.value;
+    const next: ProxyConfig = {
+      bindIp: config?.bindIp || current.bindIp,
+      port: config?.port ?? current.port,
       running: config?.running === true,
     };
-    return proxyConfig.value;
+    if (
+      next.bindIp === current.bindIp &&
+      next.port === current.port &&
+      next.running === current.running
+    ) {
+      return current;
+    }
+    proxyConfig.value = next;
+    return next;
   }
 
   function applyProxyStats(stats: Partial<ProxyStats> | null | undefined): ProxyStats {
-    proxyStats.value = {
+    const current = proxyStats.value;
+    const next: ProxyStats = {
       uploadBytesTotal: Number(stats?.uploadBytesTotal) || 0,
       downloadBytesTotal: Number(stats?.downloadBytesTotal) || 0,
       uploadBytesPerSec: Number(stats?.uploadBytesPerSec) || 0,
       downloadBytesPerSec: Number(stats?.downloadBytesPerSec) || 0,
     };
-    return proxyStats.value;
+    if (
+      next.uploadBytesTotal === current.uploadBytesTotal &&
+      next.downloadBytesTotal === current.downloadBytesTotal &&
+      next.uploadBytesPerSec === current.uploadBytesPerSec &&
+      next.downloadBytesPerSec === current.downloadBytesPerSec
+    ) {
+      return current;
+    }
+    proxyStats.value = next;
+    return next;
   }
 
   function startProxyServer(
     port: number = proxyConfig.value.port,
     bindIp: string = proxyConfig.value.bindIp,
   ) {
-    return mutate(async () => (await startProxy(port, bindIp)) as ProxyConfig);
+    return mutate(() => startProxy(port, bindIp));
   }
 
   function stopProxyServer() {
-    return mutate(async () => (await stopProxy()) as ProxyConfig);
+    return mutate(() => stopProxy());
   }
 
   function updateProxyServerPort(port: number) {
-    return mutate(async () => (await updateProxyPort(port)) as ProxyConfig);
+    return mutate(() => updateProxyPort(port));
   }
 
   function updateProxyServerBindIp(bindIp: string) {
-    return mutate(async () => (await setProxyBindIp(bindIp)) as ProxyConfig);
+    return mutate(() => setProxyBindIp(bindIp));
   }
 
   async function startObserving(): Promise<() => void> {
-    return observeProxyStats((payload: Partial<ProxyConfig & ProxyStats> | null | undefined) => {
+    return observeProxyStats((payload) => {
       if (!payload || !beginExternalUpdate()) return;
       applyProxyStats(payload);
       applyProxyConfig(payload);

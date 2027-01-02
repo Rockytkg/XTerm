@@ -8,7 +8,7 @@ export interface Credential {
   credType: string;
 }
 
-export interface CredentialInput {
+interface CredentialInput {
   id?: string;
   name?: string;
   credType?: string;
@@ -29,7 +29,7 @@ const runCredentialRequest = createServiceRunner({
   module: "credentials",
 });
 
-const loadCredentialsSingleFlight = createSingleFlight<Credential[]>(() =>
+export const loadCredentials = createSingleFlight<Credential[]>(() =>
   runCredentialRequest<Credential[]>("credentials_list", undefined, {
     action: "credentials.list",
     level: "debug",
@@ -37,21 +37,13 @@ const loadCredentialsSingleFlight = createSingleFlight<Credential[]>(() =>
   }).then((value) => (Array.isArray(value) ? value : [])),
 );
 
-const loadCredentialUsagesSingleFlight = createSingleFlight<CredentialUsage[]>(() =>
+export const loadCredentialUsages = createSingleFlight<CredentialUsage[]>(() =>
   runCredentialRequest<CredentialUsage[]>("credentials_usages", undefined, {
     action: "credentials.usages",
     level: "debug",
     successLevel: "debug",
   }).then((value) => (Array.isArray(value) ? value : [])),
 );
-
-export function loadCredentials(): Promise<Credential[]> {
-  return loadCredentialsSingleFlight();
-}
-
-export function loadCredentialUsages(): Promise<CredentialUsage[]> {
-  return loadCredentialUsagesSingleFlight();
-}
 
 function credentialContext(credential?: CredentialInput) {
   return {

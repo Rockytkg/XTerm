@@ -3,7 +3,7 @@ import test from "node:test";
 import {
   CONNECTION_PROTOCOLS,
   isVncProtocol,
-  requiresHostKeyVerification,
+  isSshProtocol,
   requiresPasswordCredential,
   supportsSavedCredential,
 } from "../src/utils/connectionProtocols.ts";
@@ -20,7 +20,7 @@ test("vnc is a first-class password-only protocol", () => {
   assert.equal(isVncProtocol("ssh"), false);
   assert.equal(requiresPasswordCredential("vnc"), true);
   assert.equal(supportsSavedCredential("vnc"), true);
-  assert.equal(requiresHostKeyVerification("vnc"), false);
+  assert.equal(isSshProtocol("vnc"), false);
 });
 
 test("vnc protocol draft carries display defaults", () => {

@@ -13,9 +13,9 @@ import {
 } from "./scriptErrors.ts";
 import type { ScriptRuntime } from "./scriptRuntime.ts";
 
-export type ScriptPattern = string | RegExp;
+type ScriptPattern = string | RegExp;
 
-export interface ScriptWaitOptions {
+interface ScriptWaitOptions {
   timeout?: number | string | null;
   timeoutMs?: number | string | null;
   message?: string;
@@ -23,14 +23,14 @@ export interface ScriptWaitOptions {
   retryInput?: string | null;
 }
 
-export interface ScriptRunCommandOptions extends ScriptWaitOptions {
+interface ScriptRunCommandOptions extends ScriptWaitOptions {
   prompt?: ScriptPattern;
   more?: ScriptPattern;
   moreInput?: string;
   maxPages?: number;
 }
 
-export interface ScriptPromptOptions {
+interface ScriptPromptOptions {
   message?: string;
   title?: string;
   defaultValue?: unknown;
@@ -42,7 +42,7 @@ export interface ScriptPromptOptions {
   fields?: unknown[];
 }
 
-export interface ScriptFileOptions {
+interface ScriptFileOptions {
   title?: string;
   fileName?: string;
 }
@@ -56,19 +56,19 @@ export interface ScriptSessionInfo {
   capabilities?: Record<string, unknown> | null;
 }
 
-export interface ScriptContext {
+interface ScriptContext {
   targetSessionId: string;
   targetLabel?: string;
   sessionInfo?: ScriptSessionInfo | null;
 }
 
-export interface ScriptRunInfo {
+interface ScriptRunInfo {
   runId: string;
   scriptName?: string;
   aborted?: boolean;
 }
 
-export interface ScriptApiLifecycle {
+interface ScriptApiLifecycle {
   cleanups: Array<() => unknown>;
   failPending: (() => void) | null;
   failRuntime?: ((error: unknown) => void) | null;
@@ -76,27 +76,27 @@ export interface ScriptApiLifecycle {
   setPaused?: (paused: boolean) => void;
 }
 
-export interface ScriptExpectResult {
+interface ScriptExpectResult {
   text: string;
   groups: (string | undefined)[];
   before: string;
 }
 
-export interface ScriptExpectAnyResult extends ScriptExpectResult {
+interface ScriptExpectAnyResult extends ScriptExpectResult {
   index: number;
 }
 
-export interface ScriptCommandResult extends ScriptExpectResult {
+interface ScriptCommandResult extends ScriptExpectResult {
   output: string;
   pages: number;
 }
 
-export interface ScriptBufferSearchResult {
+interface ScriptBufferSearchResult {
   count: number;
   matches: Array<{ line: number; text: string }>;
 }
 
-export interface ScriptSessionSnapshot {
+interface ScriptSessionSnapshot {
   readonly id: string;
   readonly label?: string;
   readonly protocol: string;
@@ -159,10 +159,6 @@ export interface ScriptHostApi {
   requireCapability: (capability: string) => Promise<boolean>;
 }
 
-export function stripAnsi(data: unknown): string {
-  return createOutputFilter()(data);
-}
-
 const MAX_OUTPUT_BUFFER_CHARS = 128 * 1024;
 // searchBuffer 最多带回的匹配行数（count 仍为总数），避免巨型缓冲区撑爆运行记录。
 const MAX_BUFFER_SEARCH_MATCHES = 100;
@@ -196,8 +192,7 @@ function matchPattern(
     return index < 0 ? null : { index, text: pattern, groups: [] };
   }
   if (pattern instanceof RegExp) {
-    // waiter 注册时已归一化（normalizeRegExp 去掉 g/y），这里直接 exec，
-    // 避免每个输出 chunk 都重新 new RegExp。
+    // 正则需保留完整上下文以支持跨块与锚点匹配；注册时已去掉 g/y，直接复用实例。
     const match = pattern.exec(buffer);
     return match ? { index: match.index, text: match[0], groups: match.slice(1) } : null;
   }
@@ -217,7 +212,7 @@ function matchEarliest(
     : null;
   patterns.forEach((pattern, patternIndex) => {
     if (typeof pattern === "string" && literalMatcher) return;
-    const match = matchPattern(buffer, pattern, apiName);
+    const match = matchPattern(buffer, pattern, apiName, start);
     if (
       match &&
       (!best ||
@@ -754,23 +749,17 @@ export function createScriptApi({
     const regex = pattern instanceof RegExp ? normalizeRegExp(pattern) : null;
     const literal = typeof pattern === "string" ? pattern : "";
     const matches: Array<{ line: number; text: string }> = [];
-    const buffer: string = bridge.getBufferText();
+    const lines = bridge.getBufferLines();
+    const lineCount = Math.max(1, lines.length);
     let count = 0;
-    let lineStart = 0;
-    let lineNumber = 1;
-    while (lineStart <= buffer.length) {
-      const newlineIndex = buffer.indexOf("\n", lineStart);
-      const lineEnd = newlineIndex < 0 ? buffer.length : newlineIndex;
-      const text = buffer.slice(lineStart, lineEnd);
+    for (let index = 0; index < lineCount; index += 1) {
+      const text = lines[index] ?? "";
       if (regex ? regex.test(text) : text.includes(literal)) {
         count += 1;
         if (matches.length < MAX_BUFFER_SEARCH_MATCHES) {
-          matches.push({ line: lineNumber, text });
+          matches.push({ line: index + 1, text });
         }
       }
-      if (newlineIndex < 0) break;
-      lineStart = newlineIndex + 1;
-      lineNumber += 1;
     }
     return { count, matches };
   }

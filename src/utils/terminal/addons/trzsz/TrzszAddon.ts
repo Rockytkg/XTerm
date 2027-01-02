@@ -15,7 +15,7 @@ const DEFAULT_TRZSZ_MESSAGES: TrzszMessages = Object.freeze({
   formatSavedFiles,
 });
 
-export interface TrzszAddonOptions {
+interface TrzszAddonOptions {
   getSessionContext: () => Record<string, any> | null | undefined;
   restoreFocus?: () => void;
   sendText: (data: string) => unknown;

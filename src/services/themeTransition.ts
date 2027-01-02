@@ -23,7 +23,7 @@ interface ThemeTransitionRoot {
   };
 }
 
-export interface ThemeTransitionRunnerOptions {
+interface ThemeTransitionRunnerOptions {
   getRoot?: () => ThemeTransitionRoot | null | undefined;
   applyTheme: () => void;
   getSignature: () => unknown;

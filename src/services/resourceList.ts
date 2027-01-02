@@ -4,7 +4,7 @@ import { createSingleFlight } from "./ipc/singleFlight.ts";
 
 const PERSIST_DEBOUNCE_MS = 300;
 
-export interface ResourceListOptions<T> {
+interface ResourceListOptions<T> {
   resource: string;
   normalize: (item: any) => T | null | undefined | false;
   onLoadError?: (error: unknown) => void;

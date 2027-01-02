@@ -32,7 +32,7 @@ function createAddon(options = {}) {
   });
 }
 
-// 写入经 writeLock 微任务链推进：先让出事件循环让 write 调用落位。
+// 写入在微任务合批后进入 xterm：让出一个宏任务确保 write 与解析回调推进。
 function settleWrites() {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
@@ -48,17 +48,16 @@ test("output queued before the terminal is activated is dropped", async () => {
   assert.deepEqual(terminal.writes, []);
 });
 
-test("queued output is written through immediately without any scheduler", async () => {
+test("same-turn output is coalesced into one microtask write without timers", async () => {
   const terminal = createTerminal();
   const addon = createAddon();
   addon.activate(terminal as unknown as Terminal);
 
-  // 数据通路无定时器/RAF 等待：queue 返回后缓冲区即刻排空进入写入链。
   addon.queue("first");
   addon.queue(" second");
   await addon.waitForFlush();
 
-  assert.deepEqual(terminal.writes, ["first", " second"]);
+  assert.deepEqual(terminal.writes, ["first second"]);
 });
 
 test("rapid sequential batches preserve order", async () => {
@@ -262,3 +261,17 @@ for (const serial of [false, true]) {
     assert.equal(replies.at(-1), "\x1b[?25;2$y");
   });
 }
+
+test("drop discards same-turn queued batches before microtask drain", async () => {
+  const terminal = createTerminal();
+  const addon = createAddon();
+  addon.activate(terminal as unknown as Terminal);
+
+  addon.queue("stale-1");
+  addon.queue("stale-2");
+  addon.drop();
+  addon.queue("fresh");
+  await addon.waitForFlush();
+
+  assert.equal(terminal.writes.join(""), "fresh");
+});

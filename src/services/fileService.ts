@@ -8,14 +8,25 @@ const runFileServiceRequest = createServiceRunner({
   module: "file_service",
 });
 
-export interface FileServiceStartOptions {
+export interface FileServiceConfig {
+  protocol: string;
+  bindIp: string;
+  port: number;
+  sharedDir: string;
+  username: string;
+  // 口令不明文持有：只记录后端是否已配置（新快照契约的 passwordSet）。
+  passwordSet: boolean;
+  running: boolean;
+}
+
+interface FileServiceStartOptions {
   protocol: string;
   bindIp: string;
   sharedDir?: string;
 }
 
-export function getFileServiceConfig(): Promise<Record<string, any>> {
-  return runFileServiceRequest("get_config", undefined, {
+export function getFileServiceConfig(): Promise<FileServiceConfig> {
+  return runFileServiceRequest<FileServiceConfig>("get_config", undefined, {
     action: "file_service.config.get",
     level: "debug",
     successLevel: "debug",
@@ -38,8 +49,8 @@ export function startFileService({
   protocol,
   bindIp,
   sharedDir,
-}: FileServiceStartOptions): Promise<unknown> {
-  return runFileServiceRequest(
+}: FileServiceStartOptions): Promise<FileServiceConfig> {
+  return runFileServiceRequest<FileServiceConfig>(
     "start_file_service",
     { protocol, bindIp, sharedDir },
     {
@@ -50,16 +61,16 @@ export function startFileService({
   );
 }
 
-export function stopFileService(): Promise<unknown> {
-  return runFileServiceRequest("stop", undefined, {
+export function stopFileService(): Promise<FileServiceConfig> {
+  return runFileServiceRequest<FileServiceConfig>("stop", undefined, {
     action: "file_service.stop",
     level: "warn",
     successLevel: "info",
   });
 }
 
-export function setFileServiceBindIp(bindIp: string): Promise<unknown> {
-  return runFileServiceRequest(
+export function setFileServiceBindIp(bindIp: string): Promise<FileServiceConfig> {
+  return runFileServiceRequest<FileServiceConfig>(
     "set_bind_ip",
     { bindIp },
     {
@@ -70,8 +81,8 @@ export function setFileServiceBindIp(bindIp: string): Promise<unknown> {
   );
 }
 
-export function setFileServiceSharedDir(sharedDir: string): Promise<unknown> {
-  return runFileServiceRequest(
+export function setFileServiceSharedDir(sharedDir: string): Promise<FileServiceConfig> {
+  return runFileServiceRequest<FileServiceConfig>(
     "set_shared_dir",
     { sharedDir },
     {
@@ -81,8 +92,8 @@ export function setFileServiceSharedDir(sharedDir: string): Promise<unknown> {
   );
 }
 
-export function setFileServiceCredentials(username: string): Promise<unknown> {
-  return runFileServiceRequest(
+export function setFileServiceCredentials(username: string): Promise<FileServiceConfig> {
+  return runFileServiceRequest<FileServiceConfig>(
     "set_credentials",
     { username },
     {
@@ -92,8 +103,8 @@ export function setFileServiceCredentials(username: string): Promise<unknown> {
   );
 }
 
-export function setFileServicePassword(password: string): Promise<unknown> {
-  return runFileServiceRequest(
+export function setFileServicePassword(password: string): Promise<FileServiceConfig> {
+  return runFileServiceRequest<FileServiceConfig>(
     "file_service_set_password",
     { password },
     {

@@ -6,7 +6,7 @@ import type { ProjectedSession } from "../../stores/connectionTypes.ts";
 import { connectionCan } from "../../utils/connectionCapabilities.ts";
 import type { HighlightRuleInput } from "../../utils/terminal/highlightRules.ts";
 
-export interface TerminalHighlightScheme {
+interface TerminalHighlightScheme {
   id?: string;
   name?: string;
   themes?: string[];
@@ -46,7 +46,7 @@ export interface TerminalPanelOptionValues {
   terminalHighlightSchemes: TerminalHighlightScheme[];
 }
 
-export interface UseWorkspaceDecksOptions {
+interface UseWorkspaceDecksOptions {
   activeConnectionInfo: Readonly<Ref<ProjectedSession | null>>;
   activeTab: Readonly<Ref<string>>;
   isDark: Readonly<Ref<boolean>>;

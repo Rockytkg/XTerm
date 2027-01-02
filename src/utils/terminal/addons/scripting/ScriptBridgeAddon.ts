@@ -8,7 +8,7 @@ import type { ITerminalAddon, Terminal } from "@xterm/xterm";
 //   脚本侧的 waitFor/read 通过 onOutput 订阅。
 export class ScriptBridgeAddon implements ITerminalAddon {
   _terminal: Terminal | null = null;
-  _outputListeners = new Set<(data: string) => void>();
+  _outputListeners: ReadonlyArray<(data: string) => void> = [];
 
   activate(terminal: Terminal) {
     this._terminal = terminal;
@@ -16,7 +16,7 @@ export class ScriptBridgeAddon implements ITerminalAddon {
 
   dispose() {
     this._terminal = null;
-    this._outputListeners.clear();
+    this._outputListeners = [];
   }
 
   send(data: unknown): boolean {
@@ -47,26 +47,32 @@ export class ScriptBridgeAddon implements ITerminalAddon {
     ).join("\n");
   }
 
-  // 整个缓冲区（滚动回退 + 当前屏幕）：右trim 每行并丢弃尾部空行，
-  // 供脚本导出/检索终端既有内容。
-  getBufferText() {
+  getBufferLines(): string[] {
     const buffer = this._terminal?.buffer?.active;
-    if (!this._terminal || !buffer) return "";
+    if (!this._terminal || !buffer) return [];
     const lines = this._readBufferLines(0, buffer.length, true);
     while (lines.length && !lines[lines.length - 1]) lines.pop();
-    return lines.join("\n");
+    return lines;
+  }
+
+  // 整个缓冲区（滚动回退 + 当前屏幕）：右 trim 每行并丢弃尾部空行。
+  getBufferText() {
+    return this.getBufferLines().join("\n");
   }
 
   notifyOutput(data: string) {
-    if (!data || !this._outputListeners.size) return;
-    for (const listener of [...this._outputListeners]) listener(data);
+    if (!data || !this._outputListeners.length) return;
+    for (const listener of this._outputListeners) listener(data);
   }
 
   onOutput(listener: (data: string) => void) {
     if (typeof listener !== "function") return () => {};
-    this._outputListeners.add(listener);
+    this._outputListeners = [...this._outputListeners, listener];
+    let active = true;
     return () => {
-      this._outputListeners.delete(listener);
+      if (!active) return;
+      active = false;
+      this._outputListeners = this._outputListeners.filter((item) => item !== listener);
     };
   }
 }

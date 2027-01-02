@@ -1,5 +1,5 @@
 import { TELNET_ENTER_SENDS } from "../terminalSessionOptions.ts";
-import { isSerialProtocol, isTelnetProtocol } from "../connectionProtocols.ts";
+import { normalizeConnectionProtocol } from "../connectionProtocols.ts";
 import { bytesToBase64 } from "../base64.ts";
 import { stringToBytes } from "./addons/trzsz/bytes.ts";
 
@@ -37,14 +37,14 @@ export function resolveTerminalEnterInput(
 function sessionNewlineEncoding(
   connection: { protocol?: unknown; telnetEnterSends?: string } | null | undefined,
 ): string | null {
-  const protocol = connection?.protocol;
-  if (isTelnetProtocol(protocol)) {
-    return connection?.telnetEnterSends === TELNET_ENTER_SENDS.CRLF ? null : TELNET_CR_NUL;
+  switch (normalizeConnectionProtocol(connection?.protocol)) {
+    case "telnet":
+      return connection?.telnetEnterSends === TELNET_ENTER_SENDS.CRLF ? null : TELNET_CR_NUL;
+    case "serial":
+      return SERIAL_CR;
+    default:
+      return null;
   }
-  if (isSerialProtocol(protocol)) {
-    return SERIAL_CR;
-  }
-  return null;
 }
 
 // 换行的三种写法（CR LF / 孤 CR / 孤 LF）与已是 CR NUL 的输入统一折叠；

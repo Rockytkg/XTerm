@@ -1,6 +1,6 @@
 import { invokeIpc } from "./ipc/core.ts";
 
-export interface HighlightSchemeInput {
+interface HighlightSchemeInput {
   name: string;
   rules: unknown[];
 }

@@ -196,7 +196,10 @@ export class LocalTrzszFilter {
   }
 
   async uploadPaths(paths: unknown) {
-    return this._beginDragUpload(() => parseDragPaths(paths));
+    const validPaths = Array.isArray(paths)
+      ? paths.filter((path): path is string => typeof path === "string")
+      : [];
+    return this._beginDragUpload(() => parseDragPaths(validPaths));
   }
 
   async _beginDragUpload(parseFiles: () => Promise<TrzszFileReader[]>): Promise<boolean | void> {

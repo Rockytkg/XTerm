@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   SCRIPT_RUN_STATUS,
-  runScript,
+  startScript,
   scriptRuns,
 } from "../src/services/scripting/scriptRunner.ts";
 import { publishTerminalOutput, registerScriptBridge } from "../src/services/scripting/bridges.ts";
 import { captureScriptConsole } from "./helpers/scriptConsoleCapture.ts";
 import type { ScriptBridge } from "../src/services/scripting/bridges.ts";
+
+const runScript = (...args: Parameters<typeof startScript>) => startScript(...args).finished;
 
 const TARGET = "expect-test-session";
 
@@ -28,6 +30,7 @@ function createFakeBridge(): FakeBridge {
     },
     getScreenText: () => "",
     getBufferText: () => "",
+    getBufferLines: () => [],
     notifyOutput(data) {
       for (const listener of [...listeners]) listener(data);
     },

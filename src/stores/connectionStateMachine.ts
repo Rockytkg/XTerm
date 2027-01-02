@@ -1,9 +1,7 @@
 import type { SessionFinalOutput } from "./connectionTypes.ts";
 import type { ConnectionErrorInfo } from "../services/ipc/errors.ts";
 
-export type { ConnectionErrorInfo } from "../services/ipc/errors.ts";
-
-export const CONNECTION_STATUS = Object.freeze({
+const CONNECTION_STATUS = Object.freeze({
   AUTHENTICATING: "authenticating",
   CLOSED: "closed",
   CONNECTED: "connected",
@@ -13,17 +11,17 @@ export const CONNECTION_STATUS = Object.freeze({
   IDLE: "idle",
 } as const);
 
-export const CONNECTION_PHASE = Object.freeze({
+const CONNECTION_PHASE = Object.freeze({
   CONNECTING: "connecting",
   DISCONNECTING: "disconnecting",
   HOST_KEY_CHALLENGE: "hostKeyChallenge",
   SERIAL_BAUD_DETECTION: "serialBaudDetection",
 } as const);
 
-export type ConnectionStatus = (typeof CONNECTION_STATUS)[keyof typeof CONNECTION_STATUS];
-export type ConnectionPhase = (typeof CONNECTION_PHASE)[keyof typeof CONNECTION_PHASE];
+type ConnectionStatus = (typeof CONNECTION_STATUS)[keyof typeof CONNECTION_STATUS];
+type ConnectionPhase = (typeof CONNECTION_PHASE)[keyof typeof CONNECTION_PHASE];
 
-export type ConnectionEventType = (typeof CONNECTION_EVENT)[keyof typeof CONNECTION_EVENT];
+type ConnectionEventType = (typeof CONNECTION_EVENT)[keyof typeof CONNECTION_EVENT];
 
 export const CONNECTION_EVENT = Object.freeze({
   CLOSE_REQUESTED: "close.requested",
@@ -41,7 +39,7 @@ export const CONNECTION_EVENT = Object.freeze({
   SESSION_READY: "session.ready",
 } as const);
 
-export type ConnectionEventPayload = {
+type ConnectionEventPayload = {
   finalOutput?: SessionFinalOutput | null;
   error?: ConnectionErrorInfo | null;
   detail?: string;
@@ -52,7 +50,7 @@ export type ConnectionEventPayload = {
 };
 
 export type ConnectionEvent = {
-  type: ConnectionEventType | string;
+  type: ConnectionEventType;
   payload?: ConnectionEventPayload;
 };
 
@@ -84,36 +82,33 @@ function diagnosticDetail(error: unknown, fallback = ""): string {
   return detail || fallback || "";
 }
 
-const FINAL_SESSION_STATUSES: ReadonlySet<string> = new Set([
-  CONNECTION_STATUS.CLOSED,
-  CONNECTION_STATUS.FAILED,
-]);
-
 function isFinalLifecycleState(state: ConnectionState): boolean {
-  return FINAL_SESSION_STATUSES.has(state.status);
+  return state.status === CONNECTION_STATUS.CLOSED || state.status === CONNECTION_STATUS.FAILED;
 }
 
-const WARNING_STATUSES: ReadonlySet<string> = new Set([
-  CONNECTION_STATUS.CONNECTING,
-  CONNECTION_STATUS.AUTHENTICATING,
-  CONNECTION_STATUS.DISCONNECTING,
-]);
-
-const OFFLINE_STATUSES: ReadonlySet<string> = new Set([
-  CONNECTION_STATUS.FAILED,
-  CONNECTION_STATUS.CLOSED,
-  CONNECTION_STATUS.IDLE,
-]);
+function isOfflineStatus(status: string): boolean {
+  return (
+    status === CONNECTION_STATUS.FAILED ||
+    status === CONNECTION_STATUS.CLOSED ||
+    status === CONNECTION_STATUS.IDLE
+  );
+}
 
 export function connectionRuntimeStatus(stateStatus: string, fallbackStatus = "offline"): string {
-  if (stateStatus === CONNECTION_STATUS.CONNECTED) return "online";
-  if (WARNING_STATUSES.has(stateStatus)) {
-    return "warning";
+  switch (stateStatus) {
+    case CONNECTION_STATUS.CONNECTED:
+      return "online";
+    case CONNECTION_STATUS.CONNECTING:
+    case CONNECTION_STATUS.AUTHENTICATING:
+    case CONNECTION_STATUS.DISCONNECTING:
+      return "warning";
+    case CONNECTION_STATUS.FAILED:
+    case CONNECTION_STATUS.CLOSED:
+    case CONNECTION_STATUS.IDLE:
+      return "offline";
+    default:
+      return fallbackStatus || "offline";
   }
-  if (OFFLINE_STATUSES.has(stateStatus)) {
-    return "offline";
-  }
-  return fallbackStatus || "offline";
 }
 
 function closedConnectionState(previous: ConnectionState, detail?: string): ConnectionState {
@@ -160,7 +155,7 @@ export function reduceConnectionState(
     case CONNECTION_EVENT.CLOSE_REQUESTED:
       // 已离线（失败/关闭/空闲）的会话没有可断开的活连接，保持原状态收尾；
       // 否则指示器会在会话移除前从灰色闪成黄色（disconnecting → warning）。
-      if (OFFLINE_STATUSES.has(previous.status)) return previous;
+      if (isOfflineStatus(previous.status)) return previous;
       return {
         ...previous,
         status: CONNECTION_STATUS.DISCONNECTING,

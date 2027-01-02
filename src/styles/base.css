@@ -1,11 +1,10 @@
 @layer base {
-  /* html/body/#app 始终 stretch 到视口（OS 层已强制 960×600 最小窗口），
-     不再声明 min-* 尺寸：stretch 下 min(960px, 100dvi) 这类钳制永不生效。 */
+  /* 根高度链统一用 100% 铺满视口；stretch 尺寸关键字在根节点上会形成循环尺寸解析。 */
   html,
   body,
   #app {
-    inline-size: stretch;
-    block-size: stretch;
+    inline-size: 100%;
+    block-size: 100%;
     margin: 0;
     background: var(--bg-primary);
   }

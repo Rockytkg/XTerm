@@ -4,7 +4,7 @@ import { createKeyedCache } from "./ipc/singleFlight.ts";
 
 const logger = createLogger("frontend.terminal.ligatures");
 
-export interface LigatureResolveOptions {
+interface LigatureResolveOptions {
   fontFamily: string;
   candidates?: string[];
 }

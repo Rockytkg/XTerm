@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from "vue";
 import {
   cancelSftpTransfer,
   chooseSftpDownloadPath,
@@ -20,6 +20,7 @@ import {
 import { createSftpSessionScope } from "./sftpSessionScope.ts";
 import { createDisposerGroup } from "../services/nativeEvents.ts";
 import { createLogger } from "../utils/logger.ts";
+import { errorMessage } from "../utils/errorReporter.ts";
 import { createDebounced, createRafThrottle } from "../utils/schedulers.ts";
 import { formatRate } from "../utils/formatBytes.ts";
 import { createRuntimeId } from "../utils/runtimeIds.ts";
@@ -108,13 +109,6 @@ function localFileName(path: string | null | undefined): string {
   );
 }
 
-function errorMessage(error: unknown): string {
-  if (error && typeof error === "object" && "message" in error) {
-    return String((error as { message: unknown }).message || error);
-  }
-  return String(error);
-}
-
 function makeTransferItem({
   name,
   direction,
@@ -140,6 +134,17 @@ function makeTransferItem({
 function transferProgress(status: string, transferred: number, total: number): number {
   if (status === "done") return 100;
   return total > 0 ? Math.min(99.8, (transferred / total) * 100) : 0;
+}
+
+function withPatch(
+  existing: SftpTransferListItem,
+  patch: Partial<SftpTransferListItem>,
+): SftpTransferListItem {
+  for (const key of Object.keys(patch)) {
+    const typedKey = key as keyof SftpTransferListItem;
+    if (existing[typedKey] !== patch[typedKey]) return { ...existing, ...patch };
+  }
+  return existing;
 }
 
 function transferStatusLabel(status: string, t: TranslateFn): string {
@@ -179,7 +184,7 @@ export function useSftpTransfers({
   const isStaleSession = (session: SftpSessionRef | null | undefined): boolean =>
     scope.isStaleSession(session);
   const setDisposed = (value: boolean): void => scope.setDisposed(value);
-  const transfers = ref<SftpTransferListItem[]>([]);
+  const transfers = shallowRef<SftpTransferListItem[]>([]);
   const activeTransfers = computed(
     () => transfers.value.filter((item) => ACTIVE_TRANSFER_STATUSES.has(item.status)).length,
   );
@@ -195,10 +200,17 @@ export function useSftpTransfers({
   const flushProgressPayloads = createRafThrottle(() => {
     const payloads = [...pendingProgressPayloads.values()];
     pendingProgressPayloads.clear();
-    payloads.forEach((payload) => {
-      if (applyTransferProgress(payload) || pendingTransferListRequests === 0) return;
-      pendingProgressPayloads.set(payload.transferId, payload);
-    });
+    const batch = applyProgressBatch(transfers.value, payloads);
+    if (pendingTransferListRequests > 0) {
+      const appliedIds = new Set(batch.appliedIds);
+      for (const payload of payloads) {
+        if (!appliedIds.has(payload.transferId)) {
+          pendingProgressPayloads.set(payload.transferId, payload);
+        }
+      }
+    }
+    if (!batch.changed) return;
+    transfers.value = batch.enteredTerminal ? pruneTerminalList(batch.items) : batch.items;
   });
 
   // 批量上传会在短时间内连续完成多个文件，合并增量刷新请求。
@@ -214,33 +226,27 @@ export function useSftpTransfers({
     // 通过替换数组触发 ref 更新；无变化的补丁直接跳过，避免无效重渲染与 GC 开销。
     if (index < 0) return;
     const existing = transfers.value[index];
-    let changed = false;
-    for (const key of Object.keys(patch)) {
-      const typedKey = key as keyof SftpTransferListItem;
-      if (existing[typedKey] !== patch[typedKey]) {
-        changed = true;
-        break;
-      }
-    }
-    if (!changed) return;
+    const updated = withPatch(existing, patch);
+    if (updated === existing) return;
     const next = [...transfers.value];
-    next[index] = { ...existing, ...patch };
-    transfers.value = next;
-    if (patch.status && TERMINAL_TRANSFER_STATUSES.has(patch.status)) {
-      pruneTerminalTransfers();
-    }
+    next[index] = updated;
+    const entersTerminal =
+      patch.status &&
+      TERMINAL_TRANSFER_STATUSES.has(patch.status) &&
+      !TERMINAL_TRANSFER_STATUSES.has(existing.status);
+    transfers.value = entersTerminal ? pruneTerminalList(next) : next;
   }
 
   // 终态条目只保留最近若干条，避免长时间会话里传输列表无限增长；
   // 列表按新到旧排列，超出部分从尾部淘汰，进行中的传输不受影响
-  function pruneTerminalTransfers(): void {
+  function pruneTerminalList(list: SftpTransferListItem[]): SftpTransferListItem[] {
     let terminalSeen = 0;
-    const next = transfers.value.filter((item) => {
+    const next = list.filter((item) => {
       if (!TERMINAL_TRANSFER_STATUSES.has(item.status)) return true;
       terminalSeen += 1;
       return terminalSeen <= MAX_TERMINAL_TRANSFERS;
     });
-    if (next.length !== transfers.value.length) transfers.value = next;
+    return next.length === list.length ? list : next;
   }
 
   function removeTransferItem(id: string): void {
@@ -356,11 +362,9 @@ export function useSftpTransfers({
         if (current && (changedSinceRequest || receivedNewerEvent || snapshotIsOlder)) continue;
         merged.set(next.id, { ...(current || next), ...next });
       }
-      transfers.value = [...merged.values()];
-      for (const payload of pendingProgressPayloads.values()) {
-        if (applyTransferProgress(payload)) pendingProgressPayloads.delete(payload.transferId);
-      }
-      pruneTerminalTransfers();
+      const batch = applyProgressBatch([...merged.values()], pendingProgressPayloads.values());
+      for (const id of batch.appliedIds) pendingProgressPayloads.delete(id);
+      transfers.value = pruneTerminalList(batch.items);
     } catch (error) {
       logger.debug("transfer-list.refresh.failed", error);
     } finally {
@@ -596,42 +600,63 @@ export function useSftpTransfers({
     await startDownload(entry);
   }
 
-  function applyTransferProgress(payload: TransferProgressPayload): boolean {
-    const index = transfers.value.findIndex((transfer) => transfer.id === payload.transferId);
-    const item = transfers.value[index];
-    if (!item) return false;
-    const now = Date.now();
-    const total = Number(payload.total ?? 0);
-    const transferred = Number(payload.transferred ?? 0);
-    const canceled = payload.status === "canceled" || payload.error === "canceled";
-    const status = canceled
-      ? "canceled"
-      : payload.error
-        ? "failed"
-        : payload.status || (payload.done ? "done" : "running");
-    const done = status === "done";
-    const finalTotal = done ? Math.max(total, transferred) : total;
-    const finalTransferred = done ? Math.max(total, transferred) : transferred;
-    const elapsed = Math.max(1, now - item.lastAt);
-    const delta = Math.max(0, transferred - item.lastBytes);
-
-    updateTransferItem(
-      item.id,
-      {
+  function applyProgressBatch(
+    list: SftpTransferListItem[],
+    payloads: Iterable<TransferProgressPayload>,
+  ): {
+    items: SftpTransferListItem[];
+    changed: boolean;
+    enteredTerminal: boolean;
+    appliedIds: string[];
+  } {
+    const indices = new Map(list.map((item, index) => [item.id, index]));
+    const items = [...list];
+    const appliedIds: string[] = [];
+    let changed = false;
+    let enteredTerminal = false;
+    for (const payload of payloads) {
+      const index = indices.get(payload.transferId);
+      if (index === undefined) continue;
+      const current = items[index];
+      const now = Date.now();
+      const total = Number(payload.total ?? 0);
+      const transferred = Number(payload.transferred ?? 0);
+      const canceled = payload.status === "canceled" || payload.error === "canceled";
+      const status = canceled
+        ? "canceled"
+        : payload.error
+          ? "failed"
+          : payload.status || (payload.done ? "done" : "running");
+      const done = status === "done";
+      const finalTotal = done ? Math.max(total, transferred) : total;
+      const finalTransferred = done ? Math.max(total, transferred) : transferred;
+      const elapsed = Math.max(1, now - current.lastAt);
+      const delta = Math.max(0, transferred - current.lastBytes);
+      const updated = withPatch(current, {
         total: finalTotal,
         transferred: finalTransferred,
         progress: transferProgress(status, finalTransferred, finalTotal),
         speed: transferStatusLabel(status, t) || formatRate(Math.round((delta * 1000) / elapsed)),
         status,
         error: canceled ? "" : payload.error || "",
-        eventRevision: payload.eventRevision || item.eventRevision || 0,
+        eventRevision: payload.eventRevision || current.eventRevision || 0,
         lastBytes: finalTransferred,
         lastAt: now,
-      },
-      index,
-    );
-    if (done && item.direction === "upload") scheduleIncrementalRefresh();
-    return true;
+      });
+      if (updated !== current) {
+        items[index] = updated;
+        changed = true;
+      }
+      if (
+        !TERMINAL_TRANSFER_STATUSES.has(current.status) &&
+        TERMINAL_TRANSFER_STATUSES.has(status)
+      ) {
+        enteredTerminal = true;
+      }
+      appliedIds.push(payload.transferId);
+      if (done && current.direction === "upload") scheduleIncrementalRefresh();
+    }
+    return { items, changed, enteredTerminal, appliedIds };
   }
 
   function updateTransferProgress(payload: TransferProgressPayload | null | undefined): void {

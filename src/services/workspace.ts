@@ -3,7 +3,7 @@ import { createServiceRunner } from "./ipc/serviceRunner.ts";
 import { createSingleFlight } from "./ipc/singleFlight.ts";
 import type { ConnectionListItem, ConnectionProfile } from "../stores/connectionTypes.ts";
 
-export interface WorkspaceBootstrap {
+interface WorkspaceBootstrap {
   connections?: ConnectionListItem[];
   activeSessions?: string[];
   tabs?: Array<Record<string, any>>;
@@ -17,16 +17,12 @@ const runWorkspaceRequest = createServiceRunner({
   module: "workspace",
 });
 
-const loadBootstrapSingleFlight = createSingleFlight<WorkspaceBootstrap>(() =>
+export const loadWorkspaceBootstrap = createSingleFlight<WorkspaceBootstrap>(() =>
   runWorkspaceRequest<WorkspaceBootstrap>("workspace_bootstrap", undefined, {
     action: "workspace.bootstrap",
     level: "info",
   }),
 );
-
-export function loadWorkspaceBootstrap(): Promise<WorkspaceBootstrap> {
-  return loadBootstrapSingleFlight();
-}
 
 export function getConnection(id: string): Promise<ConnectionProfile> {
   return runWorkspaceRequest(

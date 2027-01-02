@@ -2,9 +2,9 @@ import { inject, provide } from "vue";
 import type { InjectionKey } from "vue";
 import type { useWorkspaceShellController } from "./useWorkspaceShellController.ts";
 
-export type WorkspaceShellContext = ReturnType<typeof useWorkspaceShellController>;
+type WorkspaceShellContext = ReturnType<typeof useWorkspaceShellController>;
 
-export const workspaceShellContextKey: InjectionKey<WorkspaceShellContext> =
+const workspaceShellContextKey: InjectionKey<WorkspaceShellContext> =
   Symbol("workspace-shell-context");
 
 export function provideWorkspaceShellContext(context: WorkspaceShellContext): void {

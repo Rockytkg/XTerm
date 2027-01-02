@@ -1,8 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { createLogger, isLogLevelEnabled, summarizeValue } from "../../utils/logger.ts";
+import type { LogLevel } from "../../utils/logger.ts";
 import { createRuntimeId } from "../../utils/runtimeIds.ts";
 
-export type LogLevel = "trace" | "debug" | "info" | "warn" | "error";
+export type { LogLevel } from "../../utils/logger.ts";
 
 export interface IpcLogger {
   withContext(context?: Record<string, unknown>): IpcLogger;
@@ -13,7 +14,7 @@ export interface IpcLogger {
   trace(...args: unknown[]): void;
 }
 
-export interface IpcRequestOptions {
+export interface IpcRequestOptions<TPayload = Record<string, any>, TResult = any> {
   scope?: string | IpcLogger;
   level?: LogLevel;
   successLevel?: LogLevel;
@@ -21,9 +22,9 @@ export interface IpcRequestOptions {
   action?: string;
   requestId?: string;
   context?: Record<string, unknown>;
-  // 摘要回调只用于日志序列化，结果与入参均为任意可克隆值。
-  summarizePayload?: (payload: any) => unknown;
-  summarizeResult?: (result: any) => unknown;
+  // 泛型默认值保持既有免标注回调可访问属性，调用方也可显式收窄。
+  summarizePayload?: (payload: TPayload) => unknown;
+  summarizeResult?: (result: TResult) => unknown;
 }
 
 const ipcLogger = createLogger("frontend.ipc");
@@ -61,26 +62,33 @@ function resolveSummary(value: unknown, summary?: (value: any) => unknown): unkn
   return typeof summary === "function" ? summary(value) : summarizeValue(value, 0, undefined);
 }
 
+type InvokePayload = Parameters<typeof invoke>[1];
+
+function buildRequestLogger(opts: IpcRequestOptions, command: string): IpcLogger {
+  return resolveLogger(opts.scope || inferScope(command)).withContext({
+    requestId: opts.requestId || createRuntimeId(),
+    command,
+    ...opts.context,
+  });
+}
+
 export async function invokeIpc<T = unknown>(
   command: string,
-  payload?: Record<string, unknown> | undefined,
+  payload?: object | undefined,
   options?: IpcRequestOptions,
 ): Promise<T> {
   const opts = options ?? {};
-  const requestId = opts.requestId || createRuntimeId();
-  const logger = resolveLogger(opts.scope || inferScope(command)).withContext({
-    requestId,
-    command,
-    ...(opts.context || {}),
-  });
   const action = opts.action || command;
   const startLevel = opts.level || inferStartLevel(command);
   const successLevel = opts.successLevel || startLevel;
   const failureLevel = opts.failureLevel || "error";
+  const startEnabled = isLogLevelEnabled(startLevel);
+  const successEnabled = isLogLevelEnabled(successLevel);
   const start = performance.now();
+  let logger: IpcLogger | null = null;
 
-  // 级别关闭时 emit 会原样丢弃，提前判断以跳过 resolveSummary 的序列化开销。
-  if (isLogLevelEnabled(startLevel)) {
+  if (startEnabled) {
+    logger = buildRequestLogger(opts, command);
     logger[startLevel]("request.start", {
       action,
       payload: resolveSummary(payload, opts.summarizePayload),
@@ -88,8 +96,12 @@ export async function invokeIpc<T = unknown>(
   }
 
   try {
-    const result = payload === undefined ? await invoke(command) : await invoke(command, payload);
-    if (isLogLevelEnabled(successLevel)) {
+    const result =
+      payload === undefined
+        ? await invoke(command)
+        : await invoke(command, payload as InvokePayload);
+    if (successEnabled) {
+      logger ??= buildRequestLogger(opts, command);
       logger[successLevel]("request.success", {
         action,
         durationMs: Math.round(performance.now() - start),
@@ -99,6 +111,7 @@ export async function invokeIpc<T = unknown>(
     return result as T;
   } catch (error) {
     if (isLogLevelEnabled(failureLevel)) {
+      logger ??= buildRequestLogger(opts, command);
       logger[failureLevel]("request.failed", {
         action,
         durationMs: Math.round(performance.now() - start),

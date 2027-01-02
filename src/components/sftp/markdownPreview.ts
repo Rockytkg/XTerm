@@ -1,12 +1,6 @@
 import { Marked } from "marked";
-import type { TokenizerAndRendererExtension, Tokens } from "marked";
+import type { TokenizerAndRendererExtension } from "marked";
 import { createHeadingSlugger, plainTokenText } from "./markdownResources.ts";
-
-type HighlighterModules = [
-  typeof import("@codemirror/language"),
-  typeof import("@codemirror/language-data"),
-  typeof import("@lezer/highlight"),
-];
 
 function escapeCode(text: string): string {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
@@ -51,12 +45,10 @@ export async function renderMarkdown(
   source: string,
 ): Promise<{ html: string; formulas: string[] }> {
   // 限制语法解析和生成的 DOM 规模，大段日志仍可按原文阅读。
-  let codeBudget = 100000;
   let mathBudget = 30000;
   const formulas: string[] = [];
   const slugger = createHeadingSlugger();
   let katexModule: Promise<typeof import("katex")> | undefined;
-  let highlighter: Promise<HighlighterModules> | undefined;
   const parser = new Marked({
     extensions: source.includes("$")
       ? [mathExtension(true, formulas), mathExtension(false, formulas)]
@@ -105,43 +97,7 @@ export async function renderMarkdown(
           }
         });
       }
-      if (token.type !== "code") return;
-      const name = token.lang?.trim().split(/\s+/, 1)[0];
-      if (!name || !token.text || token.text.length > codeBudget) return;
-      codeBudget -= token.text.length;
-      highlighter ??= Promise.all([
-        import("@codemirror/language"),
-        import("@codemirror/language-data"),
-        import("@lezer/highlight"),
-      ]);
-      return highlight(token, name, highlighter);
     },
   });
   return { html: await parser.parse(source), formulas };
-}
-
-async function highlight(
-  token: Tokens.Code | Tokens.Generic,
-  name: string,
-  highlighter: Promise<HighlighterModules>,
-): Promise<void> {
-  try {
-    const [{ LanguageDescription }, { languages }, { classHighlighter, highlightTree }] =
-      await highlighter;
-    const description = LanguageDescription.matchLanguageName(languages, name, false);
-    if (!description) return;
-    const { language } = await description.load();
-    const text = token.text;
-    let html = "";
-    let offset = 0;
-    highlightTree(language.parser.parse(text), classHighlighter, (from, to, classes) => {
-      html += escapeCode(text.slice(offset, from));
-      html += `<span class="${classes}">${escapeCode(text.slice(from, to))}</span>`;
-      offset = to;
-    });
-    token.text = html + escapeCode(text.slice(offset));
-    token.escaped = true;
-  } catch {
-    // 语言包加载或解析失败时由 marked 按普通代码块转义。
-  }
 }

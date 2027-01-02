@@ -22,7 +22,6 @@ function checkCalls() {
 
 function updateStatus(overrides = {}) {
   return {
-    currentVersion: "1.0.0",
     latestVersion: "1.0.0",
     updateAvailable: false,
     releaseUrl: null,

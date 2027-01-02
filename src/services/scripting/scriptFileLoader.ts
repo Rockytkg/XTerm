@@ -3,19 +3,19 @@ import { invokeIpc } from "../ipc/core.ts";
 
 const fileLogger = createLogger("frontend.scripting.file");
 
-export interface ScriptDialogLabels {
+interface ScriptDialogLabels {
   title: string;
   jsFilesLabel?: string;
   allFilesLabel?: string;
   textFilesLabel?: string;
 }
 
-export interface PickedScriptFile {
+interface PickedScriptFile {
   name: string;
   code: string;
 }
 
-export interface ReadDataFileResult {
+interface ReadDataFileResult {
   name: string;
   content: string;
 }

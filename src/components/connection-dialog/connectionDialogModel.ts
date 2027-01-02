@@ -1,13 +1,8 @@
 import {
   CONNECTION_PROTOCOL,
   CONNECTION_PROTOCOLS,
-  isRdpProtocol,
-  isSerialProtocol,
   isSshProtocol,
-  isTelnetProtocol,
-  isVncProtocol,
   normalizeConnectionProtocol,
-  requiresHostKeyVerification,
 } from "../../utils/connectionProtocols.ts";
 import {
   BACKSPACE_SENDS,
@@ -22,8 +17,9 @@ import type {
 } from "../../stores/connectionTypes.ts";
 import { normalizeJumpHost } from "./jumpHosts.ts";
 import type { JumpHostDraft, JumpHostInput } from "./jumpHosts.ts";
+import type { ConnectionProtocol } from "../../utils/connectionProtocols.ts";
 
-export type ConnectionProtocol = "ssh" | "telnet" | "serial" | "vnc" | "rdp";
+export type { ConnectionProtocol } from "../../utils/connectionProtocols.ts";
 
 // 弹窗内各协议草稿共用同一表单状态；非当前协议的字段保留默认值但不参与该协议序列化。
 export interface ConnectionDialogForm {
@@ -71,7 +67,7 @@ export type ConnectionFieldErrors = Record<string, string | undefined>;
 
 export type ConnectionProtocolDrafts = Record<ConnectionProtocol, ConnectionDialogForm>;
 
-export interface ConnectionProfileDetailsInput {
+interface ConnectionProfileDetailsInput {
   protocol?: string;
   authMethod?: string;
   savedCredentialId?: string;
@@ -105,7 +101,7 @@ export interface ConnectionProfileInput {
   details?: ConnectionProfileDetailsInput | null;
 }
 
-export interface SerializedJumpHostHop {
+interface SerializedJumpHostHop {
   connectionId?: string;
   host: string;
   port?: string;
@@ -117,9 +113,9 @@ export interface SerializedJumpHostHop {
   keyPassphrase?: string;
 }
 
-export type BuiltConnectionProfile = {
+type BuiltConnectionProfile = {
   id: string;
-  protocol: string;
+  protocol: ConnectionProtocol;
   name: string;
   options: ConnectionProfileOptions;
   password?: string;
@@ -148,18 +144,7 @@ const PROTOCOL_PORT_DEFAULTS = {
 } as const;
 
 export function toConnectionProtocol(value: unknown): ConnectionProtocol {
-  switch (normalizeConnectionProtocol(value)) {
-    case "telnet":
-      return "telnet";
-    case "serial":
-      return "serial";
-    case "vnc":
-      return "vnc";
-    case "rdp":
-      return "rdp";
-    default:
-      return CONNECTION_PROTOCOL.SSH;
-  }
+  return normalizeConnectionProtocol(value);
 }
 
 function enabledOrDefault(value: unknown, fallback = true): boolean {
@@ -175,7 +160,7 @@ function defaultTerminalHighlightEnabled(
   if (value !== undefined && value !== null) {
     return value !== false;
   }
-  return requiresHostKeyVerification(protocol) ? false : true;
+  return !isSshProtocol(protocol);
 }
 
 function defaultBackspaceSends(): string {
@@ -215,7 +200,7 @@ function baseDraftFromProfile(
   profile: ConnectionProfileInput | null | undefined,
   protocol: string,
 ): ConnectionDialogForm {
-  const details = profileDetails(profile);
+  const details: ConnectionProfileDetailsInput = profile?.details ?? {};
   return {
     ...commonDraftFromProfile(profile, protocol),
     host: profile?.host ?? "",
@@ -245,14 +230,6 @@ function baseDraftFromProfile(
   };
 }
 
-function profileDetails(profile: ConnectionProfileInput | null | undefined) {
-  const details = profile?.details ?? {};
-  // 后端将带标签联合类型序列化为 { protocol, ...fields }，
-  // 这里剥掉 protocol 后直接返回字段，便于调用方读取 authMethod 等。
-  const { protocol: _protocol, ...fields } = details;
-  return fields;
-}
-
 // 非数字端口（Number("abc") 为 NaN）不能序列化成 "NaN"，回退为缺省端口语义
 function serializeOptionalPort(value: string | number | undefined): string | undefined {
   if (!value) return undefined;
@@ -276,10 +253,10 @@ export function createProtocolDraft(
   profile: ConnectionProfileInput | null = null,
 ): ConnectionDialogForm {
   const normalizedProtocol = normalizeConnectionProtocol(protocol);
+  const details: ConnectionProfileDetailsInput = profile?.details ?? {};
   const base = baseDraftFromProfile(profile, normalizedProtocol);
-  const details = profileDetails(profile);
 
-  if (isSerialProtocol(normalizedProtocol)) {
+  if (normalizedProtocol === "serial") {
     return {
       ...base,
       serialPort: String(profile?.port || profile?.host || "auto"),
@@ -292,14 +269,14 @@ export function createProtocolDraft(
     };
   }
 
-  if (isTelnetProtocol(normalizedProtocol)) {
+  if (normalizedProtocol === "telnet") {
     return {
       ...base,
       port: profile?.port ?? PROTOCOL_PORT_DEFAULTS.telnet,
     };
   }
 
-  if (isVncProtocol(normalizedProtocol)) {
+  if (normalizedProtocol === "vnc") {
     return {
       ...base,
       port: profile?.port ?? PROTOCOL_PORT_DEFAULTS.vnc,
@@ -313,7 +290,7 @@ export function createProtocolDraft(
     };
   }
 
-  if (isRdpProtocol(normalizedProtocol)) {
+  if (normalizedProtocol === "rdp") {
     return {
       ...base,
       port: profile?.port ?? PROTOCOL_PORT_DEFAULTS.rdp,
@@ -370,7 +347,7 @@ export function buildConnectionProfile({
     telnetEnterSends:
       form.telnetEnterSends === TELNET_ENTER_SENDS.CRLF ? TELNET_ENTER_SENDS.CRLF : undefined,
     sshAllowLegacyAlgorithms:
-      isSshProtocol(protocol) && form.sshAllowLegacyAlgorithms === true ? true : undefined,
+      protocol === "ssh" && form.sshAllowLegacyAlgorithms === true ? true : undefined,
     terminalHighlightEnabled: form.terminalHighlightEnabled,
     terminalMorePromptCleanup: form.terminalMorePromptCleanup === true ? true : undefined,
     runtimeMetrics: form.runtimeMetrics === false ? false : undefined,
@@ -386,7 +363,7 @@ export function buildConnectionProfile({
     clearPassword: !password,
   };
 
-  if (isSerialProtocol(protocol)) {
+  if (protocol === "serial") {
     const serialPort = form.serialPort || "";
     return {
       ...commonProfile,
@@ -408,7 +385,7 @@ export function buildConnectionProfile({
     };
   }
 
-  if (isTelnetProtocol(protocol)) {
+  if (protocol === "telnet") {
     return {
       ...commonProfile,
       host: (form.host ?? "").trim(),
@@ -422,7 +399,7 @@ export function buildConnectionProfile({
     };
   }
 
-  if (isVncProtocol(protocol)) {
+  if (protocol === "vnc") {
     return {
       ...commonProfile,
       host: (form.host ?? "").trim(),
@@ -443,7 +420,7 @@ export function buildConnectionProfile({
     };
   }
 
-  if (isRdpProtocol(protocol)) {
+  if (protocol === "rdp") {
     const domain = form.domain?.trim() || "";
     return {
       ...commonProfile,

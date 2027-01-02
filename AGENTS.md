@@ -82,7 +82,7 @@ XTerm 是 Tauri 2 桌面终端工作区：集成 SSH / Telnet / 串口 / VNC / R
 
 ## 前端状态与基础设施一致性规则
 
-- **会话单一数据源**：工作区会话成员与标签顺序只存于 `workspaceStore` 的 `sessionInstances` Map（无独立 `activeSessions` Set 镜像）；后端 sessionId 唯一写入入口是 `sessionRegistry.bindBackendSession`。组件改会话运行期状态（channel、final output、VNC/RDP bridge、capabilities）一律走 store 暴露的 `setSessionChannel` / `consumeSessionFinalOutput` / `setSessionRdpBridge` / `setSessionVncBridge` / `updateSessionCapability` 等语义 action，store 不向外导出裸 `sessionRegistry`。
+- **会话单一数据源**：工作区会话成员与标签顺序只存于 `workspaceStore` 的 `sessionInstances` Map（无独立 `activeSessions` Set 镜像）；后端 sessionId 唯一写入入口是 `sessionRegistry.bindBackendSession`。组件改会话运行期状态（channel、final output、VNC/RDP bridge、capabilities）一律走 store 暴露的 `setSessionChannel` / `consumeSessionFinalOutput` / `setSessionRdpBridge` / `updateSessionCapability` 等语义 action，store 不向外导出裸 `sessionRegistry`。
 - **profile 写库单通道**：侧边栏开关更新与凭证流（保存连接密码为凭证、写 `passwordPromptDismissed`、绑定凭证选择）统一经 `src/services/connectionProfileWriter.ts` 的按连接 id 串行队列执行“读取 → 修改 → PUT”，禁止在业务流里另开并发的读改写通道互相覆盖。
 - **IPC 与单飞/缓存**：前端调后端命令统一走 `services/ipc/core.ts` 泛型 `invokeIpc` 或 `serviceRunner.ts` 的 `createServiceRunner`（模块级默认日志级别放 `defaults`，不在每个请求里重复写 `{ level: "info" }`）；读请求在途单飞/持久缓存/按键缓存统一用 `services/ipc/singleFlight.ts`（写操作禁止去重）。连接错误解析与本地化统一用 `services/ipc/errors.ts` 的 `formatConnectionError` / `localizeConnectionError`。
 - **原生事件订阅**：Tauri `listen` 及多订阅生命周期统一用 `src/services/nativeEvents.ts`（`subscribeNative` 同步返回幂等退订函数；`createDisposerGroup` 的 `track`/`dispose` 兼容异步返回退订函数并在组释放后自动释放迟到的句柄），业务代码不再各写 `disposed` 标志和迟到 unlisten 补丁。终端 envelope 事件经 `src/events/terminalEventBus.ts` 单桥 + topic Map 按事件名分发，不为每个订阅者注册一次原生 `listen`。

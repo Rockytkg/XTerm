@@ -17,7 +17,7 @@ function withTimeout<T>(work: Promise<T>, timeoutMs: number, label: string): Pro
   });
 }
 
-export interface PrepareAndRevealMainWindowOptions {
+interface PrepareAndRevealMainWindowOptions {
   runGate: () => unknown;
   onGateError?: (timedOut: boolean, error: unknown) => void;
   syncWindowBackground: () => void;
@@ -25,7 +25,7 @@ export interface PrepareAndRevealMainWindowOptions {
   gateTimeoutMs?: number;
 }
 
-export interface RevealOutcome {
+interface RevealOutcome {
   backgroundError: unknown;
   revealError: unknown;
 }

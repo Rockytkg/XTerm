@@ -18,7 +18,7 @@ import { createSshConnectionFlow } from "./sshConnectionFlow.ts";
 import { createConnectionProfileWriter } from "../services/connectionProfileWriter.ts";
 import type { ConnectionProfileWriter } from "../services/connectionProfileWriter.ts";
 import { capabilitiesCan } from "../utils/connectionCapabilities.ts";
-import { isSerialProtocol, requiresHostKeyVerification } from "../utils/connectionProtocols.ts";
+import { isSerialProtocol, isSshProtocol } from "../utils/connectionProtocols.ts";
 import {
   findReusableSerialSession,
   serialConnectionProfileKey,
@@ -42,7 +42,7 @@ import type {
 
 const logger = createLogger("frontend.workspace.session_controller");
 
-export type ConnectSessionOptions = {
+type ConnectSessionOptions = {
   sessionId?: string;
   forceReconnect?: boolean;
   preserveActiveTab?: boolean;
@@ -267,7 +267,7 @@ export function createWorkspaceSessionController(deps: WorkspaceSessionControlle
       protocol: connection?.protocol,
       host: connection?.host,
     });
-    if (requiresHostKeyVerification(connection?.protocol)) {
+    if (isSshProtocol(connection?.protocol)) {
       await deleteSshHostKey({
         connectionId: id,
       });

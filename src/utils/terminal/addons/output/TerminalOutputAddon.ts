@@ -16,7 +16,7 @@ function clampWriteEnd(value: string, start: number, requestedEnd: number): numb
   return Math.max(start + 1, resolved);
 }
 
-export interface TerminalOutputAddonOptions {
+interface TerminalOutputAddonOptions {
   isSerial?: () => boolean;
   onRecordChunk?: (data: string) => void;
   isDisposed: () => boolean;
@@ -34,6 +34,8 @@ export class TerminalOutputAddon implements ITerminalAddon {
   _terminal: Terminal | null = null;
   _writeLock: Promise<unknown> = Promise.resolve();
   _generation = 0;
+  _pendingParts: string[] = [];
+  _drainScheduled = false;
   _pendingWriteResolve: (() => void) | null = null;
   _writeChunkChars: number;
 
@@ -89,10 +91,11 @@ export class TerminalOutputAddon implements ITerminalAddon {
       return;
     }
 
+    this._pendingParts.push(data);
+    if (this._drainScheduled) return;
+    this._drainScheduled = true;
     const generation = this._generation;
-    this._writeLock = this._writeLock
-      .catch(() => {})
-      .then(() => this._writeOutput(data, generation));
+    this._writeLock = this._writeLock.catch(() => {}).then(() => this._drainPending(generation));
     this._writeLock.catch((error) => logger.error("terminal-output.write.failed", error));
   }
 
@@ -108,11 +111,25 @@ export class TerminalOutputAddon implements ITerminalAddon {
 
   drop() {
     this._generation += 1;
+    this._pendingParts = [];
+    this._drainScheduled = false;
     for (const done of this._serialWrites) done();
     // 终端销毁时 xterm 会静默丢弃队列中的 write 回调；主动收束在途等待，
     // 避免 writeLock 永远挂起。
     this._pendingWriteResolve?.();
     this._pendingWriteResolve = null;
+  }
+
+  async _drainPending(generation: number) {
+    try {
+      while (generation === this._generation && this._pendingParts.length) {
+        const batch = this._pendingParts.join("");
+        this._pendingParts = [];
+        await this._writeOutput(batch, generation);
+      }
+    } finally {
+      if (generation === this._generation) this._drainScheduled = false;
+    }
   }
 
   async _writeOutput(output: string, generation: number) {

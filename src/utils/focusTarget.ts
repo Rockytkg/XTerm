@@ -20,7 +20,7 @@ const ACTION_EDITABLE_SELECTOR = "input, textarea, [contenteditable]";
 const FOCUSABLE_SELECTOR =
   'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"]), [contenteditable]:not([contenteditable="false"])';
 
-export interface EditableTargetOptions {
+interface EditableTargetOptions {
   // textEntry：快捷键让位（文本类 input、textarea、select、contenteditable、code editor）；
   // contextMenu：右键原生编辑让位（所有 input/textarea、contenteditable、.cm-editor）；
   // action：全局菜单剪贴板/历史命令的实际目标元素（排除 disabled/readOnly 与非文本 input）。
@@ -40,7 +40,7 @@ interface ElementLike {
 }
 
 // 输入框本身可编辑（非禁用/只读且非按钮类 type）；供全局右键菜单判定复用。
-export function isEditableInputElement(input: {
+function isEditableInputElement(input: {
   disabled?: boolean;
   readOnly?: boolean;
   type?: string;

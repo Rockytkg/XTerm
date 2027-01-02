@@ -12,14 +12,13 @@ export interface AppMetadata {
   [key: string]: any;
 }
 
-export interface ReleaseAsset {
+interface ReleaseAsset {
   name: string;
   downloadUrl: string;
   [key: string]: any;
 }
 
-export interface UpdateStatus {
-  currentVersion?: string;
+interface UpdateStatus {
   latestVersion?: string | null;
   updateAvailable?: boolean;
   releaseUrl?: string | null;
@@ -34,11 +33,7 @@ export interface UpdateStatus {
 
 // 应用元数据是编译期常量，一次运行内不会变化：缓存同一份 Promise，关于页
 // 重复进入不再走 IPC；失败时清空缓存，下次调用可重试。
-const readAppMetadata = createCachedPromise(() => invokeIpc<AppMetadata>("app_metadata"));
-
-export function getAppMetadata(): Promise<AppMetadata> {
-  return readAppMetadata();
-}
+export const getAppMetadata = createCachedPromise(() => invokeIpc<AppMetadata>("app_metadata"));
 
 export function checkForUpdates(channel: string): Promise<UpdateStatus> {
   return invokeIpc<UpdateStatus>("check_for_updates", { channel });

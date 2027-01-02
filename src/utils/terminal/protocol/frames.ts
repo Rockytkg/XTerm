@@ -8,9 +8,7 @@ export const TERMINAL_FRAME_TYPES = Object.freeze({
   RESIZE: "terminal.resize",
 } as const);
 
-export type TerminalFrameType = (typeof TERMINAL_FRAME_TYPES)[keyof typeof TERMINAL_FRAME_TYPES];
-
-export interface TerminalChannelRef {
+interface TerminalChannelRef {
   sessionId: string;
   channelId?: number | null;
 }

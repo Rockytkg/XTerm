@@ -1,18 +1,17 @@
 import { compileScript, createSandboxBindings } from "./scriptSyntax.ts";
 import { createScriptRuntime } from "./scriptRuntime.ts";
+import type { ScriptRuntime } from "./scriptRuntime.ts";
 import type { ScriptConsole } from "./scriptConsole.ts";
 
-export type ScriptRuntimeHandle = ReturnType<typeof createScriptRuntime>;
-
-export interface ExecuteScriptOptions {
+interface ExecuteScriptOptions {
   code: string;
-  createApi: (runtime: ScriptRuntimeHandle) => unknown;
+  createApi: (runtime: ScriptRuntime) => unknown;
   scriptConsole: ScriptConsole;
   abortedState: { aborted: boolean };
   formatBlockedMessage: (name: string) => string;
 }
 
-export interface ScriptExecutorHandle {
+interface ScriptExecutorHandle {
   done: Promise<void>;
   setPaused: (paused: boolean) => void;
   failure: Promise<unknown>;

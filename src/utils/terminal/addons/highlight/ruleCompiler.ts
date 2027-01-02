@@ -346,7 +346,7 @@ class RegexRuleMatcher {
   }
 }
 
-export class CompiledHighlightRuleSet {
+class CompiledHighlightRuleSet {
   hash: string;
   ruleCount: number;
   textMatcherCaseSensitive: LiteralMatcher | null;

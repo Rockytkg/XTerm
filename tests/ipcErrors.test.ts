@@ -120,3 +120,19 @@ test("localizeConnectionError 的 localizeUnknown:false 模式跳过 unknown 词
   );
   assert.equal(localizeConnectionError(t, te, "socket closed"), "connectionErrors.unknown");
 });
+
+test("formatConnectionError 缓存归一化对象，重复传入命中同一引用", () => {
+  const formatted = formatConnectionError(
+    new Error('{"code":"SSH_AUTH_REJECTED","detail":"denied"}'),
+  );
+  assert.equal(formatConnectionError(formatted), formatted);
+  const active = formatConnectionError({ code: "connection_not_active" });
+  assert.equal(isConnectionNotActiveError(active), true);
+  assert.equal(formatConnectionError(active), active);
+});
+
+test("tryParseJson 跳过纯空白字符串，按原文回退 detail", () => {
+  const formatted = formatConnectionError("   \n  ");
+  assert.equal(formatted.code, "unknown");
+  assert.equal(formatted.detail, "   \n  ");
+});

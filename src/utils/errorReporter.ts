@@ -1,3 +1,14 @@
+// UI 提示只取可读 message，不拼接堆栈或完整对象。
+export function errorMessage(error: unknown, fallback = ""): string {
+  if (error !== null && typeof error === "object" && "message" in error) {
+    const message = (error as { message?: unknown }).message;
+    if (message) return String(message);
+  }
+  if (error instanceof Error && error.name) return error.name;
+  if (typeof error === "string" && error) return error;
+  return fallback || String(error ?? "");
+}
+
 // Promise 可以拒绝任意对象。避免序列化整个 IPC 请求、组件实例或凭证。
 function describe(reason: unknown): string {
   try {

@@ -837,31 +837,26 @@ function handleTerminalData(payload: TerminalOutputRawPayload | null | undefined
   const payloadState = terminalOutputPayloadState();
   const decision = classifyTerminalOutputPayload(payload, payloadState);
   if (decision.kind === "ignore") return;
-  const { normalized } = decision;
-
   const rawBytes =
     decision.kind === "raw"
-      ? (normalized.bytes ?? decodeTerminalOutputBytes(normalized.dataBase64 ?? ""))
+      ? (decision.bytes ?? decodeTerminalOutputBytes(decision.dataBase64))
       : null;
-  if (trzszAddon?.processServerOutput(normalized, rawBytes)) {
-    rememberTerminalOffset(normalized.endOffset);
+  if (trzszAddon?.processServerOutput(decision, rawBytes)) {
+    rememberTerminalOffset(decision.endOffset);
     return;
   }
   terminalStatusAddon.release();
   let rawData: string;
   if (decision.kind === "raw") {
-    // raw 路径唯一一次 base64 解码：classify 阶段无裁剪时已透传原串，且必须用
-    // 跨包流式 TextDecoder 保留多字节字符，不能合并进 classify 的纯函数里。
-    rawData = terminalOutputByteDecoder.decodeBytes(
-      rawBytes ?? decodeTerminalOutputBytes(normalized.dataBase64 ?? ""),
-      payload.encoding || "utf-8",
-    );
+    // classify 无裁剪时透传 base64，这里只做一次流式解码以保留跨包多字节字符。
+    const bytes = rawBytes ?? decodeTerminalOutputBytes(decision.dataBase64);
+    rawData = terminalOutputByteDecoder.decodeBytes(bytes, payload.encoding || "utf-8");
   } else {
     terminalOutputByteDecoder.reset();
-    rawData = decision.normalized.data;
+    rawData = decision.data;
   }
   queueTerminalText(rawData);
-  rememberTerminalOffset(normalized.endOffset);
+  rememberTerminalOffset(decision.endOffset);
 }
 
 function flushFinalOutput(sessionId = props.sessionId) {

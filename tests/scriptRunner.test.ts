@@ -2,13 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   SCRIPT_RUN_STATUS,
-  runScript,
-  setScriptPaused,
   startScript,
+  setScriptPaused,
   scriptRuns,
   stopScript,
 } from "../src/services/scripting/scriptRunner.ts";
-import { stripAnsi } from "../src/services/scripting/scriptApi.ts";
+import { createOutputFilter } from "../src/services/scripting/scriptOutput.ts";
 import {
   publishTerminalOutput,
   registerRecordingBridge,
@@ -22,6 +21,8 @@ import {
 } from "../src/services/scripting/scriptPromptController.ts";
 import { i18n } from "../src/i18n/index.ts";
 import { captureScriptConsole } from "./helpers/scriptConsoleCapture.ts";
+
+const runScript = (...args: Parameters<typeof startScript>) => startScript(...args).finished;
 
 const TARGET = "test-session";
 
@@ -38,6 +39,10 @@ function createFakeBridge() {
     getScreenText: () => "",
     getBufferText() {
       return this.bufferText;
+    },
+    getBufferLines() {
+      const text = this.bufferText.replace(/\n+$/, "");
+      return text ? text.split("\n") : [];
     },
     notifyOutput(data: string) {
       for (const listener of [...listeners]) listener(data);
@@ -116,11 +121,13 @@ function latestRun() {
   return scriptRuns.value[0];
 }
 
-test("stripAnsi removes CSI/OSC/ESC sequences", () => {
-  assert.equal(stripAnsi("\x1b[1mhello\x1b[0m world"), "hello world");
-  assert.equal(stripAnsi("\x1b]0;title\x07done"), "done");
-  assert.equal(stripAnsi("plain"), "plain");
-  assert.equal(stripAnsi(""), "");
+test("createOutputFilter removes CSI/OSC/ESC sequences across chunks", () => {
+  const filter = createOutputFilter();
+  assert.equal(filter("\x1b[1mhello\x1b[0m world"), "hello world");
+  assert.equal(filter("\x1b]0;title"), "");
+  assert.equal(filter("\x07done"), "done");
+  assert.equal(filter("plain"), "plain");
+  assert.equal(filter(""), "");
 });
 
 test("send routes text through the script bridge (simulated user input)", async () => {

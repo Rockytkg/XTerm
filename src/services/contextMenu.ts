@@ -449,7 +449,7 @@ export function registerContextMenuKeyHandler(fn: MenuKeyHandler) {
   };
 }
 
-function dismissMenu(restoreFocus = false) {
+export function dismissContextMenu(restoreFocus = false) {
   if (!contextMenuState.visible) return;
   const doc = globalThis.document;
   const menuHadFocus = isContextMenuTarget(doc?.activeElement);
@@ -510,7 +510,7 @@ function openMenu(
 /** 菜单项激活：先收起再执行动作。 */
 export async function activateContextMenuItem(id: string) {
   const entry = activeMenuActions.get(id);
-  dismissMenu(true);
+  dismissContextMenu(true);
   if (entry?.enabled) {
     await entry.action?.(entry.context);
   }
@@ -533,7 +533,7 @@ export function initializeContextMenuService() {
   return () => {
     controller.abort();
     menuRestoreTarget = null;
-    dismissMenu();
+    dismissContextMenu();
   };
 }
 
@@ -547,11 +547,11 @@ function bindMenuDismissal(signal: AbortSignal) {
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopImmediatePropagation();
-        dismissMenu(true);
+        dismissContextMenu(true);
         return;
       }
       if (event.key === "Tab") {
-        dismissMenu(true);
+        dismissContextMenu(true);
         return;
       }
       if (!contextMenuState.preserveFocus || isContextMenuTarget(document.activeElement)) return;
@@ -561,7 +561,7 @@ function bindMenuDismissal(signal: AbortSignal) {
         menuKeyHandler?.(event);
       } else {
         // 打字、组合键等关闭菜单并原样放行给终端，不抢焦点。
-        dismissMenu();
+        dismissContextMenu();
       }
     },
     capture,
@@ -575,7 +575,7 @@ function bindMenuDismissal(signal: AbortSignal) {
       if (event.button !== 2 && !isContextMenuTarget(event.target)) {
         const restoreFocus = !isInteractiveFocusTarget(event.target);
         if (restoreFocus) event.preventDefault();
-        dismissMenu(restoreFocus);
+        dismissContextMenu(restoreFocus);
       }
     },
     capture,
@@ -583,17 +583,13 @@ function bindMenuDismissal(signal: AbortSignal) {
   document.addEventListener(
     "scroll",
     (event) => {
-      if (!isContextMenuTarget(event.target)) dismissMenu();
+      if (!isContextMenuTarget(event.target)) dismissContextMenu();
     },
     capture,
   );
-  const dismissOnBlur = () => dismissMenu();
+  const dismissOnBlur = () => dismissContextMenu();
   window.addEventListener("blur", dismissOnBlur, { signal });
   window.addEventListener("resize", dismissOnBlur, { signal });
-}
-
-export function dismissContextMenu() {
-  dismissMenu();
 }
 
 export async function openContextMenu(
@@ -622,13 +618,13 @@ export async function openContextMenu(
   ]);
 
   if (!nextItems.length) {
-    dismissMenu();
+    dismissContextMenu();
     return;
   }
 
   nativeEvent?.preventDefault?.();
   nativeEvent?.stopPropagation?.();
-  dismissMenu();
+  dismissContextMenu();
   // 先渲染菜单，剪贴板 IPC 只更新粘贴项，不阻塞其他动作。
   const index = nextItems.findIndex(
     (item) => item.id === "global-paste" && item.type !== "separator" && item.enabled,

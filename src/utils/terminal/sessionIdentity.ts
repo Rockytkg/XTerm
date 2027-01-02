@@ -5,13 +5,13 @@ export interface ChannelLease {
   subscriptionId: string | null;
 }
 
-export interface ChannelLeaseInput {
+interface ChannelLeaseInput {
   sessionId?: unknown;
   channelId?: unknown;
   subscriptionId?: string | null;
 }
 
-export interface TerminalOutputPayloadIdentity {
+interface TerminalOutputPayloadIdentity {
   sessionId?: string | null;
   channelId?: number | string | null;
 }

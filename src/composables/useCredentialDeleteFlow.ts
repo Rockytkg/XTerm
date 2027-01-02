@@ -5,7 +5,7 @@ import { useDialogExitTeardown } from "./useDialogExitTeardown.ts";
 
 const logger = createLogger("frontend.credentials.delete_flow");
 
-export interface PendingCredentialDelete {
+interface PendingCredentialDelete {
   id: string;
   name: any;
   usages: any[];

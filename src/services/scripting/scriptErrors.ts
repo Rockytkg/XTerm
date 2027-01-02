@@ -5,9 +5,7 @@ export const SCRIPT_ERROR_CODES = Object.freeze({
   CAPABILITY: "SCRIPT_CAPABILITY_UNAVAILABLE",
 } as const);
 
-export type ScriptErrorCode = (typeof SCRIPT_ERROR_CODES)[keyof typeof SCRIPT_ERROR_CODES];
-
-export interface SerializedScriptError {
+interface SerializedScriptError {
   name: string;
   message: string;
   code?: string;

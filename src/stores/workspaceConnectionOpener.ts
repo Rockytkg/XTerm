@@ -10,7 +10,7 @@ import type { CatalogConnection, OpenConnectionResponse } from "./connectionType
 
 const logger = createLogger("frontend.workspace.connection_opener");
 
-export type BackgroundOpenOptions = {
+type BackgroundOpenOptions = {
   sessionId?: string;
   openRequestId?: string;
   attemptToken?: number | null;

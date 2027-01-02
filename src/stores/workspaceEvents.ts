@@ -2,6 +2,8 @@ import { TERMINAL_EVENTS, observeTerminalEvent } from "../events/terminalEventBu
 import { createDisposerGroup, type DisposerGroup } from "../services/nativeEvents.ts";
 import { createLogger, isLogLevelEnabled } from "../utils/logger.ts";
 import { CONNECTION_EVENT, connectionEventForSessionStatus } from "./connectionStateMachine.ts";
+import type { ConnectionEvent } from "./connectionStateMachine.ts";
+import type { WorkspaceSessionRegistry } from "./workspaceSessionRegistry.ts";
 function toFiniteOrNull(...values: unknown[]): number | null {
   for (const value of values) {
     if (value === null || value === undefined) continue;
@@ -69,35 +71,21 @@ interface MetricsReportPayload {
   uptimeSeconds?: unknown;
 }
 
-interface SessionStatusEvent {
-  type: string;
-  payload?: Record<string, any>;
-}
+type WorkspaceEventSessionRegistry = Pick<
+  WorkspaceSessionRegistry,
+  | "getConnectionState"
+  | "getFrontendSessionIdForOpenRequest"
+  | "getAttemptToken"
+  | "getConnectionId"
+  | "dispatchBackendConnectionEvent"
+  | "getFrontendSessionId"
+  | "setSessionWorkingDirectory"
+  | "getRuntimeMetrics"
+  | "setRuntimeMetrics"
+>;
 
-interface BackendDispatchResult {
-  ended?: boolean;
-  frontendSessionId?: string | null;
-  routing: string;
-}
-
-export interface WorkspaceEventSessionRegistry {
-  getConnectionState(sessionId: string): { status?: string };
-  getFrontendSessionIdForOpenRequest(sessionId?: string): string | null | undefined;
-  getAttemptToken(frontendSessionId: string): unknown;
-  getConnectionId(sessionId: string): string | null | undefined;
-  dispatchBackendConnectionEvent(
-    sessionId: string,
-    connectionId: string,
-    event: SessionStatusEvent,
-  ): BackendDispatchResult;
-  getFrontendSessionId(sessionId?: string): string | null | undefined;
-  setSessionWorkingDirectory(frontendSessionId: string, path: string): void;
-  getRuntimeMetrics(frontendSessionId: string): Record<string, any> | null | undefined;
-  setRuntimeMetrics(frontendSessionId: string, metrics: Record<string, any>): void;
-}
-
-export interface WorkspaceEventListenersOptions {
-  dispatchConnectionEvent(sessionId: string, event: { type: string }): void;
+interface WorkspaceEventListenersOptions {
+  dispatchConnectionEvent(sessionId: string, event: ConnectionEvent): void;
   hostKeyPromptController: { setPrompt(prompt: Record<string, any>): unknown };
   onBackendSessionEnded?: (frontendSessionId: string, sessionId: string) => void;
   sessionRegistry: WorkspaceEventSessionRegistry;
@@ -112,9 +100,8 @@ export function startWorkspaceEventListeners({
   let activeGroup: DisposerGroup | null = null;
 
   function sessionAcceptsRuntimeUpdates(sessionId: string): boolean {
-    return !["closed", "failed"].includes(
-      sessionRegistry.getConnectionState(sessionId).status || "",
-    );
+    const status = sessionRegistry.getConnectionState(sessionId).status;
+    return status !== "closed" && status !== "failed";
   }
 
   function stop(): void {
@@ -139,7 +126,7 @@ export function startWorkspaceEventListeners({
           observeTerminalEvent<HostKeyChallengePayload>(
             TERMINAL_EVENTS.CONNECTION_HOST_KEY_CHALLENGE,
             (payload) => {
-              if (!payload?.connectionId) return;
+              if (!payload?.connectionId || !payload.sessionId) return;
               const frontendSessionId = sessionRegistry.getFrontendSessionIdForOpenRequest(
                 payload.sessionId,
               );
@@ -183,23 +170,27 @@ export function startWorkspaceEventListeners({
                   nextStatus,
                 });
               }
-              const event = connectionEventForSessionStatus(
-                nextStatus,
-                detail,
-              ) as SessionStatusEvent | null;
-              if (event?.payload && payload.finalOutput) {
-                event.payload.finalOutput = { ...payload.finalOutput, sessionId };
-              }
+              const baseEvent = connectionEventForSessionStatus(nextStatus, detail);
+              const event =
+                baseEvent && payload.finalOutput
+                  ? {
+                      ...baseEvent,
+                      payload: {
+                        ...baseEvent.payload,
+                        finalOutput: { ...payload.finalOutput, sessionId },
+                      },
+                    }
+                  : baseEvent;
               const result = event
                 ? sessionRegistry.dispatchBackendConnectionEvent(sessionId, connectionId, event)
-                : { routing: "ignored" };
-              if (result.ended && result.frontendSessionId) {
+                : null;
+              if (result?.ended && result.frontendSessionId) {
                 onBackendSessionEnded?.(result.frontendSessionId, sessionId);
               }
               logger.debug("session.status.routed", {
                 connectionId,
                 sessionId,
-                routing: result.routing,
+                routing: result?.routing ?? "ignored",
               });
             },
           ),

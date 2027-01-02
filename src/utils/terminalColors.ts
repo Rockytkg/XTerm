@@ -40,7 +40,7 @@ function hex(r: number, g: number, b: number): string {
   return `#${[r, g, b].map((value) => value.toString(16).padStart(2, "0")).join("")}`;
 }
 
-export type TerminalThemeColors = {
+type TerminalThemeColors = {
   [K in (typeof ANSI_NAMES)[number]]: string;
 } & {
   background: string;

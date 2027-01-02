@@ -8,11 +8,11 @@ import { modalStack } from "./modalStack.ts";
 import { useSessionInputFocus } from "./useSessionInputFocus.ts";
 import { localizeConnectionError } from "../services/ipc/errors.ts";
 
-export type RemoteDesktopProtocol = "vnc" | "rdp";
+type RemoteDesktopProtocol = "vnc" | "rdp";
 export type ScaleMode = "fit" | "none" | "clip";
 type OverlayKind = "credentials" | "error" | "connecting" | "failed" | "closed" | null;
 
-export interface RemoteDesktopConnectionError {
+interface RemoteDesktopConnectionError {
   code?: string;
   detail?: string;
   args?: Record<string, unknown>;

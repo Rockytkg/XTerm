@@ -3,7 +3,7 @@
 // 返回 { fieldKey: 错误码 }，空对象表示全部通过；错误码对应 scripts.validation.* 文案，
 // 字段可用 message 自定义错误文案覆盖。
 
-export interface ScriptFormField {
+interface ScriptFormField {
   key: string;
   required?: boolean;
   type?: string;

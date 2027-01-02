@@ -1,8 +1,9 @@
-import { executeScript, type ScriptRuntimeHandle } from "./scriptExecutor.ts";
+import { executeScript } from "./scriptExecutor.ts";
 import { deserializeScriptError, serializeScriptError } from "./scriptErrors.ts";
 import { createScriptConsole } from "./scriptConsole.ts";
+import type { ScriptRuntime } from "./scriptRuntime.ts";
 import {
-  parseMainToWorkerMessage,
+  isMainToWorkerMessage,
   type MainToWorkerMessage,
   type WorkerToMainMessage,
 } from "./scriptExecutorHost.ts";
@@ -18,7 +19,6 @@ import {
 interface WorkerScope {
   postMessage(message: unknown): void;
   onmessage: ((event: { data: unknown }) => void) | null;
-  importScripts?: (...urls: string[]) => void;
 }
 
 const workerScope = globalThis as unknown as WorkerScope;
@@ -54,7 +54,7 @@ function reportError(error: unknown): void {
 }
 
 function startRun(message: StartRunMessage): void {
-  const blockedTemplate = String(message.blockedTemplate || "");
+  const blockedTemplate = message.blockedTemplate;
   const scriptConsole = createScriptConsole(message.scriptName);
   const host = executeScript({
     code: message.code,
@@ -62,11 +62,11 @@ function startRun(message: StartRunMessage): void {
     // Worker 的生死由主线程 terminate 决定，本地无需处理 aborted。
     abortedState: { aborted: false },
     formatBlockedMessage: (name) => blockedTemplate.split("{api}").join(name),
-    createApi(runtime: ScriptRuntimeHandle) {
+    createApi(runtime: ScriptRuntime) {
       const api: Record<string, unknown> = {
-        session: Object.freeze({ ...(message.session || {}) }),
+        session: Object.freeze({ ...message.session }),
       };
-      for (const method of message.methods || []) {
+      for (const method of message.methods) {
         if (method === "session") continue;
         // log 在 Worker 线程内直接打印到控制台；其余方法经 trackTask 托管，
         // 未被 await 的调用也会阻塞"完成"并把拒绝上报为运行失败。
@@ -90,8 +90,8 @@ function startRun(message: StartRunMessage): void {
 }
 
 workerScope.onmessage = (event: { data: unknown }) => {
-  const message = parseMainToWorkerMessage(event.data);
-  if (!message) return;
+  const message: unknown = event.data;
+  if (!isMainToWorkerMessage(message)) return;
   if (message.type === "pause") {
     setPaused?.(message.paused);
     return;

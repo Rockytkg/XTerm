@@ -2,7 +2,10 @@ import { computed, shallowReactive, shallowRef } from "vue";
 import { normalizeOrder, sameOrder } from "../utils/listOrder.ts";
 import type { CatalogConnection, ConnectionListItem } from "./connectionTypes.ts";
 
-export type { CatalogConnection, ConnectionListItem };
+function sameShallow(a: CatalogConnection, b: CatalogConnection): boolean {
+  const keys = Object.keys(a) as (keyof CatalogConnection)[];
+  return keys.length === Object.keys(b).length && keys.every((key) => Object.is(a[key], b[key]));
+}
 
 export function createWorkspaceConnectionCatalog() {
   // 按 ID 追踪读取，修改无关连接时不触发已打开会话重建。
@@ -29,6 +32,12 @@ export function createWorkspaceConnectionCatalog() {
   function patchRecord(id: string, patch: Partial<CatalogConnection>): boolean {
     const current = records.get(id);
     if (!current) return false;
+    if (
+      Object.keys(patch).every((key) =>
+        Object.is(current[key as keyof CatalogConnection], patch[key as keyof CatalogConnection]),
+      )
+    )
+      return false;
     records.set(id, { ...current, ...patch });
     return true;
   }
@@ -41,7 +50,7 @@ export function createWorkspaceConnectionCatalog() {
       if (!profile?.id) continue;
       const id = profile.id;
       ids.add(id);
-      records.set(id, {
+      const next: CatalogConnection = {
         ...profile,
         id,
         name: profile.name || "",
@@ -50,13 +59,18 @@ export function createWorkspaceConnectionCatalog() {
         protocol: profile.protocol || "ssh",
         source: "profile",
         external: false,
-      });
+      };
+      const current = records.get(id);
+      if (current && sameShallow(current, next)) continue;
+      records.set(id, next);
     }
     for (const id of profileOrder.value) {
       if (!ids.has(id)) records.delete(id);
     }
-    profileOrder.value = [...ids];
-    externalOrder.value = externalOrder.value.filter((id) => !ids.has(id));
+    const nextProfileOrder = [...ids];
+    if (!sameOrder(profileOrder.value, nextProfileOrder)) profileOrder.value = nextProfileOrder;
+    const nextExternalOrder = externalOrder.value.filter((id) => !ids.has(id));
+    if (!sameOrder(externalOrder.value, nextExternalOrder)) externalOrder.value = nextExternalOrder;
   }
 
   function reorderProfiles(order: string[]) {
@@ -109,5 +123,3 @@ export function createWorkspaceConnectionCatalog() {
     upsertExternal,
   };
 }
-
-export type WorkspaceConnectionCatalog = ReturnType<typeof createWorkspaceConnectionCatalog>;

@@ -8,8 +8,6 @@ interface InterfaceOption {
   disabled?: boolean;
 }
 
-type InterfaceEntry = NetworkInterfaceInfo & { isLoopback?: boolean };
-
 let pending: Promise<NetworkInterfaceInfo[]> | undefined;
 function loadInterfaces(): Promise<NetworkInterfaceInfo[]> {
   pending ??= getNetworkInterfaces().finally(() => {
@@ -34,7 +32,7 @@ const emit = defineEmits<{
   "update:bindIp": [bindIp: string];
 }>();
 const { t } = useI18n();
-const interfaces = shallowRef<InterfaceEntry[]>([]);
+const interfaces = shallowRef<NetworkInterfaceInfo[]>([]);
 const refreshing = ref(true);
 const failed = ref(false);
 const refreshLabel = computed(() => t("sidebar.network.refreshInterfaces"));
