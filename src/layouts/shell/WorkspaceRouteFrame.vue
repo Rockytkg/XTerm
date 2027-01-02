@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick } from "vue";
+import { computed } from "vue";
 import { RouterView, useRoute } from "vue-router";
 import { storeToRefs } from "pinia";
 import { SplitterGroup, SplitterPanel, SplitterResizeHandle } from "reka-ui";
@@ -7,7 +7,6 @@ import { useI18n } from "vue-i18n";
 import WorkspaceSidebar from "../../components/WorkspaceSidebar.vue";
 import WorkspaceTabbar from "../../components/WorkspaceTabbar.vue";
 import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
-import { focusSessionInputSurface } from "../../services/sessionFocusRegistry.ts";
 import { useWorkspaceShellContext } from "../../composables/workspaceShellContext.ts";
 import {
   WORKSPACE_SIDEBAR_MAX_WIDTH,
@@ -48,11 +47,8 @@ const sidebarRuntimeMetrics = computed(() =>
 );
 
 function selectSession(id: string) {
+  // 焦点由协调器监听 isForeground 变化统一交付，标签保持阻止 mousedown 默认聚焦即可。
   workspace.selectConnection(id);
-  // 标签阻止了 mousedown 默认聚焦；点击标签是显式切换会话意图，DOM 提交后把焦点交给目标输入面。
-  if (isShellWorkspace.value) {
-    nextTick(() => focusSessionInputSurface(id));
-  }
 }
 </script>
 

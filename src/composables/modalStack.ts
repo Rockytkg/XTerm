@@ -1,5 +1,5 @@
 import { shallowRef, watch } from "vue";
-import { focusForegroundSessionInput } from "../services/sessionFocusRegistry.ts";
+import { focusForegroundSessionInput } from "../services/sessionFocusCoordinator.ts";
 import { focusFirstTarget } from "../utils/focusTarget.ts";
 
 export const modalStack = createModalStack();

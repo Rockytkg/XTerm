@@ -74,6 +74,25 @@ test("releaseTerminalFocus respects mousedown defaultPrevented and tab exclusion
     }),
     true,
   );
+  // 当前焦点不在会话输入面内时不触发 blur。
+  assert.equal(
+    releaseTerminalFocus({
+      currentTarget: {
+        ownerDocument: {
+          activeElement: {
+            closest: () => null,
+            blur: () => {
+              blurCalls += 1;
+            },
+          },
+        },
+      } as unknown as HTMLElement,
+      target: normalTarget,
+      button: 0,
+      defaultPrevented: false,
+    }),
+    false,
+  );
   assert.equal(blurCalls, 1);
 });
 

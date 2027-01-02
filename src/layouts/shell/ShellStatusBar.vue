@@ -12,7 +12,7 @@ import { expandTerminalEscapes, splitTerminalSendContent } from "../../utils/ter
 import QuickButtonDialog from "../../components/QuickButtonDialog.vue";
 import ConfirmDialog from "../../components/ConfirmDialog.vue";
 import { getScriptBridge } from "../../services/scripting/bridges.ts";
-import { focusSessionInputSurface } from "../../services/sessionFocusRegistry.ts";
+import { focusSessionInputSurface } from "../../services/sessionFocusCoordinator.ts";
 import { useScriptsStore } from "../../stores/scriptsStore.ts";
 import { useScriptExecution } from "../../composables/useScriptExecution.ts";
 import { openContextMenu } from "../../services/contextMenu.ts";

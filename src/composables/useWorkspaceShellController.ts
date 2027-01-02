@@ -21,7 +21,7 @@ import { connectionCan } from "../utils/connectionCapabilities.ts";
 import type { ConnectionCapability } from "../utils/connectionCapabilities.ts";
 import { formatConnectionError } from "../services/ipc/errors.ts";
 import { openScriptRunPicker } from "../services/scripting/scriptRunPicker.ts";
-import { focusSessionInputSurface } from "../services/sessionFocusRegistry.ts";
+import { focusSessionInputSurface } from "../services/sessionFocusCoordinator.ts";
 
 interface ReadonlyValue<T> {
   readonly value: T;

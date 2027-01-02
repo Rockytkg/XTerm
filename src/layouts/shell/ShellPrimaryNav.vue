@@ -6,7 +6,7 @@ import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 import { FileCode, KeyRound, Network, Settings2 } from "@lucide/vue";
 import AppTooltip from "../../components/AppTooltip.vue";
-import { focusForegroundSessionInput } from "../../services/sessionFocusRegistry.ts";
+import { focusForegroundSessionInput } from "../../services/sessionFocusCoordinator.ts";
 import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
 import { useWorkspaceUiStore } from "../../stores/workspaceUiStore.ts";
 
