@@ -1,16 +1,18 @@
 import { defineConfig, presetUno } from "unocss";
 
 export default defineConfig({
-  presets: [presetUno()],
+  // 元素重置已由 index.css 的 @unocss/reset/tailwind.css 承担；关闭 preset 变量预检，
+  // 避免在每个元素与伪元素上写入 50 个无用 --un-* 自定义属性增加样式重算负担。
+  presets: [presetUno({ preflight: false })],
   // shortcuts 与 default（原子工具类）统一放进 index.css 声明在 components 之后的
-  // utilities 层，用于在模板上按需覆盖组件默认样式；
-  // preflights/properties 等内部层返回 null 保持原样。
+  // utilities 层，用于在模板上按需覆盖组件默认样式。
   outputToCssLayers: {
     cssLayerName: (layer) => (layer === "shortcuts" || layer === "default" ? "utilities" : null),
   },
   content: {
     pipeline: {
-      include: [/\.(vue|html)($|\?)/, "src/**/*.{ts,vue}", "index.html"],
+      // 只扫描模板与 HTML：.ts 代码里的方法名/事件名会被误提取为工具类。
+      include: [/\.(vue|html)($|\?)/],
       exclude: ["dist/**", "src-tauri/**", "node_modules/**"],
     },
   },
@@ -65,13 +67,38 @@ export default defineConfig({
       "2xl": "var(--radius-2xl)",
       pill: "var(--radius-pill)",
     },
-    boxShadow: {
-      sm: "var(--shadow-sm)",
-      md: "var(--shadow-md)",
-      lg: "var(--shadow-lg)",
-      xl: "var(--shadow-xl)",
-    },
   },
+  // 阻止 CSS 变量名/事件名字符串（如 border-light、accent-light、blur）被误生成为带默认色值的工具类。
+  blocklist: [
+    "transform",
+    "filter",
+    "blur",
+    "backdrop-filter",
+    "accent-light",
+    "border-light",
+    "container",
+    "visible",
+    "sticky",
+    "m21",
+    "ms",
+    "block",
+    "hidden",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "inline-flex",
+    "flex-shrink",
+    "table",
+    "border-collapse",
+    "resize",
+    "outline",
+    "transition",
+    "ease-out",
+    "@container",
+  ],
   shortcuts: {
     // 语义字号类：只输出 font-size（不含 line-height），值取 tokens.css 的 rem 阶梯
     "text-xs": "font-size-[var(--font-size-xs)]",
@@ -82,5 +109,11 @@ export default defineConfig({
     "text-xl": "font-size-[var(--font-size-xl)]",
     "ui-fill-inline": "[inline-size:stretch]",
     "ui-fill-block": "[block-size:stretch]",
+    // 直接输出原生属性，不走 preset 的 --un-shadow/--un-numeric 变量链（省去预检变量依赖）。
+    "shadow-sm": "[box-shadow:var(--shadow-sm)]",
+    "shadow-md": "[box-shadow:var(--shadow-md)]",
+    "shadow-lg": "[box-shadow:var(--shadow-lg)]",
+    "shadow-xl": "[box-shadow:var(--shadow-xl)]",
+    "tabular-nums": "[font-variant-numeric:tabular-nums]",
   },
 });

@@ -90,7 +90,7 @@ deep-link 支持 `ssh://` 与 `telnet://`（scheme 大小写不敏感）。
 - 样式入口与分层：
   - `src/styles/index.css`：全局样式清单入口（首行声明 `@layer` 层序，再用原生 CSS `@import` 集中内联 `tokens.css`、`base.css`、`global.css` 与各功能 CSS partial），仅由 `main.ts` 导入一次。组件不得再副作用 import 全局 partial（避免异步 chunk 改变同层规则先后顺序），只维护自身 `<style scoped>`；共享 `ui-*` 原语（`ui-button*`、`ui-input*`、`ui-nav-item*` 等）定义在 `src/styles/ui-primitives.css` 的 `@layer components` 中，基础类在前、修饰类在后并用选择器组共享基础属性；`src/components/sftp/markdownPreview.css` 因覆盖未分层 scoped 样式而刻意保持未分层，经 `<style src>` 引入。构建使用 Vite 默认 PostCSS 管线解析 `@import` 与资源 URL，并由 Lightning CSS 负责压缩与嵌套降级。
   - Token 只在 `src/styles/tokens.css` 维护：`--bg-*`、`--text-*`、`--border`/`--border-light`、`--accent*`、`--success`/`--warning`/`--danger`/`--info`（含 `*-bg` 变体）、`--radius-*`、`--shadow-*`、`--ease-default` 等。
-  - `uno.config.ts`：只维护指向 `var(--*)` 的 `theme` 映射（`colors`/`fontFamily`/`borderRadius`/`boxShadow`）与纯原子工具 shortcut（`text-xs`–`text-xl` 语义字号、`ui-fill-inline`/`ui-fill-block`）。不在 `uno.config.ts` 中编写组件类 shortcut（避免字符串 CSS、伪类复制和 UnoCSS 规则排序陷阱）。
+  - `uno.config.ts`：只维护指向 `var(--*)` 的 `theme` 映射（`colors`/`fontFamily`/`borderRadius`）与纯原子工具 shortcut（`text-xs`–`text-xl` 语义字号、`ui-fill-inline`/`ui-fill-block`、直接输出原生 `box-shadow`/`font-variant-numeric` 的 `shadow-*`/`tabular-nums`）。元素重置统一由 `index.css` 的 `@unocss/reset/tailwind.css` 提供，preset 变量预检关闭（`preflight: false`，避免在每个节点写入数十个 `--un-*` 自定义属性拖慢样式重算）；`content.pipeline.include` 只扫描模板/HTML，并用 `blocklist` 排除代码字符串/变量 token 名误生成的死工具类。不在 `uno.config.ts` 中编写组件类 shortcut。
   - 全局基础层：`@unocss/reset/tailwind.css` 与 `@xterm/xterm/css/xterm.css`。
 - 样式决策顺序：现有 token → 现有 `ui-*` 原语 → 现有功能组件类 → 模板局部用 UnoCSS 原子类微调 → 多处复用时沉淀为功能 CSS partial 中的语义类 → 局部结构/伪元素/第三方覆盖写 `<style scoped>`。单页一次性结构不新增全局 class，也不为原子工具类叠加多余的 `!`。
 
