@@ -91,15 +91,11 @@ export function createModalStack({
       if (!parent) return;
       const container = parent.getContainer?.() || null;
       const inner = parent.innerFocus;
-      if (
-        inner &&
+      const restoredInner =
         isVisibleFocusTarget(inner) &&
-        (!container?.contains || container.contains(inner))
-      ) {
-        inner.focus({ preventScroll: true });
-      } else {
-        dialogElementOf(container)?.focus?.({ preventScroll: true });
-      }
+        (!container?.contains || container.contains(inner)) &&
+        focusFirstTarget([inner]);
+      if (!restoredInner) dialogElementOf(container)?.focus?.({ preventScroll: true });
       return;
     }
 

@@ -36,6 +36,7 @@ function makeEl(id: string, { visible = true }: { visible?: boolean } = {}): Fak
     },
     focus() {
       this.focused += 1;
+      setDocActiveElement(el);
     },
   };
   return el;

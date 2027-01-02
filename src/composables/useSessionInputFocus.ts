@@ -1,4 +1,4 @@
-import { onActivated, onDeactivated, onScopeDispose, watch } from "vue";
+import { nextTick, onActivated, onDeactivated, onMounted, onScopeDispose, watch } from "vue";
 import { modalStack } from "./modalStack.ts";
 import { registerSessionInputSurface } from "../services/sessionFocusRegistry.ts";
 import { createSessionFocusController } from "../services/sessionFocusController.ts";
@@ -34,12 +34,47 @@ export function useSessionInputFocus({
     onWindowBlur,
   });
 
-  const view = globalThis.window || getElement()?.ownerDocument?.defaultView;
+  const doc = getElement()?.ownerDocument || globalThis.document;
+  const view = doc?.defaultView || globalThis.window;
   const windowEvents = new AbortController();
+  let focusFrame: number | null = null;
+  const cancelFocusFrame = () => {
+    if (focusFrame === null || typeof view?.cancelAnimationFrame !== "function") return;
+    view.cancelAnimationFrame(focusFrame);
+    focusFrame = null;
+  };
+  const scheduleFocusRecheck = () => {
+    if (typeof view?.requestAnimationFrame !== "function") return;
+    cancelFocusFrame();
+    focusFrame = view.requestAnimationFrame(() => {
+      focusFrame = null;
+      controller.sync();
+    });
+  };
+
   if (view?.addEventListener) {
     view.addEventListener("blur", () => controller.windowBlur(), { signal: windowEvents.signal });
-    view.addEventListener("focus", () => controller.windowFocus(), { signal: windowEvents.signal });
+    view.addEventListener(
+      "focus",
+      () => {
+        controller.windowFocus();
+        // WebKit 内核 window focus 派发早于 document.hasFocus() 就绪，下一帧复核未落地的焦点意图。
+        scheduleFocusRecheck();
+      },
+      { signal: windowEvents.signal },
+    );
   }
+  doc?.addEventListener?.(
+    "visibilitychange",
+    () => {
+      if (doc.hidden) controller.windowBlur();
+      else {
+        controller.windowFocus();
+        scheduleFocusRecheck();
+      }
+    },
+    { signal: windowEvents.signal },
+  );
 
   const unregisterSurface = sessionId
     ? registerSessionInputSurface({
@@ -49,14 +84,24 @@ export function useSessionInputFocus({
       })
     : null;
 
-  watch([isForeground, isConnected, isBlocked], () => controller.sync(), {
-    immediate: true,
-    flush: "post",
+  watch(
+    [isForeground, isConnected, isBlocked, () => modalStack.active.value],
+    () => controller.sync(),
+    {
+      immediate: true,
+      flush: "post",
+    },
+  );
+  onMounted(() => {
+    // terminal 实例在组件 onMounted 内同步创建，晚于 composable 的 immediate watch；
+    // 输入面元素非响应式，须在全部挂载钩子结束后补一次核对。
+    void nextTick(() => controller.sync());
   });
   onActivated(() => controller.activate());
   onDeactivated(() => controller.deactivate());
 
   onScopeDispose(() => {
+    cancelFocusFrame();
     controller.dispose();
     unregisterSurface?.();
     windowEvents.abort();

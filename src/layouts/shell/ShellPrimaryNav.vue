@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, nextTick } from "vue";
 import type { Component } from "vue";
 import { storeToRefs } from "pinia";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 import { FileCode, KeyRound, Network, Settings2 } from "@lucide/vue";
 import AppTooltip from "../../components/AppTooltip.vue";
+import { focusForegroundSessionInput } from "../../services/sessionFocusRegistry.ts";
 import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
 import { useWorkspaceUiStore } from "../../stores/workspaceUiStore.ts";
 
@@ -46,9 +47,15 @@ function navigate(name: string) {
   router.push({ name });
 }
 
-function openWorkspaceTab(tabId: string) {
+async function openWorkspaceTab(tabId: string) {
   if (activeTab.value !== tabId) workspace.selectTab(tabId);
-  if (!isWorkspace.value) navigate("workspace");
+  if (tabId !== "shell" && isWorkspace.value) return;
+  await router.push({ name: "workspace" });
+  if (tabId === "shell") {
+    // 已处于工作区路由时不会触发 KeepAlive 重新激活，显式把焦点交给当前会话输入面。
+    await nextTick();
+    focusForegroundSessionInput();
+  }
 }
 </script>
 

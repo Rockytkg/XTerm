@@ -19,20 +19,8 @@ const titlebarThemeIcon = computed(() => {
   return Sun;
 });
 
-function titlebarAction(action: (event?: Event) => unknown) {
-  return (event: MouseEvent) => {
-    // 鼠标点击后释放按钮焦点；键盘 Enter/Space（detail 为 0）保留按钮焦点便于连续操作。
-    if (event.detail > 0 && event.currentTarget instanceof HTMLElement) {
-      event.currentTarget.blur();
-    }
-    return action(event);
-  };
-}
-
-const toggleTitlebarTheme = titlebarAction(workspace.toggleTheme);
-const minimizeTitlebarWindow = titlebarAction(minimizeWindow);
-const toggleTitlebarWindowMaximize = titlebarAction(toggleWindowMaximize);
-const closeTitlebarWindow = titlebarAction(closeWindow);
+const toggleTitlebarTheme = () => workspace.toggleTheme();
+// 鼠标按下即阻止按钮抢焦，终端输入面全程不经历 blur；键盘 Tab/Enter 导航保持原生行为。
 </script>
 
 <template>
@@ -88,6 +76,7 @@ const closeTitlebarWindow = titlebarAction(closeWindow);
         <button
           type="button"
           class="titlebar-tool-button"
+          @mousedown.left.prevent
           @click="toggleTitlebarTheme"
         >
           <component
@@ -110,7 +99,8 @@ const closeTitlebarWindow = titlebarAction(closeWindow);
             type="button"
             class="titlebar-window-control"
             :aria-label="t('header.minimize')"
-            @click="minimizeTitlebarWindow"
+            @mousedown.left.prevent
+            @click="minimizeWindow"
           >
             <Minus
               :size="14"
@@ -126,7 +116,8 @@ const closeTitlebarWindow = titlebarAction(closeWindow);
             type="button"
             class="titlebar-window-control"
             :aria-label="isWindowMaximized ? t('header.restore') : t('header.maximize')"
-            @click="toggleTitlebarWindowMaximize"
+            @mousedown.left.prevent
+            @click="toggleWindowMaximize"
           >
             <RestoreIcon
               v-if="isWindowMaximized"
@@ -148,7 +139,8 @@ const closeTitlebarWindow = titlebarAction(closeWindow);
             type="button"
             class="titlebar-window-control titlebar-window-close"
             :aria-label="t('header.closeWindow')"
-            @click="closeTitlebarWindow"
+            @mousedown.left.prevent
+            @click="closeWindow"
           >
             <X
               :size="14"

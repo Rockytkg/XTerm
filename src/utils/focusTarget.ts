@@ -134,10 +134,11 @@ export function findAutofocusTarget(
 export function focusFirstTarget(candidates: Iterable<unknown>): boolean {
   for (const candidate of candidates) {
     const target = typeof candidate === "function" ? (candidate as () => unknown)() : candidate;
-    if (isVisibleFocusTarget(target)) {
-      target.focus({ preventScroll: true });
-      return true;
-    }
+    if (!isVisibleFocusTarget(target)) continue;
+    target.focus({ preventScroll: true });
+    // inert、窗口未聚焦或焦点被拦截时 focus() 不报错但也不生效，必须核对实际持焦元素。
+    const doc = target.ownerDocument || globalThis.document;
+    if (doc?.activeElement === target) return true;
   }
   return false;
 }

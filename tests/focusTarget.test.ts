@@ -68,13 +68,33 @@ test("findAutofocusTarget only picks visible data-autofocus elements", () => {
   assert.equal(findAutofocusTarget(container), null);
 });
 
-test("focusFirstTarget skips invalid candidates and focuses the first valid one", () => {
+test("focusFirstTarget skips invalid candidates and verifies focus actually landed", () => {
+  const doc = { activeElement: null as unknown };
   const detached = fakeElement({ connected: false });
+  detached.ownerDocument = doc;
   const button = fakeElement({ tag: "button" });
+  button.ownerDocument = doc;
+  button.focus = () => {
+    button.focused += 1;
+    doc.activeElement = button;
+  };
+  // 模拟目标仍处 inert 或焦点被拒绝：focus() 不报错但 activeElement 未变化。
+  const rejected = fakeElement();
+  rejected.ownerDocument = doc;
   const later = fakeElement();
+  later.ownerDocument = doc;
+  later.focus = () => {
+    later.focused += 1;
+    doc.activeElement = later;
+  };
+
   assert.equal(focusFirstTarget([null, () => detached, button, later]), true);
   assert.equal(button.focused, 1);
   assert.equal(later.focused, 0);
 
-  assert.equal(focusFirstTarget([detached, null]), false);
+  assert.equal(focusFirstTarget([rejected, later]), true);
+  assert.equal(rejected.focused, 1);
+  assert.equal(later.focused, 1);
+
+  assert.equal(focusFirstTarget([rejected, detached, null]), false);
 });

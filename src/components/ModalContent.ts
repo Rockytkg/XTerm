@@ -72,7 +72,7 @@ function withStableBody(alertMode: boolean) {
 
       function onCloseAutoFocus(event: Event) {
         emit("closeAutoFocus", event);
-        // 关闭回焦由 modalStack 在 post-flush 统一执行，阻止 Reka 自带 setTimeout 回焦。
+        // 顶层回焦由 modalStack 在 post-flush 统一执行，阻止 FocusScope 退场回焦覆盖栈回焦。
         event.preventDefault();
       }
 

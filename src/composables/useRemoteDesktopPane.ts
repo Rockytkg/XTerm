@@ -213,22 +213,14 @@ export function useRemoteDesktopPane(options: RemoteDesktopPaneOptions) {
     () => SCALE_MODE_ICONS[effectiveScaleMode.value] || Scaling,
   );
 
-  const createInputFocus = useSessionInputFocus as unknown as (focusOptions: {
-    getElement: () => HTMLElement | null;
-    isForeground: () => boolean;
-    isBlocked: () => boolean;
-    isConnected: () => boolean;
-    onWindowBlur?: () => void;
-    sessionId: () => string;
-  }) => (focusOptions?: { force?: boolean }) => boolean;
-  const focusDesktop = createInputFocus({
+  const focusDesktop = useSessionInputFocus({
     getElement: input?.getElement || (() => null),
     isForeground: () => state.foreground.value !== false,
     isBlocked: () => Boolean(overlayKind.value),
     isConnected: () => state.connected.value,
     onWindowBlur: input?.onWindowBlur,
     sessionId: () => state.frontendSessionId.value,
-  }) as (focusOptions?: { force?: boolean }) => boolean;
+  });
 
   // 切后台、弹窗或本地浮层打开时释放远端按住的键鼠，避免焦点离开后残留按下状态。
   watch(
