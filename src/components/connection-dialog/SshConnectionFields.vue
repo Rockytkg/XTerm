@@ -1,29 +1,40 @@
-<script setup>
+<script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { FileKey, Route } from "@lucide/vue";
 import UiSelect from "../UiSelect.vue";
 import CredentialModeTabs from "./CredentialModeTabs.vue";
-import { toCredentialOptions } from "./connectionDialogModel";
-import { appFieldNames, NO_NATIVE_AUTOCOMPLETE } from "../../utils/autocomplete";
+import { toCredentialOptions } from "./connectionDialogModel.ts";
+import type {
+  ConnectionDialogForm,
+  ConnectionFieldErrors,
+} from "./connectionDialogModel.ts";
+import type { Credential } from "../../services/credentials.ts";
+import { appFieldNames, NO_NATIVE_AUTOCOMPLETE } from "../../utils/autocomplete.ts";
 
-const props = defineProps({
-  form: { type: Object, required: true },
-  errors: { type: Object, required: true },
-  filteredCredentials: { type: Array, default: () => [] },
-  jumpHostError: { type: String, default: "" },
-});
+const props = withDefaults(
+  defineProps<{
+    form: ConnectionDialogForm;
+    errors: ConnectionFieldErrors;
+    filteredCredentials?: readonly Credential[];
+    jumpHostError?: string;
+  }>(),
+  {
+    filteredCredentials: () => [],
+    jumpHostError: "",
+  },
+);
 
-const emit = defineEmits([
-  "auth-method-change",
-  "clear-field",
-  "credential-select",
-  "normalize-port",
-  "open-jump-editor",
-  "pick-private-key",
-  "port-input",
-  "update-field",
-]);
+const emit = defineEmits<{
+  "auth-method-change": [method: string];
+  "clear-field": [field: keyof ConnectionDialogForm];
+  "credential-select": [credentialId: string];
+  "normalize-port": [];
+  "open-jump-editor": [];
+  "pick-private-key": [];
+  "port-input": [];
+  "update-field": [field: keyof ConnectionDialogForm, value: string | number | boolean];
+}>();
 
 const { t } = useI18n();
 const hasFilteredCredentials = computed(() => props.filteredCredentials.length > 0);
@@ -32,11 +43,11 @@ const credentialMode = computed(() =>
 );
 const credentialOptions = computed(() => toCredentialOptions(props.filteredCredentials, t));
 
-function updateField(field, value) {
+function updateField(field: keyof ConnectionDialogForm, value: string | number | boolean) {
   emit("update-field", field, value);
 }
 
-function selectCredentialMode(mode) {
+function selectCredentialMode(mode: string) {
   if (!mode) return;
   if (mode === "saved") {
     const credentialId = props.filteredCredentials[0]?.id;
@@ -46,12 +57,51 @@ function selectCredentialMode(mode) {
   emit("auth-method-change", mode);
 }
 
-function jumpHosts() {
-  return Array.isArray(props.form.jumpHosts) ? props.form.jumpHosts : [];
+function onCredentialSelect(value: string | number) {
+  emit("credential-select", String(value));
+}
+
+function inputText(event: Event) {
+  return (event.currentTarget as HTMLInputElement).value;
+}
+
+function onNameInput(event: Event) {
+  updateField("name", inputText(event));
+  emit("clear-field", "name");
+}
+
+function onHostInput(event: Event) {
+  updateField("host", inputText(event));
+  emit("clear-field", "host");
+}
+
+function onPortInput(event: Event) {
+  updateField("port", inputText(event));
+  emit("port-input");
+}
+
+function onUserInput(event: Event) {
+  updateField("user", inputText(event));
+  emit("clear-field", "user");
+}
+
+function onPasswordInput(event: Event) {
+  updateField("password", inputText(event));
+  emit("clear-field", "savedCredentialId");
+}
+
+function onKeyPassphraseInput(event: Event) {
+  updateField("keyPassphrase", inputText(event));
+}
+
+function onPrivateKeyInput(event: Event) {
+  const value = (event.currentTarget as HTMLTextAreaElement).value;
+  updateField("privateKey", value);
+  emit("clear-field", "savedCredentialId");
 }
 
 const jumpHostCount = computed(
-  () => jumpHosts().filter((hop) => hop?.connectionId?.trim?.() || hop?.host?.trim?.()).length,
+  () => props.form.jumpHosts.filter((hop) => hop.connectionId.trim() || hop.host.trim()).length,
 );
 </script>
 
@@ -64,10 +114,7 @@ const jumpHostCount = computed(
       class="ui-input ui-fill-inline"
       :class="errors.name ? 'conn-input-error' : ''"
       :placeholder="t('connectionDialog.fields.namePlaceholder')"
-      @input="
-        updateField('name', $event.target.value);
-        emit('clear-field', 'name');
-      "
+      @input="onNameInput"
     >
     <span
       v-if="errors.name"
@@ -83,10 +130,7 @@ const jumpHostCount = computed(
         class="ui-input ui-fill-inline"
         :class="errors.host ? 'conn-input-error' : ''"
         placeholder="server.example.com"
-        @input="
-          updateField('host', $event.target.value);
-          emit('clear-field', 'host');
-        "
+        @input="onHostInput"
       >
       <span
         v-if="errors.host"
@@ -103,10 +147,7 @@ const jumpHostCount = computed(
         :class="errors.port ? 'conn-input-error' : ''"
         placeholder="22"
         @blur="emit('normalize-port')"
-        @input="
-          updateField('port', $event.target.value);
-          emit('port-input');
-        "
+        @input="onPortInput"
       >
       <span
         v-if="errors.port"
@@ -135,10 +176,7 @@ const jumpHostCount = computed(
         :class="errors.user ? 'conn-input-error' : ''"
         :placeholder="t('credentials.fields.usernamePlaceholder')"
         :autocomplete="NO_NATIVE_AUTOCOMPLETE"
-        @input="
-          updateField('user', $event.target.value);
-          emit('clear-field', 'user');
-        "
+        @input="onUserInput"
       >
       <span
         v-if="errors.user"
@@ -156,7 +194,7 @@ const jumpHostCount = computed(
         class="ui-fill-inline"
         :options="credentialOptions"
         :invalid="Boolean(errors.savedCredentialId)"
-        @update:model-value="emit('credential-select', $event)"
+        @update:model-value="onCredentialSelect"
         @change="emit('clear-field', 'savedCredentialId')"
       />
       <span
@@ -180,10 +218,7 @@ const jumpHostCount = computed(
         :class="errors.savedCredentialId ? 'conn-input-error' : ''"
         :placeholder="t('credentials.fields.passwordPlaceholder')"
         :autocomplete="NO_NATIVE_AUTOCOMPLETE"
-        @input="
-          updateField('password', $event.target.value);
-          emit('clear-field', 'savedCredentialId');
-        "
+        @input="onPasswordInput"
       >
     </div>
 
@@ -199,7 +234,7 @@ const jumpHostCount = computed(
         class="ui-input ui-fill-inline"
         :placeholder="t('connectionDialog.fields.keyPassphrasePlaceholder')"
         :autocomplete="NO_NATIVE_AUTOCOMPLETE"
-        @input="updateField('keyPassphrase', $event.target.value)"
+        @input="onKeyPassphraseInput"
       >
     </div>
   </div>
@@ -248,10 +283,7 @@ const jumpHostCount = computed(
         :class="errors.savedCredentialId ? 'conn-input-error' : ''"
         :placeholder="t('credentials.fields.privateKeyPlaceholder')"
         rows="4"
-        @input="
-          updateField('privateKey', $event.target.value);
-          emit('clear-field', 'savedCredentialId');
-        "
+        @input="onPrivateKeyInput"
       />
     </div>
   </template>

@@ -1,6 +1,8 @@
-<script setup>
-import { answerJump, listenForJumpPrompts } from "../services/jumpPrompts";
+<script setup lang="ts">
+import { answerJump, listenForJumpPrompts } from "../services/jumpPrompts.ts";
+import type { JumpPrompt } from "../services/jumpPrompts.ts";
 import { computed, ref, onBeforeUnmount, onMounted } from "vue";
+import type { Ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { storeToRefs } from "pinia";
 import HostKeyDialog from "../components/HostKeyDialog.vue";
@@ -9,18 +11,30 @@ import ScriptPromptDialog from "../components/ScriptPromptDialog.vue";
 import ScriptRunPickerDialog from "../components/ScriptRunPickerDialog.vue";
 import SshCredentialPromptDialog from "../components/SshCredentialPromptDialog.vue";
 import { useI18n } from "vue-i18n";
-import { useWorkspaceShellController } from "../composables/useWorkspaceShellController";
-import { openDevTools } from "../services/system";
-import { useWorkspaceStore } from "../stores/workspaceStore";
-import { releaseTerminalFocus } from "../utils/focusGuards";
-import { connectionCan } from "../utils/connectionCapabilities";
-import { createShortcutRegistry, isAppShortcutAllowed } from "../utils/shortcutRegistry";
-import { createLogger } from "../utils/logger";
+import { useWorkspaceShellController } from "../composables/useWorkspaceShellController.ts";
+import type { WorkspaceShellPreferences } from "../composables/useWorkspaceShellController.ts";
+import { provideWorkspaceShellContext } from "../composables/workspaceShellContext.ts";
+import { openDevTools } from "../services/system.ts";
+import { useWorkspaceStore } from "../stores/workspaceStore.ts";
+import { releaseTerminalFocus } from "../utils/focusGuards.ts";
+import { connectionCan } from "../utils/connectionCapabilities.ts";
+import { createShortcutRegistry, isAppShortcutAllowed } from "../utils/shortcutRegistry.ts";
+import type { ShortcutEventLike } from "../utils/shortcutRegistry.ts";
+import { createLogger } from "../utils/logger.ts";
 import ShellPrimaryNav from "./shell/ShellPrimaryNav.vue";
 import ShellStatusBar from "./shell/ShellStatusBar.vue";
 import ShellTitlebar from "./shell/ShellTitlebar.vue";
 import WorkspaceRouteFrame from "./shell/WorkspaceRouteFrame.vue";
 import "../styles/shell-layout.scss";
+
+interface HostKeyPromptData {
+  token?: string | number;
+  algorithm: string;
+  fingerprint: string;
+  host: string;
+  port: string | number;
+}
+
 
 const { t } = useI18n();
 const logger = createLogger("frontend.shell.app");
@@ -31,30 +45,32 @@ const {
   activeConnection,
   activeConnectionInfo,
   activeTab,
-  hostKeyPrompt,
+  hostKeyPrompt: workspaceHostKeyPrompt,
   openSessions: sessionTabs,
   passwordSavePrompt,
-  preferences,
+  preferences: rawPreferences,
   sessionRecordings,
   sshCredentialPrompt,
 } = storeToRefs(workspace);
+const preferences = rawPreferences as unknown as Ref<WorkspaceShellPreferences>;
+const hostKeyPrompt = computed(
+  () => workspaceHostKeyPrompt.value as unknown as HostKeyPromptData | null,
+);
 
-function navigate(name) {
-  router.push({ name });
+function navigate(name: string): void {
+  void router.push({ name });
 }
 
-const {
-  handleWorkspaceSplitLayout,
-  handleWorkspaceTabbarAction,
-  navItems,
-  onConnectionCreated,
-  onConnectTo,
-  rightSidebarOpen,
-  rightSidebarView,
-  rightSidebarWidth,
-  toggleActiveSessionRecording,
-  tabbarSideButtons,
-} = useWorkspaceShellController({
+function onShellRootMousedown(event: MouseEvent): void {
+  releaseTerminalFocus({
+    defaultPrevented: event.defaultPrevented,
+    button: event.button,
+    target: event.target as Element | null,
+    currentTarget: event.currentTarget as HTMLElement | null,
+  });
+}
+
+const shellController = useWorkspaceShellController({
   activeConnection,
   activeConnectionInfo,
   activeTab,
@@ -68,12 +84,15 @@ const {
   toggleSessionRecording: workspace.toggleSessionRecording,
   navigate,
 });
+provideWorkspaceShellContext(shellController);
+
+const { handleWorkspaceTabbarAction, navItems, toggleActiveSessionRecording } = shellController;
 
 const globalShortcuts = createShortcutRegistry();
 globalShortcuts.register({
   id: "open-devtools",
-  shortcut: () => preferences.value.openDevToolsShortcut,
-  when: (event) =>
+  shortcut: () => preferences.value.openDevToolsShortcut ?? "",
+  when: (event: ShortcutEventLike) =>
     isAppShortcutAllowed(event, { allowInModal: true, allowInEditable: false }),
   run: () => {
     openDevTools().catch((error) => {
@@ -83,8 +102,8 @@ globalShortcuts.register({
 });
 globalShortcuts.register({
   id: "serial-redetect-baud",
-  shortcut: () => preferences.value.serialRedetectBaudShortcut,
-  when: (event) =>
+  shortcut: () => preferences.value.serialRedetectBaudShortcut ?? "",
+  when: (event: ShortcutEventLike) =>
     route.name === "workspace" &&
     activeTab.value === "shell" &&
     connectionCan(activeConnectionInfo.value, "serialBaudDetection") &&
@@ -94,8 +113,8 @@ globalShortcuts.register({
 });
 globalShortcuts.register({
   id: "session-recording",
-  shortcut: () => preferences.value.sessionRecordingShortcut,
-  when: (event) =>
+  shortcut: () => preferences.value.sessionRecordingShortcut ?? "",
+  when: (event: ShortcutEventLike) =>
     route.name === "workspace" &&
     activeTab.value === "shell" &&
     !!activeConnectionInfo.value &&
@@ -104,30 +123,34 @@ globalShortcuts.register({
   run: () => toggleActiveSessionRecording(),
 });
 
-const jumpQueue = ref([]);
+const jumpQueue = ref<JumpPrompt[]>([]);
 const jump = computed(() => jumpQueue.value[0]);
-const activeKey = computed(() =>
-  jump.value?.fingerprint ? jump.value : jump.value ? null : hostKeyPrompt.value,
-);
+const activeKey = computed<HostKeyPromptData | null>(() => {
+  const request = jump.value;
+  if (request) return "fingerprint" in request ? request : null;
+  return hostKeyPrompt.value;
+});
 const activeCredential = computed(() =>
   jump.value
     ? {
         connection: { ...jump.value, protocol: "ssh" },
         saveAllowed: false,
-        reason: jump.value.missing ? "missing" : "rejected",
+        reason: "missing" in jump.value && jump.value.missing ? "missing" : "rejected",
       }
-    : sshCredentialPrompt.value,
+    : (sshCredentialPrompt.value as Record<string, unknown> | null),
 );
 
 const listeners = listenForJumpPrompts(
-  (prompt) => jumpQueue.value.push(prompt),
-  (token) => {
+  (prompt: JumpPrompt) => {
+    jumpQueue.value.push(prompt);
+  },
+  (token: number) => {
     jumpQueue.value = jumpQueue.value.filter((item) => item.token !== token);
   },
 );
 onBeforeUnmount(() =>
   listeners.then(
-    (stop) => stop(),
+    (stop: () => void) => stop(),
     () => {},
   ),
 );
@@ -142,14 +165,33 @@ const responses = computed(() => {
       cancel: workspace.cancelSshCredentialPrompt,
     };
   }
-  const send = (answer) => {
+  const send = (answer: Parameters<typeof answerJump>[1]) => {
     if (jump.value === request) return answerJump(request.token, answer);
   };
   return {
-    key: (mode) => send({ mode }),
-    submit: (input) => send({ ...input, mode: input.authMethod }),
+    key: (mode: "cancel" | "once" | "save") => send({ mode }),
+    submit: (input: Parameters<typeof workspace.answerSshCredentialPrompt>[0]) =>
+      send(
+        input.authMethod === "key"
+          ? { mode: "key", username: input.username ?? "", privateKey: input.privateKey ?? "", passphrase: input.passphrase ?? "" }
+          : { mode: "password", username: input.username ?? "", password: input.password ?? "" },
+      ),
     cancel: () => send({ mode: "cancel" }),
   };
+});
+
+const hostKeyTitle = computed(() => {
+  const request = jump.value;
+  if (!request || !("fingerprint" in request)) return undefined;
+  return (
+    t("connectionDialog.fields.jumpHop", {
+      index: request.index,
+      host: request.host,
+      port: request.port,
+    }) +
+    " · " +
+    t(request.changed ? "hostKeyPrompt.changed" : "hostKeyPrompt.title")
+  );
 });
 
 onMounted(() => {
@@ -164,22 +206,13 @@ onBeforeUnmount(() => {
 <template>
   <div
     class="shell-root"
-    @mousedown="releaseTerminalFocus"
+    @mousedown="onShellRootMousedown"
   >
     <ShellTitlebar />
 
     <div class="shell-content-row">
       <ShellPrimaryNav :nav-items="navItems" />
-      <WorkspaceRouteFrame
-        :handle-workspace-split-layout="handleWorkspaceSplitLayout"
-        :handle-workspace-tabbar-action="handleWorkspaceTabbarAction"
-        :on-connection-created="onConnectionCreated"
-        :on-connect-to="onConnectTo"
-        :right-sidebar-open="rightSidebarOpen"
-        :right-sidebar-view="rightSidebarView"
-        :right-sidebar-width="rightSidebarWidth"
-        :tabbar-side-buttons="tabbarSideButtons"
-      />
+      <WorkspaceRouteFrame />
       <div
         class="shell-right-edge"
         aria-hidden="true"
@@ -192,27 +225,16 @@ onBeforeUnmount(() => {
       v-if="activeKey"
       :key="activeKey.token"
       :prompt="activeKey"
-      :title="
-        jump
-          ? t('connectionDialog.fields.jumpHop', jump) +
-            ' · ' +
-            t(jump.changed ? 'hostKeyPrompt.changed' : 'hostKeyPrompt.title')
-          : t('hostKeyPrompt.title')
-      "
-      :description="t('hostKeyPrompt.description', { host: activeKey.host, port: activeKey.port })"
-      :algorithm-label="t('hostKeyPrompt.algorithm')"
-      :fingerprint-label="t('hostKeyPrompt.fingerprint')"
-      :cancel-label="t('hostKeyPrompt.cancel')"
-      :once-label="t('hostKeyPrompt.once')"
-      :save-label="t('hostKeyPrompt.save')"
-      v-on="{ answer: responses.key }"
+      :title="hostKeyTitle"
+      @answer="responses.key"
     />
 
     <SshCredentialPromptDialog
       v-else-if="activeCredential"
       :key="jump?.token"
       :prompt="activeCredential"
-      v-on="{ cancel: responses.cancel, submit: responses.submit }"
+      @cancel="responses.cancel"
+      @submit="responses.submit"
     />
 
     <!-- 保存凭证询问永远最后弹出：host-key / 凭证输入弹窗打开时让位，待其关闭后自动浮现。 -->

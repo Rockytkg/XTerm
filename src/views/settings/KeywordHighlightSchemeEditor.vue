@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import {
@@ -11,14 +11,18 @@ import {
   WholeWord,
 } from "@lucide/vue";
 import AppTooltip from "../../components/AppTooltip.vue";
-import { useHighlightSchemes } from "../../composables/useHighlightSchemes";
-import { normalizeHighlightMatchType } from "../../utils/terminalPanelHelpers";
+import { useHighlightSchemes } from "../../composables/useHighlightSchemes.ts";
+import { normalizeHighlightMatchType } from "../../utils/terminalPanelHelpers.ts";
 
-const props = defineProps({
-  scheme: { type: Object, required: true },
-});
+type HighlightSchemeItem = ReturnType<typeof useHighlightSchemes>["schemes"]["value"][number];
 
-const emit = defineEmits(["back"]);
+const props = defineProps<{
+  scheme: HighlightSchemeItem;
+}>();
+
+const emit = defineEmits<{
+  back: [];
+}>();
 
 const { t } = useI18n();
 const {
@@ -36,6 +40,18 @@ const {
 } = useHighlightSchemes();
 
 const schemeId = computed(() => props.scheme.id);
+
+function onRuleColorInput(index: number, event: Event) {
+  if (event.target instanceof HTMLInputElement) {
+    setRuleColor(schemeId.value, index, event.target.value);
+  }
+}
+
+function onRulePatternInput(index: number, event: Event) {
+  if (event.target instanceof HTMLInputElement) {
+    updateRule(schemeId.value, index, { pattern: event.target.value });
+  }
+}
 
 const matchTypeOptions = computed(() => [
   { label: t("settings.terminal.highlightMatchText"), value: "text", icon: WholeWord },
@@ -106,7 +122,7 @@ const effectOptions = computed(() => [
               :value="getRuleColor(rule)"
               type="color"
               :aria-label="t('settings.terminal.highlightColorValue')"
-              @input="setRuleColor(schemeId, index, $event.target.value)"
+              @input="onRuleColorInput(index, $event)"
             >
           </label>
         </AppTooltip>
@@ -115,7 +131,7 @@ const effectOptions = computed(() => [
           :value="rule.pattern"
           :placeholder="getPatternPlaceholder(rule)"
           :aria-label="t('settings.terminal.highlightPattern')"
-          @input="updateRule(schemeId, index, { pattern: $event.target.value })"
+          @input="onRulePatternInput(index, $event)"
         >
         <div class="highlight-seg">
           <AppTooltip

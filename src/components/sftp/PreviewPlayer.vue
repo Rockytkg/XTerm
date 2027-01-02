@@ -1,18 +1,20 @@
-<script setup>
+<script setup lang="ts">
 import AppTooltip from "../AppTooltip.vue";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { AudioLines, Maximize, Minimize, Pause, Play, Volume2, VolumeX } from "@lucide/vue";
 
-defineProps({
-  kind: { type: String, required: true },
-  src: { type: String, required: true },
-  name: { type: String, required: true },
-});
-const emit = defineEmits(["error"]);
+defineProps<{
+  kind: string;
+  src: string;
+  name: string;
+}>();
+const emit = defineEmits<{
+  error: [];
+}>();
 const { t } = useI18n();
-const root = ref(null);
-const player = ref(null);
+const root = ref<HTMLDivElement | null>(null);
+const player = ref<HTMLMediaElement | null>(null);
 const playing = ref(false);
 const position = ref(0);
 const duration = ref(0);
@@ -22,7 +24,7 @@ const silent = computed(() => muted.value || !volume.value);
 const fullscreen = ref(false);
 const canExpand = document.fullscreenEnabled;
 
-function clock(value) {
+function clock(value: number) {
   const seconds = Math.floor(value);
   const minutes = Math.floor(seconds / 60);
   return [...(minutes >= 60 ? [Math.floor(minutes / 60), minutes % 60] : [minutes]), seconds % 60]
@@ -37,19 +39,25 @@ async function togglePlay() {
   try {
     await media.play();
   } catch (error) {
-    if (error.name !== "AbortError") emit("error");
+    if ((error as { name?: string } | null)?.name !== "AbortError") emit("error");
   }
 }
 
-function onPlayerKey(event) {
+function focusAndTogglePlay() {
+  root.value?.focus();
+  void togglePlay();
+}
+
+function onPlayerKey(event: KeyboardEvent) {
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   const media = player.value;
+  if (!media) return;
   if (event.key === " " && event.target === root.value) {
-    if (!event.repeat) togglePlay();
+    if (!event.repeat) void togglePlay();
   } else if (event.key === "m") {
     if (!event.repeat) toggleMute();
   } else if (event.key === "f" && canExpand && media.localName === "video") {
-    if (!event.repeat) toggleFullscreen();
+    if (!event.repeat) void toggleFullscreen();
   } else if (duration.value && event.target === root.value && ["ArrowLeft", "ArrowRight"].includes(event.key)) {
     const step = event.key === "ArrowLeft" ? -5 : 5;
     media.currentTime = Math.max(0, Math.min(duration.value, media.currentTime + step));
@@ -72,13 +80,37 @@ function toggleMute() {
 }
 
 async function toggleFullscreen() {
+  const el = root.value;
+  if (!el) return;
   try {
     if (fullscreen.value) await document.exitFullscreen();
-    else await root.value.requestFullscreen();
+    else await el.requestFullscreen();
   } catch {
     // 嵌入式 WebView 可能禁用全屏，保留当前播放状态。
     fullscreen.value = document.fullscreenElement === root.value;
   }
+}
+
+function onDurationChange(event: Event) {
+  const media = event.currentTarget as HTMLMediaElement | null;
+  duration.value = media && Number.isFinite(media.duration) ? media.duration : 0;
+}
+
+function onTimeUpdate(event: Event) {
+  const media = event.currentTarget as HTMLMediaElement | null;
+  if (media) position.value = media.currentTime;
+}
+
+function onSeek(event: Event) {
+  const input = event.currentTarget as HTMLInputElement | null;
+  if (input && player.value) player.value.currentTime = input.valueAsNumber;
+}
+
+function onVolumeInput(event: Event) {
+  const input = event.currentTarget as HTMLInputElement | null;
+  if (!input) return;
+  volume.value = input.valueAsNumber;
+  muted.value = false;
 }
 </script>
 
@@ -99,13 +131,11 @@ async function toggleFullscreen() {
       :volume.prop="volume"
       :muted.prop="muted"
       playsinline
-      @click="root.focus(); togglePlay()"
+      @click="focusAndTogglePlay"
       @play="playing = true"
       @pause="playing = false"
-      @durationchange="
-        duration = Number.isFinite($event.target.duration) ? $event.target.duration : 0
-      "
-      @timeupdate="position = $event.target.currentTime"
+      @durationchange="onDurationChange"
+      @timeupdate="onTimeUpdate"
       @error="emit('error')"
     />
     <div
@@ -127,7 +157,7 @@ async function toggleFullscreen() {
           :aria-label="t(playing ? 'sftp.preview.pause' : 'sftp.preview.play')"
           type="button"
           class="sftp-icon-button play-button"
-          @click="root.focus(); togglePlay()"
+          @click="focusAndTogglePlay"
         >
           <component
             :is="playing ? Pause : Play"
@@ -146,7 +176,7 @@ async function toggleFullscreen() {
         :value="position"
         :disabled="!duration"
         :aria-label="t('sftp.preview.seek')"
-        @input="player.currentTime = $event.target.valueAsNumber"
+        @input="onSeek"
       >
       <AppTooltip
         :content="t(silent ? 'sftp.preview.unmute' : 'sftp.preview.mute')"
@@ -172,10 +202,7 @@ async function toggleFullscreen() {
         step="0.05"
         :value="silent ? 0 : volume"
         :aria-label="t('sftp.preview.volume')"
-        @input="
-          volume = $event.target.valueAsNumber;
-          muted = false;
-        "
+        @input="onVolumeInput"
       >
       <AppTooltip
         v-if="kind === 'video' && canExpand"

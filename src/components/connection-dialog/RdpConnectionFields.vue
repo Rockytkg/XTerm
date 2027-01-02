@@ -1,29 +1,64 @@
-<script setup>
+<script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import PasswordCredentialFields from "./PasswordCredentialFields.vue";
 import UiSelect from "../UiSelect.vue";
 import UiSwitch from "../UiSwitch.vue";
 
-const props = defineProps({
-  form: { type: Object, required: true },
-  errors: { type: Object, required: true },
-  filteredCredentials: { type: Array, default: () => [] },
-  selectedCredential: { type: Object, default: null },
-});
+import type {
+  ConnectionDialogForm,
+  ConnectionFieldErrors,
+} from "./connectionDialogModel.ts";
+import type { Credential } from "../../services/credentials.ts";
 
-const emit = defineEmits([
-  "auth-method-change",
-  "clear-field",
-  "credential-select",
-  "normalize-port",
-  "port-input",
-  "update-field",
-]);
+const props = withDefaults(
+  defineProps<{
+    form: ConnectionDialogForm;
+    errors: ConnectionFieldErrors;
+    filteredCredentials?: readonly Credential[];
+    selectedCredential?: Credential | null;
+  }>(),
+  {
+    filteredCredentials: () => [],
+    selectedCredential: null,
+  },
+);
+
+const emit = defineEmits<{
+  "auth-method-change": [method: string];
+  "clear-field": [field: keyof ConnectionDialogForm];
+  "credential-select": [credentialId: string];
+  "normalize-port": [];
+  "port-input": [];
+  "update-field": [field: keyof ConnectionDialogForm, value: string | number | boolean];
+}>();
 const { t } = useI18n();
 
-function updateField(field, value) {
+function updateField(field: keyof ConnectionDialogForm, value: string | number | boolean) {
   emit("update-field", field, value);
+}
+
+function inputText(event: Event) {
+  return (event.currentTarget as HTMLInputElement).value;
+}
+
+function onNameInput(event: Event) {
+  updateField("name", inputText(event));
+  emit("clear-field", "name");
+}
+
+function onHostInput(event: Event) {
+  updateField("host", inputText(event));
+  emit("clear-field", "host");
+}
+
+function onPortInput(event: Event) {
+  updateField("port", inputText(event));
+  emit("port-input");
+}
+
+function onDomainInput(event: Event) {
+  updateField("domain", inputText(event));
 }
 
 const scaleModeOptions = computed(() => [
@@ -42,10 +77,7 @@ const scaleModeOptions = computed(() => [
       class="ui-input ui-fill-inline"
       :class="errors.name ? 'conn-input-error' : ''"
       :placeholder="t('connectionDialog.fields.namePlaceholder')"
-      @input="
-        updateField('name', $event.target.value);
-        emit('clear-field', 'name');
-      "
+      @input="onNameInput"
     >
     <span
       v-if="errors.name"
@@ -61,10 +93,7 @@ const scaleModeOptions = computed(() => [
         class="ui-input ui-fill-inline"
         :class="errors.host ? 'conn-input-error' : ''"
         placeholder="server.example.com"
-        @input="
-          updateField('host', $event.target.value);
-          emit('clear-field', 'host');
-        "
+        @input="onHostInput"
       >
       <span
         v-if="errors.host"
@@ -81,10 +110,7 @@ const scaleModeOptions = computed(() => [
         :class="errors.port ? 'conn-input-error' : ''"
         placeholder="3389"
         @blur="emit('normalize-port')"
-        @input="
-          updateField('port', $event.target.value);
-          emit('port-input');
-        "
+        @input="onPortInput"
       >
       <span
         v-if="errors.port"
@@ -112,7 +138,7 @@ const scaleModeOptions = computed(() => [
         :value="props.form.domain"
         class="ui-input ui-fill-inline"
         placeholder="WORKGROUP"
-        @input="updateField('domain', $event.target.value)"
+        @input="onDomainInput"
       >
     </div>
 

@@ -1,7 +1,7 @@
-<script setup>
+<script setup lang="ts">
 import "../styles/ui-select.scss";
-import { selectTriggerAttrs } from "../utils/selectTriggerAttrs.js";
-import { computed, ref } from "vue";
+import { selectTriggerAttrs } from "../utils/selectTriggerAttrs.ts";
+import { computed, ref, useAttrs } from "vue";
 import { Check, ChevronDown, Search } from "@lucide/vue";
 import {
   ListboxContent,
@@ -16,19 +16,37 @@ import {
   PopoverTrigger,
 } from "reka-ui";
 
+type MultiSelectOption = { label: string; value: string; disabled?: boolean };
+
 defineOptions({ inheritAttrs: false });
 
-const props = defineProps({
-  modelValue: { type: Array, default: () => [] },
-  options: { type: Array, default: () => [] },
-  placeholder: { type: String, default: "" },
-  searchPlaceholder: { type: String, default: "" },
-  emptyText: { type: String, default: "" },
-  disabled: { type: Boolean, default: false },
-});
+const props = withDefaults(
+  defineProps<{
+    modelValue?: string[];
+    options?: readonly MultiSelectOption[];
+    placeholder?: string;
+    searchPlaceholder?: string;
+    emptyText?: string;
+    disabled?: boolean;
+  }>(),
+  {
+    modelValue: () => [],
+    options: () => [],
+    placeholder: "",
+    searchPlaceholder: "",
+    emptyText: "",
+    disabled: false,
+  },
+);
 
-const emit = defineEmits(["update:modelValue"]);
+const emit = defineEmits<{
+  "update:modelValue": [value: string[]];
+}>();
 
+const attrs = useAttrs();
+const forwardedTriggerAttrs = computed(() =>
+  selectTriggerAttrs({ class: undefined, style: undefined, ...attrs }),
+);
 const searchTerm = ref("");
 
 const selectedValues = computed(() => (Array.isArray(props.modelValue) ? props.modelValue : []));
@@ -44,17 +62,17 @@ const selectedLabel = computed(() => {
 
 const filteredOptions = computed(() => {
   const term = searchTerm.value.trim().toLowerCase();
-  if (!term) return props.options;
+  if (!term) return [...props.options];
   return props.options.filter((option) => String(option.label).toLowerCase().includes(term));
 });
 
-function updateValue(value) {
+function updateValue(value: unknown) {
   if (props.disabled) return;
-  emit("update:modelValue", Array.isArray(value) ? value : []);
+  emit("update:modelValue", Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []);
 }
 
 // 关闭弹层时清空过滤词，避免下次打开残留上次的搜索状态
-function onPopoverOpenChange(open) {
+function onPopoverOpenChange(open: boolean) {
   if (!open) searchTerm.value = "";
 }
 </script>
@@ -68,7 +86,7 @@ function onPopoverOpenChange(open) {
     <PopoverRoot @update:open="onPopoverOpenChange">
       <PopoverTrigger as-child>
         <button
-          v-bind="selectTriggerAttrs($attrs)"
+          v-bind="forwardedTriggerAttrs"
           type="button"
           class="ui-select-trigger"
           :disabled="disabled"

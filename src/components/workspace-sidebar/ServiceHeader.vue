@@ -1,14 +1,19 @@
-<script setup>
+<script setup lang="ts">
 import { useI18n } from "vue-i18n";
 import UiSwitch from "../UiSwitch.vue";
 
-defineProps({
-  service: { type: String, required: true },
-  running: Boolean,
-  busy: Boolean,
-  endpoint: { type: String, required: true },
-});
-defineEmits(["toggle"]);
+withDefaults(
+  defineProps<{
+    service: string;
+    running?: boolean;
+    busy?: boolean;
+    endpoint: string;
+  }>(),
+  { running: false, busy: false },
+);
+defineEmits<{
+  toggle: [enabled: boolean];
+}>();
 const { t } = useI18n();
 </script>
 

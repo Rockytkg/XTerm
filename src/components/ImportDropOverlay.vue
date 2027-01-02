@@ -1,8 +1,19 @@
-<script setup>
+<script setup lang="ts">
 import { CircleX, FileUp } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 
-defineProps({ preview: { type: Object, default: null } });
+interface ImportDropPreview {
+  count: number;
+  skipped?: number;
+  ext?: string;
+}
+
+withDefaults(
+  defineProps<{
+    preview?: ImportDropPreview | null;
+  }>(),
+  { preview: null },
+);
 const { t } = useI18n();
 </script>
 

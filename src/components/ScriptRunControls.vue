@@ -1,16 +1,36 @@
-<script setup>
+<script setup lang="ts">
 import AppTooltip from "./AppTooltip.vue";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { Clock, Pause, Play, Square, SquareTerminal, CircleMinus } from "@lucide/vue";
-import { SCRIPT_RUN_STATUS, setScriptPaused, stopScript } from "../services/scripting/scriptRunner";
+import { SCRIPT_RUN_STATUS, setScriptPaused, stopScript } from "../services/scripting/scriptRunner.ts";
 
-const props = defineProps({ run: { type: Object, required: true } });
+interface ScriptRunViewItem {
+  runId?: string;
+  scriptName?: string;
+  targetLabel?: string;
+  status?: string;
+  aborted?: boolean;
+}
+
+const props = defineProps<{
+  run: ScriptRunViewItem;
+}>();
 const { t } = useI18n();
 const paused = computed(() => props.run.status === SCRIPT_RUN_STATUS.PAUSED);
 const queued = computed(() => props.run.status === SCRIPT_RUN_STATUS.QUEUED);
+const runId = computed(() => props.run.runId ?? "");
 const toggleLabel = computed(() => t(paused.value ? "scripts.picker.resume" : "scripts.picker.pause"));
 const stopLabel = computed(() => t(queued.value ? "scripts.picker.cancelQueue" : "scripts.picker.stop"));
+const statusLabel = computed(() =>
+  t(
+    queued.value
+      ? "scripts.picker.queued"
+      : paused.value
+        ? "scripts.picker.paused"
+        : "scripts.picker.running",
+  ),
+);
 </script>
 
 <template>
@@ -36,7 +56,7 @@ const stopLabel = computed(() => t(queued.value ? "scripts.picker.cancelQueue" :
         <strong>{{ run.scriptName || t("scripts.untitled") }}</strong>
       </AppTooltip>
       <div class="run-detail">
-        <span role="status">{{ t(queued ? "scripts.picker.queued" : paused ? "scripts.picker.paused" : "scripts.picker.running") }}</span>
+        <span role="status">{{ statusLabel }}</span>
         <AppTooltip
           v-if="run.targetLabel"
           overflow-only
@@ -64,7 +84,7 @@ const stopLabel = computed(() => t(queued.value ? "scripts.picker.cancelQueue" :
           type="button"
           :aria-label="toggleLabel"
           :disabled="run.aborted"
-          @click="setScriptPaused(run.runId, !paused)"
+          @click="setScriptPaused(runId, !paused)"
         >
           <component
             :is="paused ? Play : Pause"
@@ -82,7 +102,7 @@ const stopLabel = computed(() => t(queued.value ? "scripts.picker.cancelQueue" :
           class="run-stop"
           :aria-label="stopLabel"
           :disabled="run.aborted"
-          @click="stopScript(run.runId)"
+          @click="stopScript(runId)"
         >
           <CircleMinus
             v-if="queued"

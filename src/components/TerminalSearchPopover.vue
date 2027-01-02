@@ -1,25 +1,36 @@
-<script setup>
-import { isCompositionKey, shouldCommitEnter } from "../utils/keyboardComposition.js";
+<script setup lang="ts">
+import { isCompositionKey, shouldCommitEnter } from "../utils/keyboardComposition.ts";
 import { computed, onBeforeUnmount, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { PopoverAnchor, PopoverContent, PopoverRoot } from "reka-ui";
 import { ChevronDown, ChevronUp, Search, X } from "@lucide/vue";
-import { createDebounced } from "../utils/schedulers";
+import { createDebounced } from "../utils/schedulers.ts";
 
-const props = defineProps({
-  term: { type: String, default: "" },
-  resultLabel: { type: String, required: true },
-  isEmpty: { type: Boolean, default: false },
-});
+const props = withDefaults(
+  defineProps<{
+    term?: string;
+    resultLabel: string;
+    isEmpty?: boolean;
+  }>(),
+  {
+    term: "",
+    isEmpty: false,
+  },
+);
 
-const emit = defineEmits(["update:term", "run", "close", "dismiss"]);
+const emit = defineEmits<{
+  "update:term": [value: string];
+  run: [payload: { previous: boolean }];
+  close: [];
+  dismiss: [];
+}>();
 const { t } = useI18n();
 const debouncedRunSearch = createDebounced(() => run(false), 120);
-const inputRef = ref(null);
+const inputRef = ref<HTMLInputElement | null>(null);
 
 // 面板已打开时重复触发搜索请求只把焦点带回输入框。
 function focusInput() {
-  inputRef.value?.focus?.();
+  inputRef.value?.focus();
 }
 defineExpose({ focusInput });
 
@@ -37,21 +48,25 @@ function closeSearch() {
   emit("close");
 }
 
-function updateOpen(value) {
+function updateOpen(value: boolean) {
   if (!value) {
     debouncedRunSearch.cancel();
     emit("dismiss");
   }
 }
 
+function onEnterKeydown(event: KeyboardEvent) {
+  if (shouldCommitEnter(event)) runNow(event.shiftKey);
+}
+
 // 先接管 Reka 的 Esc dismiss：IME 组合输入中只让输入法取消候选，普通 Esc 走 close 回焦终端。
-function onEscapeKeyDown(event) {
+function onEscapeKeyDown(event: KeyboardEvent) {
   event.preventDefault();
   if (isCompositionKey(event)) return;
   closeSearch();
 }
 
-function onCloseAutoFocus(event) {
+function onCloseAutoFocus(event: Event) {
   // 阻止 Popover 卸载时聚焦不存在的 trigger；显式关闭的终端聚焦由 closeSearchPanel 负责。
   event.preventDefault();
 }
@@ -103,7 +118,7 @@ onBeforeUnmount(debouncedRunSearch.cancel);
             v-model="query"
             class="terminal-search-input"
             :placeholder="t('terminal.searchPlaceholder')"
-            @keydown.enter.stop="shouldCommitEnter($event) && runNow($event.shiftKey)"
+            @keydown.enter.stop="onEnterKeydown"
           >
         </div>
         <span

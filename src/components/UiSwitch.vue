@@ -1,13 +1,21 @@
-<script setup>
+<script setup lang="ts">
 import { SwitchRoot, SwitchThumb } from "reka-ui";
 import "../styles/toggle.scss";
 
-defineProps({
-  modelValue: { type: Boolean, default: false },
-  disabled: { type: Boolean, default: false },
-});
+withDefaults(
+  defineProps<{
+    modelValue?: boolean;
+    disabled?: boolean;
+  }>(),
+  {
+    modelValue: false,
+    disabled: false,
+  },
+);
 
-defineEmits(["update:modelValue"]);
+defineEmits<{
+  "update:modelValue": [value: boolean];
+}>();
 </script>
 
 <template>

@@ -1,34 +1,52 @@
-<script setup>
+<script setup lang="ts">
 import { RefreshCw } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import UiSelect from "../UiSelect.vue";
 import PasswordCredentialFields from "./PasswordCredentialFields.vue";
 
-const props = defineProps({
-  form: { type: Object, required: true },
-  errors: { type: Object, required: true },
-  filteredCredentials: { type: Array, default: () => [] },
-  selectedCredential: { type: Object, default: null },
-  serialPortOptions: { type: Array, required: true },
-  baudRateOptions: { type: Array, required: true },
-  dataBitsOptions: { type: Array, required: true },
-  stopBitsOptions: { type: Array, required: true },
-  parityOptions: { type: Array, required: true },
-  flowControlOptions: { type: Array, required: true },
-  loading: { type: Boolean, default: false },
-});
+import type {
+  ConnectionDialogForm,
+  ConnectionFieldErrors,
+} from "./connectionDialogModel.ts";
+import type { Credential } from "../../services/credentials.ts";
 
-const emit = defineEmits([
-  "auth-method-change",
-  "clear-field",
-  "credential-select",
-  "refresh-serial-ports",
-  "update-field",
-]);
+const props = withDefaults(
+  defineProps<{
+    form: ConnectionDialogForm;
+    errors: ConnectionFieldErrors;
+    filteredCredentials?: readonly Credential[];
+    selectedCredential?: Credential | null;
+    serialPortOptions: readonly unknown[];
+    baudRateOptions: readonly unknown[];
+    dataBitsOptions: readonly unknown[];
+    stopBitsOptions: readonly unknown[];
+    parityOptions: readonly unknown[];
+    flowControlOptions: readonly unknown[];
+    loading?: boolean;
+  }>(),
+  {
+    filteredCredentials: () => [],
+    selectedCredential: null,
+    loading: false,
+  },
+);
+
+const emit = defineEmits<{
+  "auth-method-change": [method: string];
+  "clear-field": [field: keyof ConnectionDialogForm];
+  "credential-select": [credentialId: string];
+  "refresh-serial-ports": [];
+  "update-field": [field: keyof ConnectionDialogForm, value: string | number | boolean];
+}>();
 const { t } = useI18n();
 
-function updateField(field, value) {
+function updateField(field: keyof ConnectionDialogForm, value: string | number | boolean) {
   emit("update-field", field, value);
+}
+
+function onNameInput(event: Event) {
+  updateField("name", (event.currentTarget as HTMLInputElement).value);
+  emit("clear-field", "name");
 }
 </script>
 
@@ -41,10 +59,7 @@ function updateField(field, value) {
       class="ui-input ui-fill-inline"
       :class="errors.name ? 'conn-input-error' : ''"
       :placeholder="t('connectionDialog.fields.namePlaceholder')"
-      @input="
-        updateField('name', $event.target.value);
-        emit('clear-field', 'name');
-      "
+      @input="onNameInput"
     >
     <span
       v-if="errors.name"

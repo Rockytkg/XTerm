@@ -1,18 +1,20 @@
-<script setup>
+<script setup lang="ts">
 import { ToggleGroupItem, ToggleGroupRoot } from "reka-ui";
 import { useI18n } from "vue-i18n";
 
-const props = defineProps({
-  modelValue: { type: String, required: true },
-  protocols: { type: Array, required: true },
-});
+const props = defineProps<{
+  modelValue: string;
+  protocols: readonly string[];
+}>();
 
-const emit = defineEmits(["update:modelValue"]);
+const emit = defineEmits<{
+  "update:modelValue": [protocol: string];
+}>();
 const { t } = useI18n();
 
-function selectProtocol(protocol) {
-  if (!protocol || protocol === props.modelValue) return;
-  emit("update:modelValue", protocol);
+function selectProtocol(value: unknown) {
+  if (typeof value !== "string" || !value || value === props.modelValue) return;
+  emit("update:modelValue", value);
 }
 </script>
 

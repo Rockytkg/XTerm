@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "contentMappers": [],
+  "compilerOptions": {
+    "types": ["node"],
+    "lib": ["ES2023"]
+  },
+  "include": [
+    "vite.config.ts",
+    "uno.config.ts",
+    "oxlint.config.ts",
+    "prettier.config.ts",
+    "stylelint.config.ts",
+    "tooling/**/*.ts"
+  ],
+  "exclude": ["node_modules", "dist", "src-tauri"]
+}

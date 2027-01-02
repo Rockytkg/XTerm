@@ -1,5 +1,5 @@
-<script setup>
-import { DialogContent } from "./ModalContent.js";
+<script setup lang="ts">
+import { DialogContent } from "./ModalContent.ts";
 import ModalPortal from "./ModalPortal.vue";
 import { computed, ref, useSlots } from "vue";
 import { useI18n } from "vue-i18n";
@@ -13,18 +13,32 @@ import {
 } from "reka-ui";
 import { ArrowRight, ListChecks, Plus, X } from "@lucide/vue";
 import AddConnectionDialog from "./AddConnectionDialog.vue";
-import { createLogger } from "../utils/logger";
+import { createLogger } from "../utils/logger.ts";
 import SessionProtocolBadge from "./SessionProtocolBadge.vue";
-import { connectionEndpointLabel } from "../utils/connectionProtocols";
+import { connectionEndpointLabel } from "../utils/connectionProtocols.ts";
+import type { ConnectionListItem } from "../stores/connectionTypes.ts";
 import "../styles/dialogs-connect.scss";
 
-const props = defineProps({
-  connections: { type: Array, required: true },
-  allowCreateConnection: { type: Boolean, default: true },
-  open: { type: Boolean, default: undefined },
-  protocolFilter: { type: String, default: "" },
-});
-const emit = defineEmits(["connect", "connection-created", "update:open"]);
+const props = withDefaults(
+  defineProps<{
+    // 外部父组件仍可能透传未类型化的 unknown[]，内部先守卫为连接项再渲染。
+    connections: readonly unknown[];
+    allowCreateConnection?: boolean;
+    open?: boolean;
+    protocolFilter?: string;
+  }>(),
+  {
+    // 显式 default 键阻止 Vue 把缺省 Boolean 强转为 false，保留非受控回退。
+    open: undefined,
+    allowCreateConnection: true,
+    protocolFilter: "",
+  },
+);
+const emit = defineEmits<{
+  connect: [id: string];
+  "connection-created": [payload: { id: string }];
+  "update:open": [open: boolean];
+}>();
 const { t } = useI18n();
 const slots = useSlots();
 const logger = createLogger("frontend.connection.connect_dialog");
@@ -38,10 +52,22 @@ const dialogOpen = computed({
     emit("update:open", value);
   },
 });
+function isConnectionListItem(value: unknown): value is ConnectionListItem {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "id" in value &&
+    typeof value.id === "string" &&
+    "protocol" in value &&
+    typeof value.protocol === "string"
+  );
+}
+
+const connectionItems = computed(() => props.connections.filter(isConnectionListItem));
 const selectableConnections = computed(() => {
   const protocolFilter = props.protocolFilter.trim().toLowerCase();
-  if (!protocolFilter) return props.connections;
-  return props.connections.filter((conn) => (conn.protocol || "ssh") === protocolFilter);
+  if (!protocolFilter) return connectionItems.value;
+  return connectionItems.value.filter((conn) => (conn.protocol || "ssh") === protocolFilter);
 });
 const emptyMessage = computed(() => {
   if (props.protocolFilter === "ssh" && !props.allowCreateConnection) {
@@ -50,7 +76,7 @@ const emptyMessage = computed(() => {
   return t("connectDialog.empty");
 });
 
-function connect(conn) {
+function connect(conn: ConnectionListItem) {
   logger.info("connection.connect", { name: conn.name, protocol: conn.protocol });
   emit("connect", conn.id);
   dialogOpen.value = false;
@@ -61,14 +87,14 @@ function openCreateDialog() {
   createDialogOpen.value = true;
 }
 
-function onCreateDialogOpenChange(value) {
+function onCreateDialogOpenChange(value: boolean) {
   createDialogOpen.value = value;
   if (!value && dialogOpen.value) {
     dialogOpen.value = false;
   }
 }
 
-function onConnectionCreated(payload) {
+function onConnectionCreated(payload: { id: string }) {
   createDialogOpen.value = false;
   dialogOpen.value = false;
   emit("connection-created", payload);
@@ -141,7 +167,9 @@ function onConnectionCreated(payload) {
             <SessionProtocolBadge :protocol="conn.protocol" />
             <span class="connect-dialog-option-main">
               <span class="connect-dialog-option-name">{{ conn.name || "-" }}</span>
-              <span class="connect-dialog-option-endpoint">{{ connectionEndpointLabel(conn) }}</span>
+              <span class="connect-dialog-option-endpoint">{{
+                connectionEndpointLabel(conn)
+              }}</span>
             </span>
             <span class="connect-dialog-option-side">
               <span class="connect-dialog-protocol">{{
@@ -183,7 +211,7 @@ function onConnectionCreated(payload) {
         </footer>
         <AddConnectionDialog
           :open="createDialogOpen"
-          :connections="connections"
+          :connections="connectionItems"
           @update:open="onCreateDialogOpenChange"
           @save="onConnectionCreated"
         />

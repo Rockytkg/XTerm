@@ -1,8 +1,10 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
+import type { Component } from "vue";
 import { useI18n } from "vue-i18n";
 import { CaseSensitive, ChevronDown, ChevronRight, ChevronUp, Regex, WholeWord, X } from "@lucide/vue";
 import { runScopeHandlers } from "@codemirror/view";
+import type { Command } from "@codemirror/view";
 import {
   closeSearchPanel,
   findNext,
@@ -11,44 +13,52 @@ import {
   replaceNext,
   selectMatches,
 } from "@codemirror/search";
+import type { SearchQuery } from "@codemirror/search";
+import type { EditorView } from "@codemirror/view";
 import AppTooltip from "./AppTooltip.vue";
-import { updateSearchQuery } from "../utils/editorSearch.js";
+import { updateSearchQuery } from "../utils/editorSearch.ts";
 
-const props = defineProps({
-  panel: { type: Object, required: true },
-  readonly: Boolean,
-});
+const props = withDefaults(
+  defineProps<{
+    panel: { dom: HTMLElement; editor: EditorView; query: SearchQuery };
+    readonly?: boolean;
+  }>(),
+  {
+    readonly: false,
+  },
+);
 const { editor } = props.panel;
 const query = computed(() => props.panel.query);
-const expanded = defineModel("expanded", { type: Boolean });
+const expanded = defineModel<boolean>("expanded", { default: false });
 const { t } = useI18n();
-const label = (key) => t(`sftp.editor.search.${key}`);
-const options = [
+const label = (key: string) => t(`sftp.editor.search.${key}`);
+type ToggleKey = "caseSensitive" | "wholeWord" | "regexp";
+const options: ReadonlyArray<readonly [ToggleKey, string, Component]> = [
   ["caseSensitive", "matchCase", CaseSensitive],
   ["wholeWord", "byWord", WholeWord],
   ["regexp", "regexp", Regex],
 ];
-const navigation = [
+const navigation: ReadonlyArray<readonly [string, Component, Command]> = [
   ["previous", ChevronUp, findPrevious],
   ["next", ChevronDown, findNext],
 ];
-const field = ref(null);
+const field = ref<HTMLInputElement | null>(null);
 const replacement = ref(query.value.replace);
 const message = ref("");
 const term = computed({
   get: () => query.value.search,
-  set: (search) => updateSearchQuery(editor, { search }),
+  set: (search: string) => updateSearchQuery(editor, { search }),
 });
 
 onMounted(() => {
-  field.value.focus();
-  field.value.select();
+  field.value?.focus();
+  field.value?.select();
 });
 watch(query, () => {
   message.value = "";
 }, { flush: "sync" });
 
-function run(command) {
+function run(command: Command) {
   if (!query.value.valid) return;
   if (command === replaceNext || command === replaceAll) {
     if (editor.state.readOnly) return;
@@ -59,11 +69,12 @@ function run(command) {
   if (success && command === selectMatches) editor.focus();
 }
 
-function onKeydown(event) {
+function onKeydown(event: KeyboardEvent) {
   if (event.isComposing || event.keyCode === 229) return;
-  if (event.key === "Enter" && event.target.tagName === "INPUT") {
+  const target = event.target;
+  if (event.key === "Enter" && target instanceof HTMLInputElement) {
     event.preventDefault();
-    if (event.target === field.value) run(event.shiftKey ? findPrevious : findNext);
+    if (target === field.value) run(event.shiftKey ? findPrevious : findNext);
     else run(replaceNext);
   } else if (runScopeHandlers(editor, event, "search-panel")) {
     event.preventDefault();
@@ -99,7 +110,6 @@ function onKeydown(event) {
         <input
           ref="field"
           v-model="term"
-          main-field="true"
           :placeholder="label('find')"
           :aria-label="label('find')"
           :aria-invalid="!!term && !query.valid"

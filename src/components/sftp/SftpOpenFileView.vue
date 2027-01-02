@@ -1,27 +1,73 @@
-<script setup>
-import { defineAsyncComponent } from "vue";
+<script setup lang="ts">
+import { computed, defineAsyncComponent } from "vue";
 import { useI18n } from "vue-i18n";
 import { Download, Pencil } from "@lucide/vue";
 import FileEditorHeader from "../FileEditorHeader.vue";
-import { formatBytes } from "../../utils/formatBytes";
+import { formatBytes } from "../../utils/formatBytes.ts";
+import type { SftpRemoteEntry } from "../../services/sftp.ts";
+import type { MarkdownSftpResourceOptions } from "./markdownSftpLoader.ts";
 // 编辑器/预览外框（sftp-editor* 类）的样式定义在 sftp.scss，组件自行引入以保证脱离 SFTP 面板时可用。
 import "../../styles/sftp.scss";
 const CodeEditor = defineAsyncComponent(() => import("../CodeEditor.vue"));
 const OpenFileViewer = defineAsyncComponent(() => import("./SftpOpenFileViewer.vue"));
 
-defineProps({
-  closeFile: { type: Function, required: true },
-  convertToEdit: { type: Function, required: true },
-  downloadFile: { type: Function, required: true },
-  file: { type: Object, default: null },
-  formatModified: { type: Function, required: true },
-  fontSizeChange: { type: Function, required: true },
-  markdownContext: { type: Object, default: null },
-  preferences: { type: Object, required: true },
-  resolvedEditorTheme: { type: String, default: "light" },
-  saveFile: { type: Function, required: true },
-  saveFileAndClose: { type: Function, required: true },
-  updateContent: { type: Function, required: true },
+interface OpenFileViewTab {
+  id: number;
+  path: string;
+  name: string;
+  mode: string;
+  editable: boolean;
+  tooLarge: boolean;
+  size: number | null;
+  modified: number | null;
+  content: string;
+  savedContent: string;
+  contentLoaded: boolean;
+  blob: Blob | null;
+  loading: boolean;
+  saving: boolean;
+  error: string;
+  previewKind?: string;
+  source?: unknown;
+}
+
+interface EditorPreferences {
+  editorFontFamily?: string;
+  editorFontSize?: number;
+  editorHighlightActiveLine?: boolean;
+  editorLineWrapping?: boolean;
+  editorTabSize?: number;
+  [key: string]: unknown;
+}
+
+const props = withDefaults(
+  defineProps<{
+    closeFile: () => unknown;
+    convertToEdit: () => unknown;
+    downloadFile: (entry: SftpRemoteEntry) => unknown;
+    file?: OpenFileViewTab | null;
+    formatModified: (seconds?: number | null) => string;
+    fontSizeChange: (size: number) => unknown;
+    markdownContext?: Omit<MarkdownSftpResourceOptions, "filePath" | "signal"> | null;
+    preferences: EditorPreferences;
+    resolvedEditorTheme?: string;
+    saveFile: () => unknown;
+    saveFileAndClose: () => unknown;
+    updateContent: (content: string) => void;
+  }>(),
+  {
+    file: null,
+    markdownContext: null,
+    resolvedEditorTheme: "light",
+  },
+);
+
+const viewerSource = computed<{ id: string; url?: string | null } | null>(() => {
+  const source = props.file?.source;
+  if (!source || typeof source !== "object" || !("id" in source) || typeof source.id !== "string") {
+    return null;
+  }
+  return source as { id: string; url?: string | null };
 });
 
 const { t } = useI18n();
@@ -123,9 +169,9 @@ const { t } = useI18n();
         <OpenFileViewer
           v-else-if="file.blob || file.source"
           :key="file.id"
-          :source="file.source"
+          :source="viewerSource"
           :file="file.blob"
-          :kind="file.previewKind"
+          :kind="file.previewKind || ''"
           :file-name="file.name"
           :file-path="file.path || ''"
           :markdown-context="markdownContext"

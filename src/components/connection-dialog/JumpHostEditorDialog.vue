@@ -1,7 +1,7 @@
-<script setup>
+<script setup lang="ts">
 import AppTooltip from "../AppTooltip.vue";
-import { usePrivateKeyPicker } from "../../composables/usePrivateKeyPicker";
-import { DialogContent } from "../ModalContent.js";
+import { usePrivateKeyPicker } from "../../composables/usePrivateKeyPicker.ts";
+import { DialogContent } from "../ModalContent.ts";
 import ModalPortal from "../ModalPortal.vue";
 import "../../styles/connection-dialog.scss";
 import { computed, ref, watch } from "vue";
@@ -29,30 +29,46 @@ import {
   Trash2,
   X,
 } from "@lucide/vue";
-import { appFieldNames, NO_NATIVE_AUTOCOMPLETE } from "../../utils/autocomplete";
-import { requiresHostKeyVerification } from "../../utils/connectionProtocols";
+import { appFieldNames, NO_NATIVE_AUTOCOMPLETE } from "../../utils/autocomplete.ts";
+import { requiresHostKeyVerification } from "../../utils/connectionProtocols.ts";
+import type { Credential } from "../../services/credentials.ts";
 import UiSelect from "../UiSelect.vue";
 import CredentialModeTabs from "./CredentialModeTabs.vue";
-import { validateJumpHosts } from "./jumpHosts.js";
-import { toCredentialOptions } from "./connectionDialogModel";
+import { normalizeJumpHost, validateJumpHosts } from "./jumpHosts.ts";
+import type { JumpHostConnection, JumpHostDraft, JumpHostInput } from "./jumpHosts.ts";
+import { toCredentialOptions } from "./connectionDialogModel.ts";
 
-const props = defineProps({
-  open: { type: Boolean, default: false },
-  jumpHosts: { type: Array, default: () => [] },
-  connections: { type: Array, default: () => [] },
-  credentials: { type: Array, default: () => [] },
-  currentConnectionId: { type: String, default: "" },
-});
+type EditableJumpHost = JumpHostDraft & { uid: number };
 
-const emit = defineEmits(["update:open", "update:jumpHosts"]);
+const props = withDefaults(
+  defineProps<{
+    open?: boolean;
+    jumpHosts?: readonly JumpHostInput[];
+    connections?: readonly JumpHostConnection[];
+    credentials?: readonly Credential[];
+    currentConnectionId?: string;
+  }>(),
+  {
+    open: false,
+    jumpHosts: () => [],
+    connections: () => [],
+    credentials: () => [],
+    currentConnectionId: "",
+  },
+);
+
+const emit = defineEmits<{
+  "update:open": [open: boolean];
+  "update:jumpHosts": [hops: JumpHostDraft[]];
+}>();
 const { t } = useI18n();
 const selectedIndex = ref(0);
-const hops = ref([]);
+const hops = ref<EditableJumpHost[]>([]);
 const { pickPrivateKey, keepDialogOpen } = usePrivateKeyPicker();
 async function readKey() {
   const hop = selectedHop.value;
   const key = await pickPrivateKey(t("credentials.fields.choosePrivateKeyTitle"));
-  if (key && hop === selectedHop.value && hop.authMethod === "key" && !hop.savedCredentialId)
+  if (key && hop && hop === selectedHop.value && hop.authMethod === "key" && !hop.savedCredentialId)
     hop.privateKey = key;
 }
 const query = ref("");
@@ -65,7 +81,9 @@ watch(
     selectedIndex.value = 0;
     submitted.value = false;
     query.value = "";
-    hops.value = open ? props.jumpHosts.map((hop) => ({ ...hop, uid: ++sequence })) : [];
+    hops.value = open
+      ? props.jumpHosts.map((hop) => ({ ...normalizeJumpHost(hop), uid: ++sequence }))
+      : [];
   },
   { immediate: true },
 );
@@ -83,7 +101,7 @@ const credentialOptions = computed(() => toCredentialOptions(props.credentials, 
 const filteredConnections = computed(() => {
   const term = query.value.trim().toLowerCase();
   return sshConnections.value.filter((c) =>
-    [c.name, connectionSummary(c)].join(" ").toLowerCase().includes(term),
+    [c.name ?? "", connectionSummary(c)].join(" ").toLowerCase().includes(term),
   );
 });
 watch(selectedHop, () => {
@@ -106,12 +124,12 @@ function apply() {
   emit("update:open", false);
 }
 
-function connectionById(id) {
+function connectionById(id: string | undefined) {
   if (!id) return null;
   return sshConnections.value.find((connection) => connection.id === id) ?? null;
 }
 
-function connectionSummary(connection) {
+function connectionSummary(connection: JumpHostConnection | null | undefined) {
   if (!connection) return "";
   const host = connection.host || "-";
   const user = connection.user ? `${connection.user}@` : "";
@@ -119,12 +137,12 @@ function connectionSummary(connection) {
   return `${user}${host}${port}`;
 }
 
-function hopMode(hop) {
+function hopMode(hop: JumpHostDraft | null | undefined): string {
   if (!hop) return "connection";
   return hop.source || (hop.connectionId ? "connection" : "manual");
 }
 
-function hopTitle(hop, index) {
+function hopTitle(hop: JumpHostDraft | null | undefined, index: number) {
   if (hop?.connectionId) {
     return (
       connectionById(hop.connectionId)?.name ||
@@ -138,7 +156,7 @@ function hopTitle(hop, index) {
   return t("connectionDialog.fields.jumpHop", { index: index + 1 });
 }
 
-function hopSubtitle(hop) {
+function hopSubtitle(hop: JumpHostDraft | null | undefined) {
   if (hop?.connectionId) {
     return connectionSummary(connectionById(hop.connectionId));
   }
@@ -169,10 +187,11 @@ function addHop() {
   selectedIndex.value = hops.value.length - 1;
 }
 
-function changeSource(source) {
-  if (!source || source === selectedHop.value.source) return;
-  Object.assign(selectedHop.value, {
-    source,
+function changeSource(value: unknown) {
+  const hop = selectedHop.value;
+  if (typeof value !== "string" || !value || !hop || value === hop.source) return;
+  Object.assign(hop, {
+    source: value,
     connectionId: "",
     host: "",
     port: "",
@@ -185,9 +204,15 @@ function changeSource(source) {
   });
 }
 
-function changeAuth(method) {
-  if (!method) return;
-  Object.assign(selectedHop.value, {
+function onSelectConnection(value: unknown) {
+  const hop = selectedHop.value;
+  if (typeof value === "string" && hop) hop.connectionId = value;
+}
+
+function changeAuth(method: string) {
+  const hop = selectedHop.value;
+  if (!method || !hop) return;
+  Object.assign(hop, {
     authMethod: method,
     savedCredentialId: "",
     privateKey: "",
@@ -196,12 +221,13 @@ function changeAuth(method) {
   });
 }
 
-function selectCredential(id) {
+function selectCredential(id: string | number) {
+  const hop = selectedHop.value;
   const credential = props.credentials.find((item) => item.id === id);
-  if (credential)
-    Object.assign(selectedHop.value, {
-      savedCredentialId: id,
-      authMethod: credential.credType,
+  if (credential && hop)
+    Object.assign(hop, {
+      savedCredentialId: String(credential.id),
+      authMethod: credential.credType || "password",
       privateKey: "",
       keyPassphrase: "",
       password: "",
@@ -213,12 +239,12 @@ function removeHop() {
   selectedIndex.value = Math.max(0, Math.min(selectedIndex.value, hops.value.length - 1));
 }
 
-function moveHop(offset) {
+function moveHop(offset: number) {
   const index = selectedIndex.value;
   const target = index + offset;
   if (!hops.value[target]) return;
   const [hop] = hops.value.splice(index, 1);
-  hops.value.splice(target, 0, hop);
+  if (hop) hops.value.splice(target, 0, hop);
   selectedIndex.value = target;
 }
 </script>
@@ -386,7 +412,7 @@ function moveHop(offset) {
                   :model-value="hopMode(selectedHop)"
                   type="single"
                   class="conn-seg-tabs"
-                  @update:model-value="changeSource($event)"
+                  @update:model-value="changeSource"
                 >
                   <ToggleGroupItem
                     value="connection"
@@ -437,7 +463,7 @@ function moveHop(offset) {
                     :model-value="selectedHop.connectionId"
                     selection-behavior="replace"
                     class="conn-jump-picker-list"
-                    @update:model-value="selectedHop.connectionId = $event"
+                    @update:model-value="onSelectConnection"
                   >
                     <ListboxItem
                       v-for="connection in filteredConnections"

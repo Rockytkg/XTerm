@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
@@ -6,40 +6,135 @@ import cytoscape from "cytoscape";
 import { GitBranch, Link2, Minus, Plus, RefreshCw, SlidersHorizontal, Trash2 } from "@lucide/vue";
 import AppTooltip from "../components/AppTooltip.vue";
 import ConfirmDialog from "../components/ConfirmDialog.vue";
-import { clearCredentialReferences, deleteCredential } from "../services/credentials";
+import { clearCredentialReferences, deleteCredential } from "../services/credentials.ts";
 import {
   clearConnectionSavedCredential,
   setConnectionSavedCredential,
-} from "../services/workspace";
-import { useAppPreferences } from "../composables/useAppPreferences";
-import { useDialogExitTeardown } from "../composables/useDialogExitTeardown";
-import { openContextMenu } from "../services/contextMenu";
-import { contextMenuItem, isEditableContextTarget } from "../utils/editableContext";
-import { useToasts } from "../composables/useToasts";
-import { useWorkspaceStore } from "../stores/workspaceStore";
+} from "../services/workspace.ts";
+import { useAppPreferences } from "../composables/useAppPreferences.ts";
+import { useDialogExitTeardown } from "../composables/useDialogExitTeardown.ts";
+import { openContextMenu } from "../services/contextMenu.ts";
+import { contextMenuItem, isEditableContextTarget } from "../utils/editableContext.ts";
+import { useToasts } from "../composables/useToasts.ts";
+import { useWorkspaceStore } from "../stores/workspaceStore.ts";
 import {
   connectionEndpointLabel,
   isRdpProtocol,
   isSerialProtocol,
   isTelnetProtocol,
   isVncProtocol,
-} from "../utils/connectionProtocols";
-import { isPrimaryModifier } from "../utils/platform";
-import { motionEnabled } from "../utils/motion";
-import { sliceGraphemePrefix } from "../utils/grapheme";
-import { createLogger } from "../utils/logger";
+} from "../utils/connectionProtocols.ts";
+import { isPrimaryModifier } from "../utils/platform.ts";
+import { motionEnabled } from "../utils/motion/index.ts";
+import { sliceGraphemePrefix } from "../utils/grapheme.ts";
+import { createLogger } from "../utils/logger.ts";
 
 const logger = createLogger("frontend.credentials.graph");
 
-const emit = defineEmits(["request-delete"]);
-const props = defineProps({
-  credentials: { type: Array, required: true },
-  connections: { type: Array, required: true },
-  getUsages: { type: Function, required: true },
-  loading: Boolean,
-  loadError: { type: String, default: "" },
-  reload: { type: Function, required: true },
-});
+interface GraphCredential {
+  id: string;
+  name?: string;
+  credType?: string;
+}
+
+interface GraphConnection {
+  id: string;
+  name?: string;
+  protocol?: string;
+  savedCredentialId?: string | null;
+}
+
+interface TopologyNode {
+  id: string;
+  kind: string;
+  category: "resource" | "credential";
+  entityId: string;
+  title: string;
+  subtitle: string;
+  badge: string;
+  protocol?: string;
+  cardSvg?: string;
+}
+
+interface TopologyEdge {
+  id: string;
+  sourceNodeId: string;
+  targetNodeId: string;
+  label: string;
+}
+
+interface CredentialTopology {
+  byId: Map<string, TopologyNode>;
+  nodes: TopologyNode[];
+  edges: TopologyEdge[];
+}
+
+interface TopologyLane {
+  x: number;
+  nodes: TopologyNode[];
+}
+
+interface RelationChange {
+  action: "create" | "remove";
+  persisted: boolean;
+  connectionId: string;
+  credentialId: string;
+  sourceName: string;
+  targetName: string;
+}
+
+type PendingRelation =
+  | RelationChange
+  | {
+      action: "bulk-remove";
+      persisted: boolean;
+      relations: RelationChange[];
+    };
+
+interface PendingBulkDeleteCredential {
+  id: string;
+  name: string;
+  usages: unknown[];
+}
+
+interface GraphColors {
+  bgPrimary: string;
+  bgSecondary: string;
+  borderLight: string;
+  textPrimary: string;
+  textSecondary: string;
+  accent: string;
+  accentLight: string;
+  info: string;
+  infoBg: string;
+  success: string;
+  successBg: string;
+  fontFamily: string;
+}
+
+interface SelectionPointer {
+  clientX: number;
+  clientY: number;
+  target: EventTarget | null;
+}
+
+const emit = defineEmits<{
+  "request-delete": [payload: { id: string; name: string }];
+}>();
+const props = withDefaults(
+  defineProps<{
+    credentials: GraphCredential[];
+    connections: GraphConnection[];
+    getUsages: (id: string) => unknown[];
+    loading?: boolean;
+    loadError?: string;
+    reload: () => unknown;
+  }>(),
+  {
+    loading: false,
+    loadError: "",
+  },
+);
 
 const { t } = useI18n();
 const router = useRouter();
@@ -47,20 +142,23 @@ const { showToast } = useToasts();
 const { activeUiTheme, resolvedTheme } = useAppPreferences();
 const workspace = useWorkspaceStore();
 
-const graphEl = ref(null);
-const pendingRelation = ref(null);
-const pendingBulkCredentialDelete = ref(null);
+const graphEl = ref<HTMLDivElement | null>(null);
+const pendingRelation = ref<PendingRelation | null>(null);
+const pendingBulkCredentialDelete = ref<{
+  credentials: PendingBulkDeleteCredential[];
+  usageCount: number;
+} | null>(null);
 const bulkCredentialDeleteOpen = ref(false);
 const relationBusy = ref(false);
 const relationDrawMode = ref(false);
 const { scheduleExitTeardown, cancelExitTeardown } = useDialogExitTeardown();
 
-let cy = null;
+let cy: cytoscape.Core | null = null;
 let renderFrame = 0;
 let layoutFitTimer = 0;
-let activeDraftRelation = null;
+let activeDraftRelation: { sourceNodeId: string } | null = null;
 let selectionMenuTimer = 0;
-let selectionMenuPointer = null;
+let selectionMenuPointer: SelectionPointer | null = null;
 
 const NODE_SIZE = Object.freeze({ width: 292, height: 86 });
 const DRAFT_TARGET_NODE_ID = "__relationship-draft-target";
@@ -130,7 +228,7 @@ function initGraph() {
   scheduleRenderGraph();
 }
 
-function graphStyles() {
+function graphStyles(): cytoscape.StylesheetJson {
   const {
     bgSecondary,
     bgPrimary,
@@ -186,7 +284,8 @@ function graphStyles() {
         "font-weight": "normal",
         "text-background-color": bgPrimary,
         "text-background-opacity": 0.86,
-        "text-background-padding": 5,
+        // cytoscape 内置类型将 padding 标为 string，运行时为像素数值
+        "text-background-padding": 5 as unknown as string,
         "text-rotation": "autorotate",
         "overlay-opacity": 0,
       },
@@ -252,55 +351,59 @@ function destroyGraph() {
 }
 
 function bindGraphEvents() {
-  cy.on("mouseover", "node", (event) => {
-    event.target.addClass("is-hovered");
+  if (!cy) return;
+  const instance = cy;
+  instance.on("mouseover", "node", (event: cytoscape.EventObject) => {
+    (event.target as cytoscape.NodeSingular).addClass("is-hovered");
   });
-  cy.on("mouseout", "node", (event) => {
-    event.target.removeClass("is-hovered");
+  instance.on("mouseout", "node", (event: cytoscape.EventObject) => {
+    (event.target as cytoscape.NodeSingular).removeClass("is-hovered");
   });
-  cy.on("dbltap", "edge", (event) => {
-    if (event.target.hasClass("relationship-draft-edge")) return;
-    requestRemoveRelation(toTopologyEdgeFromCy(event.target));
+  instance.on("dbltap", "edge", (event: cytoscape.EventObject) => {
+    const edge = event.target as cytoscape.EdgeSingular;
+    if (edge.hasClass("relationship-draft-edge")) return;
+    requestRemoveRelation(toTopologyEdgeFromCy(edge));
   });
-  cy.on("dbltap", "node", (event) => {
+  instance.on("dbltap", "node", (event: cytoscape.EventObject) => {
     if (relationDrawMode.value) return;
-    openNodeTarget(event.target.data());
+    openNodeTarget((event.target as cytoscape.NodeSingular).data() as TopologyNode);
   });
-  cy.on("mousedown", "node", (event) => {
+  instance.on("mousedown", "node", (event: cytoscape.EventObject) => {
+    const node = event.target as cytoscape.NodeSingular;
     if (!relationDrawMode.value) return;
     if (event.originalEvent?.button !== 0) return;
-    if (!canStartRelationFromNode(event.target.data())) return;
-    startDraftRelation(event.target, event.position);
+    if (!canStartRelationFromNode(node.data() as TopologyNode)) return;
+    startDraftRelation(node, event.position);
   });
-  cy.on("mousedown", (event) => {
+  instance.on("mousedown", (event: cytoscape.EventObject) => {
     maybeScheduleSelectionMenu(event);
   });
-  cy.on("mousemove", (event) => {
+  instance.on("mousemove", (event: cytoscape.EventObject) => {
     cancelSelectionMenuOnMove(event);
   });
-  cy.on("mousemove", (event) => {
+  instance.on("mousemove", (event: cytoscape.EventObject) => {
     if (!activeDraftRelation) return;
     updateDraftRelation(event.position);
   });
-  cy.on("mouseup", cancelSelectionMenuTimer);
-  cy.on("mouseup", (event) => {
+  instance.on("mouseup", cancelSelectionMenuTimer);
+  instance.on("mouseup", (event: cytoscape.EventObject) => {
     if (!activeDraftRelation) return;
     finishDraftRelation(event.position);
   });
-  cy.on("tapstart", (event) => {
+  instance.on("tapstart", (event: cytoscape.EventObject) => {
     maybeScheduleSelectionMenu(event);
   });
-  cy.on("tapdrag", (event) => {
+  instance.on("tapdrag", (event: cytoscape.EventObject) => {
     cancelSelectionMenuOnMove(event);
   });
-  cy.on("tapend", cancelSelectionMenuTimer);
+  instance.on("tapend", cancelSelectionMenuTimer);
 }
 
-function maybeScheduleSelectionMenu(event) {
+function maybeScheduleSelectionMenu(event: cytoscape.EventObject) {
   const original = event.originalEvent;
   if (!original || relationDrawMode.value) return;
   if (!isPrimaryModifier(original) || original.button !== 0) return;
-  if (!selectedElements().length) return;
+  if (!selectedElements()?.length) return;
   cancelSelectionMenuTimer();
   selectionMenuPointer = {
     clientX: original.clientX,
@@ -310,7 +413,7 @@ function maybeScheduleSelectionMenu(event) {
   selectionMenuTimer = window.setTimeout(() => {
     const pointer = selectionMenuPointer;
     cancelSelectionMenuTimer();
-    if (!pointer?.target || !selectedElements().length) return;
+    if (!pointer?.target || !selectedElements()?.length) return;
     pointer.target.dispatchEvent(
       new MouseEvent("contextmenu", {
         bubbles: true,
@@ -324,7 +427,7 @@ function maybeScheduleSelectionMenu(event) {
   }, SELECTION_MENU_HOLD_MS);
 }
 
-function cancelSelectionMenuOnMove(event) {
+function cancelSelectionMenuOnMove(event: cytoscape.EventObject) {
   if (!selectionMenuPointer) return;
   const original = event.originalEvent;
   if (!original) return;
@@ -341,12 +444,14 @@ function cancelSelectionMenuTimer() {
   selectionMenuPointer = null;
 }
 
-function startDraftRelation(sourceNode, position) {
+function startDraftRelation(sourceNode: cytoscape.NodeSingular, position: cytoscape.Position) {
+  if (!cy) return;
+  const instance = cy;
   cancelDraftRelation();
   activeDraftRelation = { sourceNodeId: sourceNode.id() };
-  cy.batch(() => {
+  instance.batch(() => {
     sourceNode.select();
-    cy.add([
+    instance.add([
       {
         group: "nodes",
         data: { id: DRAFT_TARGET_NODE_ID, label: "" },
@@ -354,7 +459,7 @@ function startDraftRelation(sourceNode, position) {
         classes: "relationship-draft-target",
         selectable: false,
         grabbable: false,
-      },
+      } as cytoscape.ElementDefinition,
       {
         group: "edges",
         data: {
@@ -366,18 +471,18 @@ function startDraftRelation(sourceNode, position) {
         },
         classes: "relationship-draft-edge",
         selectable: false,
-      },
+      } as cytoscape.ElementDefinition,
     ]);
   });
 }
 
-function updateDraftRelation(position) {
+function updateDraftRelation(position: cytoscape.Position) {
   const target = cy?.$id(DRAFT_TARGET_NODE_ID);
   if (!target?.length) return;
   target.position(position);
 }
 
-function finishDraftRelation(position) {
+function finishDraftRelation(position: cytoscape.Position) {
   const sourceNodeId = activeDraftRelation?.sourceNodeId;
   const targetNodeId = nodeIdAtPosition(position, sourceNodeId);
   cancelDraftRelation();
@@ -386,7 +491,7 @@ function finishDraftRelation(position) {
   requestCreateRelation({ sourceNodeId, targetNodeId });
 }
 
-function nodeIdAtPosition(position, excludedNodeId = "") {
+function nodeIdAtPosition(position: cytoscape.Position, excludedNodeId = "") {
   if (!position || !cy) return "";
   const candidates = cy.nodes().filter((node) => {
     if (node.id() === excludedNodeId || node.id() === DRAFT_TARGET_NODE_ID) return false;
@@ -403,21 +508,23 @@ function cancelDraftRelation() {
     activeDraftRelation = null;
     return;
   }
-  cy.batch(() => {
-    cy.$id(DRAFT_EDGE_ID).remove();
-    cy.$id(DRAFT_TARGET_NODE_ID).remove();
+  const instance = cy;
+  instance.batch(() => {
+    instance.$id(DRAFT_EDGE_ID).remove();
+    instance.$id(DRAFT_TARGET_NODE_ID).remove();
   });
   activeDraftRelation = null;
 }
 
 function renderGraph() {
   if (!cy) return;
+  const instance = cy;
   const graph = topology.value;
   const elements = [...graph.nodes.map(toCyNode), ...graph.edges.map(toCyEdge)];
 
-  cy.batch(() => {
-    cy.elements().remove();
-    cy.add(elements);
+  instance.batch(() => {
+    instance.elements().remove();
+    instance.add(elements);
   });
 
   for (const id of cardSvgCache.keys()) {
@@ -428,14 +535,15 @@ function renderGraph() {
 
 function refreshGraphTheme() {
   if (!cy) return;
+  const instance = cy;
   colors = readGraphColors();
   cardSvgCache.clear();
-  cy.batch(() => {
-    cy.style(graphStyles());
-    cy.nodes()
+  instance.batch(() => {
+    instance.style(graphStyles());
+    instance.nodes()
       .not(".relationship-draft-target")
       .forEach((node) => {
-        node.data("cardSvg", nodeCardSvgCached(node.id(), node.data()));
+        node.data("cardSvg", nodeCardSvgCached(node.id(), node.data() as TopologyNode));
       });
   });
 }
@@ -453,10 +561,10 @@ function refreshGraph() {
   return props.reload();
 }
 
-const cardSvgCache = new Map();
-let colors;
+const cardSvgCache = new Map<string, { fingerprint: string; uri: string }>();
+let colors: GraphColors = readGraphColors();
 
-function nodeCardSvgCached(id, properties) {
+function nodeCardSvgCached(id: string, properties: TopologyNode) {
   const fingerprint = JSON.stringify([
     properties.title,
     properties.subtitle,
@@ -472,7 +580,7 @@ function nodeCardSvgCached(id, properties) {
   return uri;
 }
 
-function toCyNode(node) {
+function toCyNode(node: TopologyNode): cytoscape.ElementDefinition {
   return {
     group: "nodes",
     data: {
@@ -482,7 +590,7 @@ function toCyNode(node) {
   };
 }
 
-function toCyEdge(edge) {
+function toCyEdge(edge: TopologyEdge): cytoscape.ElementDefinition {
   return {
     group: "edges",
     data: {
@@ -496,7 +604,7 @@ function toCyEdge(edge) {
 
 // Cytoscape 无法解析部分主题中的 color-mix 和 OKLCH。每次换色只采样一次，
 // 透明背景色先与卡片底色合成，SVG 与图形引擎共用同一组 sRGB 颜色。
-function readGraphColors() {
+function readGraphColors(): GraphColors {
   const style = getComputedStyle(document.documentElement);
   const tokens = [
     "bg-primary",
@@ -515,6 +623,7 @@ function readGraphColors() {
   canvas.width = tokens.length;
   canvas.height = 1;
   const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas 2D context unavailable");
   ctx.fillStyle = style.getPropertyValue("--bg-secondary").trim();
   ctx.fillRect(0, 0, tokens.length, 1);
   tokens.forEach((token, i) => {
@@ -522,18 +631,25 @@ function readGraphColors() {
     ctx.fillRect(i, 0, 1, 1);
   });
   const pixels = ctx.getImageData(0, 0, tokens.length, 1).data;
+  const colorAt = (i: number) =>
+    `rgb(${pixels[i * 4]},${pixels[i * 4 + 1]},${pixels[i * 4 + 2]})`;
   return {
-    ...Object.fromEntries(
-      tokens.map((token, i) => [
-        token.replace(/-([a-z])/g, (_, c) => c.toUpperCase()),
-        `rgb(${pixels[i * 4]},${pixels[i * 4 + 1]},${pixels[i * 4 + 2]})`,
-      ]),
-    ),
+    bgPrimary: colorAt(0),
+    bgSecondary: colorAt(1),
+    borderLight: colorAt(2),
+    textPrimary: colorAt(3),
+    textSecondary: colorAt(4),
+    accent: colorAt(5),
+    accentLight: colorAt(6),
+    info: colorAt(7),
+    infoBg: colorAt(8),
+    success: colorAt(9),
+    successBg: colorAt(10),
     fontFamily: style.getPropertyValue("--font-sans").trim() || "sans-serif",
   };
 }
 
-function nodeCardSvg(properties) {
+function nodeCardSvg(properties: TopologyNode) {
   const palette = nodePalette(properties);
   const title = truncateText(properties.title || "-", 23);
   const subtitle = truncateText(nodeSubtitleText(properties), 34);
@@ -570,7 +686,7 @@ function nodeCardSvg(properties) {
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
-function nodePalette({ kind, protocol }) {
+function nodePalette({ kind, protocol }: { kind?: string; protocol?: string }) {
   const base = {
     card: colors.bgSecondary,
     border: colors.borderLight,
@@ -599,7 +715,13 @@ function nodePalette({ kind, protocol }) {
   return { ...base, iconText: colors.accent, iconBg: colors.accentLight };
 }
 
-function nodeIconSvg(properties, color, x, y, size) {
+function nodeIconSvg(
+  properties: TopologyNode,
+  color: string,
+  x: number,
+  y: number,
+  size: number,
+) {
   if (properties.category === "credential") {
     if (properties.kind === "password-credential") {
       return `<svg x="${x}" y="${y}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`;
@@ -621,23 +743,23 @@ function nodeIconSvg(properties, color, x, y, size) {
   return `<svg x="${x}" y="${y}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></svg>`;
 }
 
-function nodeBadgeText(properties) {
+function nodeBadgeText(properties: TopologyNode) {
   if (properties.category === "credential") return properties.badge || "";
   return "";
 }
 
-function nodeSubtitleText(properties) {
+function nodeSubtitleText(properties: TopologyNode) {
   if (properties.category === "credential") return properties.subtitle || "";
   const protocol = properties.badge ? `${properties.badge} ` : "";
   return `${protocol}${properties.subtitle || ""}`;
 }
 
-function truncateText(value, maxLength) {
+function truncateText(value: string, maxLength: number) {
   const text = String(value || "");
   return text.length > maxLength ? `${sliceGraphemePrefix(text, maxLength - 1)}…` : text;
 }
 
-function estimateSvgTextWidth(value, fontSize) {
+function estimateSvgTextWidth(value: string, fontSize: number) {
   return Array.from(String(value || "")).reduce((width, char) => {
     if (/[\u1100-\u11ff\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/u.test(char)) {
       return width + fontSize;
@@ -646,18 +768,23 @@ function estimateSvgTextWidth(value, fontSize) {
   }, 0);
 }
 
-function escapeXml(value) {
-  return String(value).replace(
-    /[&<>"']/g,
-    (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[char],
-  );
+const XML_ESCAPES: Record<string, string> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&apos;",
+};
+
+function escapeXml(value: string) {
+  return String(value).replace(/[&<>"']/g, (char) => XML_ESCAPES[char]);
 }
 
-function buildCredentialTopology() {
-  const byId = new Map();
-  const edges = [];
-  const usedCredentialIds = new Set();
-  function addNode(properties) {
+function buildCredentialTopology(): CredentialTopology {
+  const byId = new Map<string, TopologyNode>();
+  const edges: TopologyEdge[] = [];
+  const usedCredentialIds = new Set<string>();
+  function addNode(properties: TopologyNode) {
     if (!byId.has(properties.id)) byId.set(properties.id, properties);
   }
 
@@ -667,7 +794,7 @@ function buildCredentialTopology() {
       kind: "connection",
       category: "resource",
       entityId: connection.id,
-      title: connection.name,
+      title: connection.name || "",
       subtitle: connectionEndpointLabel(connection),
       badge: (connection.protocol || "ssh").toUpperCase(),
       protocol: connection.protocol || "ssh",
@@ -689,7 +816,7 @@ function buildCredentialTopology() {
       kind: credential.credType === "key" ? "key-credential" : "password-credential",
       category: "credential",
       entityId: credential.id,
-      title: credential.name,
+      title: credential.name || "",
       subtitle: t(`credentials.credTypes.${credential.credType}`),
       badge: usedCredentialIds.has(credential.id)
         ? t("relationshipGraph.badges.used")
@@ -706,7 +833,11 @@ function buildCredentialTopology() {
   return { byId, nodes: [...byId.values()], edges: validEdges };
 }
 
-function requestCreateRelation(edge) {
+function requestCreateRelation(edge: {
+  sourceNodeId: string;
+  targetNodeId: string;
+  persisted?: boolean;
+}) {
   const relation = inferRelation(edge, "create");
   if (!relation) {
     showToast({ type: "error", title: t("relationshipGraph.toast.invalidRelation") });
@@ -716,13 +847,17 @@ function requestCreateRelation(edge) {
   pendingRelation.value = relation;
 }
 
-function requestRemoveRelation(edge) {
+function requestRemoveRelation(edge: {
+  sourceNodeId: string;
+  targetNodeId: string;
+  persisted?: boolean;
+}) {
   const relation = inferRelation(edge, "remove");
   if (!relation || !relation.persisted) return;
   pendingRelation.value = relation;
 }
 
-function requestRemoveSelectedRelations(relations = selectedRemovableRelations()) {
+function requestRemoveSelectedRelations(relations: RelationChange[] = selectedRemovableRelations()) {
   if (!relations.length) return;
   pendingRelation.value = {
     action: "bulk-remove",
@@ -731,7 +866,9 @@ function requestRemoveSelectedRelations(relations = selectedRemovableRelations()
   };
 }
 
-function requestDeleteCredentialNode(data) {
+function requestDeleteCredentialNode(
+  data?: { category?: string; entityId?: string; title?: string } | null,
+) {
   if (data?.category !== "credential" || !data.entityId) return;
   emit("request-delete", {
     id: data.entityId,
@@ -739,15 +876,21 @@ function requestDeleteCredentialNode(data) {
   });
 }
 
-function requestDeleteSelectedCredentialNodes(credentialsToDelete = selectedCredentialNodes()) {
-  const normalized = credentialsToDelete
-    .map((node) => node.data())
-    .filter((data) => data?.category === "credential" && data.entityId)
-    .map((data) => ({
-      id: data.entityId,
-      name: data.title || data.entityId,
-      getUsages: { type: Function, required: true },
-    }));
+function requestDeleteSelectedCredentialNodes(
+  credentialsToDelete: cytoscape.NodeCollection | null = selectedCredentialNodes(),
+) {
+  if (!credentialsToDelete) return;
+  const normalized: PendingBulkDeleteCredential[] = [];
+  credentialsToDelete.forEach((node) => {
+    const data = node.data() as TopologyNode;
+    if (data?.category === "credential" && data.entityId) {
+      normalized.push({
+        id: data.entityId,
+        name: data.title || data.entityId,
+        usages: props.getUsages(data.entityId),
+      });
+    }
+  });
   if (!normalized.length) return;
   cancelExitTeardown();
   pendingBulkCredentialDelete.value = {
@@ -757,7 +900,7 @@ function requestDeleteSelectedCredentialNodes(credentialsToDelete = selectedCred
   bulkCredentialDeleteOpen.value = true;
 }
 
-function buildNodeMenuItems(node) {
+function buildNodeMenuItems(node: cytoscape.NodeSingular) {
   const data = node.data();
   const items = [
     contextMenuItem("relationship-edit", t("relationshipGraph.menu.edit"), "edit", true, () =>
@@ -793,7 +936,9 @@ function buildNodeMenuItems(node) {
   return items;
 }
 
-function canStartRelationFromNode(nodeData) {
+function canStartRelationFromNode(
+  nodeData?: { category?: string; entityId?: string } | null,
+) {
   const category = nodeData?.category;
   return (
     category === "credential" ||
@@ -801,7 +946,7 @@ function canStartRelationFromNode(nodeData) {
   );
 }
 
-function startRelationFromNode(nodeId) {
+function startRelationFromNode(nodeId: string) {
   const node = cy?.$id(nodeId);
   if (!node?.length) return;
   setRelationDrawMode(true);
@@ -821,13 +966,13 @@ function disableRelationDrawMode() {
   setRelationDrawMode(false);
 }
 
-function setRelationDrawMode(enabled) {
+function setRelationDrawMode(enabled: boolean) {
   relationDrawMode.value = enabled;
   cy?.autoungrabify(enabled);
   if (!enabled) cancelDraftRelation();
 }
 
-function buildEdgeMenuItems(edge) {
+function buildEdgeMenuItems(edge: cytoscape.EdgeSingular) {
   const removable = Boolean(inferRelation(toTopologyEdgeFromCy(edge), "remove")?.persisted);
   return [
     contextMenuItem(
@@ -843,8 +988,9 @@ function buildEdgeMenuItems(edge) {
 
 function buildSelectionMenuItems() {
   const selection = selectedElements();
-  if (!selection.length) return [];
+  if (!selection?.length) return [];
   const selectedCredentials = selectedCredentialNodes();
+  const selectedCredentialCount = selectedCredentials?.length ?? 0;
   const removableRelations = selectedRemovableRelations();
   return [
     contextMenuItem(
@@ -860,10 +1006,10 @@ function buildSelectionMenuItems() {
     contextMenuItem(
       "relationship-selected-delete-credentials",
       t("relationshipGraph.menu.deleteSelectedCredentials", {
-        count: selectedCredentials.length,
+        count: selectedCredentialCount,
       }),
       "delete",
-      selectedCredentials.length > 0,
+      selectedCredentialCount > 0,
       () => requestDeleteSelectedCredentialNodes(selectedCredentials),
       { tone: "danger" },
     ),
@@ -890,12 +1036,13 @@ function buildGraphMenuItems() {
   ];
 }
 
-async function provideContextMenu(event) {
+async function provideContextMenu(event: MouseEvent) {
   if (!cy) return;
   if (isEditableContextTarget(event.target)) return;
-  if (!event.target?.closest?.(".relationship-canvas")) return;
+  const target = event.target as HTMLElement | null;
+  if (!target?.closest?.(".relationship-canvas")) return;
   const element = elementAtPoint(event);
-  const hasSelection = selectedElements().length > 1;
+  const hasSelection = (selectedElements()?.length ?? 0) > 1;
   const items =
     hasSelection && (!element || element.selected?.())
       ? buildSelectionMenuItems()
@@ -910,14 +1057,16 @@ async function provideContextMenu(event) {
   });
 }
 
-function elementAtPoint(nativeEvent) {
+function elementAtPoint(
+  nativeEvent: MouseEvent,
+): cytoscape.NodeSingular | cytoscape.EdgeSingular | null {
   const rect = graphEl.value?.getBoundingClientRect();
-  if (!rect) return null;
+  if (!rect || !cy) return null;
   const point = {
     x: nativeEvent.clientX - rect.left,
     y: nativeEvent.clientY - rect.top,
   };
-  const hit = (element) => {
+  const hit = (element: cytoscape.NodeSingular | cytoscape.EdgeSingular) => {
     const box = element.renderedBoundingBox({ includeLabels: true, includeOverlays: false });
     return point.x >= box.x1 && point.x <= box.x2 && point.y >= box.y1 && point.y <= box.y2;
   };
@@ -925,23 +1074,25 @@ function elementAtPoint(nativeEvent) {
 }
 
 function selectedElements() {
-  if (!cy) return [];
+  if (!cy) return null;
   return cy.elements(":selected").not(".relationship-draft-target, .relationship-draft-edge");
 }
 
-function selectedCredentialNodes() {
-  return selectedElements()
+function selectedCredentialNodes(): cytoscape.NodeCollection | null {
+  const selection = selectedElements();
+  if (!selection) return null;
+  return selection
     .filter("node")
-    .filter((node) => node.data("category") === "credential" && node.data("entityId"));
+    .filter((node) => node.data("category") === "credential" && node.data("entityId")) as cytoscape.NodeCollection;
 }
 
-function selectedRemovableRelations() {
-  if (!cy) return [];
+function selectedRemovableRelations(): RelationChange[] {
   const selected = selectedElements();
+  if (!cy || !selected) return [];
   const selectedNodeIds = new Set(selected.filter("node").map((node) => node.id()));
   const selectedEdgeIds = new Set(selected.filter("edge").map((edge) => edge.id()));
-  const seen = new Set();
-  const relations = [];
+  const seen = new Set<string>();
+  const relations: RelationChange[] = [];
   cy.edges().forEach((edge) => {
     if (edge.hasClass("relationship-draft-edge")) return;
     if (seen.has(edge.id())) return;
@@ -957,11 +1108,14 @@ function selectedRemovableRelations() {
   return relations;
 }
 
-function toTopologyEdgeFromCy(edge) {
+function toTopologyEdgeFromCy(edge: cytoscape.EdgeSingular) {
   return { sourceNodeId: edge.source().id(), targetNodeId: edge.target().id(), persisted: true };
 }
 
-function inferRelation(edge, action) {
+function inferRelation(
+  edge: { sourceNodeId: string; targetNodeId: string; persisted?: boolean },
+  action: "create" | "remove",
+): RelationChange | null {
   let source = topology.value.byId.get(edge.sourceNodeId);
   let target = topology.value.byId.get(edge.targetNodeId);
   const persisted = Boolean(edge.persisted);
@@ -1060,24 +1214,25 @@ function cancelBulkCredentialDelete() {
   pendingBulkCredentialDelete.value = null;
 }
 
-function connectionNodeId(id) {
+function connectionNodeId(id: string) {
   return `connection-${id}`;
 }
 
-function credentialNodeId(id) {
+function credentialNodeId(id: string) {
   return `credential-${id}`;
 }
 
-function credentialEdgeId(connectionId, credentialId) {
+function credentialEdgeId(connectionId: string, credentialId: string) {
   return `credential-edge-${connectionId}-${credentialId}`;
 }
 
-function isCredentialConnectionId(connectionId) {
+function isCredentialConnectionId(connectionId?: string) {
+  if (!connectionId) return false;
   return topology.value.byId.has(connectionNodeId(connectionId));
 }
 
-function zoomGraph(zoomIn) {
-  if (!cy) return;
+function zoomGraph(zoomIn: boolean) {
+  if (!cy || !graphEl.value) return;
   const renderedPosition = {
     x: graphEl.value.clientWidth / 2,
     y: graphEl.value.clientHeight / 2,
@@ -1088,17 +1243,18 @@ function zoomGraph(zoomIn) {
   });
 }
 
-function runStructuredLayout({ animate = motionEnabled() } = {}) {
+function runStructuredLayout({ animate = motionEnabled() }: { animate?: boolean } = {}) {
   window.clearTimeout(layoutFitTimer);
   if (!cy || !topology.value.nodes.length) return;
+  const instance = cy;
   const graph = topology.value;
-  cy.stop(true);
-  cy.nodes().stop(true);
+  instance.stop(true);
+  instance.nodes().stop(true);
   const positions = structuredPositions(graph);
   const elements = layoutElements();
-  cy.batch(() => {
+  instance.batch(() => {
     for (const [id, position] of positions) {
-      const node = cy.$id(id);
+      const node = instance.$id(id);
       if (animate) {
         node.animate({ position }, { duration: 180, easing: "ease-out" });
       } else {
@@ -1106,7 +1262,7 @@ function runStructuredLayout({ animate = motionEnabled() } = {}) {
       }
     }
   });
-  if (!elements.length) return;
+  if (!elements || !elements.length) return;
   if (!animate) {
     cy.fit(elements, 88);
     return;
@@ -1116,13 +1272,14 @@ function runStructuredLayout({ animate = motionEnabled() } = {}) {
   }, 190);
 }
 
-function fitGraph(elements, padding) {
+function fitGraph(elements: cytoscape.CollectionArgument, padding: number) {
+  if (!cy) return;
   if (motionEnabled()) cy.animate({ fit: { eles: elements, padding } }, { duration: 140 });
   else cy.fit(elements, padding);
 }
 
-function structuredPositions(graph) {
-  const lanes = [
+function structuredPositions(graph: CredentialTopology) {
+  const lanes: TopologyLane[] = [
     { x: -260, nodes: [] },
     { x: 300, nodes: [] },
   ];
@@ -1142,7 +1299,7 @@ function structuredPositions(graph) {
   return positions;
 }
 
-function orderStructuredLanes(lanes, edges) {
+function orderStructuredLanes(lanes: TopologyLane[], edges: TopologyEdge[]) {
   const [primaryLane, secondaryLane] = lanes;
   primaryLane.nodes.sort(compareNodeTitles);
   const primaryOrder = new Map(primaryLane.nodes.map((node, index) => [node.id, index]));
@@ -1155,8 +1312,8 @@ function orderStructuredLanes(lanes, edges) {
   });
 }
 
-function relatedOrderScores(edges, orderMap) {
-  const totals = new Map();
+function relatedOrderScores(edges: TopologyEdge[], orderMap: Map<string, number>) {
+  const totals = new Map<string, { sum: number; count: number }>();
   for (const edge of edges) {
     const sourceScore = orderMap.get(edge.sourceNodeId);
     const targetScore = orderMap.get(edge.targetNodeId);
@@ -1169,22 +1326,26 @@ function relatedOrderScores(edges, orderMap) {
   return new Map([...totals].map(([nodeId, total]) => [nodeId, total.sum / total.count]));
 }
 
-function addRelatedScore(totals, nodeId, score) {
+function addRelatedScore(
+  totals: Map<string, { sum: number; count: number }>,
+  nodeId: string,
+  score: number,
+) {
   const total = totals.get(nodeId) || { sum: 0, count: 0 };
   total.sum += score;
   total.count += 1;
   totals.set(nodeId, total);
 }
 
-function compareNodeTitles(left, right) {
+function compareNodeTitles(left: TopologyNode, right: TopologyNode) {
   return String(left.title || "").localeCompare(String(right.title || ""));
 }
 
 function layoutElements() {
-  return cy.elements().not(".relationship-draft-target, .relationship-draft-edge");
+  return cy?.elements().not(".relationship-draft-target, .relationship-draft-edge") ?? null;
 }
 
-function focusRelated(nodeId) {
+function focusRelated(nodeId: string) {
   if (!cy) return;
   const node = cy.$id(nodeId);
   if (!node.length) return;
@@ -1196,7 +1357,7 @@ function focusRelated(nodeId) {
   fitGraph(neighborhood, 72);
 }
 
-function openEditorForNode(properties = {}) {
+function openEditorForNode(properties: Partial<TopologyNode> = {}) {
   if (!properties.entityId) return;
   router.push({
     name: properties.category === "credential" ? "keys" : "sessions",
@@ -1204,7 +1365,7 @@ function openEditorForNode(properties = {}) {
   });
 }
 
-function openNodeTarget(properties = {}) {
+function openNodeTarget(properties: Partial<TopologyNode> = {}) {
   if (!properties.entityId) return;
   if (properties.category === "credential") {
     openEditorForNode(properties);

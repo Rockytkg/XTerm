@@ -1,21 +1,22 @@
-<script setup>
+<script setup lang="ts">
 import AppTooltip from "../../components/AppTooltip.vue";
 import { computed, ref } from "vue";
 import { storeToRefs } from "pinia";
 import { useI18n } from "vue-i18n";
 import { Trash2, LoaderCircle } from "@lucide/vue";
-import { useWorkspaceStore } from "../../stores/workspaceStore";
-import { connectionEndpointLabel } from "../../utils/connectionProtocols";
-import { useQuickButtons } from "../../composables/useQuickButtons";
-import { expandTerminalEscapes, splitTerminalSendContent } from "../../utils/terminalEscapes";
+import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
+import { connectionEndpointLabel } from "../../utils/connectionProtocols.ts";
+import { useQuickButtons } from "../../composables/useQuickButtons.ts";
+import type { normalizeQuickButton } from "../../utils/quickButtons.ts";
+import { expandTerminalEscapes, splitTerminalSendContent } from "../../utils/terminalEscapes.ts";
 import QuickButtonDialog from "../../components/QuickButtonDialog.vue";
 import ConfirmDialog from "../../components/ConfirmDialog.vue";
-import { getScriptBridge } from "../../services/scripting/bridges";
-import { focusSessionInputSurface } from "../../services/sessionFocusRegistry.js";
-import { useScriptsStore } from "../../stores/scriptsStore";
-import { useScriptExecution } from "../../composables/useScriptExecution";
-import { openContextMenu } from "../../services/contextMenu";
-import { isExecuting, SCRIPT_RUN_STATUS, scriptRuns } from "../../services/scripting/scriptRunner";
+import { getScriptBridge } from "../../services/scripting/bridges.ts";
+import { focusSessionInputSurface } from "../../services/sessionFocusRegistry.ts";
+import { useScriptsStore } from "../../stores/scriptsStore.ts";
+import { useScriptExecution } from "../../composables/useScriptExecution.ts";
+import { openContextMenu } from "../../services/contextMenu.ts";
+import { isExecuting, SCRIPT_RUN_STATUS, scriptRuns } from "../../services/scripting/scriptRunner.ts";
 
 const { t } = useI18n();
 const workspace = useWorkspaceStore();
@@ -24,9 +25,11 @@ if (!scriptsStore.loaded) void scriptsStore.loadScripts();
 const { runScriptOnActiveSession } = useScriptExecution();
 const { buttons, loadQuickButtons, remove } = useQuickButtons();
 void loadQuickButtons();
+type QuickButton = NonNullable<ReturnType<typeof normalizeQuickButton>>;
+
 const dialogOpen = ref(false);
-const editingButton = ref(null);
-const deleteTarget = ref(null);
+const editingButton = ref<QuickButton | null>(null);
+const deleteTarget = ref<QuickButton | null>(null);
 const {
   activeConnectionInfo,
   activeRuntimeMetrics,
@@ -47,7 +50,7 @@ const runningScriptSessionIds = computed(
   () => new Set(scriptRuns.value.filter(isExecuting).map((run) => run.targetSessionId)),
 );
 
-const isScriptRunning = (sessionId) => runningScriptSessionIds.value.has(sessionId);
+const isScriptRunning = (sessionId: string) => runningScriptSessionIds.value.has(sessionId);
 
 // 正在运行的脚本：状态栏右侧给出常驻指示，脚本结束后自动消失。
 const runningScripts = computed(() =>
@@ -95,7 +98,7 @@ const activeLatencyClass = computed(() => {
   return "shell-status-latency-poor";
 });
 
-function buttonMenu(event, button = null) {
+function buttonMenu(event: MouseEvent, button: QuickButton | null = null) {
   const items = button
     ? [
         {
@@ -140,7 +143,7 @@ function confirmDelete() {
 
 // 发送内容按 \d毫秒 切分后逐段下发，delay 段通过 setTimeout 暂停，
 // 文本段转义展开后经桥发送（等同键入，走正常输入链路）。
-async function sendButtonContent(sessionId, value) {
+async function sendButtonContent(sessionId: string, value: string) {
   const bridge = getScriptBridge(sessionId);
   if (!bridge) return;
   for (const segment of splitTerminalSendContent(value)) {
@@ -152,7 +155,7 @@ async function sendButtonContent(sessionId, value) {
   }
 }
 
-function runButton(button) {
+function runButton(button: QuickButton) {
   const sessionId = activeConnectionInfo.value?.id || workspace.activeConnection;
   if (!sessionId) return;
   if (button.type === "script") {
@@ -277,7 +280,7 @@ function runButton(button) {
   </footer>
   <QuickButtonDialog
     v-model:open="dialogOpen"
-    :button="editingButton"
+    :button="editingButton ?? undefined"
   />
   <ConfirmDialog
     :open="Boolean(deleteTarget)"

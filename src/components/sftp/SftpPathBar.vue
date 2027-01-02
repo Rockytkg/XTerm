@@ -1,35 +1,54 @@
-<script setup>
+<script setup lang="ts">
 import AppTooltip from "../AppTooltip.vue";
-import { nextTick, ref } from "vue";
+import { nextTick, ref, type ComponentPublicInstance } from "vue";
 import { useI18n } from "vue-i18n";
 import { ChevronRight, ChevronUp, LoaderCircle, Search } from "@lucide/vue";
 
 const { t } = useI18n();
 
-defineProps({
-  editablePath: { type: String, default: "" },
-  editingPath: { type: Boolean, default: false },
-  editPathLabel: { type: String, required: true },
-  pathCrumbs: { type: Array, default: () => [] },
-  pathLoading: { type: Boolean, default: false },
-  remoteParent: { type: String, default: "" },
-  remotePathLabel: { type: String, required: true },
-  remoteQuery: { type: String, default: "" },
-  searchLabel: { type: String, required: true },
-  setPathInputRef: { type: Function, default: () => {} },
-});
+withDefaults(
+  defineProps<{
+    editablePath?: string;
+    editingPath?: boolean;
+    editPathLabel: string;
+    pathCrumbs?: Array<{ label: string; path: string }>;
+    pathLoading?: boolean;
+    remoteParent?: string;
+    remotePathLabel: string;
+    remoteQuery?: string;
+    searchLabel: string;
+    setPathInputRef?: (element: Element | ComponentPublicInstance | null) => void;
+  }>(),
+  {
+    editablePath: "",
+    editingPath: false,
+    pathCrumbs: () => [],
+    pathLoading: false,
+    remoteParent: "",
+    remoteQuery: "",
+    setPathInputRef: () => {},
+  },
+);
 
-const emit = defineEmits([
-  "cancelPathEdit",
-  "editPath",
-  "navigate",
-  "navigateParent",
-  "submitPathEdit",
-  "update:editablePath",
-  "update:remoteQuery",
-]);
+const emit = defineEmits<{
+  cancelPathEdit: [];
+  editPath: [];
+  navigate: [path: string];
+  navigateParent: [];
+  submitPathEdit: [];
+  "update:editablePath": [value: string];
+  "update:remoteQuery": [value: string];
+}>();
 
-const pathTriggerRef = ref(null);
+const pathTriggerRef = ref<HTMLButtonElement | null>(null);
+
+function updateEditablePath(event: Event) {
+  emit("update:editablePath", (event.currentTarget as HTMLInputElement).value);
+}
+
+function updateRemoteQuery(event: Event) {
+  emit("update:remoteQuery", (event.currentTarget as HTMLInputElement).value);
+}
 
 // 只有 Enter 提交与 Esc 取消是显式离开输入框动作，焦点交给替代它的触发按钮；
 // blur 提交不接管焦点，让焦点自然落在用户点击或 Tab 到达的元素上。
@@ -82,7 +101,7 @@ function cancelFromInput() {
           :value="editablePath"
           class="sftp-path-input"
           :aria-label="remotePathLabel"
-          @input="$emit('update:editablePath', $event.target.value)"
+          @input="updateEditablePath"
           @click.stop
           @keydown.esc.stop.prevent="cancelFromInput"
           @blur="$emit('submitPathEdit')"
@@ -147,7 +166,7 @@ function cancelFromInput() {
         :aria-label="searchLabel"
         :placeholder="searchLabel"
         @keydown.esc.stop="$emit('update:remoteQuery', '')"
-        @input="$emit('update:remoteQuery', $event.target.value)"
+        @input="updateRemoteQuery"
       >
     </div>
   </section>

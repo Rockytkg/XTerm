@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import {
@@ -15,10 +15,10 @@ import {
   UploadCloud,
 } from "@lucide/vue";
 import { TabsList, TabsRoot, TabsTrigger } from "reka-ui";
-import { useWorkspaceStore } from "../stores/workspaceStore";
-import { useToasts } from "../composables/useToasts";
-import { useSettingsRestart } from "../composables/useSettingsRestart";
-import { createLogger } from "../utils/logger";
+import { useWorkspaceStore } from "../stores/workspaceStore.ts";
+import { useToasts } from "../composables/useToasts.ts";
+import { useSettingsRestart } from "../composables/useSettingsRestart.ts";
+import { createLogger } from "../utils/logger.ts";
 import ConfirmDialog from "../components/ConfirmDialog.vue";
 import GeneralSettingsView from "../views/settings/GeneralSettingsView.vue";
 import PathsSettingsView from "../views/settings/PathsSettingsView.vue";
@@ -38,7 +38,6 @@ const { showToast } = useToasts();
 const logger = createLogger("frontend.settings.layout");
 
 const restartWithFeedback = useSettingsRestart();
-const activeSection = ref("general");
 const resetConfirmOpen = ref(false);
 const restartConfirmOpen = ref(false);
 const resetting = ref(false);
@@ -53,7 +52,7 @@ const sections = [
   { id: "highlight", icon: Palette },
   { id: "shortcuts", icon: Keyboard },
   { id: "about", icon: Info },
-];
+] as const;
 
 const sectionComponents = {
   general: GeneralSettingsView,
@@ -67,12 +66,20 @@ const sectionComponents = {
   about: AboutSettingsView,
 };
 
+type SectionId = keyof typeof sectionComponents;
+
+const activeSection = ref<SectionId>("general");
+
 const activeSectionComponent = computed(
   () => sectionComponents[activeSection.value] || GeneralSettingsView,
 );
 
-function setActiveSection(section) {
-  if (!sectionComponents[section] || section === activeSection.value) return;
+function isSectionId(section: string): section is SectionId {
+  return Object.prototype.hasOwnProperty.call(sectionComponents, section);
+}
+
+function setActiveSection(section: string) {
+  if (!isSectionId(section) || section === activeSection.value) return;
   activeSection.value = section;
 }
 

@@ -1,15 +1,20 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { ClipboardPaste, Keyboard, Maximize } from "@lucide/vue";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import AppTooltip from "./AppTooltip.vue";
-import { useRemoteDesktopPane } from "../composables/useRemoteDesktopPane";
-import { useWorkspaceStore } from "../stores/workspaceStore";
-import { createLogger } from "../utils/logger";
-import { scancodeForKeyEvent } from "../utils/rdpScancodeMap";
-import { createDebounced, createRafThrottle, createLatestWriter } from "../utils/schedulers";
-import { createWheelAccumulator } from "../utils/wheelAccumulator";
+import RemoteDesktopToolbar from "./RemoteDesktopToolbar.vue";
+import RemoteDesktopOverlay from "./RemoteDesktopOverlay.vue";
+import { useRemoteDesktopPane } from "../composables/useRemoteDesktopPane.ts";
+import type {
+  RemoteDesktopConnectionState,
+  ScaleMode,
+} from "../composables/useRemoteDesktopPane.ts";
+import { useWorkspaceStore } from "../stores/workspaceStore.ts";
+import { createLogger } from "../utils/logger.ts";
+import { scancodeForKeyEvent } from "../utils/rdpScancodeMap.ts";
+import { createDebounced, createRafThrottle, createLatestWriter } from "../utils/schedulers.ts";
+import { createWheelAccumulator } from "../utils/wheelAccumulator.ts";
 import {
   RDP_SERVER_MESSAGE,
   decodeServerMessage,
@@ -19,111 +24,151 @@ import {
   encodePointerMove,
   encodeResizeRequest,
   encodeWheel,
-} from "../utils/rdpCodec";
+} from "../utils/rdpCodec.ts";
 
 const RESIZE_DEBOUNCE_MS = 300;
 
-const props = defineProps({
-  activeConnection: { type: Object, default: null },
-  connectionState: {
-    type: Object,
-    default: () => ({ status: "idle", phase: null, error: null }),
-  },
-  foreground: { type: Boolean, default: true },
-  frontendSessionId: { type: String, default: "" },
-  rdpBridge: { type: Object, default: null },
-});
+interface RdpConnectionProfile {
+  host?: string;
+  name?: string;
+  port?: string | number;
+  rdpScaleMode?: ScaleMode;
+  rdpClipboardSync?: boolean;
+  rdpResizeSession?: boolean;
+}
 
-const emit = defineEmits(["retryConnection"]);
+interface RdpBridge {
+  url?: string;
+  width?: number;
+  height?: number;
+  [key: string]: unknown;
+}
+
+interface ScancodeEntry {
+  scancode: number;
+  extended: number;
+}
+
+interface FrameRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  pixels: Uint8ClampedArray<ArrayBuffer>;
+}
+
+interface ServerMessage {
+  type: number;
+  width?: number;
+  height?: number;
+  rects?: FrameRect[];
+  stalled?: boolean;
+  text?: string;
+  reason?: string;
+}
+
+interface WheelAccumulatorHandle {
+  feed: (event: WheelEvent) => void;
+  reset: () => void;
+}
+
+const props = withDefaults(
+  defineProps<{
+    activeConnection?: unknown;
+    connectionState?: RemoteDesktopConnectionState | null;
+    foreground?: boolean;
+    frontendSessionId?: string;
+    rdpBridge?: RdpBridge | null;
+  }>(),
+  {
+    activeConnection: () => ({}),
+    connectionState: () => ({ status: "idle", phase: null, error: null }),
+    foreground: true,
+    frontendSessionId: "",
+    rdpBridge: null,
+  },
+);
+
+const emit = defineEmits<{
+  retryConnection: [options?: Record<string, unknown>];
+}>();
 
 const { t } = useI18n();
-const { sessionRegistry } = useWorkspaceStore();
+const { setSessionRdpBridge } = useWorkspaceStore();
 const logger = createLogger("frontend.terminal.rdp");
 
-const desktopViewport = ref(null);
-const desktopCanvas = ref(null);
+const desktopViewport = ref<HTMLElement | null>(null);
+const desktopCanvas = ref<HTMLCanvasElement | null>(null);
 const bridgeConnected = ref(false);
-// 桥侧/WS 侧的错误与断开原因，与后端 connectionState 互补。
+// 桥侧/WS 侧的错误与断开原因与后端 connectionState 互补。
 const bridgeError = ref("");
 const disconnectReason = ref("");
 const desktopSize = ref({ width: 0, height: 0 });
 const containerSize = ref({ width: 0, height: 0 });
 
-let ws = null;
-let canvasContext = null;
-let resizeObserver = null;
-// 已按下未释放的按键，blur/断线时统一补 keyup，避免远端按键卡死。
-const pressedKeys = new Map();
-const pressedButtons = new Set();
+let ws: WebSocket | null = null;
+let canvasContext: CanvasRenderingContext2D | null = null;
+let resizeObserver: ResizeObserver | null = null;
+// 已按下未释放的键鼠，blur/断线时统一补释放，避免远端卡键。
+const pressedKeys = new Map<string, ScancodeEntry>();
+const pressedButtons = new Set<number>();
 
-// 指针移动按帧合并：高回报率鼠标（可达 1000Hz）不该每个 pointermove 都发一帧，
-// 远端只按自己的渲染节拍消费最新位置，中间样本无价值。按键与滚轮发送前先
-// flush，保证"移动 → 点击/滚轮"的先后顺序与坐标正确。
-const sendPointerMove = createRafThrottle((x, y) => {
+// 指针移动按帧合并；点击/滚轮前先 flush，保证事件顺序与坐标正确。
+const sendPointerMove = createRafThrottle((x: number, y: number) => {
   sendFrame(encodePointerMove(x, y));
 });
 
-// 攒够一个滚轮刻度才发一次 Wheel 消息（单位"格"，正=向上）；浏览器 deltaY 向下
-// 为正，桥协议向上为正，发送时取反。
-const wheelAccumulator = createWheelAccumulator({
-  send: (direction) => {
+// 浏览器 deltaY 向下为正，桥协议滚轮向上为正，发送时取反。
+const wheelOptions = {
+  send: (direction: number) => {
     sendPointerMove.flush();
     sendFrame(encodeWheel(-direction));
   },
   getPageHeightPx: () => desktopViewport.value?.clientHeight || 600,
-});
+};
+const createDesktopWheelAccumulator = createWheelAccumulator as unknown as (options: {
+  send: (direction: number, event?: WheelEvent) => unknown;
+  getPageHeightPx: () => number;
+}) => WheelAccumulatorHandle;
+const wheelAccumulator = createDesktopWheelAccumulator(wheelOptions);
 
-function sendFrame(buffer) {
+function sendFrame(buffer: ArrayBuffer): boolean {
   if (!ws || ws.readyState !== WebSocket.OPEN) return false;
   ws.send(buffer);
   return true;
 }
 
-function releaseAllKeys() {
+function releaseAllKeys(): void {
   for (const entry of pressedKeys.values()) {
     sendFrame(encodeKey(entry.scancode, false, entry.extended));
   }
   pressedKeys.clear();
 }
 
-function releaseAllInputs() {
+function releaseAllInputs(): void {
   releaseAllKeys();
   releasePointerButtons();
 }
 
-function releasePointerButtons() {
+function releasePointerButtons(): void {
   for (const button of pressedButtons) {
     sendFrame(encodePointerButton(button, false));
   }
   pressedButtons.clear();
 }
 
-function handleDesktopWheel(event) {
-  if (!bridgeConnected.value || props.foreground === false) return;
-  // 横向滚动不转发（RDP 桥协议只有垂直 Wheel）。
-  if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
-  event.preventDefault();
-  wheelAccumulator.feed(event);
-}
+const activeConnectionProfile = computed(
+  () => (props.activeConnection ?? null) as RdpConnectionProfile | null,
+);
+const scaleMode = computed<ScaleMode>(() => activeConnectionProfile.value?.rdpScaleMode || "fit");
 
-const scaleMode = computed(() => props.activeConnection?.rdpScaleMode || "fit");
-
-// 与接收路径（CLIPBOARD_TEXT）的门控口径一致：默认开，仅显式 false 关闭。
+// 默认开启剪贴板同步，仅显式 false 关闭，与接收路径口径一致。
 const clipboardStalled = ref(false);
-const clipboardSyncEnabled = computed(() => props.activeConnection?.rdpClipboardSync !== false);
+const clipboardSyncEnabled = computed(
+  () => activeConnectionProfile.value?.rdpClipboardSync !== false,
+);
 
-// 把协商后的实际分辨率回写 registry（保留 url 等字段，避免触发重连 watch），
-// 侧边栏"分辨率"展示才能跟随 Display Control 动态分辨率调整。
-function syncBridgeSize(width, height) {
-  const bridge = props.rdpBridge;
-  if (!props.frontendSessionId || !bridge) return;
-  if (bridge.width === width && bridge.height === height) return;
-  sessionRegistry.setSessionRdpBridge(props.frontendSessionId, { ...bridge, width, height });
-}
-
-// 浮层、缩放、全屏、剪贴板等协议无关壳层逻辑收敛于共享 composable。
 const {
-  connectionStatus,
   watchBridge,
   endpointLabel,
   overlayKind,
@@ -136,36 +181,72 @@ const {
   cycleScaleMode,
   toggleFullscreen,
   sendLocalClipboard,
+  writeRemoteClipboard,
+  sendCtrlAltDel,
+  handleDesktopWheel,
+  markUnexpectedDisconnect,
   focusDesktop,
 } = useRemoteDesktopPane({
   protocol: "rdp",
-  props,
-  emit,
+  state: {
+    connectionState: computed(() => props.connectionState),
+    foreground: computed(() => props.foreground),
+    frontendSessionId: computed(() => props.frontendSessionId),
+    connectionInfo: activeConnectionProfile,
+    connected: bridgeConnected,
+    sessionError: bridgeError,
+    closedDescription: disconnectReason,
+  },
+  scale: {
+    mode: scaleMode,
+    getCurrentMode: () => scaleMode.value,
+    fullscreenTarget: desktopViewport,
+  },
+  clipboard: {
+    canSendLocal: () => bridgeConnected.value && clipboardSyncEnabled.value,
+    sendLocalText: (text) => {
+      sendFrame(encodeClipboardText(text));
+    },
+    canWriteRemote: () => clipboardSyncEnabled.value,
+    writeRemoteText: (text) => writeText(text),
+  },
+  input: {
+    getElement: () => desktopCanvas.value,
+    onRelease: releaseAllInputs,
+    onWindowBlur: releaseAllInputs,
+  },
+  wheel: {
+    accumulator: wheelAccumulator,
+  },
+  ctrlAltDel: {
+    send: () => {
+      for (const code of ["ControlLeft", "AltLeft", "Delete"]) pressKey(code, true);
+      for (const code of ["Delete", "AltLeft", "ControlLeft"]) pressKey(code, false);
+    },
+  },
   logger,
-  connected: bridgeConnected,
-  sessionError: bridgeError,
-  closedDescription: disconnectReason,
-  scaleMode,
-  getCurrentScaleMode: () => scaleMode.value,
-  fullscreenTarget: desktopViewport,
-  canSendClipboard: () => bridgeConnected.value && clipboardSyncEnabled.value,
-  sendClipboardText: (text) => sendFrame(encodeClipboardText(text)),
-  getInputElement: () => desktopCanvas.value,
-  onReleaseInputs: releaseAllInputs,
-  onWindowBlurInputs: releaseAllInputs,
+  onRetryConnection: (retryOptions) => emit("retryConnection", retryOptions),
 });
 
-function applyDesktopSize(width, height) {
+// 把协商后的实际分辨率回写 registry，供侧边栏展示动态分辨率。
+function syncBridgeSize(width: number, height: number): void {
+  const bridge = props.rdpBridge;
+  if (!props.frontendSessionId || !bridge) return;
+  if (bridge.width === width && bridge.height === height) return;
+  setSessionRdpBridge(props.frontendSessionId, { ...bridge, width, height });
+}
+
+function applyDesktopSize(width: number, height: number): void {
   desktopSize.value = { width, height };
   const canvas = desktopCanvas.value;
   if (!canvas) return;
   if (canvas.width !== width) canvas.width = width;
   if (canvas.height !== height) canvas.height = height;
-  // canvas 尺寸赋值不会使已取得的 context 失效，只取一次；帧全不透明，省合成开销。
+  // canvas 尺寸赋值不会使已取得的 context 失效，只取一次。
   if (!canvasContext) canvasContext = canvas.getContext("2d", { alpha: false });
 }
 
-function applyFrame(rects) {
+function applyFrame(rects: FrameRect[]): void {
   const context = canvasContext;
   if (!context) return;
   for (const rect of rects) {
@@ -174,19 +255,14 @@ function applyFrame(rects) {
   }
 }
 
-const writeClipboard = createLatestWriter(async (text) => {
-  if (!clipboardSyncEnabled.value) return;
-  try {
-    await writeText(text);
-  } catch (error) {
-    logger.warn("clipboard.write.failed", error);
-  }
+const writeClipboard = createLatestWriter(async (text: string) => {
+  await writeRemoteClipboard(text);
 });
 
-function handleServerMessage(buffer) {
-  let message;
+function handleServerMessage(buffer: ArrayBuffer): void {
+  let message: ServerMessage | null;
   try {
-    message = decodeServerMessage(buffer);
+    message = decodeServerMessage(buffer) as ServerMessage | null;
   } catch (error) {
     logger.warn("bridge.decode.failed", error);
     return;
@@ -195,17 +271,17 @@ function handleServerMessage(buffer) {
   switch (message.type) {
     case RDP_SERVER_MESSAGE.HELLO:
     case RDP_SERVER_MESSAGE.RESIZE:
-      applyDesktopSize(message.width, message.height);
-      syncBridgeSize(message.width, message.height);
+      applyDesktopSize(message.width || 0, message.height || 0);
+      syncBridgeSize(message.width || 0, message.height || 0);
       break;
     case RDP_SERVER_MESSAGE.FRAME:
-      applyFrame(message.rects);
+      applyFrame(message.rects || []);
       break;
     case RDP_SERVER_MESSAGE.CLIPBOARD_STALLED:
-      clipboardStalled.value = message.stalled;
+      clipboardStalled.value = message.stalled === true;
       break;
     case RDP_SERVER_MESSAGE.CLIPBOARD_TEXT:
-      if (clipboardSyncEnabled.value && message.text) writeClipboard(message.text);
+      if (message.text) void writeClipboard(message.text);
       break;
     case RDP_SERVER_MESSAGE.DISCONNECT:
       disconnectReason.value = message.reason || "";
@@ -216,7 +292,7 @@ function handleServerMessage(buffer) {
   }
 }
 
-function destroyBridge() {
+function destroyBridge(): void {
   releaseAllInputs();
   const socket = ws;
   ws = null;
@@ -225,7 +301,7 @@ function destroyBridge() {
   sendPointerMove.cancel();
   writeClipboard.cancel();
   if (socket) {
-    // 销毁中不再关心 close/error 回调。
+    // 主动销毁期间不再处理 close/error 回调。
     socket.onopen = null;
     socket.onclose = null;
     socket.onerror = null;
@@ -238,10 +314,10 @@ function destroyBridge() {
   }
 }
 
-function connectBridge() {
+function connectBridge(): void {
   const url = props.rdpBridge?.url || "";
   if (!url || ws) return;
-  let socket;
+  let socket: WebSocket;
   try {
     socket = new WebSocket(url, "binary");
   } catch (error) {
@@ -262,37 +338,25 @@ function connectBridge() {
     bridgeConnected.value = true;
     scheduleResizeRequest();
   };
-  socket.onmessage = (event) => {
-    if (typeof event.data === "string") return;
+  socket.onmessage = (event: MessageEvent) => {
+    if (!(event.data instanceof ArrayBuffer)) return;
     handleServerMessage(event.data);
   };
-  socket.onerror = (event) => {
+  socket.onerror = (event: Event) => {
     logger.warn("bridge.socket.error", { readyState: socket.readyState, type: event?.type });
   };
-  socket.onclose = (event) => {
+  socket.onclose = (event: CloseEvent) => {
     if (ws !== socket) return;
     const wasConnected = bridgeConnected.value;
     destroyBridge();
-    // 后端桥在 RDP 断开时会同步把 connectionState 置为 closed；这里只补充
-    // WebSocket 自身异常断开（后端仍认为 connected）的情况。
-    if (!event.wasClean && wasConnected && connectionStatus.value === "connected") {
-      bridgeError.value = t("rdpDesktop.disconnectedUnexpectedly");
-    }
+    markUnexpectedDisconnect(event.wasClean, wasConnected);
   };
 }
 
-function pressKey(code, pressed) {
-  const entry = scancodeForKeyEvent({ code });
+function pressKey(code: string, pressed: boolean): void {
+  const entry = scancodeForKeyEvent({ code }) as ScancodeEntry | null;
   if (!entry) return;
   sendFrame(encodeKey(entry.scancode, pressed, entry.extended));
-}
-
-// 远端登录界面需要 Ctrl+Alt+Del 解锁；浏览器拿不到这个组合，由工具栏合成。
-function sendCtrlAltDel() {
-  if (!bridgeConnected.value || props.foreground === false) return;
-  for (const code of ["ControlLeft", "AltLeft", "Delete"]) pressKey(code, true);
-  for (const code of ["Delete", "AltLeft", "ControlLeft"]) pressKey(code, false);
-  focusDesktop();
 }
 
 // fit 模式按容器等比缩放画布（CSS 尺寸缩放，像素仍由桥帧填充）。
@@ -313,8 +377,7 @@ const canvasStyle = computed(() => {
   };
 });
 
-// 画布显示尺寸（fit 下被 CSS 缩放）换算回桌面像素坐标。
-function desktopPointFromEvent(event) {
+function desktopPointFromEvent(event: PointerEvent): { x: number; y: number } | null {
   const canvas = desktopCanvas.value;
   if (!canvas) return null;
   const rect = canvas.getBoundingClientRect();
@@ -327,25 +390,26 @@ function desktopPointFromEvent(event) {
   };
 }
 
-function handlePointerMove(event) {
+function handlePointerMove(event: PointerEvent): void {
   if (!bridgeConnected.value || props.foreground === false) return;
   const point = desktopPointFromEvent(event);
   if (!point) return;
   sendPointerMove(point.x, point.y);
 }
 
-const RDP_BUTTON_BY_POINTER = { 0: 0, 1: 2, 2: 1 };
+const RDP_BUTTON_BY_POINTER: Record<number, number | undefined> = { 0: 0, 1: 2, 2: 1 };
 
-function handlePointerButton(event, pressed) {
+function handlePointerButton(event: PointerEvent, pressed: boolean): void {
   if (!bridgeConnected.value || props.foreground === false) return;
   const button = RDP_BUTTON_BY_POINTER[event.button];
   if (button === undefined) return;
   event.preventDefault();
   if (pressed) {
-    // 按下后若指针移出画布再松开，没有捕获的话 pointerup 会派发给别的元素，
-    // 远端永远收不到 button release 导致按键卡死；捕获在 pointerup 后自动释放。
+    // 捕获指针确保移出画布松开时仍能收到 pointerup，避免远端鼠标键卡死。
     try {
-      event.currentTarget?.setPointerCapture(event.pointerId);
+      if (event.currentTarget instanceof Element) {
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }
     } catch {
       // 指针已失效（如触摸点被取消）时忽略，不影响本次按下。
     }
@@ -359,35 +423,33 @@ function handlePointerButton(event, pressed) {
   sendFrame(encodePointerButton(button, pressed));
 }
 
-function handleKeyEvent(event, pressed) {
-  const entry = scancodeForKeyEvent(event);
+function handleKeyEvent(event: KeyboardEvent, pressed: boolean): void {
+  const entry = scancodeForKeyEvent(event) as ScancodeEntry | null;
   const key = entry ? `${entry.extended}:${entry.scancode}` : "";
-  // 本地按下表无论桥接状态都要在 keyup 清理，断线期间残留键会在下次连接后卡键。
+  // 断线期间本地 keyup 也要清理本地表，避免下次连接卡键。
   if (!pressed && key) pressedKeys.delete(key);
   if (!bridgeConnected.value || props.foreground === false) {
     if (entry) event.preventDefault();
     return;
   }
   if (!entry) return;
-  // 已映射的键同时阻止浏览器默认动作（Ctrl+W 关窗等）和冒泡到 document 触发本地全局快捷键。
   event.preventDefault();
   event.stopPropagation();
   if (pressed) pressedKeys.set(key, entry);
   sendFrame(encodeKey(entry.scancode, pressed, entry.extended));
 }
 
-function handleCanvasBlur() {
+function handleCanvasBlur(): void {
   releaseAllInputs();
 }
 
-// guard 放在防抖回调内部（而非调度时）：断开后迟到的回调经 connected 检查与
-// sendFrame 的 ws null 短路自我抵消，destroyBridge 无需再清理定时器。
+// 断开后迟到的防抖回调由 connected 检查与 sendFrame 的 ws null 短路自我抵消。
 const debouncedResizeRequest = createDebounced(() => {
   if (!bridgeConnected.value) return;
-  if (props.activeConnection?.rdpResizeSession !== true) return;
+  if (activeConnectionProfile.value?.rdpResizeSession !== true) return;
   const viewport = desktopViewport.value;
   if (!viewport || viewport.clientWidth < 2 || viewport.clientHeight < 2) return;
-  // 偶数对齐：RDP 显示通道要求宽高为 2 的倍数。
+  // RDP 显示通道要求宽高为 2 的倍数。
   const width = viewport.clientWidth & ~1;
   const height = viewport.clientHeight & ~1;
   const { width: currentWidth, height: currentHeight } = desktopSize.value;
@@ -395,17 +457,23 @@ const debouncedResizeRequest = createDebounced(() => {
   sendFrame(encodeResizeRequest(width, height));
 }, RESIZE_DEBOUNCE_MS);
 
-function scheduleResizeRequest() {
+function scheduleResizeRequest(): void {
   debouncedResizeRequest();
 }
 
-watch(() => props.activeConnection?.rdpResizeSession, scheduleResizeRequest);
+watch(
+  () => activeConnectionProfile.value?.rdpResizeSession,
+  scheduleResizeRequest,
+);
 
-watchBridge(() => props.rdpBridge?.url, connectBridge, destroyBridge);
+watchBridge(
+  () => props.rdpBridge?.url,
+  connectBridge,
+  destroyBridge,
+);
 
 onMounted(() => {
-  // setup 阶段的 immediate watch 可能已连桥并写入 desktopSize，彼时 canvas 尚未
-  // 挂载（早退在 300×150 默认尺寸）；挂载后按已知尺寸补一次应用。
+  // setup 阶段 immediate watch 可能先于 canvas 挂载写入尺寸，挂载后补应用一次。
   if (desktopSize.value.width && desktopSize.value.height) {
     applyDesktopSize(desktopSize.value.width, desktopSize.value.height);
   }
@@ -426,19 +494,23 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <article class="rdp-workspace flex flex-1 flex-col overflow-hidden">
-    <div
+  <article class="remote-desktop-workspace flex flex-1 flex-col overflow-hidden">
+    <RemoteDesktopToolbar
       v-show="bridgeConnected"
-      class="rdp-toolbar"
+      :title="endpointLabel"
+      :scale-mode-label="scaleModeLabel"
+      :scale-mode-icon="scaleModeIcon"
+      :ctrl-alt-del-label="t('rdpDesktop.ctrlAltDel')"
+      :send-clipboard-label="t('rdpDesktop.sendClipboard')"
+      :scale-mode-tooltip="t('rdpDesktop.scaleMode', { mode: scaleModeLabel })"
+      :fullscreen-label="t('rdpDesktop.fullscreen')"
+      :show-clipboard="clipboardSyncEnabled"
+      @ctrl-alt-del="sendCtrlAltDel"
+      @send-clipboard="sendLocalClipboard"
+      @cycle-scale-mode="cycleScaleMode"
+      @toggle-fullscreen="toggleFullscreen"
     >
-      <AppTooltip
-        overflow-only
-        :content="endpointLabel || ''"
-        side="top"
-      >
-        <span class="rdp-toolbar-title">{{ endpointLabel }}</span>
-      </AppTooltip>
-      <div class="rdp-toolbar-actions">
+      <template #leading-actions>
         <AppTooltip
           v-if="clipboardSyncEnabled && clipboardStalled"
           :content="t('rdpDesktop.clipboardTimeout')"
@@ -452,86 +524,18 @@ onBeforeUnmount(() => {
             {{ t("rdpDesktop.reconnectClipboard") }}
           </button>
         </AppTooltip>
-        <AppTooltip
-          :content="t('rdpDesktop.ctrlAltDel')"
-          side="bottom"
-        >
-          <button
-            type="button"
-            class="ui-icon-button"
-            :aria-label="t('rdpDesktop.ctrlAltDel')"
-            @click="sendCtrlAltDel"
-          >
-            <Keyboard
-              :size="15"
-              stroke-width="1.8"
-            />
-          </button>
-        </AppTooltip>
-        <AppTooltip
-          v-if="clipboardSyncEnabled"
-          :content="t('rdpDesktop.sendClipboard')"
-          side="bottom"
-        >
-          <button
-            type="button"
-            class="ui-icon-button"
-            :aria-label="t('rdpDesktop.sendClipboard')"
-            @click="sendLocalClipboard"
-          >
-            <ClipboardPaste
-              :size="15"
-              stroke-width="1.8"
-            />
-          </button>
-        </AppTooltip>
-        <AppTooltip
-          :content="t('rdpDesktop.scaleMode', { mode: scaleModeLabel })"
-          side="bottom"
-        >
-          <button
-            type="button"
-            class="ui-icon-button"
-            :aria-label="t('rdpDesktop.scaleMode', { mode: scaleModeLabel })"
-            @click="cycleScaleMode"
-          >
-            <component
-              :is="scaleModeIcon"
-              :size="15"
-              stroke-width="1.8"
-            />
-          </button>
-        </AppTooltip>
-        <AppTooltip
-          :content="t('rdpDesktop.fullscreen')"
-          side="bottom"
-        >
-          <button
-            type="button"
-            class="ui-icon-button"
-            :aria-label="t('rdpDesktop.fullscreen')"
-            @click="toggleFullscreen"
-          >
-            <Maximize
-              :size="15"
-              stroke-width="1.8"
-            />
-          </button>
-        </AppTooltip>
-      </div>
-    </div>
+      </template>
+    </RemoteDesktopToolbar>
 
-    <section class="rdp-surface min-h-0 flex-1 overflow-hidden">
+    <section class="remote-desktop-surface min-h-0 flex-1 overflow-hidden">
       <div
         ref="desktopViewport"
         class="rdp-viewport"
         :class="`rdp-viewport--${effectiveScaleMode}`"
         @wheel="handleDesktopWheel"
       >
-        <!-- tabindex 使画布可聚焦以接收键盘输入；IME 组合输入暂不支持
-             （只转发物理扫描码），中文输入需要在远端切输入法。
-             v-show：连接建立前/断开后隐藏画布，避免默认 300×150 的黑块
-             或断开前的最后一帧透过半透明浮层露出。 -->
+        <!-- 只转发物理扫描码，IME 组合输入需由远端输入法处理；
+             未连接时隐藏画布，避免默认黑块或最后一帧透出浮层。 -->
         <canvas
           v-show="bridgeConnected"
           ref="desktopCanvas"
@@ -551,50 +555,19 @@ onBeforeUnmount(() => {
         />
       </div>
 
-      <div
+      <RemoteDesktopOverlay
         v-if="overlayKind"
-        class="rdp-overlay"
-      >
-        <form
-          class="rdp-overlay-card"
-          @submit.prevent="handleOverlaySubmit"
-        >
-          <span
-            v-if="overlayKind === 'connecting'"
-            class="rdp-spinner"
-          />
-          <h3 class="rdp-overlay-title">
-            {{ overlayTitle }}
-          </h3>
-          <p
-            v-if="overlayDescription"
-            class="rdp-overlay-desc"
-          >
-            {{ overlayDescription }}
-          </p>
-          <button
-            v-if="overlayKind !== 'connecting'"
-            type="submit"
-            class="ui-button-primary"
-          >
-            {{ t("actions.reconnect") }}
-          </button>
-        </form>
-      </div>
+        :title="overlayTitle"
+        :description="overlayDescription"
+        :pending="overlayKind === 'connecting'"
+        :submit-label="t('actions.reconnect')"
+        @submit="handleOverlaySubmit"
+      />
     </section>
   </article>
 </template>
 
 <style lang="scss" scoped>
-.rdp-workspace {
-  position: relative;
-  background: var(--bg-primary, #111);
-}
-
-.rdp-surface {
-  position: relative;
-}
-
 .rdp-viewport {
   position: absolute;
   inset: 0;
@@ -623,79 +596,5 @@ onBeforeUnmount(() => {
   &:focus-visible {
     box-shadow: inset 0 0 0 2px var(--accent);
   }
-}
-
-.rdp-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 10px;
-  border-bottom: 1px solid var(--border-light);
-  background: var(--bg-secondary, transparent);
-  flex-shrink: 0;
-}
-
-.rdp-toolbar-title {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--font-size-sm);
-  color: var(--text-secondary);
-}
-
-.rdp-toolbar-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.rdp-overlay {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: color-mix(in oklch, var(--bg-primary, #111) 72%, transparent);
-  z-index: 10;
-}
-
-.rdp-overlay-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  width: min(340px, 80%);
-  padding: 20px;
-  border: 1px solid var(--border-light);
-  border-radius: 10px;
-  background: var(--bg-secondary, #1c1c1c);
-  box-shadow: 0 8px 28px rgb(0 0 0 / 35%);
-}
-
-.rdp-overlay-title {
-  margin: 0;
-  font-size: var(--font-size-md);
-  font-weight: 600;
-  color: var(--text-primary);
-  text-align: center;
-}
-
-.rdp-overlay-desc {
-  margin: 0;
-  font-size: var(--font-size-sm);
-  color: var(--text-tertiary);
-  text-align: center;
-  word-break: break-all;
-}
-
-.rdp-spinner {
-  align-self: center;
-  width: 22px;
-  height: 22px;
-  border: 2px solid var(--border-light);
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: motion-spin var(--motion-duration-spin) linear infinite;
 }
 </style>

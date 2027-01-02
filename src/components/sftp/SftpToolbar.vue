@@ -1,17 +1,24 @@
-<script setup>
+<script setup lang="ts">
 import AppTooltip from "../AppTooltip.vue";
 import { Download, FolderSync, RefreshCw, Upload } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 
-defineProps({
-  busy: Boolean,
-  canDownload: Boolean,
-  endpointLabel: { type: String, required: true },
-  selected: { type: Number, required: true },
-  total: { type: Number, required: true },
-});
+withDefaults(
+  defineProps<{
+    busy?: boolean;
+    canDownload?: boolean;
+    endpointLabel: string;
+    selected: number;
+    total: number;
+  }>(),
+  { busy: false, canDownload: false },
+);
 
-defineEmits(["download", "refresh", "upload"]);
+defineEmits<{
+  download: [];
+  refresh: [];
+  upload: [];
+}>();
 const { t } = useI18n();
 </script>
 

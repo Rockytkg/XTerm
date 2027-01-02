@@ -1,5 +1,5 @@
-<script setup>
-import { DialogContent } from "./ModalContent.js";
+<script setup lang="ts">
+import { DialogContent } from "./ModalContent.ts";
 import ModalPortal from "./ModalPortal.vue";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -13,21 +13,24 @@ import { Copy, FolderOpen, RefreshCw, ScrollText, Trash2 } from "@lucide/vue";
 import { writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
 import UiSelect from "./UiSelect.vue";
 import ConfirmDialog from "./ConfirmDialog.vue";
-import { listLogFiles, openLogDir, pruneLogFiles, readLogTail } from "../services/logging";
-import { useToasts } from "../composables/useToasts";
-import { createLogger } from "../utils/logger";
-import { formatBytes } from "../utils/formatBytes";
+import { listLogFiles, openLogDir, pruneLogFiles, readLogTail } from "../services/logging.ts";
+import type { LogFileEntry } from "../services/logging.ts";
+import { useToasts } from "../composables/useToasts.ts";
+import { createLogger } from "../utils/logger.ts";
+import { formatBytes } from "../utils/formatBytes.ts";
 
-const props = defineProps({
-  open: { type: Boolean, default: false },
+const props = withDefaults(defineProps<{ open?: boolean }>(), {
+  open: false,
 });
-const emit = defineEmits(["update:open"]);
+const emit = defineEmits<{
+  "update:open": [value: boolean];
+}>();
 
 const { t } = useI18n();
 const { showToast } = useToasts();
 const logger = createLogger("frontend.settings.logs");
 
-const files = ref([]);
+const files = ref<LogFileEntry[]>([]);
 const selectedFile = ref("");
 const content = ref("");
 const loading = ref(false);
@@ -50,7 +53,7 @@ function releaseLogContent() {
   if (!props.open) content.value = "";
 }
 
-function setOpen(value) {
+function setOpen(value: boolean) {
   emit("update:open", value);
 }
 
@@ -59,7 +62,7 @@ let listVersion = 0;
 let tailVersion = 0;
 let visible = false;
 
-async function loadTail(name) {
+async function loadTail(name: string) {
   const version = ++tailVersion;
   content.value = "";
   loading.value = Boolean(name);
@@ -95,8 +98,9 @@ async function refreshFiles() {
   }
 }
 
-function selectFile(name) {
+function selectFile(value: string | number) {
   if (!visible) return;
+  const name = String(value);
   selectedFile.value = name;
   void loadTail(name);
 }

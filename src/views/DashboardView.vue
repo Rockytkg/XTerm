@@ -1,10 +1,10 @@
-<script setup>
+<script setup lang="ts">
 import { storeToRefs } from "pinia";
-import { useWorkspaceStore } from "../stores/workspaceStore";
+import { useWorkspaceStore } from "../stores/workspaceStore.ts";
 import SftpPanel from "../components/SftpPanel.vue";
 import TerminalWorkspacePane from "./workspace/TerminalWorkspacePane.vue";
 import WorkspaceEmptyState from "./workspace/WorkspaceEmptyState.vue";
-import { useWorkspaceDecks } from "./workspace/useWorkspaceDecks";
+import { useWorkspaceDecks } from "./workspace/useWorkspaceDecks.ts";
 
 const workspace = useWorkspaceStore();
 
@@ -29,13 +29,11 @@ const { activeConnectionId, sftpConnection, foregroundSessionId, terminalOptions
 // “无 SFTP 能力则切回 shell”由常驻的 AppShell 壳层控制器
 // （useWorkspaceShellController 的 capabilities watch）统一负责，这里不再重复。
 
-/**
- * 处理终端尺寸上报：仅在校验尺寸有效且属于当前连接后更新 store，不触发重连等生命周期操作；
- * 重连只由显式操作（回车重试、点击会话、深链、凭证弹窗）发起。
- * @param {string} sessionId - 触发尺寸变化的终端会话 ID
- * @param {{ cols?: number, rows?: number }} size - 新的终端尺寸
- */
-function handleTerminalResize(sessionId, size) {
+// 仅校验尺寸有效且属于当前连接后更新 store；重连只由显式操作发起。
+function handleTerminalResize(
+  sessionId: string,
+  size?: { cols?: number; rows?: number } | null,
+) {
   if (activeConnectionId.value !== sessionId) return;
   const cols = Math.round(Number(size?.cols));
   const rows = Math.round(Number(size?.rows));
@@ -45,7 +43,7 @@ function handleTerminalResize(sessionId, size) {
   }
 }
 
-function isRecordingActive(sessionId) {
+function isRecordingActive(sessionId: string) {
   return !!sessionRecordings.value.get(sessionId)?.active;
 }
 </script>

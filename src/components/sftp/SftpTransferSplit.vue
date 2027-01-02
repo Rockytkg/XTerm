@@ -1,18 +1,24 @@
-<script setup>
+<script setup lang="ts">
 import AppTooltip from "../AppTooltip.vue";
 import { ref, watch } from "vue";
 import { SplitterGroup, SplitterPanel, SplitterResizeHandle } from "reka-ui";
 import { useI18n } from "vue-i18n";
 
-const props = defineProps({
-  showQueue: Boolean,
-  collapsed: Boolean,
-});
+const props = withDefaults(
+  defineProps<{
+    showQueue?: boolean;
+    collapsed?: boolean;
+  }>(),
+  {
+    showQueue: false,
+    collapsed: false,
+  },
+);
 
 const { t } = useI18n();
 const headerHeight = 42;
 const defaultHeight = 180;
-const queuePanel = ref(null);
+const queuePanel = ref<InstanceType<typeof SplitterPanel> | null>(null);
 let expandedHeight = defaultHeight;
 
 // 折叠时只保留标题。等待面板解除高度限制后再恢复用户拖动过的高度。
@@ -24,7 +30,7 @@ watch(
   { flush: "post" },
 );
 
-function rememberHeight(height) {
+function rememberHeight(height: number) {
   if (!props.collapsed && height > headerHeight) expandedHeight = height;
 }
 </script>

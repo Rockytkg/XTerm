@@ -1,13 +1,13 @@
-<script setup>
+<script setup lang="ts">
 import { onBeforeUnmount } from "vue";
 import { ToastProvider, TooltipProvider } from "reka-ui";
 import AppShell from "./layouts/AppShell.vue";
 import AppToasts from "./components/AppToasts.vue";
 import ContextMenu from "./components/ContextMenu.vue";
 import UpdateDialog from "./components/UpdateDialog.vue";
-import { initializeContextMenuService } from "./services/contextMenu";
-import { scheduleAutoUpdateCheck } from "./composables/useUpdateChecker";
-import { useWorkspaceStore } from "./stores/workspaceStore";
+import { initializeContextMenuService } from "./services/contextMenu.ts";
+import { scheduleAutoUpdateCheck } from "./composables/useUpdateChecker.ts";
+import { useWorkspaceStore } from "./stores/workspaceStore.ts";
 
 useWorkspaceStore().init();
 const disposeContextMenuService = initializeContextMenuService();

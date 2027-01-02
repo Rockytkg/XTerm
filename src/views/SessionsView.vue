@@ -1,20 +1,21 @@
-<script setup>
+<script setup lang="ts">
 import { nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { storeToRefs } from "pinia";
 import { Network, Pencil, Plus, Trash2 } from "@lucide/vue";
 import "../styles/sessions.scss";
-import { useWorkspaceStore } from "../stores/workspaceStore";
+import { useWorkspaceStore } from "../stores/workspaceStore.ts";
+import type { CatalogConnection } from "../stores/connectionTypes.ts";
 import AddConnectionDialog from "../components/AddConnectionDialog.vue";
 import ConfirmDialog from "../components/ConfirmDialog.vue";
 import { useRoute, useRouter } from "vue-router";
-import { useDialogExitTeardown } from "../composables/useDialogExitTeardown";
-import { useSortableList } from "../composables/useSortableList";
-import { useToasts } from "../composables/useToasts";
-import { createLogger } from "../utils/logger";
-import { noop } from "../utils/noop";
+import { useDialogExitTeardown } from "../composables/useDialogExitTeardown.ts";
+import { useSortableList } from "../composables/useSortableList.ts";
+import { useToasts } from "../composables/useToasts.ts";
+import { createLogger } from "../utils/logger.ts";
+import { noop } from "../utils/noop.ts";
 import SessionProtocolBadge from "../components/SessionProtocolBadge.vue";
-import { connectionEndpointLabel } from "../utils/connectionProtocols";
+import { connectionEndpointLabel } from "../utils/connectionProtocols.ts";
 
 const { t } = useI18n();
 const route = useRoute();
@@ -25,10 +26,10 @@ const { connectTo, refreshConnectionList, removeConnection, reorderConnections }
 const { showToast } = useToasts();
 const logger = createLogger("frontend.sessions");
 
-const editingConn = ref(null);
+const editingConn = ref<CatalogConnection | null>(null);
 const editorOpen = ref(false);
-const pendingDelete = ref(null);
-const listRef = ref(null);
+const pendingDelete = ref<CatalogConnection | null>(null);
+const listRef = ref<HTMLElement | null>(null);
 const { scheduleExitTeardown, cancelExitTeardown } = useDialogExitTeardown();
 
 function connectionIds() {
@@ -52,7 +53,7 @@ const { dragging, consumeSuppressedClick } = useSortableList({
   },
 });
 
-async function onSave({ id }) {
+async function onSave({ id }: { id: string }) {
   logger.info("connection.save", id, editingConn.value ? "(edit)" : "(new)");
   try {
     if (editingConn.value) {
@@ -79,18 +80,18 @@ async function onSave({ id }) {
   // 在退出动画结束后统一销毁，这里不再立即置空。
 }
 
-function onConnect(conn) {
+function onConnect(conn: CatalogConnection) {
   if (consumeSuppressedClick()) return;
   logger.info("connection.connect", conn.name);
   connectTo(conn.id);
   router.push({ name: "workspace" });
 }
 
-function requestRemove(conn) {
+function requestRemove(conn: CatalogConnection) {
   pendingDelete.value = conn;
 }
 
-function onPendingDeleteOpenChange(value) {
+function onPendingDeleteOpenChange(value: boolean) {
   if (!value) pendingDelete.value = null;
 }
 
@@ -111,7 +112,7 @@ function openConnectionEditorFromRoute() {
   clearEditQuery();
 }
 
-async function openConnectionEditor(connection) {
+async function openConnectionEditor(connection: CatalogConnection | null | undefined) {
   if (!connection) return;
   cancelExitTeardown();
   editorOpen.value = false;
@@ -122,7 +123,7 @@ async function openConnectionEditor(connection) {
   editorOpen.value = true;
 }
 
-function onEditorOpenChange(value) {
+function onEditorOpenChange(value: boolean) {
   editorOpen.value = value;
   // 编辑实例由 v-if 挂载，立即置空会跳过退出动画直接卸载；延迟到动画
   // 结束后再销毁，内容与高度在退出期间保持稳定。

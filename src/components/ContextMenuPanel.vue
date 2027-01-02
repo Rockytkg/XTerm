@@ -1,31 +1,34 @@
-<script setup>
+<script setup lang="ts">
 import { ref, useId, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { contextMenuIconFor } from "./contextMenuIcons";
+import { contextMenuIconFor } from "./contextMenuIcons.ts";
 import {
   isContextMenuActivatable,
   isContextMenuDangerItem,
   nextActivatableMenuIndex,
   typeaheadMenuIndex,
-} from "../utils/contextMenu";
+} from "../utils/contextMenu.ts";
+import type { ContextMenuEntry } from "../utils/contextMenu.ts";
 import "../styles/context-menu.scss";
 
 /**
  * 右键菜单面板：条目渲染、悬停高亮与键盘导航（方向键/Home/End 移动、
  * Enter/Space 激活、首字符跳转），与原生菜单交互一致。
- * 定位、显隐、动作分发留在 services/contextMenu.js 与 ContextMenu.vue 里。
+ * 定位、显隐、动作分发留在 services/contextMenu.ts 与 ContextMenu.vue 里。
  */
-const props = defineProps({
-  items: { type: Array, required: true },
-});
+const props = defineProps<{
+  items: ContextMenuEntry[];
+}>();
 
-const emit = defineEmits(["activate"]);
+const emit = defineEmits<{
+  activate: [item: ContextMenuEntry];
+}>();
 
 const prefix = useId();
-const menuRef = ref(null);
+const menuRef = ref<HTMLElement | null>(null);
 const { t } = useI18n();
 
-/** 当前高亮项索引（鼠标悬停或键盘导航）。-1 表示无高亮，与原生菜单一致。 */
+// 当前高亮项索引（鼠标悬停或键盘导航）；-1 表示无高亮，与原生菜单一致。
 const activeIndex = ref(-1);
 
 // 菜单内容重建（重新打开/换一批条目）时清空高亮。
@@ -37,30 +40,31 @@ watch(
   },
 );
 
-function itemLabel(item) {
-  return item?.labelKey ? t(item.labelKey) : item?.label || "";
+function itemLabel(item: unknown): string {
+  const entry = item as ContextMenuEntry | null | undefined;
+  return entry?.labelKey ? t(entry.labelKey) : entry?.label || "";
 }
 
-function focus() {
+function focus(): void {
   menuRef.value?.focus({ preventScroll: true });
 }
 
-/** 指针移出菜单区域时清除悬停高亮（与原生菜单一致）；键盘导航不经指针事件，不受影响。 */
-function clearActive() {
+// 键盘导航不经指针事件，指针移出菜单时只清掉悬停高亮。
+function clearActive(): void {
   activeIndex.value = -1;
 }
 
-function moveActive(index) {
+function moveActive(index: number): void {
   if (index < 0 || index === activeIndex.value) return;
   activeIndex.value = index;
   menuRef.value?.children[index]?.scrollIntoView({ block: "nearest" });
 }
 
-function activateItem(item) {
-  if (isContextMenuActivatable(item)) emit("activate", item);
+function activateItem(item: ContextMenuEntry | undefined): void {
+  if (item && isContextMenuActivatable(item)) emit("activate", item);
 }
 
-function onKeydown(event) {
+function onKeydown(event: KeyboardEvent): boolean {
   const items = props.items;
   switch (event.key) {
     case "ArrowDown":

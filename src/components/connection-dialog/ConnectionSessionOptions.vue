@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 import { computed } from "vue";
 import { CollapsibleContent, CollapsibleRoot, CollapsibleTrigger } from "reka-ui";
 import { ChevronDown, SlidersHorizontal } from "@lucide/vue";
@@ -9,27 +9,39 @@ import {
   isSerialProtocol,
   isSshProtocol,
   isTelnetProtocol,
-} from "../../utils/connectionProtocols";
+} from "../../utils/connectionProtocols.ts";
 import {
   BACKSPACE_SENDS_OPTIONS,
   TELNET_ENTER_SENDS_OPTIONS,
   TERMINAL_TYPE_OPTIONS,
   createEncodingOptions,
-} from "../../utils/terminalSessionOptions";
+} from "../../utils/terminalSessionOptions.ts";
 
-const props = defineProps({
-  form: { type: Object, required: true },
-  open: { type: Boolean, default: false },
-  protocol: { type: String, required: true },
-});
+import type {
+  ConnectionDialogForm,
+} from "./connectionDialogModel.ts";
 
-const emit = defineEmits(["update-field", "update:open"]);
+const props = withDefaults(
+  defineProps<{
+    form: ConnectionDialogForm;
+    open?: boolean;
+    protocol: string;
+  }>(),
+  {
+    open: false,
+  },
+);
+
+const emit = defineEmits<{
+  "update-field": [field: keyof ConnectionDialogForm, value: string | number | boolean];
+  "update:open": [open: boolean];
+}>();
 const { t } = useI18n();
 const isSerial = computed(() => isSerialProtocol(props.protocol));
 const isSsh = computed(() => isSshProtocol(props.protocol));
 const isTelnet = computed(() => isTelnetProtocol(props.protocol));
 
-function updateField(field, value) {
+function updateField(field: keyof ConnectionDialogForm, value: string | number | boolean) {
   emit("update-field", field, value);
 }
 

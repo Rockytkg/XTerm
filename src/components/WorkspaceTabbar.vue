@@ -1,33 +1,59 @@
-<script setup>
+<script setup lang="ts">
 import { nextTick, ref, watch } from "vue";
+import type { Component, Ref } from "vue";
 import { Plus, X } from "@lucide/vue";
 import { TabsList, TabsRoot, TabsTrigger } from "reka-ui";
 import ConnectDialog from "./ConnectDialog.vue";
 import AppTooltip from "./AppTooltip.vue";
 import MarqueeText from "./MarqueeText.vue";
-import { useWorkspaceTabDragSort } from "../composables/useWorkspaceTabDragSort";
+import { useWorkspaceTabDragSort } from "../composables/useWorkspaceTabDragSort.ts";
 import "../styles/tabbar.scss";
 
-const props = defineProps({
-  tabs: { type: Array, required: true },
-  activeId: { type: String, default: null },
-  allowCreateConnection: { type: Boolean, default: true },
-  connections: { type: Array, required: true },
-  connectProtocolFilter: { type: String, default: "" },
-  newConnectionLabel: { type: String, default: "New connection" },
-  noSessionsLabel: { type: String, default: "No active sessions" },
-  closeLabel: { type: String, default: "Close" },
-  sideButtons: { type: Array, default: () => [] },
-});
+interface TabbarTab {
+  id: string;
+  name: string;
+  status?: string;
+}
 
-const emit = defineEmits([
-  "select",
-  "close",
-  "connect",
-  "connection-created",
-  "reorder",
-  "side-action",
-]);
+interface TabbarSideButton {
+  id: string;
+  label: string;
+  icon: Component;
+  active?: boolean;
+  disabled?: boolean;
+}
+
+const props = withDefaults(
+  defineProps<{
+    tabs: TabbarTab[];
+    activeId?: string | null;
+    allowCreateConnection?: boolean;
+    connections: readonly unknown[];
+    connectProtocolFilter?: string;
+    newConnectionLabel?: string;
+    noSessionsLabel?: string;
+    closeLabel?: string;
+    sideButtons?: TabbarSideButton[];
+  }>(),
+  {
+    activeId: null,
+    allowCreateConnection: true,
+    connectProtocolFilter: "",
+    newConnectionLabel: "New connection",
+    noSessionsLabel: "No active sessions",
+    closeLabel: "Close",
+    sideButtons: () => [],
+  },
+);
+
+const emit = defineEmits<{
+  select: [id: string];
+  close: [id: string];
+  connect: [id: string];
+  "connection-created": [payload: { id: string }];
+  reorder: [order: string[]];
+  "side-action": [id: string];
+}>();
 
 const connectDialogOpen = ref(false);
 const closeIconProps = { size: 12, strokeWidth: 2 };
@@ -36,49 +62,61 @@ const addIconProps = { size: 14, strokeWidth: 2 };
 const {
   dragging,
   isSelectionSuppressed,
-  listRef: tabListRef,
+  listRef: dragListRef,
 } = useWorkspaceTabDragSort({
   getTabIds: currentTabIds,
   onReorder: (nextOrder) => emit("reorder", nextOrder),
 });
+
+const tabListRef = dragListRef as Ref<HTMLElement | { $el?: unknown } | null>;
+
+function resolveTabContainer(
+  target: HTMLElement | { $el?: unknown } | null,
+): HTMLElement | null {
+  if (target instanceof HTMLElement) return target;
+  if (target && target.$el instanceof HTMLElement) return target.$el;
+  return null;
+}
 
 watch(
   () => props.activeId,
   () => {
     if (dragging.value) return;
     nextTick(() => {
-      const container = tabListRef.value?.$el || tabListRef.value;
+      const container = resolveTabContainer(tabListRef.value);
       if (!container) return;
       const active = container.querySelector(".ui-session-tab-active");
-      if (!active) return;
+      if (!(active instanceof HTMLElement)) return;
       const targetScroll = active.offsetLeft - (container.clientWidth - active.offsetWidth) / 2;
       container.scrollTo({ left: targetScroll, behavior: "smooth" });
     });
   },
 );
 
-function currentTabIds() {
+function currentTabIds(): string[] {
   return props.tabs.map((tab) => tab.id);
 }
 
 // Reka 在 mousedown 选中会话，提前 preventDefault 会取消选择。
-function preventTabFocus(event) {
-  if (event.target.closest('[role="tab"]')) event.preventDefault();
+function preventTabFocus(event: MouseEvent): void {
+  if (event.target instanceof Element && event.target.closest('[role="tab"]')) {
+    event.preventDefault();
+  }
 }
 
-function selectTab(id) {
+function selectTab(id: string | number): void {
   if (!id || isSelectionSuppressed()) return;
-  emit("select", id);
+  emit("select", String(id));
 }
 
-function closeTab(e, id) {
-  e.preventDefault();
-  e.stopPropagation();
+function closeTab(event: MouseEvent, id: string): void {
+  event.preventDefault();
+  event.stopPropagation();
   if (dragging.value) return;
   emit("close", id);
 }
 
-function openConnectDialog() {
+function openConnectDialog(): void {
   connectDialogOpen.value = true;
 }
 </script>

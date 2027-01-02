@@ -1,8 +1,17 @@
-<script>
-import { getNetworkInterfaces } from "../../services/proxy";
+<script lang="ts">
+import { getNetworkInterfaces } from "../../services/proxy.ts";
+import type { NetworkInterfaceInfo } from "../../services/proxy.ts";
 
-let pending;
-function loadInterfaces() {
+interface InterfaceOption {
+  value: string;
+  label: string;
+  disabled?: boolean;
+}
+
+type InterfaceEntry = NetworkInterfaceInfo & { isLoopback?: boolean };
+
+let pending: Promise<NetworkInterfaceInfo[]> | undefined;
+function loadInterfaces(): Promise<NetworkInterfaceInfo[]> {
   pending ??= getNetworkInterfaces().finally(() => {
     pending = undefined;
   });
@@ -10,31 +19,36 @@ function loadInterfaces() {
 }
 </script>
 
-<script setup>
+<script setup lang="ts">
 import AppTooltip from "../AppTooltip.vue";
 import { computed, onMounted, shallowRef, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { RefreshCw } from "@lucide/vue";
 import UiSelect from "../UiSelect.vue";
 
-const props = defineProps({
-  bindIp: { type: String, default: "" },
-  disabled: { type: Boolean, default: false },
+const props = withDefaults(defineProps<{ bindIp?: string; disabled?: boolean }>(), {
+  bindIp: "",
+  disabled: false,
 });
-const emit = defineEmits(["update:bindIp"]);
+const emit = defineEmits<{
+  "update:bindIp": [bindIp: string];
+}>();
 const { t } = useI18n();
-const interfaces = shallowRef([]);
+const interfaces = shallowRef<InterfaceEntry[]>([]);
 const refreshing = ref(true);
 const failed = ref(false);
 const refreshLabel = computed(() => t("sidebar.network.refreshInterfaces"));
-const options = computed(() => {
-  const result = [
+const options = computed<InterfaceOption[]>(() => {
+  const result: InterfaceOption[] = [
     { value: "0.0.0.0", label: t("sidebar.network.all") },
     { value: "::", label: t("sidebar.network.allV6") },
-    ...interfaces.value.map(({ ip, name, isLoopback }) => ({
-      value: ip,
-      label: ip + " · " + (isLoopback ? t("sidebar.network.local") : name),
-    })),
+    ...interfaces.value.map(({ ip, name, isLoopback }) => {
+      const value = ip || "";
+      return {
+        value,
+        label: value + " · " + (isLoopback ? t("sidebar.network.local") : name),
+      };
+    }),
   ];
   const value = props.bindIp;
   if (value && !result.some((item) => item.value === value)) {
@@ -47,7 +61,7 @@ const options = computed(() => {
   return result;
 });
 
-async function refresh() {
+async function refresh(): Promise<void> {
   refreshing.value = true;
   failed.value = false;
   try {
@@ -91,7 +105,7 @@ onMounted(refresh);
       :model-value="bindIp"
       :options="options"
       :disabled="disabled || refreshing"
-      @update:model-value="emit('update:bindIp', $event)"
+      @update:model-value="emit('update:bindIp', String($event))"
     />
     <span
       v-if="failed"

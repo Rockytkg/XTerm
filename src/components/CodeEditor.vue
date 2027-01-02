@@ -1,68 +1,98 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowReactive, shallowRef, watch } from "vue";
 import { ChevronDown, CircleAlert, ListOrdered, Search } from "@lucide/vue";
 import { getSearchQuery, gotoLine, openSearchPanel, search } from "@codemirror/search";
 import { indentUnit } from "@codemirror/language";
 import { diagnosticCount, nextDiagnostic } from "@codemirror/lint";
 import { Compartment, EditorSelection, EditorState } from "@codemirror/state";
+import type { Extension } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
+import type { SearchQuery } from "@codemirror/search";
 import { useI18n } from "vue-i18n";
 import AppTooltip from "./AppTooltip.vue";
 import EditorSearchPanel from "./EditorSearchPanel.vue";
 import FileEditorHeader from "./FileEditorHeader.vue";
-import { activeLineExtension, editorSetup } from "../utils/editorSetup.js";
-import { editorChromeTheme, editorThemeExtension } from "../utils/editorTheme.js";
+import { activeLineExtension, editorSetup } from "../utils/editorSetup.ts";
+import { editorChromeTheme, editorThemeExtension } from "../utils/editorTheme.ts";
 import {
   PLAIN_LANGUAGE_VALUE,
   editorLanguageNames,
   resolveLanguageDescription,
-} from "../utils/editorLanguages.js";
-import { scriptCompletionsExtension } from "../services/scripting/scriptCompletions.js";
-import { isPrimaryModifier } from "../utils/platform";
+} from "../utils/editorLanguages.ts";
+import { scriptCompletionsExtension } from "../services/scripting/scriptCompletions.ts";
+import { isPrimaryModifier } from "../utils/platform.ts";
 // 编辑器外框（sftp-editor*/sftp-button 类）的样式定义在 sftp.scss，组件自行引入以保证脱离 SFTP 面板时可用。
 import "../styles/sftp.scss";
 
-const props = defineProps({
-  backLabel: { type: String, required: true },
-  content: { type: String, default: "" },
-  dirty: { type: Boolean, default: false },
-  error: { type: String, default: "" },
-  fontFamily: { type: String, default: "" },
-  fontSize: { type: Number, default: 14 },
-  formattingEnabled: { type: Boolean, default: false },
-  highlightCurrentLine: { type: Boolean, default: true },
-  lineWrapping: { type: Boolean, default: true },
-  loading: { type: Boolean, default: false },
-  loadingLabel: { type: String, required: true },
-  path: { type: String, required: true },
-  readonly: { type: Boolean, default: false },
-  resolvedTheme: { type: String, default: "light" },
-  saveLabel: { type: String, required: true },
-  saving: { type: Boolean, default: false },
-  scripting: { type: Boolean, default: false },
-  tabSize: { type: Number, default: 2 },
-  title: { type: String, required: true },
-});
+const props = withDefaults(
+  defineProps<{
+    backLabel: string;
+    content?: string;
+    dirty?: boolean;
+    error?: string;
+    fontFamily?: string;
+    fontSize?: number;
+    formattingEnabled?: boolean;
+    highlightCurrentLine?: boolean;
+    lineWrapping?: boolean;
+    loading?: boolean;
+    loadingLabel: string;
+    path: string;
+    readonly?: boolean;
+    resolvedTheme?: string;
+    saveLabel: string;
+    saving?: boolean;
+    scripting?: boolean;
+    tabSize?: number;
+    title: string;
+  }>(),
+  {
+    content: "",
+    dirty: false,
+    error: "",
+    fontFamily: "",
+    fontSize: 14,
+    formattingEnabled: false,
+    highlightCurrentLine: true,
+    lineWrapping: true,
+    loading: false,
+    readonly: false,
+    resolvedTheme: "light",
+    saving: false,
+    scripting: false,
+    tabSize: 2,
+  },
+);
 
-const emit = defineEmits([
-  "back",
-  "fontSizeChange",
-  "format-error",
-  "formatted",
-  "save",
-  "saveAndBack",
-  "update:content",
-]);
+const emit = defineEmits<{
+  back: [];
+  fontSizeChange: [size: number];
+  "format-error": [error: unknown];
+  formatted: [changed: boolean];
+  save: [];
+  saveAndBack: [];
+  "update:content": [content: string];
+}>();
 const { t, locale } = useI18n();
 
-const editorRoot = ref(null);
-const searchPanel = shallowRef(null);
+interface SearchPanelData {
+  dom: HTMLDivElement;
+  editor: EditorView;
+  query: SearchQuery;
+}
+
+const editorRoot = ref<HTMLElement | null>(null);
+const searchPanel = shallowRef<SearchPanelData | null>(null);
 const showReplace = ref(false);
 
-const searchExtension = search({
+const searchExtension: Extension = search({
   createPanel(editor) {
     const dom = document.createElement("div");
-    const panel = shallowReactive({ dom, editor, query: getSearchQuery(editor.state) });
+    const panel = shallowReactive<SearchPanelData>({
+      dom,
+      editor,
+      query: getSearchQuery(editor.state),
+    });
     searchPanel.value = panel;
     return {
       dom,
@@ -78,7 +108,7 @@ const searchExtension = search({
   },
 });
 
-function openReplace(editor) {
+function openReplace(editor: EditorView) {
   if (editor.state.readOnly) return false;
   showReplace.value = true;
   return openSearchPanel(editor);
@@ -90,7 +120,7 @@ const languageCompartment = new Compartment();
 const phrasesCompartment = new Compartment();
 const themeCompartment = new Compartment();
 
-let view = null;
+let view: EditorView | null = null;
 let scrollFrame = 0;
 let languageLoadToken = 0;
 let syncingExternalContent = false;
@@ -134,7 +164,8 @@ async function formatContent() {
   if (!view || formatting.value || !props.formattingEnabled || props.readonly || props.loading) {
     return;
   }
-  const doc = view.state.doc;
+  const editorView = view;
+  const doc = editorView.state.doc;
   const path = props.path;
   const isCurrent = () =>
     view?.state.doc === doc &&
@@ -144,16 +175,17 @@ async function formatContent() {
     !props.loading;
   formatting.value = true;
   try {
-    const { formatScriptWithCursor } = await import("../services/scripting/scriptFormatter.js");
+    const { formatScriptWithCursor } = await import("../services/scripting/scriptFormatter.ts");
     if (!isCurrent()) return;
     const original = doc.toString();
-    const result = formatScriptWithCursor(original, view.state.selection.main.head, {
+    const result = await formatScriptWithCursor(original, editorView.state.selection.main.head, {
       tabWidth: props.tabSize,
     });
+    if (!isCurrent()) return;
     const changed = result.formatted !== original;
     if (changed) {
-      view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: result.formatted },
+      editorView.dispatch({
+        changes: { from: 0, to: editorView.state.doc.length, insert: result.formatted },
         selection: EditorSelection.cursor(Math.min(result.cursorOffset, result.formatted.length)),
         scrollIntoView: true,
       });
@@ -166,15 +198,15 @@ async function formatContent() {
   }
 }
 
-function readonlyExtension(readonly) {
+function readonlyExtension(readonly: boolean) {
   return [EditorState.readOnly.of(readonly), EditorView.editable.of(!readonly)];
 }
 
-function normalizedTabSize(value) {
+function normalizedTabSize(value: number) {
   return Math.min(8, Math.max(1, Math.round(Number(value) || 2)));
 }
 
-function featureExtensions() {
+function featureExtensions(): Extension[] {
   const tabSize = normalizedTabSize(props.tabSize);
   return [
     EditorState.tabSize.of(tabSize),
@@ -210,21 +242,21 @@ function editorPhrasesExtension() {
 const FONT_SIZE_MIN = 10;
 const FONT_SIZE_MAX = 28;
 
-function clampFontSize(value) {
+function clampFontSize(value: number) {
   return Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, Math.round(Number(value) || 14)));
 }
 
-function cssFontFamily(fontFamily) {
+function cssFontFamily(fontFamily: string) {
   const value = String(fontFamily || "").trim();
   if (!value) return "monospace";
   return `"${value.replaceAll('"', '\\"')}", monospace`;
 }
 
 // Ctrl+滚轮缩放的字号覆盖值（null = 跟随 prop），变化时通知父级持久化。
-const zoomedFontSize = ref(null);
+const zoomedFontSize = ref<number | null>(null);
 const effectiveFontSize = computed(() => clampFontSize(zoomedFontSize.value ?? props.fontSize));
 
-function handleEditorWheel(event) {
+function handleEditorWheel(event: WheelEvent) {
   if (!isPrimaryModifier(event)) return;
   event.preventDefault();
   const next = clampFontSize(effectiveFontSize.value + (event.deltaY < 0 ? 1 : -1));
@@ -233,7 +265,7 @@ function handleEditorWheel(event) {
   emit("fontSizeChange", next);
 }
 
-function syncStatus(state) {
+function syncStatus(state: EditorState) {
   const main = state.selection.main;
   const line = state.doc.lineAt(main.head);
   cursorLine.value = line.number;
@@ -256,7 +288,7 @@ function goToNextProblem() {
   nextDiagnostic(view);
 }
 
-function createEditorState() {
+function createEditorState(): EditorState {
   return EditorState.create({
     doc: props.content,
     extensions: [
@@ -301,7 +333,7 @@ function createEditorState() {
   });
 }
 
-function reconfigureEditorTheme(theme) {
+function reconfigureEditorTheme(theme: string) {
   if (!view) return;
   const scrollDom = view.scrollDOM;
   const scroll = {
@@ -318,7 +350,7 @@ function reconfigureEditorTheme(theme) {
   });
 }
 
-function replaceEditorContent(content) {
+function replaceEditorContent(content: string) {
   if (!view) return;
   const doc = view.state.doc;
   if (content.length === doc.length && content === doc.toString()) return;
@@ -333,8 +365,10 @@ function replaceEditorContent(content) {
 }
 
 onMounted(() => {
+  const parent = editorRoot.value;
+  if (!parent) return;
   view = new EditorView({
-    parent: editorRoot.value,
+    parent,
     state: createEditorState(),
   });
   syncStatus(view.state);

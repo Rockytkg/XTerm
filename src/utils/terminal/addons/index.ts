@@ -1,0 +1,9 @@
+export { TauriClipboardAddon } from "./clipboard/TauriClipboardAddon.ts";
+export { TerminalHighlightAddon } from "./highlight/TerminalHighlightAddon.ts";
+export { OscNotificationAddon } from "./notifications/OscNotificationAddon.ts";
+export { TerminalOutputAddon } from "./output/TerminalOutputAddon.ts";
+export { TerminalResizeAddon } from "./resize/TerminalResizeAddon.ts";
+export { TerminalScrollbarAutoHideAddon } from "./scrollbar/TerminalScrollbarAutoHideAddon.ts";
+export { ScriptBridgeAddon } from "./scripting/ScriptBridgeAddon.ts";
+export { TerminalStatusAddon } from "./status/TerminalStatusAddon.ts";
+export { TrzszAddon } from "./trzsz/TrzszAddon.ts";

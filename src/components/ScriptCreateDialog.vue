@@ -1,5 +1,5 @@
-<script setup>
-import { DialogContent } from "./ModalContent.js";
+<script setup lang="ts">
+import { DialogContent } from "./ModalContent.ts";
 import ModalPortal from "./ModalPortal.vue";
 import { reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -10,20 +10,24 @@ import {
   DialogTitle,
 } from "reka-ui";
 import { CirclePlus } from "@lucide/vue";
-import { validateScriptFields } from "../services/scripting/formValidation";
-import { useScriptsStore } from "../stores/scriptsStore";
+import { validateScriptFields } from "../services/scripting/formValidation.ts";
+import { useScriptsStore } from "../stores/scriptsStore.ts";
+import type { ScriptItem } from "../stores/scriptsStore.ts";
 
-const props = defineProps({
-  open: { type: Boolean, default: false },
+const props = withDefaults(defineProps<{ open?: boolean }>(), {
+  open: false,
 });
 
-const emit = defineEmits(["update:open", "created"]);
+const emit = defineEmits<{
+  "update:open": [open: boolean];
+  created: [script: ScriptItem | null];
+}>();
 
 const { t } = useI18n();
 const scriptsStore = useScriptsStore();
 
 const form = reactive({ name: "", author: "", homepage: "", description: "" });
-const fieldErrors = ref({});
+const fieldErrors = ref<Record<string, string>>({});
 
 watch(
   () => props.open,
@@ -38,11 +42,11 @@ watch(
   },
 );
 
-function onOpenChange(open) {
+function onOpenChange(open: boolean) {
   emit("update:open", open);
 }
 
-function clearFieldError(key) {
+function clearFieldError(key: string) {
   if (!fieldErrors.value[key]) return;
   const next = { ...fieldErrors.value };
   delete next[key];

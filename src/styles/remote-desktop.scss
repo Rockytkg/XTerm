@@ -1,0 +1,84 @@
+@layer components {
+  .remote-desktop-workspace {
+    position: relative;
+    background: var(--bg-primary, #111);
+  }
+
+  .remote-desktop-surface {
+    position: relative;
+  }
+
+  .remote-desktop-toolbar {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 10px;
+    border-bottom: 1px solid var(--border-light);
+    background: var(--bg-secondary, transparent);
+  }
+
+  .remote-desktop-toolbar-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-size: var(--font-size-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .remote-desktop-toolbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .remote-desktop-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: color-mix(in oklch, var(--bg-primary, #111) 72%, transparent);
+  }
+
+  .remote-desktop-overlay-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    width: min(340px, 80%);
+    padding: 20px;
+    border: 1px solid var(--border-light);
+    border-radius: 10px;
+    background: var(--bg-secondary, #1c1c1c);
+    box-shadow: 0 8px 28px rgb(0 0 0 / 35%);
+  }
+
+  .remote-desktop-overlay-title {
+    margin: 0;
+    color: var(--text-primary);
+    font-size: var(--font-size-md);
+    font-weight: 600;
+    text-align: center;
+  }
+
+  .remote-desktop-overlay-desc {
+    margin: 0;
+    color: var(--text-tertiary);
+    font-size: var(--font-size-sm);
+    text-align: center;
+    word-break: break-all;
+  }
+
+  .remote-desktop-spinner {
+    align-self: center;
+    width: 22px;
+    height: 22px;
+    border: 2px solid var(--border-light);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: motion-spin var(--motion-duration-spin) linear infinite;
+  }
+}

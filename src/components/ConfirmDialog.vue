@@ -1,5 +1,6 @@
-<script setup>
-import { AlertDialogContent } from "./ModalContent.js";
+<script setup lang="ts">
+import type { Component } from "vue";
+import { AlertDialogContent } from "./ModalContent.ts";
 import ModalPortal from "./ModalPortal.vue";
 import "../styles/confirm-dialog.scss";
 import { computed, ref } from "vue";
@@ -12,49 +13,96 @@ import {
 } from "reka-ui";
 import { AlertTriangle, CheckCircle2, Info, LoaderCircle } from "@lucide/vue";
 
-const props = defineProps({
-  open: { type: Boolean, default: false },
-  title: { type: String, required: true },
-  description: { type: String, default: "" },
-  confirmText: { type: String, default: "" },
-  cancelText: { type: String, default: "" },
-  secondaryText: { type: String, default: "" },
-  showCancel: { type: Boolean, default: true },
-  tone: {
-    type: String,
-    default: "danger",
-    validator: (value) => ["danger", "warning", "info", "success"].includes(value),
+type ConfirmTone = "danger" | "warning" | "info" | "success";
+type FallbackFocus = Element | (() => Element | null) | null;
+
+interface LatchedContent {
+  title: string;
+  description: string;
+  confirmText: string;
+  cancelText: string;
+  secondaryText: string;
+  showCancel: boolean;
+  tone: ConfirmTone;
+  icon: Component | null;
+  confirmIcon: Component | null;
+}
+
+const props = withDefaults(
+  defineProps<{
+    open?: boolean;
+    title: string;
+    description?: string;
+    confirmText?: string;
+    cancelText?: string;
+    secondaryText?: string;
+    showCancel?: boolean;
+    tone?: ConfirmTone;
+    loading?: boolean;
+    fallbackFocus?: FallbackFocus;
+    icon?: Component | null;
+    confirmIcon?: Component | null;
+  }>(),
+  {
+    open: false,
+    description: "",
+    confirmText: "",
+    cancelText: "",
+    secondaryText: "",
+    showCancel: true,
+    tone: "danger",
+    loading: false,
+    fallbackFocus: null,
+    icon: null,
+    confirmIcon: null,
   },
-  loading: { type: Boolean, default: false },
-  fallbackFocus: { type: [Function, Object], default: null },
-  icon: { type: [Object, Function], default: null },
-  confirmIcon: { type: [Object, Function], default: null },
-});
+);
 
-const emit = defineEmits(["update:open", "confirm", "cancel", "secondary"]);
+const emit = defineEmits<{
+  "update:open": [value: boolean];
+  confirm: [];
+  cancel: [];
+  secondary: [];
+}>();
 const { t } = useI18n();
-const cancelButton = ref(null);
-const confirmButton = ref(null);
+const cancelButton = ref<HTMLButtonElement | null>(null);
+const confirmButton = ref<HTMLButtonElement | null>(null);
 
-const fallbackIcons = {
+const fallbackIcons: Record<ConfirmTone, Component> = {
   danger: AlertTriangle,
   warning: AlertTriangle,
   info: Info,
   success: CheckCircle2,
 };
 
+function readContent(): LatchedContent {
+  return {
+    title: props.title,
+    description: props.description,
+    confirmText: props.confirmText,
+    cancelText: props.cancelText,
+    secondaryText: props.secondaryText,
+    showCancel: props.showCancel,
+    tone: props.tone,
+    icon: props.icon,
+    confirmIcon: props.confirmIcon,
+  };
+}
+
 // 标题和描述由 Reka 的嵌套插槽独立渲染，退出时沿用上一次打开的文案。
-const latchedContent = computed((previous) => (props.open ? { ...props } : previous));
+const latchedContent = computed<LatchedContent>((previous) =>
+  props.open ? readContent() : previous ?? readContent(),
+);
 
 const dialogIcon = computed(() => {
   const content = latchedContent.value;
-  return content?.icon || fallbackIcons[content?.tone] || Info;
+  return content.icon || fallbackIcons[content.tone] || Info;
 });
-const cancelLabel = computed(() => latchedContent.value?.cancelText || t("actions.cancel"));
-const confirmLabel = computed(() => latchedContent.value?.confirmText || t("actions.save"));
-const toneClass = computed(() => `confirm-dialog-tone-${latchedContent.value?.tone || "danger"}`);
+const cancelLabel = computed(() => latchedContent.value.cancelText || t("actions.cancel"));
+const confirmLabel = computed(() => latchedContent.value.confirmText || t("actions.save"));
+const toneClass = computed(() => `confirm-dialog-tone-${latchedContent.value.tone}`);
 
-function setOpen(value) {
+function setOpen(value: boolean) {
   if (value === props.open || props.loading) return;
   emit("update:open", value);
   if (!value) emit("cancel");
@@ -70,15 +118,15 @@ function secondary() {
   emit("secondary");
 }
 
-function preventCloseWhileLoading(event) {
+function preventCloseWhileLoading(event: Event) {
   if (props.loading) event.preventDefault();
 }
 
-function focusInitialAction(event) {
+function focusInitialAction(event: Event) {
   event.preventDefault();
   const content = latchedContent.value;
   const target =
-    content?.tone === "danger" && content?.showCancel ? cancelButton.value : confirmButton.value;
+    content.tone === "danger" && content.showCancel ? cancelButton.value : confirmButton.value;
   target?.focus({ preventScroll: true });
 }
 </script>
@@ -111,10 +159,10 @@ function focusInitialAction(event) {
           </div>
           <div class="confirm-dialog-copy">
             <AlertDialogTitle class="confirm-dialog-title">
-              {{ latchedContent?.title }}
+              {{ latchedContent.title }}
             </AlertDialogTitle>
             <AlertDialogDescription
-              v-if="latchedContent?.description"
+              v-if="latchedContent.description"
               class="confirm-dialog-description"
             >
               {{ latchedContent.description }}
@@ -126,7 +174,7 @@ function focusInitialAction(event) {
 
         <footer class="confirm-dialog-footer">
           <button
-            v-if="latchedContent?.showCancel ?? true"
+            v-if="latchedContent.showCancel"
             ref="cancelButton"
             type="button"
             class="confirm-dialog-action confirm-dialog-action-secondary"
@@ -136,7 +184,7 @@ function focusInitialAction(event) {
             {{ cancelLabel }}
           </button>
           <button
-            v-if="latchedContent?.secondaryText"
+            v-if="latchedContent.secondaryText"
             type="button"
             class="confirm-dialog-action confirm-dialog-action-secondary"
             :disabled="loading"
@@ -158,8 +206,8 @@ function focusInitialAction(event) {
               stroke-width="2"
             />
             <component
-              :is="latchedContent?.confirmIcon"
-              v-else-if="latchedContent?.confirmIcon"
+              :is="latchedContent.confirmIcon"
+              v-else-if="latchedContent.confirmIcon"
               :size="13"
               stroke-width="1.9"
             />

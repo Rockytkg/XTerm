@@ -1,17 +1,22 @@
-<script setup>
+<script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from "vue";
 import { DialogPortal, injectDialogRootContext } from "reka-ui";
-import { modalStack } from "../composables/modalStack.js";
+import { modalStack } from "../composables/modalStack.ts";
 
-const props = defineProps({
-  // 弹窗触发元素随操作被销毁时的显式回焦目标（元素或返回元素的函数）。
-  fallbackFocus: { type: [Function, Object], default: null },
-});
+type FallbackFocus = Element | (() => Element | null) | null;
+
+const props = withDefaults(
+  defineProps<{
+    // 弹窗触发元素随操作被销毁时的显式回焦目标（元素或返回元素的函数）。
+    fallbackFocus?: FallbackFocus;
+  }>(),
+  { fallbackFocus: null },
+);
 
 const { open } = injectDialogRootContext();
 const { active, exiting, push, remove, noteInnerFocus } = modalStack;
-const id = Symbol();
-const container = ref(null);
+const id = Symbol("modal-portal");
+const container = ref<HTMLElement | null>(null);
 
 watch(
   open,
@@ -28,7 +33,7 @@ watch(
   { immediate: true, flush: "sync" },
 );
 
-function onLayerFocusIn(event) {
+function onLayerFocusIn(event: FocusEvent) {
   noteInnerFocus(id, event.target);
 }
 

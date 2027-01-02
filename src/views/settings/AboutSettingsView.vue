@@ -1,21 +1,23 @@
-<script setup>
+<script setup lang="ts">
 import { computed, ref, onActivated } from "vue";
 import { useI18n } from "vue-i18n";
 import { Bug, ExternalLink, GitBranch as Github, Info, RefreshCw } from "@lucide/vue";
 import { storeToRefs } from "pinia";
 import { ToggleGroupItem, ToggleGroupRoot } from "reka-ui";
-import { getAppMetadata, openExternalUrl } from "../../services/appInfo";
+import { getAppMetadata, openExternalUrl } from "../../services/appInfo.ts";
+import type { AppMetadata } from "../../services/appInfo.ts";
+import type { Component } from "vue";
 import {
   runManualUpdateCheck,
   runSilentUpdateCheck,
   useUpdateChecker,
-} from "../../composables/useUpdateChecker";
-import { showToast } from "../../composables/useToasts";
-import { useWorkspaceStore } from "../../stores/workspaceStore";
+} from "../../composables/useUpdateChecker.ts";
+import { showToast } from "../../composables/useToasts.ts";
+import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
 // 本组件独立渲染，需单独引入该样式。
 import "../../styles/settings-tab-switcher.scss";
 import UiSwitch from "../../components/UiSwitch.vue";
-import { createLogger } from "../../utils/logger";
+import { createLogger } from "../../utils/logger.ts";
 
 const logger = createLogger("frontend.settings.about");
 
@@ -23,7 +25,7 @@ const { t } = useI18n();
 const { preferences } = storeToRefs(useWorkspaceStore());
 const { status: updateStatus } = useUpdateChecker();
 
-const metadata = ref(null);
+const metadata = ref<AppMetadata | null>(null);
 const updateError = ref(false);
 const checkingUpdates = ref(false);
 
@@ -34,7 +36,14 @@ const channelOptions = computed(() => [
 
 // 发布页链接仅在存在 releaseUrl 时展示，其余外链依赖应用元数据。
 const linkRows = computed(() => {
-  const rows = [];
+  const rows: Array<{
+    key: string;
+    icon: Component;
+    label: string;
+    hint?: string;
+    action: string;
+    url: string;
+  }> = [];
   const meta = metadata.value;
   if (meta) {
     rows.push(
@@ -44,7 +53,7 @@ const linkRows = computed(() => {
         label: t("settings.about.author"),
         hint: meta.author,
         action: "GitHub",
-        url: meta.author_url,
+        url: meta.author_url || "",
       },
       {
         key: "license",
@@ -52,7 +61,7 @@ const linkRows = computed(() => {
         label: t("settings.about.license"),
         hint: meta.license,
         action: t("settings.about.open"),
-        url: meta.license_url,
+        url: meta.license_url || "",
       },
     );
   }
@@ -75,7 +84,7 @@ const linkRows = computed(() => {
         label: t("settings.about.repository"),
         hint: meta.repository_url,
         action: t("settings.about.open"),
-        url: meta.repository_url,
+        url: meta.repository_url || "",
       },
       {
         key: "feedback",
@@ -83,7 +92,7 @@ const linkRows = computed(() => {
         label: t("settings.about.feedback"),
         hint: meta.issues_url,
         action: t("settings.about.feedbackAction"),
-        url: meta.issues_url,
+        url: meta.issues_url || "",
       },
     );
   }
@@ -112,7 +121,7 @@ const updateStatusText = computed(() => {
 
 let checkSequence = 0;
 
-async function checkUpdates(manual) {
+async function checkUpdates(manual: boolean) {
   const sequence = ++checkSequence;
   checkingUpdates.value = true;
   updateError.value = false;
@@ -132,9 +141,9 @@ async function checkUpdates(manual) {
   }
 }
 
-function handleChannelChange(value) {
+function handleChannelChange(value: unknown) {
   // single 模式下重复点击已选项会发出 undefined（取消选择），通道必须始终有值
-  if (!value) return;
+  if (typeof value !== "string" || !value) return;
   preferences.value.updateChannel = value;
   void checkUpdates(false);
 }

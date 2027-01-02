@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue";
 import { FocusScope } from "reka-ui";
 import {
@@ -6,10 +6,10 @@ import {
   contextMenuState,
   registerContextMenuKeyHandler,
   restoreDismissedMenuFocus,
-} from "../services/contextMenu";
+} from "../services/contextMenu.ts";
 import ContextMenuPanel from "./ContextMenuPanel.vue";
 
-const menuRef = ref(null);
+const menuRef = ref<InstanceType<typeof ContextMenuPanel> | null>(null);
 
 const panelStyle = computed(() => ({
   "--context-menu-x": `${contextMenuState.x}px`,
@@ -18,14 +18,14 @@ const panelStyle = computed(() => ({
   "--context-menu-max-height": `${contextMenuState.maxHeight}px`,
 }));
 
-function onMenuMountAutoFocus(event) {
+function onMenuMountAutoFocus(event: Event) {
   // 菜单项均 tabindex=-1，交给方向键与 aria-activedescendant 漫游而非 Tab；
   // preserveFocus（终端鼠标右键）保持焦点在终端，不抢焦点。
   event.preventDefault();
   if (!contextMenuState.preserveFocus) menuRef.value?.focus();
 }
 
-function onMenuUnmountAutoFocus(event) {
+function onMenuUnmountAutoFocus(event: Event) {
   event.preventDefault();
   restoreDismissedMenuFocus();
 }

@@ -1,14 +1,14 @@
-<script setup>
+<script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { BrushCleaning, Monitor, Moon, Sun } from "@lucide/vue";
 import { storeToRefs } from "pinia";
 import { ToggleGroupItem, ToggleGroupRoot } from "reka-ui";
-import { useWorkspaceStore } from "../../stores/workspaceStore";
+import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
 // 本组件独立渲染，需单独引入该样式。
 import "../../styles/settings-tab-switcher.scss";
 import UiSelect from "../../components/UiSelect.vue";
-import { normalizeNumberPreference } from "../../utils/numberPreference";
+import { normalizeNumberPreference } from "../../utils/numberPreference.ts";
 
 const { t } = useI18n();
 const { preferences } = storeToRefs(useWorkspaceStore());

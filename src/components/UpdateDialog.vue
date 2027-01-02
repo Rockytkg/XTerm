@@ -1,8 +1,8 @@
-<script setup>
-import { DialogContent } from "./ModalContent.js";
+<script setup lang="ts">
+import { DialogContent } from "./ModalContent.ts";
 import ModalPortal from "./ModalPortal.vue";
 import { computed, defineAsyncComponent, ref, watch } from "vue";
-import { getUpdateReleaseNotes } from "../services/appInfo";
+import { getUpdateReleaseNotes } from "../services/appInfo.ts";
 import { useI18n } from "vue-i18n";
 import {
   DialogDescription,
@@ -17,7 +17,7 @@ import {
   openUpdateReleasePage,
   skipUpdateVersion,
   useUpdateChecker,
-} from "../composables/useUpdateChecker";
+} from "../composables/useUpdateChecker.ts";
 
 const ReleaseNotes = defineAsyncComponent(() => import("./ReleaseNotes.vue"));
 
@@ -58,7 +58,7 @@ watch(
   { immediate: true },
 );
 
-function setOpen(value) {
+function setOpen(value: boolean) {
   if (!value) closeUpdateDialog();
 }
 

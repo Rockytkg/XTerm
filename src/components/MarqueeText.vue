@@ -1,20 +1,36 @@
-<script setup>
+<script setup lang="ts">
 import AppTooltip from "./AppTooltip.vue";
 import { shallowRef } from "vue";
-import { motionEnabled } from "../utils/motion";
+import { motionEnabled } from "../utils/motion/index.ts";
 import "../styles/marquee-text.scss";
 
-const props = defineProps({
-  text: { type: String, default: "" },
-  speed: { type: Number, default: 40 },
-  disabled: { type: Boolean, default: false },
-});
+const props = withDefaults(
+  defineProps<{
+    text?: string;
+    speed?: number;
+    disabled?: boolean;
+  }>(),
+  {
+    text: "",
+    speed: 40,
+    disabled: false,
+  },
+);
 
-const scroll = shallowRef(null);
+interface MarqueeState {
+  text: string;
+  style: {
+    "--marquee-offset": string;
+    "--marquee-duration": string;
+  };
+}
 
-function onMouseEnter(event) {
+const scroll = shallowRef<MarqueeState | null>(null);
+
+function onMouseEnter(event: MouseEvent) {
   if (props.disabled || !motionEnabled()) return;
   const label = event.currentTarget;
+  if (!(label instanceof HTMLElement) || !label.firstElementChild) return;
   const overflow = label.firstElementChild.scrollWidth - label.clientWidth;
   if (overflow <= 0) return;
   scroll.value = {

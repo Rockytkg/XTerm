@@ -1,52 +1,90 @@
-<script setup>
-import { shouldCommitEnter } from "../../utils/keyboardComposition.js";
-import { computed, onBeforeUnmount, ref } from "vue";
+<script setup lang="ts">
+import { shouldCommitEnter } from "../../utils/keyboardComposition.ts";
+import { computed, onBeforeUnmount, ref, type ComponentPublicInstance } from "vue";
 import { File, Folder } from "@lucide/vue";
 import MarqueeText from "../MarqueeText.vue";
-import { formatBytes } from "../../utils/formatBytes";
-import { createRafThrottle } from "../../utils/schedulers";
-import { iconForSftpEntry } from "../../utils/sftpEntryPresentation";
-import { useSftpVisibleRows } from "../../composables/useSftpVisibleRows.js";
+import { formatBytes } from "../../utils/formatBytes.ts";
+import { createRafThrottle } from "../../utils/schedulers.ts";
+import { iconForSftpEntry } from "../../utils/sftpEntryPresentation.ts";
+import { useSftpVisibleRows } from "../../composables/useSftpVisibleRows.ts";
+import type { SftpRemoteEntry } from "../../services/sftp.ts";
 
-const props = defineProps({
-  cancelInlineEdit: { type: Function, required: true },
-  commitInlineEdit: { type: Function, required: true },
-  creatingEntry: { type: Boolean, default: false },
-  creatingFolder: { type: Boolean, default: false },
-  dropDirectory: { type: String, default: "" },
-  dropAction: { type: String, default: "" },
-  dropTargetPath: { type: String, default: "" },
-  fileTypeLabel: { type: Function, required: true },
-  filteredRemoteFiles: { type: Array, default: () => [] },
-  formatModified: { type: Function, required: true },
-  inlineEdit: { type: Object, required: true },
-  labels: { type: Object, required: true },
-  loading: { type: Boolean, default: false },
-  moveDropTargetPath: { type: String, default: "" },
-  parentDirectoryEntry: { type: Object, default: null },
-  selectedNames: { type: Object, required: true },
-  setInlineEditInputRef: { type: Function, default: () => {} },
-  setTableBodyRef: { type: Function, default: () => {} },
-});
+interface SftpInlineEditState {
+  active: boolean;
+  mode: string;
+  originalPath: string;
+  value: string;
+  committing: boolean;
+}
 
-defineEmits([
-  "clearSelection",
-  "domDragLeave",
-  "domDragOver",
-  "domDrop",
-  "moveMouseDown",
-  "openEntry",
-  "openParent",
-  "selectEntry",
-  "startRenameEntry",
-  "suppressMoveClick",
-  "updateInlineEditValue",
-]);
+interface SftpFileTableLabels {
+  emptyFolder: string;
+  file: string;
+  folder: string;
+  loading: string;
+  modified: string;
+  name: string;
+  newFile: string;
+  newFolder: string;
+  rename: string;
+  size: string;
+  type: string;
+}
+
+const props = withDefaults(
+  defineProps<{
+    cancelInlineEdit: () => void;
+    commitInlineEdit: (event?: Event) => void;
+    creatingEntry?: boolean;
+    creatingFolder?: boolean;
+    dropDirectory?: string;
+    dropAction?: string;
+    dropTargetPath?: string;
+    fileTypeLabel: (entry: SftpRemoteEntry) => string;
+    filteredRemoteFiles?: SftpRemoteEntry[];
+    formatModified: (seconds?: number | null) => string;
+    inlineEdit: SftpInlineEditState;
+    labels: SftpFileTableLabels;
+    loading?: boolean;
+    moveDropTargetPath?: string;
+    parentDirectoryEntry?: SftpRemoteEntry | null;
+    selectedNames: Set<string>;
+    setInlineEditInputRef?: (element: Element | ComponentPublicInstance | null) => void;
+    setTableBodyRef?: (element: Element | ComponentPublicInstance | null) => void;
+  }>(),
+  {
+    creatingEntry: false,
+    creatingFolder: false,
+    dropDirectory: "",
+    dropAction: "",
+    dropTargetPath: "",
+    filteredRemoteFiles: () => [],
+    loading: false,
+    moveDropTargetPath: "",
+    parentDirectoryEntry: null,
+    setInlineEditInputRef: () => {},
+    setTableBodyRef: () => {},
+  },
+);
+
+const emit = defineEmits<{
+  clearSelection: [event: MouseEvent];
+  domDragLeave: [event: DragEvent];
+  domDragOver: [event: DragEvent];
+  domDrop: [event: DragEvent];
+  moveMouseDown: [event: MouseEvent];
+  openEntry: [entry: SftpRemoteEntry];
+  openParent: [];
+  selectEntry: [entry: SftpRemoteEntry, event: MouseEvent];
+  startRenameEntry: [entry: SftpRemoteEntry];
+  suppressMoveClick: [event: MouseEvent];
+  updateInlineEditValue: [value: string];
+}>();
 
 const scrollTop = ref(0);
 const viewportHeight = ref(0);
-let browserElement = null;
-let resizeObserver = null;
+let browserElement: HTMLElement | null = null;
+let resizeObserver: ResizeObserver | null = null;
 const scheduleViewportUpdate = createRafThrottle(applyViewport);
 
 const { visibleRange, visibleRows } = useSftpVisibleRows(props, scrollTop, viewportHeight);
@@ -57,14 +95,14 @@ const isEmpty = computed(
   () => !props.parentDirectoryEntry && !props.filteredRemoteFiles.length && !props.creatingEntry,
 );
 
-function applyViewport(element = browserElement) {
+function applyViewport(element: HTMLElement | null = browserElement) {
   if (!element) return;
   scrollTop.value = element.scrollTop;
   viewportHeight.value = element.clientHeight;
 }
 
-function updateViewport(event) {
-  browserElement = event.currentTarget;
+function updateViewport(event: Event) {
+  browserElement = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
   scheduleViewportUpdate();
 }
 
@@ -73,15 +111,20 @@ function disconnectResizeObserver() {
   resizeObserver = null;
 }
 
-function setBrowserRef(element) {
-  if (browserElement === element) return;
+function setBrowserRef(element: Element | ComponentPublicInstance | null) {
+  const target = element instanceof HTMLElement ? element : null;
+  if (browserElement === target) return;
   disconnectResizeObserver();
-  browserElement = element;
-  if (!element) return;
-  applyViewport(element);
+  browserElement = target;
+  if (!target) return;
+  applyViewport(target);
   if (typeof ResizeObserver === "undefined") return;
-  resizeObserver = new ResizeObserver(() => scheduleViewportUpdate(element));
-  resizeObserver.observe(element);
+  resizeObserver = new ResizeObserver(() => scheduleViewportUpdate(target));
+  resizeObserver.observe(target);
+}
+
+function updateInlineInputValue(event: Event) {
+  emit("updateInlineEditValue", (event.currentTarget as HTMLInputElement).value);
 }
 
 onBeforeUnmount(() => {
@@ -270,7 +313,7 @@ onBeforeUnmount(() => {
                       :aria-label="creatingFolder ? labels.newFolder : labels.newFile"
                       @click.stop
                       @dblclick.stop
-                      @input="$emit('updateInlineEditValue', $event.target.value)"
+                      @input="updateInlineInputValue"
                       @keydown.enter.stop="shouldCommitEnter($event) && commitInlineEdit($event)"
                       @keydown.esc.prevent="cancelInlineEdit"
                       @blur="commitInlineEdit"
@@ -327,7 +370,7 @@ onBeforeUnmount(() => {
                       :aria-label="labels.rename"
                       @click.stop
                       @dblclick.stop
-                      @input="$emit('updateInlineEditValue', $event.target.value)"
+                      @input="updateInlineInputValue"
                       @keydown.enter.stop="shouldCommitEnter($event) && commitInlineEdit($event)"
                       @keydown.esc.prevent="cancelInlineEdit"
                       @blur="commitInlineEdit"

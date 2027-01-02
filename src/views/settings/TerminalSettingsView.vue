@@ -1,15 +1,15 @@
-<script setup>
+<script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { TerminalSquare } from "@lucide/vue";
 import { storeToRefs } from "pinia";
-import { useWorkspaceStore } from "../../stores/workspaceStore";
+import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
 import UiSelect from "../../components/UiSelect.vue";
 import UiSwitch from "../../components/UiSwitch.vue";
 import FontPicker from "../../components/FontPicker.vue";
-import { normalizeNumberPreference } from "../../utils/numberPreference";
-import { TERMINAL_TYPE_OPTIONS } from "../../utils/terminalSessionOptions";
-import { TERMINAL_THEME_NAMES } from "../../utils/terminalColors";
+import { normalizeNumberPreference } from "../../utils/numberPreference.ts";
+import { TERMINAL_TYPE_OPTIONS } from "../../utils/terminalSessionOptions.ts";
+import { TERMINAL_THEME_NAMES } from "../../utils/terminalColors.ts";
 
 // 开关项描述表提升为常量：v-for 遍历内联数组字面量会在每次渲染重建整个数组。
 const terminalToggleItems = [

@@ -1,35 +1,33 @@
-<script setup>
+<script setup lang="ts">
 import { ref } from "vue";
 import { TooltipContent, TooltipPortal, TooltipRoot, TooltipTrigger } from "reka-ui";
 import "../styles/tooltip.scss";
 
-const props = defineProps({
-  overflowOnly: Boolean,
-  content: {
-    type: String,
-    required: true,
-  },
-  side: {
-    type: String,
-    default: "right",
-  },
-  disabled: {
-    type: Boolean,
-    default: false,
-  },
-  sideOffset: {
-    type: Number,
-    default: 10,
-  },
-});
+type TooltipSide = "top" | "right" | "bottom" | "left";
 
-const trigger = ref(null);
+const props = withDefaults(
+  defineProps<{
+    overflowOnly?: boolean;
+    content: string;
+    side?: TooltipSide;
+    disabled?: boolean;
+    sideOffset?: number;
+  }>(),
+  {
+    overflowOnly: false,
+    side: "right",
+    disabled: false,
+    sideOffset: 10,
+  },
+);
+
+const trigger = ref<InstanceType<typeof TooltipTrigger> | null>(null);
 const open = ref(false);
 
-function updateOpen(value) {
+function updateOpen(value: boolean) {
   // 仅在请求打开时测量，列表中的每一行都无需监听尺寸变化。
-  const el = trigger.value?.$el;
-  open.value = value && (!props.overflowOnly || el?.scrollWidth > el?.clientWidth);
+  const el = trigger.value?.$el as HTMLElement | undefined;
+  open.value = Boolean(value && (!props.overflowOnly || (el && el.scrollWidth > el.clientWidth)));
 }
 </script>
 

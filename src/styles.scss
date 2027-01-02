@@ -1,6 +1,7 @@
 @use "./styles/layers";
 @use "./styles/tokens";
 @use "./styles/base";
+@use "./styles/remote-desktop";
 @use "./styles/mixins" as *;
 @import "@unocss/reset/tailwind.css" layer(reset);
 

@@ -1,13 +1,13 @@
-<script setup>
+<script setup lang="ts">
 import { UploadCloud } from "@lucide/vue";
 import { storeToRefs } from "pinia";
 import { computed, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import UiSwitch from "../../components/UiSwitch.vue";
-import { useToasts } from "../../composables/useToasts";
-import { useWorkspaceStore } from "../../stores/workspaceStore";
-import { createLogger } from "../../utils/logger";
-import { normalizeNumberPreference } from "../../utils/numberPreference";
+import { useToasts } from "../../composables/useToasts.ts";
+import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
+import { createLogger } from "../../utils/logger.ts";
+import { normalizeNumberPreference } from "../../utils/numberPreference.ts";
 
 const { t } = useI18n();
 const { showToast } = useToasts();

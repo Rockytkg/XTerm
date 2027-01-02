@@ -31,7 +31,7 @@ await xterm.alert("脚本已启动");
 | `\\` | 字面反斜杠（`\\d500` 发送字面 `\d500`，不暂停） |
 | `\d<毫秒>` | 暂停指定毫秒后继续发送，如 `enable\n\d300\nconfig t\n` |
 
-暂停解析先于转义展开（实现在 `src/utils/terminalEscapes.js` 的 `splitTerminalSendContent`）。发送文本经脚本桥接走正常终端输入链路，与 `xterm.send` 语义一致。
+暂停解析先于转义展开（实现在 `src/utils/terminalEscapes.ts` 的 `splitTerminalSendContent`）。发送文本经脚本桥接走正常终端输入链路，与 `xterm.send` 语义一致。
 
 ### 脚本头（元数据）
 
@@ -196,7 +196,7 @@ result.pages;  // 实际翻页次数；另含最终匹配的 text / groups / bef
 
 - `await xterm.sleep(ms)`：暂停指定毫秒。
 
-弹窗消息支持 `html: true` 富文本（`input`/`confirm`/`alert`/`form` 均适用）：纯文本模式下 `\n` 直接换行；HTML 模式经 `src/utils/sanitizeHtml.js` 白名单重序列化消毒——保留排版标签（`p`/`br`/`b`/`strong`/`i`/`em`/`u`/`s`/`code`/`pre`/`span`/`div`/`ul`/`ol`/`li`/`blockquote`/`h1`–`h4`/`hr`/`table`/`thead`/`tbody`/`tr`/`th`/`td`/`a`），未知标签解包保留子节点，`script`/`style`/`iframe`/表单控件连同内容剥除；`a` 只保留 `http:`/`https:`/`mailto:` 协议的 `href`（自动加 `target="_blank" rel="noopener noreferrer"`）。
+弹窗消息支持 `html: true` 富文本（`input`/`confirm`/`alert`/`form` 均适用）：纯文本模式下 `\n` 直接换行；HTML 模式经 `src/utils/sanitizeHtml.ts` 白名单重序列化消毒——保留排版标签（`p`/`br`/`b`/`strong`/`i`/`em`/`u`/`s`/`code`/`pre`/`span`/`div`/`ul`/`ol`/`li`/`blockquote`/`h1`–`h4`/`hr`/`table`/`thead`/`tbody`/`tr`/`th`/`td`/`a`），未知标签解包保留子节点，`script`/`style`/`iframe`/表单控件连同内容剥除；`a` 只保留 `http:`/`https:`/`mailto:` 协议的 `href`（自动加 `target="_blank" rel="noopener noreferrer"`）。
 
 ```js
 const name = await xterm.input("请输入主机名", { defaultValue: "SW1", required: true });
@@ -220,7 +220,7 @@ await xterm.alert("<b>配置完成</b>", { html: true });
 | `pattern` | 自定义验证正则（`RegExp` 或源码字符串；带 `g`/`y` 标志时自动复制去状态） |
 | `message` | 自定义错误文案，覆盖默认提示 |
 
-内置 `type` 校验规则（`formValidation.js`）：`url` 要求 `http:`/`https:` URL；`email` 匹配邮箱格式；`phone` 为中国大陆手机号（`^1[3-9]\d{9}$`）；`number` 为有效有限数字（`Number.isFinite(Number(value))`）。
+内置 `type` 校验规则（`formValidation.ts`）：`url` 要求 `http:`/`https:` URL；`email` 匹配邮箱格式；`phone` 为中国大陆手机号（`^1[3-9]\d{9}$`）；`number` 为有效有限数字（`Number.isFinite(Number(value))`）。
 
 ### 日志、缓冲区与文件
 

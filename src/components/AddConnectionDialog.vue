@@ -1,5 +1,5 @@
-<script setup>
-import { DialogContent } from "./ModalContent.js";
+<script setup lang="ts">
+import { DialogContent } from "./ModalContent.ts";
 import ModalPortal from "./ModalPortal.vue";
 import "../styles/connection-dialog.scss";
 import { computed, reactive, ref, useSlots, watch } from "vue";
@@ -13,12 +13,14 @@ import {
   DialogTrigger,
 } from "reka-ui";
 import { CirclePlus, SquarePen, X } from "@lucide/vue";
-import { loadCredentials } from "../services/credentials";
-import { listSerialPorts } from "../services/system";
-import { useDialogExitTeardown } from "../composables/useDialogExitTeardown";
-import { usePrivateKeyPicker } from "../composables/usePrivateKeyPicker";
-import { createConnection, getConnection, updateConnectionProfile } from "../services/workspace";
-import { findAutofocusTarget } from "../utils/focusTarget.js";
+import { loadCredentials } from "../services/credentials.ts";
+import type { Credential } from "../services/credentials.ts";
+import { listSerialPorts } from "../services/system.ts";
+import type { SerialPortInfo } from "../services/system.ts";
+import { usePrivateKeyPicker } from "../composables/usePrivateKeyPicker.ts";
+import type { ConnectionListItem, ConnectionProfile } from "../stores/connectionTypes.ts";
+import { createConnection, getConnection, updateConnectionProfile } from "../services/workspace.ts";
+import { findAutofocusTarget } from "../utils/focusTarget.ts";
 import {
   CONNECTION_PROTOCOLS,
   isRdpProtocol,
@@ -27,11 +29,11 @@ import {
   requiresPasswordCredential,
   requiresHostKeyVerification,
   supportsSavedCredential,
-} from "../utils/connectionProtocols";
-import { createLogger } from "../utils/logger";
+} from "../utils/connectionProtocols.ts";
+import { createLogger } from "../utils/logger.ts";
 import ConnectionProtocolPicker from "./connection-dialog/ConnectionProtocolPicker.vue";
 import ConnectionSessionOptions from "./connection-dialog/ConnectionSessionOptions.vue";
-import { validateJumpHosts } from "./connection-dialog/jumpHosts.js";
+import { validateJumpHosts } from "./connection-dialog/jumpHosts.ts";
 import JumpHostEditorDialog from "./connection-dialog/JumpHostEditorDialog.vue";
 import RdpConnectionFields from "./connection-dialog/RdpConnectionFields.vue";
 import SerialConnectionFields from "./connection-dialog/SerialConnectionFields.vue";
@@ -42,14 +44,33 @@ import {
   buildConnectionProfile,
   createProtocolDraft,
   resetProtocolDrafts,
-} from "./connection-dialog/connectionDialogModel";
+  toConnectionProtocol,
+} from "./connection-dialog/connectionDialogModel.ts";
+import type {
+  ConnectionDialogForm,
+  ConnectionFieldErrors,
+  ConnectionProtocolDrafts,
+  ConnectionProfileInput,
+  ConnectionProtocol,
+} from "./connection-dialog/connectionDialogModel.ts";
 
-const props = defineProps({
-  editConnection: { type: Object, default: null },
-  connections: { type: Array, default: () => [] },
-  open: { type: Boolean, default: undefined },
-});
-const emit = defineEmits(["save", "update:open"]);
+const props = withDefaults(
+  defineProps<{
+    editConnection?: ConnectionListItem | ConnectionProfile | null;
+    connections?: readonly ConnectionListItem[];
+    open?: boolean;
+  }>(),
+  {
+    // 显式 default 键阻止 Vue 把缺省 Boolean 强转为 false，保留非受控回退。
+    open: undefined,
+    editConnection: null,
+    connections: () => [],
+  },
+);
+const emit = defineEmits<{
+  save: [payload: { id: string }];
+  "update:open": [open: boolean];
+}>();
 const { t } = useI18n();
 const slots = useSlots();
 const logger = createLogger("frontend.connection.add_dialog");
@@ -62,13 +83,13 @@ const dialogOpen = computed({
     emit("update:open", value);
   },
 });
-const activeProtocol = ref("ssh");
+const activeProtocol = ref<ConnectionProtocol>("ssh");
 const jumpHostEditorOpen = ref(false);
 // 等编辑配置和凭证加载完成后再置 true，让表单直接以最终状态首次渲染，
 // 避免异步数据返回时从“密码”闪烁切换到“已保存凭证”。
 const dialogReady = ref(false);
-const dialogFormEl = ref(null);
-const loadedEditProfile = ref(null);
+const dialogFormEl = ref<HTMLFormElement | null>(null);
+const loadedEditProfile = ref<ConnectionProfileInput | null>(null);
 
 // 加载期仅表单区隐藏，弹窗壳先完成初始聚焦；就绪后把焦点交给主输入框，
 // 但不打断用户已聚焦的表单控件或上层弹窗内的焦点。
@@ -83,23 +104,22 @@ watch(
 let dialogLoadToken = 0;
 
 const { pickPrivateKey, keepDialogOpen: keepDialogOpenForPrivateKeyPicker } = usePrivateKeyPicker();
-const { scheduleExitTeardown, cancelExitTeardown } = useDialogExitTeardown();
 
-const protocolDrafts = reactive({
+const protocolDrafts = reactive<ConnectionProtocolDrafts>({
   ssh: createProtocolDraft("ssh"),
   telnet: createProtocolDraft("telnet"),
   serial: createProtocolDraft("serial"),
   vnc: createProtocolDraft("vnc"),
   rdp: createProtocolDraft("rdp"),
 });
-const fieldErrors = reactive({
+const fieldErrors = reactive<Record<ConnectionProtocol, ConnectionFieldErrors>>({
   ssh: {},
   telnet: {},
   serial: {},
   vnc: {},
   rdp: {},
 });
-const sessionOptionsOpen = reactive({
+const sessionOptionsOpen = reactive<Record<ConnectionProtocol, boolean>>({
   ssh: false,
   telnet: false,
   serial: false,
@@ -107,9 +127,9 @@ const sessionOptionsOpen = reactive({
   rdp: false,
 });
 
-const detectedSerialPorts = ref([]);
+const detectedSerialPorts = ref<SerialPortInfo[]>([]);
 const serialPortsLoading = ref(false);
-const credentials = ref([]);
+const credentials = ref<Credential[]>([]);
 
 const activeForm = computed(() => protocolDrafts[activeProtocol.value]);
 const activeErrors = computed(() => fieldErrors[activeProtocol.value]);
@@ -157,7 +177,7 @@ const flowControlOptions = computed(() => [
   { label: t("connectionDialog.serialFlowControl.hardware"), value: "hardware" },
 ]);
 
-function credentialsForProtocol(protocol) {
+function credentialsForProtocol(protocol: string) {
   if (!supportsSavedCredential(protocol)) return [];
   if (requiresPasswordCredential(protocol)) {
     return credentials.value.filter((credential) => credential.credType === "password");
@@ -178,38 +198,35 @@ watch(
   dialogOpen,
   (value) => {
     if (value) {
-      cancelExitTeardown();
       void initializeDialog();
     } else {
       dialogLoadToken += 1;
       jumpHostEditorOpen.value = false;
       serialPortsLoading.value = false;
-      // 退出动画结束后再收起表单：立即把 dialogReady 置 false 会让弹壳在
-      // 消失途中从完整表单换成空白占位，高度骤降。
-      scheduleExitTeardown(() => {
-        dialogReady.value = false;
-      });
+      // DialogContent 的 ModalBody 在退场期间冻结已渲染的正文，不再执行 slot；
+      // 立即收起加载态不会改动退场画面，重开加载也统一走 initializeDialog 的重置。
+      dialogReady.value = false;
     }
   },
   { immediate: true },
 );
 
-function isCurrentDialogLoad(token) {
+function isCurrentDialogLoad(token: number) {
   return dialogOpen.value && token === dialogLoadToken;
 }
 
 function resetSessionOptionsState() {
   CONNECTION_PROTOCOLS.forEach((protocol) => {
-    sessionOptionsOpen[protocol] = false;
+    sessionOptionsOpen[toConnectionProtocol(protocol)] = false;
   });
 }
 
-function clearErrors(protocol = activeProtocol.value) {
+function clearErrors(protocol: ConnectionProtocol = activeProtocol.value) {
   Object.keys(fieldErrors[protocol]).forEach((key) => delete fieldErrors[protocol][key]);
 }
 
 function clearAllErrors() {
-  CONNECTION_PROTOCOLS.forEach((protocol) => clearErrors(protocol));
+  CONNECTION_PROTOCOLS.forEach((protocol) => clearErrors(toConnectionProtocol(protocol)));
 }
 
 async function initializeDialog() {
@@ -221,8 +238,8 @@ async function initializeDialog() {
   serialPortsLoading.value = false;
   loadedEditProfile.value = null;
 
-  let fullProfile = props.editConnection;
-  let loadError = null;
+  let fullProfile: ConnectionProfileInput | null = props.editConnection;
+  let loadError: string | null = null;
   try {
     if (props.editConnection?.id) {
       fullProfile = (await getConnection(props.editConnection.id)) ?? props.editConnection;
@@ -233,7 +250,7 @@ async function initializeDialog() {
 
   if (!isCurrentDialogLoad(token)) return;
   loadedEditProfile.value = fullProfile ?? null;
-  activeProtocol.value = resetProtocolDrafts(protocolDrafts, fullProfile);
+  activeProtocol.value = resetProtocolDrafts(protocolDrafts, fullProfile ?? null);
   clearAllErrors();
   if (loadError) {
     fieldErrors[activeProtocol.value].name = loadError;
@@ -247,7 +264,7 @@ async function initializeDialog() {
       if (!isEdit.value) {
         for (const protocol of CONNECTION_PROTOCOLS) {
           const credential = credentialsForProtocol(protocol)[0];
-          if (credential) applyCredential(protocol, credential);
+          if (credential) applyCredential(toConnectionProtocol(protocol), credential);
         }
       }
     } catch (error) {
@@ -261,11 +278,12 @@ async function initializeDialog() {
   if (isCurrentDialogLoad(token)) dialogReady.value = true;
 }
 
-function selectProtocol(protocol) {
-  if (isEdit.value || protocol === activeProtocol.value) return;
-  activeProtocol.value = protocol;
-  if (isSerialProtocol(protocol)) {
-    void loadSerialPortsForProtocol(protocol, dialogLoadToken);
+function selectProtocol(protocol: string) {
+  const nextProtocol = toConnectionProtocol(protocol);
+  if (isEdit.value || nextProtocol === activeProtocol.value) return;
+  activeProtocol.value = nextProtocol;
+  if (isSerialProtocol(nextProtocol)) {
+    void loadSerialPortsForProtocol(nextProtocol, dialogLoadToken);
   } else {
     detectedSerialPorts.value = [];
     serialPortsLoading.value = false;
@@ -275,7 +293,7 @@ function selectProtocol(protocol) {
 function validateConnection(commitErrors = true) {
   const protocol = activeProtocol.value;
   const form = protocolDrafts[protocol];
-  const nextErrors = {};
+  const nextErrors: ConnectionFieldErrors = {};
   const name = form.name.trim();
   const host = form.host?.trim?.() ?? "";
   const user = form.user?.trim?.() ?? "";
@@ -345,12 +363,15 @@ function validateConnection(commitErrors = true) {
   return nextErrors;
 }
 
-function clearFieldError(field) {
+function clearFieldError(field: keyof ConnectionDialogForm) {
   delete activeErrors.value[field];
 }
 
-function updateActiveField(field, value) {
-  activeForm.value[field] = value;
+function updateActiveField(
+  field: keyof ConnectionDialogForm,
+  value: ConnectionDialogForm[keyof ConnectionDialogForm],
+) {
+  Object.assign(activeForm.value, { [field]: value });
 }
 
 function normalizePort() {
@@ -365,13 +386,13 @@ function onPortInput() {
   clearFieldError("port");
 }
 
-function applyCredential(protocol, credential) {
+function applyCredential(protocol: ConnectionProtocol, credential: Credential) {
   const form = protocolDrafts[protocol];
   form.savedCredentialId = credential.id;
-  form.authMethod = credential.credType;
+  form.authMethod = credential.credType || "password";
 }
 
-function onCredentialSelect(credentialId) {
+function onCredentialSelect(credentialId: string) {
   const credential = filteredCredentials.value.find((item) => item.id === credentialId);
   if (!credential) return;
   applyCredential(activeProtocol.value, credential);
@@ -380,7 +401,7 @@ function onCredentialSelect(credentialId) {
   clearFieldError("user");
 }
 
-function onAuthMethodChange(method) {
+function onAuthMethodChange(method: string) {
   const form = activeForm.value;
   const methodChanged = form.authMethod !== method;
   if (!methodChanged && !form.savedCredentialId) return;
@@ -410,13 +431,13 @@ async function loadSerialPorts() {
   return loadSerialPortsForProtocol("serial", dialogLoadToken);
 }
 
-async function loadSerialPortsForProtocol(protocol, token) {
+async function loadSerialPortsForProtocol(protocol: string, token: number) {
   if (!isSerialProtocol(protocol)) return;
   serialPortsLoading.value = true;
   try {
-    let ports = await listSerialPorts();
+    const result = await listSerialPorts();
+    let ports: SerialPortInfo[] = Array.isArray(result) ? result : [];
     if (!isCurrentDialogLoad(token) || activeProtocol.value !== protocol) return;
-    ports = Array.isArray(ports) ? ports : [];
     const serialPort = protocolDrafts.serial.serialPort;
     if (serialPort !== "auto" && !ports.some((port) => port.name === serialPort)) {
       ports = [{ name: serialPort, label: serialPort, kind: "saved" }, ...ports];
@@ -458,7 +479,13 @@ async function saveConnection() {
     if (props.editConnection?.id) {
       await updateConnectionProfile(id, profile);
     } else {
-      savedId = await createConnection(profile);
+      const created: unknown = await createConnection(profile);
+      savedId =
+        typeof created === "string"
+          ? created
+          : created && typeof created === "object" && "id" in created
+            ? String(created.id)
+            : id;
     }
     emit("save", { id: savedId });
     clearAllErrors();
@@ -536,7 +563,7 @@ async function saveConnection() {
             :form="activeForm"
             :errors="activeErrors"
             :filtered-credentials="filteredCredentials"
-            :jump-host-error="activeErrors.jumpHosts"
+            :jump-host-error="activeErrors.jumpHosts || ''"
             @auth-method-change="onAuthMethodChange"
             @clear-field="clearFieldError"
             @credential-select="onCredentialSelect"

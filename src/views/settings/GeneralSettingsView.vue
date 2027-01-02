@@ -1,25 +1,25 @@
-<script setup>
-import { useSettingsRestart } from "../../composables/useSettingsRestart";
+<script setup lang="ts">
+import { useSettingsRestart } from "../../composables/useSettingsRestart.ts";
 import ConfirmDialog from "../../components/ConfirmDialog.vue";
-import { migrateData } from "../../services/preferences";
+import { migrateData } from "../../services/preferences.ts";
 
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Bug, DatabaseZap, Languages, ScrollText } from "@lucide/vue";
 import { storeToRefs } from "pinia";
 import { ToggleGroupItem, ToggleGroupRoot } from "reka-ui";
-import { useWorkspaceStore } from "../../stores/workspaceStore";
-import { useScriptsStore } from "../../stores/scriptsStore";
-import { languageOptions } from "../../i18n";
-import { getLogLevel, setLogLevel } from "../../services/logging";
-import { openDevTools } from "../../services/system";
-import { useToasts } from "../../composables/useToasts";
+import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
+import { useScriptsStore } from "../../stores/scriptsStore.ts";
+import { languageOptions } from "../../i18n/index.ts";
+import { getLogLevel, setLogLevel } from "../../services/logging.ts";
+import { openDevTools } from "../../services/system.ts";
+import { useToasts } from "../../composables/useToasts.ts";
 // 本组件独立渲染，需单独引入该样式。
 import "../../styles/settings-tab-switcher.scss";
 import UiSelect from "../../components/UiSelect.vue";
 import UiSwitch from "../../components/UiSwitch.vue";
 import LogViewerDialog from "../../components/LogViewerDialog.vue";
-import { createLogger } from "../../utils/logger";
+import { createLogger } from "../../utils/logger.ts";
 
 const { t } = useI18n();
 const workspace = useWorkspaceStore();
@@ -29,7 +29,7 @@ const { updateIntervalHours } = storeToRefs(scriptsStore);
 const logLevel = ref("info");
 const logLevelBusy = ref(true);
 const logViewerOpen = ref(false);
-const proxyPortInput = ref(String(proxyConfig.value.port || 3128));
+const proxyPortInput = ref<number | "">(proxyConfig.value.port || 3128);
 const savingProxyPort = ref(false);
 const proxyPortDirty = ref(false);
 const logger = createLogger("frontend.settings.general");
@@ -52,8 +52,10 @@ const scriptUpdateIntervalOptions = computed(() => [
 
 if (!scriptsStore.loaded) void scriptsStore.loadScripts();
 
-function updateScriptInterval(hours) {
-  if (hours != null && hours !== updateIntervalHours.value) void scriptsStore.setUpdateInterval(hours);
+function updateScriptInterval(hours: unknown) {
+  if (typeof hours === "number" && hours !== updateIntervalHours.value) {
+    void scriptsStore.setUpdateInterval(hours);
+  }
 }
 
 getLogLevel()
@@ -65,8 +67,8 @@ getLogLevel()
     logLevelBusy.value = false;
   });
 
-async function updateLogLevel(value) {
-  if (logLevelBusy.value || value === logLevel.value) return;
+async function updateLogLevel(value: unknown) {
+  if (typeof value !== "string" || logLevelBusy.value || value === logLevel.value) return;
   logLevelBusy.value = true;
   try {
     logLevel.value = await setLogLevel(value);
@@ -81,7 +83,7 @@ watch(
   () => proxyConfig.value.port,
   (port) => {
     if (!savingProxyPort.value && !proxyPortDirty.value) {
-      proxyPortInput.value = String(port || 3128);
+      proxyPortInput.value = port || 3128;
     }
   },
 );
@@ -90,7 +92,7 @@ async function commitProxyPort() {
   if (!proxyPortDirty.value || savingProxyPort.value) return;
   const nextPort = Number(proxyPortInput.value);
   if (!Number.isInteger(nextPort) || nextPort < 1 || nextPort > 65535) {
-    proxyPortInput.value = String(proxyConfig.value.port || 3128);
+    proxyPortInput.value = proxyConfig.value.port || 3128;
     proxyPortDirty.value = false;
     showToast({
       type: "error",
@@ -113,7 +115,7 @@ async function commitProxyPort() {
     });
   } catch (error) {
     logger.error("proxy.port.update.failed", error);
-    proxyPortInput.value = String(proxyConfig.value.port || 3128);
+    proxyPortInput.value = proxyConfig.value.port || 3128;
     proxyPortDirty.value = false;
     showToast({
       type: "error",

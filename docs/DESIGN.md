@@ -13,7 +13,7 @@ Vue 组件处理交互 → Pinia store / composable 管理状态 → `src/servic
 | 新增会话选项开关 | 存储模型、工作区双向映射、前端白名单、连接弹窗、侧边栏实时能力通道（链路详见 `AGENTS.md`） |
 | 终端渲染与输出 | 当前视口、输出分片与队列、WebGL 上下文恢复与 DOM 回退 |
 | 文件预览 | 内容嗅探（魔数优先于扩展名）、大小限制、读取取消、关闭后的资源释放 |
-| 构建与体积 | `vite.config.js`、离线 PDF 资源插件 `tooling/vite/pdfjs.js` |
+| 构建与体积 | `vite.config.ts`、离线 PDF 资源插件 `tooling/vite/pdfjs.ts` |
 
 生产构建用 Oxc 压缩 JS、Lightning CSS 压缩样式；大型预览引擎从功能入口动态 `import()`。Rust release profile 开启 `opt-level = "z"`、`lto = true`、`codegen-units = 1`、`strip = true`。对比产物体积时分开统计首屏同步模块与按需 chunk。
 
@@ -33,10 +33,17 @@ Vue 组件处理交互 → Pinia store / composable 管理状态 → `src/servic
 deep-link 支持 `ssh://` 与 `telnet://`（scheme 大小写不敏感）。
 
 - **统一 pending 队列**：后端所有来源的 URL 一律先推入 `app.rs` 的 `PENDING_DEEP_LINKS` 队列，再 emit `"deep-link://pending"` 作为催拉通知（通知无负载，避免 listener 注册前直发事件丢 URL）。
-- **前端消费**：`src/composables/useDeepLinkHandler.js` 同时监听 `onOpenUrl`、监听 `"deep-link://pending"` 并调 `deep_link_pending_drain` 串行多轮拉取，启动时另读 `getCurrent()`。URL 经 `terminal_resolve_uri` 解析为临时连接对象，连接与跳转留在工作区层。
+- **前端消费**：`src/composables/useDeepLinkHandler.ts` 同时监听 `onOpenUrl`、监听 `"deep-link://pending"` 并调 `deep_link_pending_drain` 串行多轮拉取，启动时另读 `getCurrent()`。URL 经 `terminal_resolve_uri` 解析为临时连接对象，连接与跳转留在工作区层。
 - **非 Windows 单实例**：注册 `tauri-plugin-single-instance`（不开 `deep-link` feature），插件回调把 argv 中受支持的 URL 入 pending 队列并恢复主窗口。
 - **redb 文件锁前置拦截**：`Store::open` 在 Tauri 插件 setup 之前执行；若返回 `AlreadyOpen`，当前进程直接按第二实例处理——Windows 走 `handle_second_instance`，非 Windows 走 `forward_to_running_instance`（Linux 经 D-Bus/zbus 按插件协议转发给首实例）——随后 `process::exit(0)`。
 - **Windows 自有单实例与转发**：命名 mutex `Global\com.liushicong.xterm.single_instance` 判重；主窗口 HWND 注册私有 Win32 property `com.liushicong.xterm.single_instance.main_hwnd` 供 `EnumWindows` 精确定位（禁止用窗口标题、进程名或模糊 class 名查找）。二次启动参数经 `WM_COPYDATA` 发送给首实例，由 `install_deeplink_subclass` 接收后入 pending 队列。
+
+## 前端类型与状态基础设施约束
+
+- **TypeScript 基线**：`src/` 全部为 `.ts` 或 `<script setup lang="ts">`，`pnpm typecheck` 在 `strict` 下检查源码与全部 SFC 模板。纯类型导入必须 `import type`，相对导入显式带 `.ts`（或 `.vue`）后缀；仅用可擦除 TS 语法（无 `enum`/`namespace`/参数属性），使 Node 24 无需构建步骤即可直接运行 `.test.ts`。组件 props/emits 用类型化声明，模板里不写未收窄的 `$event.target.*`（用具名 script handler 收窄 `currentTarget`）。
+- **会话与 profile 一致性**：会话成员与标签顺序唯一数据源是 `sessionInstances` Map（Map 迭代顺序即标签顺序，标签重排直接重排 Map）；`sessionRegistry` 只负责运行期字段与后端 id/openRequest 路由索引，组件通过 store action 而非裸 registry 写运行期状态。连接 profile 的读改写全部走 `connectionProfileWriter` 按连接 id 串行队列（含目录乐观补丁与失败回滚重放），侧边栏与凭证流共用一条写通道。
+- **IPC / 事件底座**：泛型 `invokeIpc` + `createServiceRunner` 统一日志 scope、脱敏摘要与级别；读请求单飞/缓存只用 `singleFlight.ts` 的显式策略（写操作从不自动去重）。Tauri 原生事件订阅走 `services/nativeEvents.ts` 的同步 disposer / disposer group，统一处理“退订发生在 `listen` Promise 完成之前”的竞态；终端事件只有一条 `terminal-event` 原生监听，内部按 topic Map 分发。
+- **壳层与复合 UI 复用**：`AppShell` 将 `useWorkspaceShellController` 结果 provide 到 `workspaceShellContext`，路由帧 inject 消费，消除跨层纯转发 props。远程桌面面板（VNC/RDP）共享工具栏与状态浮层组件及 `remote-desktop.scss`，连接/前台守卫、滚轮累计、剪贴板写入与异常断开标记统一在 `useRemoteDesktopPane` 实现；三个认证质询弹窗共享 `AuthPromptDialogShell` 骨架与禁止外部关闭、模态栈回焦规则。
 
 ## 核心子系统设计
 
@@ -44,7 +51,7 @@ deep-link 支持 `ssh://` 与 `telnet://`（scheme 大小写不敏感）。
 
 - 偏好（字体、字号、行高、内边距、光标、滚动）来自设置；终端 addon 集中在 `src/utils/terminal/addons/`：输出、尺寸同步、搜索、剪贴板（OSC 52）、桌面通知（OSC 9/777）、超链接、Unicode 11、连字、进度序列、关键字高亮、脚本桥接、trzsz 等默认加载；WebGL 渲染器独立开关（软件光栅与上下文丢失回退策略见 `AGENTS.md`）。
 - **会话归属不变量**：每次 activation 绑定固定的 channel lease 与 generation；异步回调、写入队列与防抖 resize 必须绑定创建时的 session/channel/generation，拒绝跨会话同步。资源释放顺序：停止新输入 → 排空最后输出 → 解除订阅 → 清理本地状态。
-- **内存与渲染预算**：工作区只保留当前活跃终端实例，切换会话从输出快照恢复；后台标签页约 30s 后挂起输出通道（`backgroundSessionSuspender.js`），回前台恢复。输出按大批次分片写入 xterm.js，降低高吞吐下的 WebView 刷新频率。
+- **内存与渲染预算**：工作区只保留当前活跃终端实例，切换会话从输出快照恢复；后台标签页约 30s 后挂起输出通道（`backgroundSessionSuspender.ts`），回前台恢复。输出按大批次分片写入 xterm.js，降低高吞吐下的 WebView 刷新频率。
 - 尺寸变化同步到 Rust 会话；连接失败写入终端并给 Toast/状态提示，不只打控制台。
 
 ### 关键字高亮
@@ -83,14 +90,14 @@ deep-link 支持 `ssh://` 与 `telnet://`（scheme 大小写不敏感）。
 - 样式入口与分层：
   - `src/styles.scss`：全局样式入口（`@use` 引入 `src/styles/tokens.scss`、`base.scss`、`_mixins.scss`，并引入 `styles/` 下各功能 SCSS）。
   - Token 只在 `src/styles/tokens.scss` 维护：`--bg-*`、`--text-*`、`--border`/`--border-light`、`--accent*`、`--success`/`--warning`/`--danger`/`--info`（含 `*-bg` 变体）、`--radius-*`、`--shadow-*`、`--ease-default` 等。
-  - `uno.config.js`：token 映射与 `ui-*` 原语 shortcut（如 `ui-button`、`ui-button-primary`、`ui-button-secondary`、`ui-input`、`ui-fill-inline`），以及同功能内复用的 feature shortcut。
+  - `uno.config.ts`：token 映射与 `ui-*` 原语 shortcut（如 `ui-button`、`ui-button-primary`、`ui-button-secondary`、`ui-input`、`ui-fill-inline`），以及同功能内复用的 feature shortcut。
   - 全局基础层：`@unocss/reset/tailwind.css` 与 `@xterm/xterm/css/xterm.css`。
 - 样式决策顺序：现有 token → 现有 `ui-*` 原语 → 多处重复时提升为 shortcut → 仅伪元素、第三方覆盖或原子类无法表达时才写局部 `<style>` / SCSS。单页一次性结构不新增全局 class。
 
 字号体系（全局唯一标尺，根字号 `--ui-font-size` 默认 14px）：
 
 - `--font-size-*` 一律用 `rem` 锚定根字号，跟随「外观 → 界面字号」缩放，不受父容器字号影响（禁用 `em` 型 token，防止嵌套引用复利缩小）。
-- UI 文本的字号只能用 `--font-size-*` token 或模板/shortcut 中的 `text-xs`–`text-xl` 语义类（`uno.config.js` shortcuts 定义，仅输出 `font-size`、不带 `line-height`）：
+- UI 文本的字号只能用 `--font-size-*` token 或模板/shortcut 中的 `text-xs`–`text-xl` 语义类（`uno.config.ts` shortcuts 定义，仅输出 `font-size`、不带 `line-height`）：
 
   | Token / 类名后缀 | 值 | @14px | 用途 |
   | --- | --- | --- | --- |
@@ -101,25 +108,25 @@ deep-link 支持 `ssh://` 与 `telnet://`（scheme 大小写不敏感）。
   | `lg` | `1rem` | 14px | 区块标题、强调正文 |
   | `xl` | `1.0714rem` | 15px | 对话框标题、页面大标题 |
 
-- UI 层禁止裸 `em`（如 `0.8214em`）和 `text-[...em]` 任意值。仅允许例外：富文本/Markdown 文档流内部相对正文的比例（`markdownPreview.scss` 的标题/表格/正文 `code`、`ReleaseNotes.vue` 与富文本弹窗内 `code`）、CodeMirror 编辑器专属字号、启动兜底 `fatalErrorOverlay.js` 固定 px、受行高变量约束的 `PreviewGrid` 单元格。
+- UI 层禁止裸 `em`（如 `0.8214em`）和 `text-[...em]` 任意值。仅允许例外：富文本/Markdown 文档流内部相对正文的比例（`markdownPreview.scss` 的标题/表格/正文 `code`、`ReleaseNotes.vue` 与富文本弹窗内 `code`）、CodeMirror 编辑器专属字号、启动兜底 `fatalErrorOverlay.ts` 固定 px、受行高变量约束的 `PreviewGrid` 单元格。
 - 级联顺序：严格使用声明的层序 `@layer reset, tokens, base, utilities, components, overlays`（声明见 `src/styles.scss`）。
-- 主题：`:root[data-theme="dark"]` / `:root[data-theme="light"]` 属性选择器切换 token，色值用 `oklch()`；主题与外观不依赖 `@media (prefers-color-scheme)` 分支。所有换肤入口（标题栏、设置切换、`auto` 跟随系统）统一经 `useAppPreferences` 调用 `services/themeTransition.js` 串行过渡执行器应用：换肤期间用 `theme-switching` 类同步禁用元素颜色过渡并在换肤后移除；View Transition 动画在 Linux WebKitGTK 用纯 `opacity` 淡入（`--theme-fade-duration`），其他引擎用径向 `clip-path`（`--theme-transition-duration`）。
+- 主题：`:root[data-theme="dark"]` / `:root[data-theme="light"]` 属性选择器切换 token，色值用 `oklch()`；主题与外观不依赖 `@media (prefers-color-scheme)` 分支。所有换肤入口（标题栏、设置切换、`auto` 跟随系统）统一经 `useAppPreferences` 调用 `services/themeTransition.ts` 串行过渡执行器应用：换肤期间用 `theme-switching` 类同步禁用元素颜色过渡并在换肤后移除；View Transition 动画在 Linux WebKitGTK 用纯 `opacity` 淡入（`--theme-fade-duration`），其他引擎用径向 `clip-path`（`--theme-transition-duration`）。
 - 最小窗口基准：`tauri.conf.json` 窗口 `minWidth: 960`、`minHeight: 600`（初始 1180×720）；全局最小画布用 `--viewport-min-inline` / `--viewport-min-block`。填充容器宽度用 logical size shortcut（如 `ui-fill-inline`），不用百分比宽度工具类或内联百分比宽度。
 - 适配手段：优先 Flex/Grid、`clamp()`、Container Queries、Anchor Positioning（带回退）与 View Transitions；布局分支用 Container Queries，不新增 `@media` 布局断点。
 - 组件与交互：按钮用 lucide 图标 + `ui-button-*`（图标继承当前文本色，图标按钮给 `aria-label`）；输入复用 `ui-input`、`UiSelect.vue`；表单/连接配置/host-key 确认用弹窗，短反馈用 Toast；卡片不套大卡片；焦点态保留 `--accent-glow`。原生元素不写 `title` 属性（用 `AppTooltip`）。
-- 弹窗焦点：所有 Dialog/AlertDialog 统一经 `ModalPortal` + `ModalContent.js`（`DialogContent`/`AlertDialogContent`）接入 `modalStack`。初始主输入用 `data-autofocus`（由 `ModalContent` 在 open-auto-focus 同步处理），关闭/回父窗的焦点交接只由 `composables/modalStack.js` 在 `active` 的 post-flush 监听里执行一次，弹窗自身和业务代码不再加 `setTimeout`/延迟回焦。IME 组合态 Esc 由 `ModalContent` 统一拦截。会话键盘输入面（xterm、RDP、VNC）统一用 `useSessionInputFocus` 绑定 `services/sessionFocusController.js`（统一状态机判定）并注册到 `sessionFocusRegistry`、标 `data-session-input`（显式操作默认聚焦，自动恢复传 `{ force: false }` 不抢可见控件）；全局/SFTP 快捷键经 `isAppShortcutAllowed` 避开模态、菜单、文本输入与已消费事件。
+- 弹窗焦点：所有 Dialog/AlertDialog 统一经 `ModalPortal` + `ModalContent.ts`（`DialogContent`/`AlertDialogContent`）接入 `modalStack`。初始主输入用 `data-autofocus`（由 `ModalContent` 在 open-auto-focus 同步处理），关闭/回父窗的焦点交接只由 `composables/modalStack.ts` 在 `active` 的 post-flush 监听里执行一次，弹窗自身和业务代码不再加 `setTimeout`/延迟回焦。IME 组合态 Esc 由 `ModalContent` 统一拦截。会话键盘输入面（xterm、RDP、VNC）统一用 `useSessionInputFocus` 绑定 `services/sessionFocusController.ts`（统一状态机判定）并按会话 id 注册到 `sessionFocusRegistry`（内部为 `Map<sessionId, registration>`，同会话后注册覆盖旧槽位）、标 `data-session-input`（显式操作默认聚焦，自动恢复传 `{ force: false }` 不抢可见控件）；全局/SFTP 快捷键经 `isAppShortcutAllowed` 避开模态、菜单、文本输入与已消费事件。
 
 ## 动效与国际化
 
-- 应用动效统一经 `src/utils/motion/index.js`：DOM 补间用 WAAPI（`element.animate()`），循环与状态切换用 CSS keyframes/transition，路由/主题/侧栏切换用 View Transition API；不引入 GSAP 等动画库。
+- 应用动效统一经 `src/utils/motion/index.ts`：DOM 补间用 WAAPI（`element.animate()`），循环与状态切换用 CSS keyframes/transition，路由/主题/侧栏切换用 View Transition API；不引入 GSAP 等动画库。
 - 时长与缓动只读 token（`tokens.scss`）：`--motion-duration-quick`（70ms）、`--motion-duration-base`（110ms）、`--motion-duration-slow`（180ms）、`--motion-duration-spin`（800ms）、`--motion-ease`、`--motion-ease-exit`；旋转共享 `motion-spin` keyframes。sortablejs 拖拽参数经 `getSortableMotion()` 读同一来源。
 - 终端输入、输出、滚动、尺寸同步与 xterm 渲染链路禁止接入应用级动效。动效须跟随 `prefers-reduced-motion`（CSS 媒体查询 + JS `motionEnabled()`）。
-- i18n 文案在 `src/i18n/locales/zh-CN.js` 与 `en-US.js`：新增用户可见文案必须双语同步（语义以中文为准），模板不写死中文字符串。
+- i18n 文案在 `src/i18n/locales/zh-CN.ts` 与 `en-US.ts`：新增用户可见文案必须双语同步（语义以中文为准），模板不写死中文字符串。
 
 ## 修改前检查清单
 
 1. 复用了现有 token、`ui-*` 原语、组件与 composable？
 2. 同时验证浅色与深色主题、960×600 最小窗口布局？
-3. 新文案同步了 `zh-CN.js` 与 `en-US.js`？
+3. 新文案同步了 `zh-CN.ts` 与 `en-US.ts`？
 4. 涉及 Tauri 命令、capability、文件系统、凭证或网络权限时同步了注册与最小权限配置？
 5. 跑过对应的 `pnpm build`、`pnpm test`、`cargo check`？界面/窗口/SFTP/终端/权限改动用 `pnpm tauri` 手动验证？

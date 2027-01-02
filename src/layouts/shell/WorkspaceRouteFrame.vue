@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 import { computed, nextTick } from "vue";
 import { RouterView, useRoute } from "vue-router";
 import { storeToRefs } from "pinia";
@@ -6,23 +6,24 @@ import { SplitterGroup, SplitterPanel, SplitterResizeHandle } from "reka-ui";
 import { useI18n } from "vue-i18n";
 import WorkspaceSidebar from "../../components/WorkspaceSidebar.vue";
 import WorkspaceTabbar from "../../components/WorkspaceTabbar.vue";
-import { useWorkspaceStore } from "../../stores/workspaceStore";
-import { focusSessionInputSurface } from "../../services/sessionFocusRegistry.js";
+import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
+import { focusSessionInputSurface } from "../../services/sessionFocusRegistry.ts";
+import { useWorkspaceShellContext } from "../../composables/workspaceShellContext.ts";
 import {
   WORKSPACE_SIDEBAR_MAX_WIDTH,
   WORKSPACE_SIDEBAR_MIN_WIDTH,
-} from "../../utils/workspaceSidebar";
+} from "../../utils/workspaceSidebar.ts";
 
-const props = defineProps({
-  handleWorkspaceSplitLayout: { type: Function, default: () => {} },
-  handleWorkspaceTabbarAction: { type: Function, default: () => {} },
-  onConnectionCreated: { type: Function, default: () => {} },
-  onConnectTo: { type: Function, default: () => {} },
-  rightSidebarOpen: { type: Boolean, default: false },
-  rightSidebarView: { type: String, default: null },
-  rightSidebarWidth: { type: Number, required: true },
-  tabbarSideButtons: { type: Array, default: () => [] },
-});
+const {
+  handleWorkspaceSplitLayout,
+  handleWorkspaceTabbarAction,
+  onConnectionCreated,
+  onConnectTo,
+  rightSidebarOpen,
+  rightSidebarView,
+  rightSidebarWidth,
+  tabbarSideButtons,
+} = useWorkspaceShellContext();
 
 const { t } = useI18n();
 const route = useRoute();
@@ -40,9 +41,13 @@ const {
 
 const isWorkspace = computed(() => route.name === "workspace");
 const isShellWorkspace = computed(() => isWorkspace.value && activeTab.value === "shell");
-const showRightSidebar = computed(() => isShellWorkspace.value && props.rightSidebarOpen);
+const showRightSidebar = computed(() => isShellWorkspace.value && rightSidebarOpen.value);
+const sidebarActiveConnection = computed(() => activeConnectionInfo.value ?? undefined);
+const sidebarRuntimeMetrics = computed(() =>
+  rightSidebarView.value === "performance" ? (activeRuntimeMetrics.value ?? undefined) : undefined,
+);
 
-function selectSession(id) {
+function selectSession(id: string) {
   workspace.selectConnection(id);
   // 标签阻止了 mousedown 默认聚焦；点击标签是显式切换会话意图，DOM 提交后把焦点交给目标输入面。
   if (isShellWorkspace.value) {
@@ -112,10 +117,10 @@ function selectSession(id) {
     >
       <aside class="app-right-sidebar-shell">
         <WorkspaceSidebar
-          :active-connection="activeConnectionInfo"
+          :active-connection="sidebarActiveConnection"
           :active-connection-state="activeConnectionState"
-          :active-view="rightSidebarView"
-          :runtime-metrics="rightSidebarView === 'performance' ? activeRuntimeMetrics : null"
+          :active-view="rightSidebarView ?? undefined"
+          :runtime-metrics="sidebarRuntimeMetrics"
           :working-directory="activeRemoteWorkingDirectory"
         />
       </aside>

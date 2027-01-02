@@ -1,15 +1,29 @@
-<script setup>
+<script setup lang="ts">
 import { computed } from "vue";
+import type { Component } from "vue";
 import { AppWindow, Cable, Globe2, Monitor, Server } from "@lucide/vue";
-import { normalizeConnectionProtocol } from "../utils/connectionProtocols";
+import { normalizeConnectionProtocol } from "../utils/connectionProtocols.ts";
 
-const props = defineProps({
-  protocol: { type: String, default: "ssh" },
-  size: { type: Number, default: 18 },
-  strokeWidth: { type: Number, default: 1.8 },
-});
+const props = withDefaults(
+  defineProps<{
+    protocol?: string;
+    size?: number;
+    strokeWidth?: number;
+  }>(),
+  {
+    protocol: "ssh",
+    size: 18,
+    strokeWidth: 1.8,
+  },
+);
 
-const icons = { ssh: Server, serial: Cable, telnet: Globe2, vnc: Monitor, rdp: AppWindow };
+const icons: Record<string, Component> = {
+  ssh: Server,
+  serial: Cable,
+  telnet: Globe2,
+  vnc: Monitor,
+  rdp: AppWindow,
+};
 const normalizedProtocol = computed(() => normalizeConnectionProtocol(props.protocol));
 </script>
 

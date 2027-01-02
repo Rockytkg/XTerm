@@ -1,16 +1,29 @@
-<script setup>
+<script setup lang="ts">
+import type { Component, Ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { ToastClose, ToastDescription, ToastRoot, ToastTitle, ToastViewport } from "reka-ui";
 import { AlertTriangle, CheckCircle2, CircleX, Info, LoaderCircle, X } from "@lucide/vue";
-import { useToasts } from "../composables/useToasts";
+import { useToasts } from "../composables/useToasts.ts";
 import ScriptRunControls from "./ScriptRunControls.vue";
 import "../styles/toast.scss";
 
+type ToastType = "error" | "info" | "loading" | "success" | "warning";
+
+interface ToastViewItem {
+  id: string;
+  open: boolean;
+  type: ToastType;
+  title?: string;
+  message?: string;
+  run?: Record<string, unknown> | null;
+}
+
 const { t } = useI18n();
 const { setPaused, dismissToast, toasts } = useToasts();
+const toastItems = toasts as unknown as Ref<ToastViewItem[]>;
 
 // 与 ConfirmDialog 的 tone 语义对齐：三角感叹号归 warning，error 用 CircleX 区分。
-const icons = {
+const icons: Record<ToastType, Component> = {
   error: CircleX,
   info: Info,
   loading: LoaderCircle,
@@ -19,8 +32,12 @@ const icons = {
 };
 
 // Reka Toast 的 type 只接受 foreground/background，且非法值会直接抛错。
-function rekaToastType(type) {
+function rekaToastType(type: ToastType): "foreground" | "background" {
   return type === "error" ? "foreground" : "background";
+}
+
+function onToastOpenChange(id: string, open: boolean) {
+  if (!open) dismissToast(id);
 }
 </script>
 
@@ -30,13 +47,9 @@ function rekaToastType(type) {
     class="toast-viewport"
     :hotkey="[]"
   >
-    <!-- duration 固定 Infinity（禁用 reka 内建关闭定时器）：倒计时由 useToasts 单一持有，
-         因为 updateToast 需要在时长不变时也重新计时（如 loading→success 同默认时长），
-         库内定时器只在 duration 变化时重排，无法表达该语义；此前双计时并存还会在
-         悬停时互相矛盾（库暂停、手写照常引爆）。open 为受控属性，关闭统一经
-         update:open → dismissToast。 -->
+    <!-- duration 固定 Infinity：倒计时由 useToasts 单一持有，避免与库内定时器互相矛盾。 -->
     <ToastRoot
-      v-for="toast in toasts"
+      v-for="toast in toastItems"
       :key="toast.id"
       :open="toast.open"
       :type="rekaToastType(toast.type)"
@@ -45,11 +58,7 @@ function rekaToastType(type) {
       :duration="Infinity"
       @pause="setPaused(true)"
       @resume="setPaused(false)"
-      @update:open="
-        (value) => {
-          if (!value) dismissToast(toast.id);
-        }
-      "
+      @update:open="onToastOpenChange(toast.id, $event)"
     >
       <ScriptRunControls
         v-if="toast.run"

@@ -1,5 +1,5 @@
-<script setup>
-import { DialogContent } from "./ModalContent.js";
+<script setup lang="ts">
+import { DialogContent } from "./ModalContent.ts";
 import ModalPortal from "./ModalPortal.vue";
 import { computed, onMounted } from "vue";
 import { useI18n } from "vue-i18n";
@@ -12,12 +12,13 @@ import {
   DialogTitle,
 } from "reka-ui";
 import { FileCode, Play } from "@lucide/vue";
-import { useScriptExecution } from "../composables/useScriptExecution";
-import { useWorkspaceStore } from "../stores/workspaceStore";
-import { useScriptsStore } from "../stores/scriptsStore";
-import { closeScriptRunPicker, scriptRunPickerOpen } from "../services/scripting/scriptRunPicker";
+import { useScriptExecution } from "../composables/useScriptExecution.ts";
+import { useWorkspaceStore } from "../stores/workspaceStore.ts";
+import { useScriptsStore } from "../stores/scriptsStore.ts";
+import type { ScriptItem } from "../stores/scriptsStore.ts";
+import { closeScriptRunPicker, scriptRunPickerOpen } from "../services/scripting/scriptRunPicker.ts";
 import ScriptRunControls from "./ScriptRunControls.vue";
-import { isActiveRun, scriptRuns } from "../services/scripting/scriptRunner";
+import { isActiveRun, scriptRuns } from "../services/scripting/scriptRunner.ts";
 
 const { t } = useI18n();
 const router = useRouter();
@@ -38,11 +39,11 @@ onMounted(() => {
   if (!scriptsStore.loaded) void scriptsStore.loadScripts();
 });
 
-function onOpenChange(open) {
+function onOpenChange(open: boolean) {
   if (!open) closeScriptRunPicker();
 }
 
-function runScript(script) {
+function runScript(script: ScriptItem) {
   closeScriptRunPicker();
   void runScriptOnActiveSession(script);
 }

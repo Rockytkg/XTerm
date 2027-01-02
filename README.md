@@ -123,7 +123,7 @@ end
 
 ## 从源码运行
 
-安装 Git、Node.js 22.12+、Rust 稳定版及 [Tauri 2 平台依赖](https://v2.tauri.app/start/prerequisites/)。使用 [package.json](package.json) 中 `packageManager` 指定的 pnpm 版本，保证补丁和锁文件格式一致。
+安装 Git、Node.js 24+、Rust 稳定版及 [Tauri 2 平台依赖](https://v2.tauri.app/start/prerequisites/)。使用 [package.json](package.json) 中 `packageManager` 指定的 pnpm 版本，保证补丁和锁文件格式一致。
 
 ```sh
 git clone https://github.com/Rockytkg/XTerm.git
@@ -132,7 +132,7 @@ pnpm install --frozen-lockfile
 pnpm tauri dev
 ```
 
-`pnpm dev` 单独启动前端，原生连接和文件操作需要桌面运行环境。使用 `pnpm test` 运行前端测试，使用 `pnpm build` 检查生产构建，使用 `pnpm release` 打包当前平台。
+`pnpm dev` 单独启动前端，原生连接和文件操作需要桌面运行环境。使用 `pnpm typecheck` 做 TS 类型检查，使用 `pnpm test` 运行前端测试，使用 `pnpm build` 检查生产构建，使用 `pnpm release` 打包当前平台。
 
 维护者可查阅[设计与实现](docs/DESIGN.md)、[仓库约定](AGENTS.md)和[发布工作流](.github/workflows/build-release.yml)。
 

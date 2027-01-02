@@ -1,6 +1,6 @@
-<script setup>
+<script setup lang="ts">
 import AppTooltip from "./AppTooltip.vue";
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch, type ComponentPublicInstance } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute } from "vue-router";
 import { AlertCircle, File, Folder } from "@lucide/vue";
@@ -13,29 +13,51 @@ import "../styles/sftp.scss";
 import SftpToolbar from "./sftp/SftpToolbar.vue";
 import SftpTransferSplit from "./sftp/SftpTransferSplit.vue";
 import SftpTransferQueue from "./sftp/SftpTransferQueue.vue";
-import { useSftpBrowser } from "../composables/useSftpBrowser";
-import { createSftpSessionScope } from "../composables/sftpSessionScope";
-import { useSftpDialogStates } from "../composables/useSftpDialogStates";
-import { useSftpDragDrop } from "../composables/useSftpDragDrop";
-import { useSftpMoveDrag } from "../composables/useSftpMoveDrag";
-import { useSftpOpenFiles } from "../composables/useSftpOpenFiles";
-import { useSftpTransfers } from "../composables/useSftpTransfers";
-import { dismissContextMenu, openContextMenu } from "../services/contextMenu";
+import { useSftpBrowser } from "../composables/useSftpBrowser.ts";
+import { createSftpSessionScope } from "../composables/sftpSessionScope.ts";
+import { useSftpDialogStates } from "../composables/useSftpDialogStates.ts";
+import { useSftpDragDrop } from "../composables/useSftpDragDrop.ts";
+import { useSftpMoveDrag } from "../composables/useSftpMoveDrag.ts";
+import { useSftpOpenFiles } from "../composables/useSftpOpenFiles.ts";
+import { useSftpTransfers } from "../composables/useSftpTransfers.ts";
+import { dismissContextMenu, openContextMenu } from "../services/contextMenu.ts";
 import { writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
-import { closeSftpSession } from "../services/sftp";
-import { useWorkspaceStore } from "../stores/workspaceStore";
-import { contextMenuItem, isEditableContextTarget } from "../utils/editableContext";
-import { resolveEditorTheme } from "../utils/editorThemeMode";
-import { classifySftpPreview } from "../utils/filePreview";
-import { createShortcutRegistry, isAppShortcutAllowed } from "../utils/shortcutRegistry";
-import { createLogger } from "../utils/logger";
+import { closeSftpSession, type SftpRemoteEntry } from "../services/sftp.ts";
+import { useWorkspaceStore } from "../stores/workspaceStore.ts";
+import { contextMenuItem, isEditableContextTarget } from "../utils/editableContext.ts";
+import { resolveEditorTheme } from "../utils/editorThemeMode.ts";
+import { classifySftpPreview } from "../utils/filePreview.ts";
+import {
+  createShortcutRegistry,
+  isAppShortcutAllowed,
+  type ShortcutEventLike,
+} from "../utils/shortcutRegistry.ts";
+import { createLogger } from "../utils/logger.ts";
 
-const props = defineProps({
-  connection: { type: Object, default: null },
-  sessionId: { type: String, default: "" },
-  workingDirectory: { type: String, default: "/" },
-  visible: { type: Boolean, default: false },
-});
+interface SftpPanelConnection {
+  id?: string;
+  name?: string;
+  host?: string;
+  user?: string;
+  port?: string | number | null;
+  capabilities?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+const props = withDefaults(
+  defineProps<{
+    connection?: SftpPanelConnection | null;
+    sessionId?: string;
+    workingDirectory?: string;
+    visible?: boolean;
+  }>(),
+  {
+    connection: null,
+    sessionId: "",
+    workingDirectory: "/",
+    visible: false,
+  },
+);
 
 const { t, locale } = useI18n();
 const route = useRoute();
@@ -44,7 +66,7 @@ const { activeTab, preferences, resolvedTheme } = storeToRefs(workspace);
 const logger = createLogger("frontend.sftp.panel");
 
 const queueCollapsed = ref(true);
-const sftpRootRef = ref(null);
+const sftpRootRef = ref<HTMLElement | null>(null);
 
 const endpointLabel = computed(() => {
   if (!props.connection) return "-";
@@ -62,27 +84,30 @@ const formatModified = computed(() => {
     minute: "numeric",
     second: "numeric",
   });
-  const cache = new Map();
-  return (seconds) => {
+  const cache = new Map<number, string>();
+  return (seconds?: number | null) => {
     if (seconds == null) return "-";
     const cached = cache.get(seconds);
     if (cached !== undefined) return cached;
     const date = new Date(seconds * 1000);
     if (Number.isNaN(date.getTime())) return "-";
     const formatted = formatter.format(date);
-    if (cache.size >= 256) cache.delete(cache.keys().next().value);
+    if (cache.size >= 256) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
     cache.set(seconds, formatted);
     return formatted;
   };
 });
 
-function fileTypeLabel(entry) {
+function fileTypeLabel(entry: SftpRemoteEntry) {
   if (entry.kind === "dir") return t("sftp.folder");
   if (entry.kind === "symlink") return t("sftp.symlink");
   return t("sftp.file");
 }
 
-async function copyText(text) {
+async function copyText(text: string) {
   if (!text) return;
   try {
     await writeClipboardText(text);
@@ -220,13 +245,14 @@ function contextMenuSeparator() {
   return { type: "separator" };
 }
 
-function entryFromContextEvent(nativeEvent) {
-  const row = nativeEvent.target?.closest?.(".sftp-row[data-path]");
-  const path = row?.dataset?.path;
+function entryFromContextEvent(nativeEvent: MouseEvent) {
+  const target = nativeEvent.target;
+  const row = target instanceof Element ? target.closest(".sftp-row[data-path]") : null;
+  const path = row?.getAttribute("data-path");
   return path ? remoteFiles.value.find((entry) => entry.path === path) || null : null;
 }
 
-function entryListText(entries, field) {
+function entryListText(entries: SftpRemoteEntry[], field: string) {
   return entries
     .map((entry) => entry?.[field])
     .filter(Boolean)
@@ -237,7 +263,7 @@ function selectedDocumentText() {
   return String(window.getSelection?.()?.toString() || "");
 }
 
-async function copySelectionText(entries, field) {
+async function copySelectionText(entries: SftpRemoteEntry[], field: string) {
   if (!entries.length) return;
   await copyText(entryListText(entries, field));
 }
@@ -267,7 +293,7 @@ function buildBlankContextMenuItems() {
   ];
 }
 
-function buildSftpContextMenuItems(entry, selection) {
+function buildSftpContextMenuItems(entry: SftpRemoteEntry | null, selection: SftpRemoteEntry[]) {
   const contextEntry = entry || selection[0] || null;
   if (!contextEntry) return buildBlankContextMenuItems();
   const canRename = selection.length === 1;
@@ -341,7 +367,7 @@ function buildSftpContextMenuItems(entry, selection) {
   ];
 }
 
-async function provideContextMenu(event) {
+async function provideContextMenu(event: MouseEvent) {
   if (!props.visible) return;
   if (isEditableContextTarget(event.target)) return;
 
@@ -363,7 +389,7 @@ async function provideContextMenu(event) {
   });
 }
 
-function closeDeleteDialogOnDismiss(value) {
+function closeDeleteDialogOnDismiss(value: boolean) {
   if (!value) closeDeleteDialog();
 }
 
@@ -372,25 +398,26 @@ function selectAllFiles() {
   dismissContextMenu();
 }
 
-function clearSelectionOnBlankClick(event) {
+function clearSelectionOnBlankClick(event: MouseEvent) {
   if (inlineEdit.value.active) return;
-  if (event.target?.closest?.(".sftp-row")) return;
+  if (event.target instanceof Element && event.target.closest(".sftp-row")) return;
   selectedNames.value = new Set();
   dismissContextMenu();
 }
 
 // KeepAlive 缓存时面板仍挂载且 visible 为 true，须同时约束路由与标签页范围。
-function sftpShortcutScopeEnabled(event) {
+function sftpShortcutScopeEnabled(event: ShortcutEventLike) {
   return !!(
     props.visible &&
     route.name === "workspace" &&
     activeTab.value === "sftp" &&
-    sftpRootRef.value?.contains(event?.target) &&
+    event.target instanceof Node &&
+    sftpRootRef.value?.contains(event.target) &&
     isAppShortcutAllowed(event)
   );
 }
 
-function sftpListShortcutEnabled(event) {
+function sftpListShortcutEnabled(event: ShortcutEventLike) {
   return sftpShortcutScopeEnabled(event) && !hasOpenFile.value && !inlineEdit.value.active;
 }
 
@@ -562,12 +589,12 @@ watch(
   { immediate: true },
 );
 
-function downloadEntry(entry = selectedEntry.value) {
+function downloadEntry(entry: SftpRemoteEntry | null = selectedEntry.value) {
   return downloadEntryViaTransfers(entry, dismissContextMenu);
 }
 
 // 双击/回车的默认打开方式：目录进入，可编辑文本进编辑器，其余进预览
-function openEntryOrPreview(entry) {
+function openEntryOrPreview(entry: SftpRemoteEntry | null | undefined) {
   if (!entry) return;
   if (entry.kind === "dir") {
     openEntry(entry);
@@ -581,12 +608,12 @@ function openEntryOrPreview(entry) {
   openPreview([entry]);
 }
 
-function openPreviewFromContext(entries) {
+function openPreviewFromContext(entries: SftpRemoteEntry[]) {
   dismissContextMenu();
   return openPreview(entries);
 }
 
-function openEditorFromContext(entry) {
+function openEditorFromContext(entry: SftpRemoteEntry | null | undefined) {
   dismissContextMenu();
   return openEditor(entry);
 }
@@ -596,6 +623,10 @@ async function saveEditorAndClose() {
   if (saved) await closeEditor();
 }
 
+function handleEditorFontSizeChange(size: number) {
+  preferences.value.editorFontSize = size;
+}
+
 function openParentDirectory() {
   if (!parentDirectoryEntry.value) return;
   selectedNames.value = new Set();
@@ -603,15 +634,15 @@ function openParentDirectory() {
   refreshRemote(parentDirectoryEntry.value.path);
 }
 
-function setPathInputRef(element) {
-  pathInput.value = element;
+function setPathInputRef(element: Element | ComponentPublicInstance | null) {
+  pathInput.value = element instanceof HTMLInputElement ? element : null;
 }
 
-function setInlineEditInputRef(element) {
-  inlineEditInput.value = element;
+function setInlineEditInputRef(element: Element | ComponentPublicInstance | null) {
+  inlineEditInput.value = element instanceof HTMLInputElement ? element : null;
 }
 
-function updateInlineEditValue(value) {
+function updateInlineEditValue(value: string) {
   inlineEdit.value = { ...inlineEdit.value, value };
 }
 
@@ -620,8 +651,8 @@ watch([() => props.visible, () => props.sessionId, () => props.connection?.id, h
   resetUploadDrag();
 });
 
-function setTableBodyRef(element) {
-  tableBodyRef.value = element;
+function setTableBodyRef(element: Element | ComponentPublicInstance | null) {
+  tableBodyRef.value = element instanceof HTMLElement ? element : null;
 }
 </script>
 
@@ -704,9 +735,9 @@ function setTableBodyRef(element) {
         :convert-to-edit="convertToEdit"
         :download-file="startDownload"
         :format-modified="formatModified"
-        :file="openFile"
+        :file="openFile ? { ...openFile } : undefined"
         :markdown-context="markdownContext"
-        :font-size-change="(size) => (preferences.editorFontSize = size)"
+        :font-size-change="handleEditorFontSizeChange"
         :preferences="preferences"
         :resolved-editor-theme="resolvedEditorTheme"
         :save-file="saveEditor"

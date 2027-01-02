@@ -1,6 +1,6 @@
-<script setup>
+<script setup lang="ts">
 import { computed, ref } from "vue";
-import { useSystemFonts } from "../composables/useSystemFonts";
+import { useSystemFonts } from "../composables/useSystemFonts.ts";
 import "../styles/font-picker.scss";
 import {
   ComboboxAnchor,
@@ -16,17 +16,26 @@ import {
 } from "reka-ui";
 import { Check, ChevronDown, Type } from "@lucide/vue";
 
-const props = defineProps({
-  modelValue: { type: String, default: "" },
-  placeholder: { type: String, default: "Select font..." },
-  noResultsText: { type: String, default: "No fonts found" },
-});
+const props = withDefaults(
+  defineProps<{
+    modelValue?: string;
+    placeholder?: string;
+    noResultsText?: string;
+  }>(),
+  {
+    modelValue: "",
+    placeholder: "Select font...",
+    noResultsText: "No fonts found",
+  },
+);
 
-const emit = defineEmits(["update:modelValue"]);
+const emit = defineEmits<{
+  "update:modelValue": [value: string];
+}>();
 
 const { fonts, setOpen } = useSystemFonts();
 const query = ref("");
-function searchKey(name) {
+function searchKey(name: string) {
   return name.normalize("NFKC").toLowerCase();
 }
 
@@ -38,20 +47,20 @@ const filtered = computed(() => {
   return fonts.value.filter((_, i) => index[i].includes(term));
 });
 
-function onOpenChange(open) {
+function onOpenChange(open: boolean) {
   if (!open) query.value = "";
   void setOpen(open);
 }
 
-function sampleFont(name) {
+function sampleFont(name: string) {
   return name === "monospace" ? name : `"${name.replace(/["\\]/g, "\\$&")}", monospace`;
 }
 
-function displayFont(value) {
+function displayFont(value: unknown) {
   return typeof value === "string" ? value : "";
 }
 
-function updateFont(value) {
+function updateFont(value: unknown) {
   if (typeof value === "string") {
     emit("update:modelValue", value);
   }

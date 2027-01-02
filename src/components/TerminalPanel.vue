@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 import "@xterm/xterm/css/xterm.css";
 import "../styles/terminal.scss";
 
@@ -10,21 +10,21 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal } from "@xterm/xterm";
 import { computed, nextTick, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { useWorkspaceUiStore } from "../stores/workspaceUiStore";
-import { useWorkspaceStore } from "../stores/workspaceStore";
-import { openExternalUrl } from "../services/appInfo";
-import { openContextMenu } from "../services/contextMenu";
+import { useWorkspaceUiStore } from "../stores/workspaceUiStore.ts";
+import { useWorkspaceStore } from "../stores/workspaceStore.ts";
+import { openExternalUrl } from "../services/appInfo.ts";
+import { openContextMenu } from "../services/contextMenu.ts";
 import TerminalSearchPopover from "./TerminalSearchPopover.vue";
-import { showToast } from "../composables/useToasts";
-import { useSessionInputFocus } from "../composables/useSessionInputFocus";
-import { useTerminalDragDrop } from "../composables/useTerminalDragDrop";
-import { useTerminalOptionalAddons } from "../composables/useTerminalOptionalAddons";
-import { useTerminalSearchPanel } from "../composables/useTerminalSearchPanel";
-import { useTerminalSessionRuntime } from "../composables/useTerminalSessionRuntime";
-import { registerTerminalOptionWatchers } from "../composables/useTerminalOptionWatchers";
-import { createLogger } from "../utils/logger";
-import { isPrimaryModifier } from "../utils/platform";
-import { getTerminalStatusPalette, getTerminalTheme } from "../utils/terminalColors";
+import { showToast } from "../composables/useToasts.ts";
+import { useSessionInputFocus } from "../composables/useSessionInputFocus.ts";
+import { useTerminalDragDrop } from "../composables/useTerminalDragDrop.ts";
+import { useTerminalOptionalAddons } from "../composables/useTerminalOptionalAddons.ts";
+import { useTerminalSearchPanel } from "../composables/useTerminalSearchPanel.ts";
+import { useTerminalSessionRuntime } from "../composables/useTerminalSessionRuntime.ts";
+import { registerTerminalOptionWatchers } from "../composables/useTerminalOptionWatchers.ts";
+import { createLogger } from "../utils/logger.ts";
+import { isPrimaryModifier } from "../utils/platform.ts";
+import { getTerminalStatusPalette, getTerminalTheme } from "../utils/terminalColors.ts";
 import {
   TerminalHighlightAddon,
   OscNotificationAddon,
@@ -35,109 +35,128 @@ import {
   TerminalScrollbarAutoHideAddon,
   TerminalStatusAddon,
   TrzszAddon,
-} from "../utils/terminal/addons";
-import { createRawOutputFrame, createResizeFrame } from "../utils/terminal/protocol/frames";
-import { createSerialBaudPresentation } from "../utils/terminal/serialBaudPresentation";
-import { createBackgroundSessionSuspender } from "../utils/terminal/backgroundSessionSuspender";
-import { createTauriTerminalTransport } from "../utils/terminal/transport/TauriTerminalTransport";
-import { createTerminalKeyHandler } from "../utils/terminal/createTerminalKeyHandler";
-import { createTerminalWheelZoomHandler } from "../utils/terminal/createTerminalWheelZoomHandler";
-import { TerminalConnectionPresenter } from "../utils/terminal/TerminalConnectionPresenter";
-import { connectionCan } from "../utils/connectionCapabilities";
+} from "../utils/terminal/addons/index.ts";
+import { createRawOutputFrame, createResizeFrame } from "../utils/terminal/protocol/frames.ts";
+import { createSerialBaudPresentation } from "../utils/terminal/serialBaudPresentation.ts";
+import { createBackgroundSessionSuspender } from "../utils/terminal/backgroundSessionSuspender.ts";
+import { createTauriTerminalTransport } from "../utils/terminal/transport/TauriTerminalTransport.ts";
+import { createTerminalKeyHandler } from "../utils/terminal/createTerminalKeyHandler.ts";
+import { createTerminalWheelZoomHandler } from "../utils/terminal/createTerminalWheelZoomHandler.ts";
+import { TerminalConnectionPresenter } from "../utils/terminal/TerminalConnectionPresenter.ts";
+import { connectionCan } from "../utils/connectionCapabilities.ts";
 import {
   classifyTerminalOutputPayload,
   createTerminalOutputByteDecoder,
   decodeTerminalOutputBytes,
   remainingTerminalText,
-} from "../utils/terminalOutputPayload";
-import { MorePromptCleanup } from "../utils/terminal/addons/pager/MorePromptCleanup";
+} from "../utils/terminalOutputPayload.ts";
+import { MorePromptCleanup } from "../utils/terminal/addons/pager/MorePromptCleanup.ts";
 import {
   TERMINAL_FONT_SIZE_MAX,
   TERMINAL_FONT_SIZE_MIN,
   TERMINAL_OUTPUT_WRITE_CHUNK_CHARS,
-} from "../utils/terminalPanelHelpers";
-import { binaryStringToBase64, resolveTerminalEnterInput } from "../utils/terminal/inputRouting";
-import { compileTerminalHighlightRules } from "../utils/terminal/highlightRules";
-import { BACKSPACE_SENDS } from "../utils/terminalSessionOptions";
-import { createXtermOptions } from "../utils/terminal/xtermOptions";
-import { createTerminalContextMenuItems } from "../utils/terminal/contextMenu";
-import { publishTerminalOutput, registerScriptBridge } from "../services/scripting/bridges";
+} from "../utils/terminalPanelHelpers.ts";
+import { binaryStringToBase64, resolveTerminalEnterInput } from "../utils/terminal/inputRouting.ts";
+import { compileTerminalHighlightRules } from "../utils/terminal/highlightRules.ts";
+import { BACKSPACE_SENDS } from "../utils/terminalSessionOptions.ts";
+import { createXtermOptions } from "../utils/terminal/xtermOptions.ts";
+import { createTerminalContextMenuItems } from "../utils/terminal/contextMenu.ts";
+import { publishTerminalOutput, registerScriptBridge } from "../services/scripting/bridges.ts";
+import { localizeConnectionError } from "../services/ipc/errors.ts";
+import { IDLE_CONNECTION_STATE } from "../stores/connectionStateMachine.ts";
+import type { ConnectionState } from "../stores/connectionStateMachine.ts";
+import type { ProjectedSession, SessionChannelLease } from "../stores/connectionTypes.ts";
+import type { ITerminalAddon } from "@xterm/xterm";
+import type { ActiveSessionChannel } from "../utils/terminal/TerminalSessionRuntimeController.ts";
+import type { TerminalOutputRawPayload } from "../utils/terminalOutputPayload.ts";
+import type { SessionFocusElement } from "../services/sessionFocusController.ts";
+import type { TerminalPanelOptionValues } from "../views/workspace/useWorkspaceDecks.ts";
 
-const props = defineProps({
-  activeConnection: { type: Object, default: null },
-  connectionState: {
-    type: Object,
-    default: () => ({ status: "idle", phase: null, error: null }),
-  },
-  sessionId: { type: String, default: "" },
-  foreground: { type: Boolean, default: true },
-  recordingActive: { type: Boolean, default: false },
-  terminalFontSize: { type: Number, default: 16 },
-  terminalFontFamily: { type: String, default: "Cascadia Code" },
-  terminalLineHeight: { type: Number, default: 1 },
-  terminalScrollback: { type: Number, default: 9001 },
-  terminalCursorBlink: { type: Boolean, default: true },
-  terminalCursorStyle: { type: String, default: "block" },
-  terminalCursorInactiveStyle: { type: String, default: "outline" },
-  terminalCursorWidth: { type: Number, default: 1 },
-  terminalScrollSensitivity: { type: Number, default: 1 },
-  terminalFastScrollSensitivity: { type: Number, default: 5 },
-  terminalSmoothScrollDuration: { type: Number, default: 0 },
-  terminalAltClickMovesCursor: { type: Boolean, default: true },
-  terminalRightClickSelectsWord: { type: Boolean, default: false },
-  terminalScrollOnUserInput: { type: Boolean, default: true },
-  terminalScrollOnEraseInDisplay: { type: Boolean, default: false },
-  terminalDrawBoldTextInBrightColors: { type: Boolean, default: false },
-  terminalMinimumContrastRatio: { type: Number, default: 1 },
-  terminalCustomGlyphs: { type: Boolean, default: true },
-  terminalRescaleOverlappingGlyphs: { type: Boolean, default: false },
-  terminalMacOptionIsMeta: { type: Boolean, default: false },
-  terminalMacOptionClickForcesSelection: { type: Boolean, default: false },
-  terminalTheme: { type: String, default: "default" },
-  terminalWebgl: { type: Boolean, default: true },
-  terminalTrzsz: { type: Boolean, default: true },
-  transferDragUpload: { type: Boolean, default: true },
-  transferDirectoryUpload: { type: Boolean, default: true },
-  transferMaxChunkSize: { type: Number, default: 10 * 1024 * 1024 },
-  transferDragInitTimeout: { type: Number, default: 3000 },
-  terminalSearchShortcut: { type: String, default: "Ctrl+F" },
-  terminalHighlightSchemes: { type: Array, default: () => [] },
+interface TerminalPanelProps extends Partial<TerminalPanelOptionValues> {
+  activeConnection?: ProjectedSession | null;
+  connectionState?: ConnectionState;
+  sessionId?: string;
+  foreground?: boolean;
+  recordingActive?: boolean;
+}
+
+interface TerminalResizePayload {
+  cols: number;
+  rows: number;
+  widthPx: number;
+  heightPx: number;
+}
+
+const props = withDefaults(defineProps<TerminalPanelProps>(), {
+  activeConnection: null,
+  connectionState: () => ({ ...IDLE_CONNECTION_STATE }),
+  sessionId: "",
+  foreground: true,
+  recordingActive: false,
+  terminalFontSize: 16,
+  terminalFontFamily: "Cascadia Code",
+  terminalLineHeight: 1,
+  terminalScrollback: 9001,
+  terminalCursorBlink: true,
+  terminalCursorStyle: "block",
+  terminalCursorInactiveStyle: "outline",
+  terminalCursorWidth: 1,
+  terminalScrollSensitivity: 1,
+  terminalFastScrollSensitivity: 5,
+  terminalSmoothScrollDuration: 0,
+  terminalAltClickMovesCursor: true,
+  terminalRightClickSelectsWord: false,
+  terminalScrollOnUserInput: true,
+  terminalScrollOnEraseInDisplay: false,
+  terminalDrawBoldTextInBrightColors: false,
+  terminalMinimumContrastRatio: 1,
+  terminalCustomGlyphs: true,
+  terminalRescaleOverlappingGlyphs: false,
+  terminalMacOptionIsMeta: false,
+  terminalMacOptionClickForcesSelection: false,
+  terminalTheme: "default",
+  terminalWebgl: true,
+  terminalTrzsz: true,
+  transferDragUpload: true,
+  transferDirectoryUpload: true,
+  transferMaxChunkSize: 10 * 1024 * 1024,
+  transferDragInitTimeout: 3000,
+  terminalSearchShortcut: "Ctrl+F",
+  terminalHighlightSchemes: () => [],
 });
 
-const emit = defineEmits([
-  "terminalFontSizeChange",
-  "terminalRecordChunk",
-  "terminalReady",
-  "retryConnection",
-  "terminalResize",
-]);
+const emit = defineEmits<{
+  terminalFontSizeChange: [fontSize: number];
+  terminalRecordChunk: [chunk: string];
+  terminalReady: [];
+  retryConnection: [];
+  terminalResize: [size: TerminalResizePayload];
+}>();
 const { t, te, locale } = useI18n();
-const { sessionRegistry } = useWorkspaceStore();
+const { setSessionChannel, consumeSessionFinalOutput } = useWorkspaceStore();
 const workspaceUi = useWorkspaceUiStore();
 const logger = createLogger("frontend.terminal.panel");
-const terminalMount = ref(null);
-const searchPopoverRef = ref(null);
+const terminalMount = ref<HTMLElement | null>(null);
+const searchPopoverRef = ref<{ focusInput: () => void } | null>(null);
 
-let terminal;
-let searchAddon;
-let searchResultsDisposable;
-let clipboardAddon;
-let trzszAddon;
-let highlightAddon;
+let terminal: Terminal | null = null;
+let searchAddon: SearchAddon | null = null;
+let searchResultsDisposable: { dispose: () => void } | null = null;
+let clipboardAddon: TauriClipboardAddon | null = null;
+let trzszAddon: (TrzszAddon & { stopTransfer?: () => void }) | null = null;
+let highlightAddon: TerminalHighlightAddon | null = null;
 let disposed = false;
 let setupGeneration = 0;
 let terminalOutputCursor = 0;
 let terminalOutputCursorSessionId = "";
-let sessionRuntimeController;
-let terminalSessionRuntime;
-let terminalPayloadQueue = Promise.resolve();
+let terminalPayloadQueue: Promise<unknown> = Promise.resolve();
 let terminalPayloadQueuePending = 0;
 let terminalPayloadQueueGeneration = 0;
 const serialBaudPresentation = createSerialBaudPresentation(
   () => terminalOutputAddon.waitForFlush(),
-  (error) => logger.error("terminal.serial_baud_status.write_failed", error),
+  (error: unknown) => logger.error("terminal.serial_baud_status.write_failed", error),
 );
-let unregisterScriptBridge = null;
+let unregisterScriptBridge: (() => void) | null = null;
 const terminalOutputByteDecoder = createTerminalOutputByteDecoder();
 
 function refreshTerminalViewport() {
@@ -175,7 +194,7 @@ const terminalResizeAddon = new TerminalResizeAddon({
           heightPx,
         }),
       )
-      .catch((error) => {
+      .catch((error: unknown) => {
         logger.error("resize.failed", error);
       });
     return true;
@@ -202,14 +221,9 @@ const compiledHighlightRules = computed(() => {
   return compileTerminalHighlightRules(activeHighlightScheme.value?.rules, logger);
 });
 
-const connectionFailureLabel = computed(() => {
-  const error = props.connectionState?.error;
-  if (!error) return "";
-
-  const code = error.code || "unknown";
-  const key = `connectionErrors.${code}`;
-  return te(key) ? t(key, error.args || {}) : error.detail || t("connectionErrors.unknown");
-});
+const connectionFailureLabel = computed(() =>
+  localizeConnectionError(t, te, props.connectionState?.error),
+);
 
 const connectionFailureDetail = computed(() => {
   const detail = props.connectionState?.error?.detail || props.connectionState?.statusDetail;
@@ -226,7 +240,7 @@ const transferMessages = computed(() => ({
   chooseUploadDirectoryTitle: t("terminal.transfer.chooseUploadDirectoryTitle"),
   chooseDownloadDirectoryTitle: t("terminal.transfer.chooseDownloadDirectoryTitle"),
   allFilesLabel: t("terminal.transfer.allFilesLabel"),
-  formatSavedFiles: (fileNames, destination) => {
+  formatSavedFiles: (fileNames: string[], destination?: string) => {
     const suffix = fileNames.length > 1 ? "Many" : "One";
     const key = destination
       ? `terminal.transfer.saved${suffix}To`
@@ -269,7 +283,7 @@ const {
 });
 
 const focusTerminal = useSessionInputFocus({
-  getElement: () => terminal?.textarea,
+  getElement: () => terminal?.textarea as SessionFocusElement | undefined,
   focusElement: () => terminal?.focus(),
   isForeground: isForegroundRuntime,
   isBlocked: () => !!searchOpen.value,
@@ -325,17 +339,17 @@ function terminalOutputPayloadState() {
   );
 }
 
-function rememberTerminalOffset(endOffset) {
+function rememberTerminalOffset(endOffset: number) {
   terminalOutputCursor = endOffset;
   terminalOutputCursorSessionId = props.sessionId || "";
 }
 
 // 通道、前后台状态和实际探测阶段由 runtime 统一判断。状态横幅只约束输出顺序。
-function queueBackendInput(data) {
+function queueBackendInput(data: string) {
   sessionRuntimeController.queueText(data);
 }
 
-function queueBackendBytes(dataBase64) {
+function queueBackendBytes(dataBase64: string) {
   sessionRuntimeController.queueBytes(dataBase64);
 }
 
@@ -346,11 +360,11 @@ function currentTerminalLineText() {
   return line?.translateToString(false) || "";
 }
 
-function clearMorePromptForContinueInput(data) {
+function clearMorePromptForContinueInput(data: string) {
   morePromptCleanup.observeInput(data);
 }
 
-function forwardTerminalInput(data) {
+function forwardTerminalInput(data: string) {
   if (!props.sessionId) return;
   if (trzszAddon?.processTerminalInput(data)) return;
   clearMorePromptForContinueInput(data);
@@ -381,7 +395,7 @@ const terminalStatusAddon = new TerminalStatusAddon({
   getFailureDetail: () => connectionFailureDetail.value,
   getStatusDetail: () => connectionStatusDetail.value,
   getDetectedBaudRate: () => props.connectionState?.detectedBaudRate,
-  queueWrite: (...args) => terminalOutputAddon.queue(...args),
+  queueWrite: (data: string) => terminalOutputAddon.queue(data),
   t,
 });
 
@@ -391,12 +405,12 @@ const connectionPresenter = new TerminalConnectionPresenter({
     invalidateHighlightCache();
   },
   getState: () => props.connectionState,
-  handleStatus: (status, phase) => sessionRuntimeController?.handleConnectionStatus(status, phase),
+  handleStatus: (status, phase) => sessionRuntimeController.handleConnectionStatus(status, phase),
   onConnecting: () => void signalTerminalReadyAfterPaint(),
   resetStatus: () => terminalStatusAddon.reset(),
 });
 
-terminalSessionRuntime = useTerminalSessionRuntime({
+const terminalSessionRuntime = useTerminalSessionRuntime({
   drainOutput: () =>
     terminalPayloadQueue
       .catch((error) => logger.error("terminal.payload.handle.failed", error))
@@ -425,19 +439,22 @@ terminalSessionRuntime = useTerminalSessionRuntime({
       message: t("notifications.terminalInputFailedDesc"),
     });
   },
-  onSessionData: (payload) => {
+  onSessionData: (payload: TerminalOutputRawPayload | null | undefined) => {
     enqueueTerminalPayload(payload);
   },
   queueResizeSync: syncTerminalGeometry,
   releaseStatus: () => terminalStatusAddon.release(),
-  setActiveSessionChannel: sessionRegistry.setActiveSessionChannel,
-  writeStatus: (status) => {
+  setActiveSessionChannel: (channel: ActiveSessionChannel, active: boolean) => {
+    // 透传同一 channel 引用，注册表解绑时按引用相等清除租约。
+    setSessionChannel(channel as unknown as SessionChannelLease, active);
+  },
+  writeStatus: (status: string) => {
     if (status === "closed" || status === "failed") flushFinalOutput();
     terminalStatusAddon.write(status);
   },
   transport: terminalTransport,
 });
-sessionRuntimeController = terminalSessionRuntime.controller;
+const sessionRuntimeController = terminalSessionRuntime.controller;
 
 // 后台 30s 挂起：detach 后输出解析链路停止（终端不可见时渲染已由 xterm 的
 // IntersectionObserver 自动暂停，渲染层无需额外处置），会话录音自然暂停
@@ -459,7 +476,7 @@ const handleTerminalKey = createTerminalKeyHandler({
   pasteClipboard: () => {
     void pasteClipboardIntoTerminal();
   },
-  sendInput: (data) => terminal.input(data),
+  sendInput: (data) => terminal?.input(data),
   canOpenSearch: () => !!searchAddon && isForegroundRuntime(),
   openSearch: openSearchPanel,
   searchShortcut: () => props.terminalSearchShortcut,
@@ -484,7 +501,10 @@ function disposeTerminalAddons() {
   terminalOptionalAddons.disposeOptionalAddons();
 }
 
-function loadTerminalAddon(label, createAddon) {
+function loadTerminalAddon<T extends ITerminalAddon>(
+  label: string,
+  createAddon: () => T,
+): T | null {
   if (!terminal) return null;
   try {
     const addon = createAddon();
@@ -664,13 +684,13 @@ function clearTerminalOutput() {
   focusTerminal();
 }
 
-function resetTerminalSession(options) {
+function resetTerminalSession(options?: { preserveViewport?: boolean; replay?: boolean }) {
   morePromptCleanup.reset();
   resetTerminalOutputCursor();
   connectionPresenter.reset(options);
 }
 
-async function provideTerminalContextMenu(event) {
+async function provideTerminalContextMenu(event: MouseEvent) {
   if (!terminal) return;
   const selectedText = terminal.getSelection();
   const hasSelection = !!selectedText;
@@ -786,7 +806,7 @@ watch(
   syncSerialBaudPresentation,
 );
 
-function enqueueTerminalPayload(payload) {
+function enqueueTerminalPayload(payload: TerminalOutputRawPayload | null | undefined) {
   const presentation = serialBaudPresentation.pending;
   if (!presentation && terminalPayloadQueuePending === 0) {
     try {
@@ -813,7 +833,7 @@ function enqueueTerminalPayload(payload) {
     });
 }
 
-function handleTerminalData(payload) {
+function handleTerminalData(payload: TerminalOutputRawPayload | null | undefined) {
   if (!payload?.kind || !terminal) return;
   const payloadState = terminalOutputPayloadState();
   const decision = classifyTerminalOutputPayload(payload, payloadState);
@@ -822,36 +842,41 @@ function handleTerminalData(payload) {
 
   const rawBytes =
     decision.kind === "raw"
-      ? (normalized.bytes ?? decodeTerminalOutputBytes(normalized.dataBase64))
+      ? (normalized.bytes ?? decodeTerminalOutputBytes(normalized.dataBase64 ?? ""))
       : null;
   if (trzszAddon?.processServerOutput(normalized, rawBytes)) {
     rememberTerminalOffset(normalized.endOffset);
     return;
   }
   terminalStatusAddon.release();
-  // raw 路径唯一一次 base64 解码：classify 阶段无裁剪时已透传原串，且必须用
-  // 跨包流式 TextDecoder 保留多字节字符，不能合并进 classify 的纯函数里。
-  const rawData =
-    decision.kind === "raw"
-      ? terminalOutputByteDecoder.decodeBytes(rawBytes, payload.encoding)
-      : normalized.data;
-  if (decision.kind === "text") terminalOutputByteDecoder.reset();
+  let rawData: string;
+  if (decision.kind === "raw") {
+    // raw 路径唯一一次 base64 解码：classify 阶段无裁剪时已透传原串，且必须用
+    // 跨包流式 TextDecoder 保留多字节字符，不能合并进 classify 的纯函数里。
+    rawData = terminalOutputByteDecoder.decodeBytes(
+      rawBytes ?? decodeTerminalOutputBytes(normalized.dataBase64 ?? ""),
+      payload.encoding || "utf-8",
+    );
+  } else {
+    terminalOutputByteDecoder.reset();
+    rawData = decision.normalized.data;
+  }
   queueTerminalText(rawData);
   rememberTerminalOffset(normalized.endOffset);
 }
 
 function flushFinalOutput(sessionId = props.sessionId) {
   if (!terminal) return;
-  const output = sessionRegistry.takeFinalOutput(props.activeConnection?.id, sessionId);
+  const output = consumeSessionFinalOutput(props.activeConnection?.id, sessionId);
   if (!output) return;
   const data = remainingTerminalText(output, terminalOutputCursorSessionId, terminalOutputCursor);
   if (!data) return;
   terminalStatusAddon.release();
   queueTerminalText(data);
-  if (props.sessionId === output.sessionId) rememberTerminalOffset(output.endOffset);
+  if (props.sessionId === output.sessionId) rememberTerminalOffset(output.endOffset ?? 0);
 }
 
-function queueTerminalText(rawData) {
+function queueTerminalText(rawData: string) {
   const data = morePromptCleanup.cleanOutput(rawData);
   if (data) {
     terminalOutputAddon.queue(data, { recordable: true });
@@ -863,13 +888,17 @@ function queueTerminalText(rawData) {
 function syncSerialBaudPresentation() {
   const connection = props.activeConnection;
   if (
+    !connection ||
     !connectionCan(connection, "serialBaudDetection") ||
     String(connection.baudRate).toLowerCase() !== "auto"
   ) {
     serialBaudPresentation.reset();
     return;
   }
-  serialBaudPresentation.sync(props.sessionId, props.connectionState);
+  serialBaudPresentation.sync(props.sessionId, {
+    ...props.connectionState,
+    phase: props.connectionState.phase ?? undefined,
+  });
 }
 
 function syncTerminalGeometry() {
@@ -919,7 +948,7 @@ onBeforeUnmount(() => {
   serialBaudPresentation.reset();
   terminalDragDrop.disposeDragDropListener();
   void sessionRuntimeController.deactivate();
-  terminalSessionRuntime?.dispose();
+  terminalSessionRuntime.dispose();
   disposeTerminalAddons();
   terminal?.dispose();
 });
@@ -948,7 +977,7 @@ onBeforeUnmount(() => {
       <div
         ref="terminalMount"
         data-session-input
-        :data-session-id="activeConnection.id"
+        :data-session-id="activeConnection?.id"
         class="terminal-mount ui-fill-block ui-fill-inline"
         @wheel.capture="handleTerminalWheel"
       />

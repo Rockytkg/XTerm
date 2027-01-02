@@ -1,23 +1,23 @@
-<script setup>
+<script setup lang="ts">
 import AppTooltip from "../AppTooltip.vue";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { AppWindow, Cable, Globe2, Monitor, Server } from "@lucide/vue";
-import { useToasts } from "../../composables/useToasts";
-import { useWorkspaceStore } from "../../stores/workspaceStore";
+import { useToasts } from "../../composables/useToasts.ts";
+import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
 import {
   setBackendEncodingDetection,
   setBackendRuntimeMetricsEnabled,
-} from "../../services/terminalSessions";
-import { connectionCan } from "../../utils/connectionCapabilities";
-import { createLogger } from "../../utils/logger";
+} from "../../services/terminalSessions.ts";
+import { connectionCan } from "../../utils/connectionCapabilities.ts";
+import { createLogger } from "../../utils/logger.ts";
 import {
   isRdpProtocol,
   isSerialProtocol,
   isSshProtocol,
   isTelnetProtocol,
   isVncProtocol,
-} from "../../utils/connectionProtocols";
+} from "../../utils/connectionProtocols.ts";
 import UiSwitch from "../UiSwitch.vue";
 import UiSelect from "../UiSelect.vue";
 import {
@@ -27,16 +27,60 @@ import {
   DEFAULT_TERMINAL_TYPE,
   TERMINAL_TYPE_OPTIONS,
   createEncodingOptions,
-} from "../../utils/terminalSessionOptions";
+} from "../../utils/terminalSessionOptions.ts";
+interface SessionViewConnection {
+  id?: string | null;
+  connectionId?: string | null;
+  sessionId?: string | null;
+  name?: string;
+  status?: string;
+  protocol?: string;
+  host?: string;
+  port?: string | number | null;
+  user?: string;
+  baudRate?: string | number | null;
+  terminalType?: string;
+  encoding?: string;
+  backspaceSends?: string;
+  runtimeMetrics?: boolean;
+  vncViewOnly?: boolean;
+  vncClipboardSync?: boolean;
+  vncScaleMode?: string;
+  rdpClipboardSync?: boolean;
+  rdpResizeSession?: boolean;
+  rdpScaleMode?: string;
+  terminalHighlightEnabled?: boolean;
+  terminalMorePromptCleanup?: boolean;
+  capabilities?: Record<string, unknown> | null;
+  [key: string]: unknown;
+}
 
-const props = defineProps({
-  activeConnection: { type: Object, default: null },
-  activeConnectionState: { type: Object, default: () => ({ status: "idle", error: null }) },
-  workingDirectory: { type: String, required: true },
-});
+interface SessionViewConnectionState {
+  detectedBaudRate?: string | number | null;
+  detectedSerialPort?: string;
+  [key: string]: unknown;
+}
+
+const props = withDefaults(
+  defineProps<{
+    activeConnection?: SessionViewConnection | null;
+    activeConnectionState?: SessionViewConnectionState;
+    workingDirectory: string;
+  }>(),
+  {
+    activeConnection: null,
+    activeConnectionState: () => ({ status: "idle", error: null }),
+  },
+);
 
 const { t } = useI18n();
-const { updateConnection, sessionRegistry } = useWorkspaceStore();
+const {
+  updateConnection,
+  getSessionVncBridge,
+  getSessionRdpBridge,
+  getSessionActiveChannelId,
+  updateSessionCapability,
+} = useWorkspaceStore();
 const { showToast } = useToasts();
 const logger = createLogger("frontend.workspace.sidebar-session");
 
@@ -86,8 +130,8 @@ const frontendSessionId = computed(() => props.activeConnection?.id || "");
 const backendSessionId = computed(() => props.activeConnection?.sessionId || "");
 
 const desktopBridgeInfo = computed(() => {
-  if (isVnc.value) return sessionRegistry.getVncBridge(frontendSessionId.value);
-  if (isRdp.value) return sessionRegistry.getRdpBridge(frontendSessionId.value);
+  if (isVnc.value) return getSessionVncBridge(frontendSessionId.value);
+  if (isRdp.value) return getSessionRdpBridge(frontendSessionId.value);
   return null;
 });
 const desktopResolution = computed(() => {
@@ -102,7 +146,12 @@ const scaleModeOptions = computed(() => {
   }));
 });
 
-async function persistProfileField(field, value) {
+function errorMessage(error: unknown): string {
+  const message = (error as { message?: unknown } | null | undefined)?.message;
+  return typeof message === "string" && message ? message : String(error);
+}
+
+async function persistProfileField(field: string, value: unknown): Promise<void> {
   if (!profileConnectionId.value) return;
   try {
     await updateConnection(profileConnectionId.value, { [field]: value });
@@ -111,16 +160,17 @@ async function persistProfileField(field, value) {
     showToast({
       type: "error",
       title: t("notifications.connectionSaveFailed"),
-      message: error?.message || String(error),
+      message: errorMessage(error),
     });
   }
 }
 
-function handleEncodingChange(value) {
+function handleEncodingChange(rawValue: string | number): void {
+  const value = String(rawValue);
   const normalized = value === DEFAULT_TERMINAL_ENCODING ? undefined : value;
   void persistProfileField("encoding", normalized);
   if (backendSessionId.value) {
-    const channelId = sessionRegistry.getActiveSessionChannelId(frontendSessionId.value);
+    const channelId = getSessionActiveChannelId(frontendSessionId.value);
     // 后台挂起的会话 channel 已清空（channelId 为 null），按 channel 的命令无从投递；
     // profile 字段已持久化，会话恢复前台时按最新 profile 生效。
     if (channelId != null) {
@@ -134,13 +184,14 @@ function handleEncodingChange(value) {
   }
 }
 
-function handleBackspaceChange(value) {
+function handleBackspaceChange(rawValue: string | number): void {
+  const value = String(rawValue);
   // 与弹窗序列化一致：默认值不落库，profile 只保存显式覆盖；前端按键拦截
   // 直接读 activeConnection.backspaceSends，无需后端参与。
   void persistProfileField("backspaceSends", value === BACKSPACE_SENDS.BS ? undefined : value);
 }
 
-async function handleRuntimeMetricsChange(enabled) {
+async function handleRuntimeMetricsChange(enabled: boolean): Promise<void> {
   // 实时生效：先更新后端会话能力（关闭会立即停掉采样循环），再同步前端
   // registry——指标控制器监听 capabilities.metrics 的变化自动启停采样。
   if (backendSessionId.value) {
@@ -154,14 +205,11 @@ async function handleRuntimeMetricsChange(enabled) {
       showToast({
         type: "error",
         title: t("notifications.connectionSaveFailed"),
-        message: error?.message || String(error),
+        message: errorMessage(error),
       });
       return;
     }
-    sessionRegistry.setConnectionCapabilities(frontendSessionId.value, {
-      ...sessionRegistry.getCapabilities(frontendSessionId.value),
-      metrics: enabled,
-    });
+    updateSessionCapability(frontendSessionId.value, { metrics: enabled });
   }
   // 默认开启，仅在关闭时落库 false。
   void persistProfileField("runtimeMetrics", enabled ? undefined : false);
@@ -169,7 +217,10 @@ async function handleRuntimeMetricsChange(enabled) {
 </script>
 
 <template>
-  <div class="workspace-sidebar-pane">
+  <div
+    v-if="activeConnection"
+    class="workspace-sidebar-pane"
+  >
     <section class="workspace-sidebar-section">
       <div class="workspace-sidebar-section-head">
         <div class="workspace-sidebar-section-icon">
@@ -185,7 +236,7 @@ async function handleRuntimeMetricsChange(enabled) {
           </div>
           <AppTooltip
             overflow-only
-            :content="activeConnection.name"
+            :content="activeConnection.name || ''"
             side="top"
           >
             <div class="workspace-sidebar-section-title">
@@ -350,7 +401,7 @@ async function handleRuntimeMetricsChange(enabled) {
             <UiSelect
               :model-value="activeConnection?.vncScaleMode || 'fit'"
               :options="scaleModeOptions"
-              @update:model-value="persistProfileField('vncScaleMode', $event)"
+              @update:model-value="persistProfileField('vncScaleMode', String($event))"
             />
           </div>
         </template>
@@ -401,7 +452,7 @@ async function handleRuntimeMetricsChange(enabled) {
             <UiSelect
               :model-value="activeConnection?.rdpScaleMode || 'fit'"
               :options="scaleModeOptions"
-              @update:model-value="persistProfileField('rdpScaleMode', $event)"
+              @update:model-value="persistProfileField('rdpScaleMode', String($event))"
             />
           </div>
         </template>
@@ -467,7 +518,7 @@ async function handleRuntimeMetricsChange(enabled) {
             <UiSelect
               :model-value="terminalType"
               :options="TERMINAL_TYPE_OPTIONS"
-              @update:model-value="persistProfileField('terminalType', $event)"
+              @update:model-value="persistProfileField('terminalType', String($event))"
             />
           </div>
 

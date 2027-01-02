@@ -1,17 +1,30 @@
-<script setup>
+<script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { previewWindow, findPreviewCell } from "../../services/sftp";
-import { columnName, covers, gridAxis, gridWindow } from "./gridViewport";
+import { previewWindow, findPreviewCell } from "../../services/sftp.ts";
+import { columnName, covers, gridAxis, gridWindow } from "./gridViewport.ts";
+import type { GridAxis, GridRange } from "./gridViewport.ts";
+import type { DocumentSearchMatches } from "./documentSearch.ts";
 
-const props = defineProps({
-  id: { type: String, required: true },
-  sheets: { type: Array, required: true },
-  zoom: { type: Number, required: true },
-});
-const emit = defineEmits(["matches", "error"]);
+interface PreviewSheetInfo {
+  name: string;
+  rows: number;
+  cols: number;
+}
+
+type GridCell = [number, number, string];
+
+const props = defineProps<{
+  id: string;
+  sheets: PreviewSheetInfo[];
+  zoom: number;
+}>();
+const emit = defineEmits<{
+  matches: [matches: Partial<DocumentSearchMatches>];
+  error: [];
+}>();
 const { t } = useI18n();
-const pane = ref(null);
+const pane = ref<HTMLDivElement | null>(null);
 const sheet = ref(0);
 const current = computed(() => props.sheets[sheet.value]);
 const width = ref(0);
@@ -24,11 +37,11 @@ const x = computed(() =>
 const y = computed(() =>
   gridAxis(current.value.rows, (28 * props.zoom) / 100, height.value, top.value),
 );
-const cells = shallowRef([]);
-const selected = shallowRef(null);
+const cells = shallowRef<GridCell[]>([]);
+const selected = shallowRef<{ row: number; col: number } | null>(null);
 const value = ref("");
-const cached = shallowRef(null);
-let frame;
+const cached = shallowRef<GridRange | null>(null);
+let frame: number | undefined;
 let pending = false;
 let stopped = false;
 let ticket = 0;
@@ -50,7 +63,7 @@ async function refresh() {
   pending = true;
   try {
     // 极低缩放下，超宽屏可能超过单次 IPC 的单元格上限。
-    const result = [];
+    const result: GridCell[] = [];
     const step = Math.min(1024, Math.floor(32768 / range.cols));
     for (let i = 0; i < range.rows; i += step) {
       const chunk = await previewWindow(props.id, {
@@ -79,8 +92,9 @@ async function refresh() {
 }
 
 function measure() {
-  frame = null;
+  frame = undefined;
   const el = pane.value;
+  if (!el) return;
   width.value = el.clientWidth;
   height.value = el.clientHeight;
   left.value = el.scrollLeft;
@@ -101,25 +115,26 @@ const translation = computed(() => {
 
 const observer = new ResizeObserver(schedule);
 onMounted(() => {
-  observer.observe(pane.value);
+  if (pane.value) observer.observe(pane.value);
   measure();
 });
 onBeforeUnmount(() => {
   stopped = true;
   ticket++;
   observer.disconnect();
-  cancelAnimationFrame(frame);
+  if (frame !== undefined) cancelAnimationFrame(frame);
 });
 
 watch(
   () => props.zoom,
   async (_, old) => {
     await nextTick();
-    if (stopped) return;
+    const el = pane.value;
+    if (stopped || !el) return;
     const ratio = props.zoom / old;
-    const axis = (count, a, extent, scroll) =>
+    const axis = (count: number, a: GridAxis, extent: number, scroll: number) =>
       (gridAxis(count, a.size / ratio, extent, scroll).offset * ratio) / a.scale;
-    pane.value.scrollTo(
+    el.scrollTo(
       axis(current.value.cols, x.value, width.value, left.value),
       axis(current.value.rows, y.value, height.value, top.value),
     );
@@ -127,24 +142,30 @@ watch(
   },
 );
 
-function switchSheet(number, fromSearch = false) {
+function switchSheet(number: number, fromSearch = false) {
   if (!fromSearch) ticket++;
   sheet.value = number;
   cells.value = [];
   cached.value = null;
   selected.value = null;
-  pane.value.scrollTo(0, 0);
+  pane.value?.scrollTo(0, 0);
   schedule();
 }
 
-function selectCell(event) {
-  const { cell } = event.target.dataset;
-  if (cell == null) return;
-  ticket++;
-  select(...cells.value[cell]);
+function onSheetChange(event: Event) {
+  const selectEl = event.currentTarget as HTMLSelectElement | null;
+  if (selectEl) switchSheet(Number(selectEl.value));
 }
 
-async function select(row, col, text = "") {
+function selectCell(event: MouseEvent) {
+  const target = event.target as HTMLElement | null;
+  const cell = target?.dataset.cell;
+  if (cell == null || !cells.value[Number(cell)]) return;
+  ticket++;
+  select(...cells.value[Number(cell)]);
+}
+
+async function select(row: number, col: number, text = "") {
   const target = { row, col };
   selected.value = target;
   value.value = text;
@@ -163,7 +184,7 @@ async function select(row, col, text = "") {
   }
 }
 
-async function find(term, direction) {
+async function find(term: string, direction: number) {
   if (term === query && !direction) return;
   const request = ++ticket;
   index = term === query ? index + direction : direction < 0 ? -1 : 0;
@@ -172,20 +193,27 @@ async function find(term, direction) {
   emit("matches", {});
   if (!term) return;
   try {
-    const hit = await findPreviewCell(props.id, term, index);
+    const hit = (await findPreviewCell(props.id, term, index)) as {
+      sheet: number;
+      row: number;
+      col: number;
+      current: number;
+      total: number;
+    } | null;
     if (request !== ticket || !hit) return;
     index = hit.current - 1;
     emit("matches", hit);
     if (hit.sheet !== sheet.value) switchSheet(hit.sheet, true);
     await nextTick();
-    if (request !== ticket) return;
-    const center = (i, a, extent) => ((i + 0.5) * a.size - extent / 2) / a.scale;
-    pane.value.scrollTo(
+    const el = pane.value;
+    if (request !== ticket || !el) return;
+    const center = (i: number, a: GridAxis, extent: number) => ((i + 0.5) * a.size - extent / 2) / a.scale;
+    el.scrollTo(
       center(hit.col, x.value, width.value),
       center(hit.row, y.value, height.value),
     );
     schedule();
-    select(hit.row, hit.col);
+    void select(hit.row, hit.col);
   } catch {
     if (request === ticket) emit("error");
   }
@@ -200,7 +228,7 @@ defineExpose({ find, pane });
         v-if="sheets.length > 1 || current.name"
         :value="sheet"
         :aria-label="t('sftp.preview.worksheet')"
-        @change="switchSheet(+$event.target.value)"
+        @change="onSheetChange"
       >
         <option
           v-for="(item, i) in sheets"
@@ -211,7 +239,7 @@ defineExpose({ find, pane });
         </option>
       </select>
       <span v-if="selected">{{ columnName(selected.col) }}{{ selected.row + 1 }}</span>
-      <div :key="selected ? selected.row + '-' + selected.col : null">
+      <div :key="selected ? selected.row + '-' + selected.col : undefined">
         {{ selected ? value : "" }}
       </div>
     </div>

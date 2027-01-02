@@ -1,5 +1,5 @@
-<script setup>
-import { DialogContent } from "./ModalContent.js";
+<script setup lang="ts">
+import { DialogContent } from "./ModalContent.ts";
 import ModalPortal from "./ModalPortal.vue";
 import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -12,38 +12,56 @@ import {
 import { FileCode } from "@lucide/vue";
 import UiSelect from "./UiSelect.vue";
 import UiSwitch from "./UiSwitch.vue";
-import { validateScriptFields } from "../services/scripting/formValidation";
-import { resolveScriptPrompt, scriptPrompt } from "../services/scripting/scriptPromptController";
-import { sanitizeHtml } from "../utils/sanitizeHtml";
+import { validateScriptFields } from "../services/scripting/formValidation.ts";
+import { resolveScriptPrompt, scriptPrompt } from "../services/scripting/scriptPromptController.ts";
+import type { ScriptPromptField, ScriptPromptState } from "../services/scripting/scriptPromptController.ts";
+import { sanitizeHtml } from "../utils/sanitizeHtml.ts";
 
 const { t } = useI18n();
 const inputValue = ref("");
-const inputRef = ref(null);
-const formValues = ref({});
-const fieldErrors = ref({});
+const inputRef = ref<HTMLInputElement | null>(null);
+const formValues = ref<Record<string, any>>({});
+const fieldErrors = ref<Record<string, string>>({});
 
 const prompt = computed(() => scriptPrompt.value);
 const promptTitle = computed(
   () => prompt.value?.title || prompt.value?.scriptName || t("scripts.prompt.defaultTitle"),
 );
-const formFields = computed(() => {
+const promptPassword = computed(() => Boolean(prompt.value?.password));
+const inputPlaceholder = computed(() =>
+  typeof prompt.value?.placeholder === "string" ? prompt.value.placeholder : "",
+);
+const formFields = computed<ScriptPromptField[]>(() => {
   if (prompt.value?.kind !== "form" || !Array.isArray(prompt.value.fields)) return [];
-  return prompt.value.fields.filter((field) => field?.key);
+  return prompt.value.fields.filter((field) => Boolean(field?.key));
 });
-const isFormLike = computed(() => ["input", "form"].includes(prompt.value?.kind));
+const isFormLike = computed(() => ["input", "form"].includes(prompt.value?.kind ?? ""));
 // html:true 时 message 按 HTML 渲染，渲染前经白名单消毒（sanitizeHtml）防 XSS。
 const isHtmlMessage = computed(() => prompt.value?.html === true && !!prompt.value?.message);
-const sanitizedMessage = computed(() =>
-  isHtmlMessage.value ? sanitizeHtml(prompt.value.message) : "",
-);
+const sanitizedMessage = computed(() => {
+  const message = prompt.value?.message;
+  return prompt.value?.html === true && message ? sanitizeHtml(message) : "";
+});
 
-function defaultFieldValue(field) {
+function isSwitchField(field: ScriptPromptField) {
+  return field.type === "switch" || field.type === "checkbox";
+}
+
+function fieldOptions(field: ScriptPromptField): readonly unknown[] {
+  return Array.isArray(field.options) ? field.options : [];
+}
+
+function fieldPlaceholder(field: ScriptPromptField) {
+  return typeof field.placeholder === "string" ? field.placeholder : "";
+}
+
+function defaultFieldValue(field: ScriptPromptField) {
   if (field.defaultValue !== undefined) return field.defaultValue;
-  if (["switch", "checkbox"].includes(field.type)) return false;
+  if (isSwitchField(field)) return false;
   return "";
 }
 
-watch(prompt, async (next) => {
+watch(prompt, async (next: ScriptPromptState | null) => {
   fieldErrors.value = {};
   if (next?.kind === "input") {
     inputValue.value = next.defaultValue ?? "";
@@ -53,7 +71,7 @@ watch(prompt, async (next) => {
     return;
   }
   if (next?.kind === "form") {
-    const values = {};
+    const values: Record<string, any> = {};
     for (const field of formFields.value) values[field.key] = defaultFieldValue(field);
     formValues.value = values;
   }
@@ -66,28 +84,28 @@ function cancelValue() {
   return null;
 }
 
-function resolveCurrentPrompt(value) {
+function resolveCurrentPrompt(value: unknown) {
   resolveScriptPrompt(value, prompt.value?.requestId);
 }
 
-function onOpenChange(open) {
+function onOpenChange(open: boolean) {
   if (!open) resolveCurrentPrompt(cancelValue());
 }
 
-function clearFieldError(key) {
+function clearFieldError(key: string) {
   if (!fieldErrors.value[key]) return;
   const next = { ...fieldErrors.value };
   delete next[key];
   fieldErrors.value = next;
 }
 
-function fieldErrorLabel(key) {
+function fieldErrorLabel(key: string) {
   const code = fieldErrors.value[key];
   if (!code) return "";
   // 字段可用 message（form）/ errorMessage（input）自定义错误文案。
   if (prompt.value?.kind === "form") {
     const field = formFields.value.find((item) => item.key === key);
-    if (field?.message) return field.message;
+    if (typeof field?.message === "string" && field.message) return field.message;
   }
   if (prompt.value?.kind === "input" && prompt.value?.errorMessage) {
     return prompt.value.errorMessage;
@@ -189,9 +207,10 @@ function submit() {
             <input
               ref="inputRef"
               v-model="inputValue"
+              data-autofocus
               class="ui-input"
-              :type="prompt.password ? 'password' : 'text'"
-              :placeholder="prompt.placeholder || ''"
+              :type="promptPassword ? 'password' : 'text'"
+              :placeholder="inputPlaceholder"
               autocomplete="off"
               @input="clearFieldError('value')"
             >
@@ -217,21 +236,21 @@ function submit() {
                 >*</span>
               </span>
               <UiSwitch
-                v-if="['switch', 'checkbox'].includes(field.type)"
+                v-if="isSwitchField(field)"
                 v-model="formValues[field.key]"
               />
               <UiSelect
                 v-else-if="field.type === 'select'"
                 v-model="formValues[field.key]"
-                :options="field.options || []"
-                :placeholder="field.placeholder || ''"
+                :options="fieldOptions(field)"
+                :placeholder="fieldPlaceholder(field)"
               />
               <input
                 v-else
                 v-model="formValues[field.key]"
                 class="ui-input"
                 :type="field.type === 'password' ? 'password' : 'text'"
-                :placeholder="field.placeholder || ''"
+                :placeholder="fieldPlaceholder(field)"
                 autocomplete="off"
                 @input="clearFieldError(field.key)"
               >

@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 import { computed, defineAsyncComponent } from "vue";
 import { useI18n } from "vue-i18n";
 import { FolderTree } from "@lucide/vue";
@@ -11,13 +11,26 @@ const WorkspaceSidebarPerformanceView = defineAsyncComponent(
   () => import("./workspace-sidebar/WorkspaceSidebarPerformanceView.vue"),
 );
 
-const props = defineProps({
-  activeConnection: { type: Object, default: null },
-  activeConnectionState: { type: Object, default: () => ({ status: "idle", error: null }) },
-  runtimeMetrics: { type: Object, default: null },
-  activeView: { type: String, default: null },
-  workingDirectory: { type: String, required: true },
-});
+type SidebarActiveConnection = {
+  id?: string | null;
+  capabilities?: Record<string, boolean | undefined> | null;
+};
+
+const props = withDefaults(
+  defineProps<{
+    activeConnection?: SidebarActiveConnection | null;
+    activeConnectionState?: Record<string, unknown> | null;
+    runtimeMetrics?: Record<string, unknown> | null;
+    activeView?: string | null;
+    workingDirectory: string;
+  }>(),
+  {
+    activeConnection: null,
+    activeConnectionState: () => ({ status: "idle", error: null }),
+    runtimeMetrics: null,
+    activeView: null,
+  },
+);
 
 const { t } = useI18n();
 
@@ -54,8 +67,8 @@ const showServiceView = computed(
     <template v-else>
       <WorkspaceSidebarSessionView
         v-if="activeView === 'session'"
-        :active-connection="activeConnection"
-        :active-connection-state="activeConnectionState"
+        :active-connection="activeConnection ?? undefined"
+        :active-connection-state="activeConnectionState ?? undefined"
         :working-directory="workingDirectory"
       />
 

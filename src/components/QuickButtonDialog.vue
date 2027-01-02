@@ -1,28 +1,39 @@
-<script setup>
+<script setup lang="ts">
 import AppTooltip from "./AppTooltip.vue";
-import { DialogContent } from "./ModalContent.js";
+import { DialogContent } from "./ModalContent.ts";
 import ModalPortal from "./ModalPortal.vue";
 import { computed, reactive, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import {
-  DialogClose,
-  DialogDescription,
-  DialogOverlay,
-  DialogRoot,
-  DialogTitle,
-} from "reka-ui";
+import { DialogClose, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from "reka-ui";
 import { Zap } from "@lucide/vue";
 import UiSelect from "./UiSelect.vue";
-import { useScriptsStore } from "../stores/scriptsStore";
-import { DEFAULT_COLOR, useQuickButtons } from "../composables/useQuickButtons";
+import { useScriptsStore } from "../stores/scriptsStore.ts";
+import { DEFAULT_COLOR, useQuickButtons } from "../composables/useQuickButtons.ts";
 
-const props = defineProps({ open: Boolean, button: { type: Object, default: null } });
-const emit = defineEmits(["update:open"]);
+interface QuickButtonDraft {
+  id?: string;
+  name?: string;
+  type?: string;
+  value?: string;
+  color?: string;
+}
+
+const props = withDefaults(
+  defineProps<{
+    open?: boolean;
+    button?: QuickButtonDraft | null;
+  }>(),
+  { open: false, button: null },
+);
+const emit = defineEmits<{
+  "update:open": [open: boolean];
+}>();
 const scriptsStore = useScriptsStore();
 const { upsert, writable, loadError } = useQuickButtons();
 const { t } = useI18n();
 
-const form = reactive({ id: "", name: "", type: "send", value: "", color: DEFAULT_COLOR });
+const defaultForm = { id: "", name: "", type: "send", value: "", color: DEFAULT_COLOR };
+const form = reactive({ ...defaultForm });
 const presetColors = [
   "#4f8cff",
   "#35c98a",
@@ -54,12 +65,19 @@ watch(
   () => props.open,
   (open) => {
     if (!open) return;
-    Object.assign(
-      form,
-      props.button || { id: "", name: "", type: "send", value: "", color: DEFAULT_COLOR },
-    );
+    Object.assign(form, props.button || defaultForm);
   },
 );
+
+function updateType(value: string | number) {
+  if (typeof value !== "string") return;
+  form.type = value;
+  form.value = "";
+}
+
+function updateValue(value: string | number) {
+  if (typeof value === "string") form.value = value;
+}
 
 function submit() {
   if (!canSubmit.value) return;
@@ -155,9 +173,9 @@ function submit() {
           <label class="conn-field-group">
             <span class="conn-field-label">{{ t("statusBar.quickButtons.behavior") }}</span>
             <UiSelect
-              v-model="form.type"
+              :model-value="form.type"
               :options="behaviorOptions"
-              @change="form.value = ''"
+              @update:model-value="updateType"
             />
           </label>
 
@@ -185,10 +203,11 @@ function submit() {
               <span class="scripts-required-mark">*</span>
             </span>
             <UiSelect
-              v-model="form.value"
+              :model-value="form.value"
               :options="scriptOptions"
               :placeholder="t('statusBar.quickButtons.chooseScript')"
               :disabled="!scriptOptions.length"
+              @update:model-value="updateValue"
             />
             <span
               v-if="!scriptOptions.length"

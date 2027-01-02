@@ -1,6 +1,6 @@
-<script setup>
+<script setup lang="ts">
 import ImportDropOverlay from "../components/ImportDropOverlay.vue";
-import { useImportDrop } from "../composables/useImportDrop";
+import { useImportDrop } from "../composables/useImportDrop.ts";
 import "../styles/scripts-view.scss";
 
 import { computed, onMounted, ref } from "vue";
@@ -13,13 +13,14 @@ import CodeEditor from "../components/CodeEditor.vue";
 import ConfirmDialog from "../components/ConfirmDialog.vue";
 import MarqueeText from "../components/MarqueeText.vue";
 import ScriptCreateDialog from "../components/ScriptCreateDialog.vue";
-import { useToasts } from "../composables/useToasts";
-import { openExternalUrl } from "../services/appInfo";
-import { exportScriptFile, pickScriptFile } from "../services/scripting/scriptFileLoader";
-import { useScriptsStore } from "../stores/scriptsStore";
-import { useWorkspaceStore } from "../stores/workspaceStore";
-import { resolveEditorTheme } from "../utils/editorThemeMode";
-import { createLogger } from "../utils/logger";
+import { useToasts } from "../composables/useToasts.ts";
+import { openExternalUrl } from "../services/appInfo.ts";
+import { exportScriptFile, pickScriptFile } from "../services/scripting/scriptFileLoader.ts";
+import { useScriptsStore } from "../stores/scriptsStore.ts";
+import type { ScriptItem } from "../stores/scriptsStore.ts";
+import { useWorkspaceStore } from "../stores/workspaceStore.ts";
+import { resolveEditorTheme } from "../utils/editorThemeMode.ts";
+import { createLogger } from "../utils/logger.ts";
 
 const logger = createLogger("frontend.scripts.view");
 
@@ -30,15 +31,17 @@ const workspace = useWorkspaceStore();
 const { scripts, updateChecking } = storeToRefs(scriptsStore);
 const { preferences, resolvedTheme } = storeToRefs(workspace);
 
+type DirtyEditorAction = "save" | "discard" | "cancel";
+
 const editingId = ref("");
 const editorContent = ref("");
 const savedEditorContent = ref("");
 const editorSaving = ref(false);
 const dirtyEditorDialogOpen = ref(false);
 const createDialogOpen = ref(false);
-const deleteTarget = ref(null);
-let resolveDirtyEditorAction = null;
-let dirtyEditorActionPromise = null;
+const deleteTarget = ref<ScriptItem | null>(null);
+let resolveDirtyEditorAction: ((action: DirtyEditorAction) => void) | null = null;
+let dirtyEditorActionPromise: Promise<DirtyEditorAction> | null = null;
 // Ctrl+滚轮缩放（CodeEditor 内部处理），初值跟随全局编辑器字号偏好。
 const scriptFontSize = ref(preferences.value.editorFontSize);
 
@@ -52,18 +55,18 @@ const editorDirty = computed(
   () => !!editingScript.value && editorContent.value !== savedEditorContent.value,
 );
 
-function formatTime(timestamp) {
+function formatTime(timestamp?: number | null) {
   if (!timestamp) return "-";
   const date = new Date(timestamp);
-  const pad = (value) => String(value).padStart(2, "0");
+  const pad = (value: number) => String(value).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-function openAuthorHomepage(script) {
+function openAuthorHomepage(script: ScriptItem) {
   if (script.homepage) void openExternalUrl(script.homepage);
 }
 
-function openEditor(id) {
+function openEditor(id: string) {
   const script = scriptsStore.getScript(id);
   if (!script) return;
   editingId.value = id;
@@ -77,23 +80,30 @@ function closeEditor() {
   savedEditorContent.value = "";
 }
 
-function onScriptCreated(script) {
-  openEditor(script.id);
+function onScriptCreated(script: ScriptItem | null) {
+  if (script) openEditor(script.id);
 }
 
-function onEditorContent(code) {
+function onEditorContent(code: string) {
   editorContent.value = code;
 }
 
-function onFormatError(error) {
+function errorMessage(error: unknown) {
+  if (error && typeof error === "object" && "message" in error && error.message) {
+    return String(error.message);
+  }
+  return String(error);
+}
+
+function onFormatError(error: unknown) {
   showToast({
     type: "error",
     title: t("scripts.formatFailed"),
-    message: String(error?.message || error),
+    message: errorMessage(error),
   });
 }
 
-function onFormatted(changed) {
+function onFormatted(changed: boolean) {
   showToast({
     type: changed ? "success" : "info",
     title: t(changed ? "scripts.formatDone" : "scripts.formatNoChanges"),
@@ -118,7 +128,7 @@ async function saveScriptsNow() {
     showToast({
       type: "error",
       title: t("notifications.scriptSaveFailed"),
-      message: String(error?.message || error),
+      message: errorMessage(error),
     });
     return false;
   } finally {
@@ -130,17 +140,17 @@ async function saveScriptsAndBack() {
   if (await saveScriptsNow()) closeEditor();
 }
 
-function requestDirtyAction() {
+function requestDirtyAction(): Promise<DirtyEditorAction> {
   if (!editorDirty.value) return Promise.resolve("discard");
   if (dirtyEditorActionPromise) return dirtyEditorActionPromise;
   dirtyEditorDialogOpen.value = true;
-  dirtyEditorActionPromise = new Promise((resolve) => {
+  dirtyEditorActionPromise = new Promise<DirtyEditorAction>((resolve) => {
     resolveDirtyEditorAction = resolve;
   });
   return dirtyEditorActionPromise;
 }
 
-function finishDirtyAction(action) {
+function finishDirtyAction(action: DirtyEditorAction) {
   dirtyEditorDialogOpen.value = false;
   const resolve = resolveDirtyEditorAction;
   resolveDirtyEditorAction = null;
@@ -148,7 +158,7 @@ function finishDirtyAction(action) {
   resolve?.(action);
 }
 
-function onDirtyDialogOpenChange(open) {
+function onDirtyDialogOpenChange(open: boolean) {
   if (!open && dirtyEditorDialogOpen.value) finishDirtyAction("cancel");
 }
 
@@ -165,7 +175,7 @@ async function requestCloseEditor() {
   }
 }
 
-function fileDialogLabels(titleKey) {
+function fileDialogLabels(titleKey: string) {
   return {
     title: t(titleKey),
     jsFilesLabel: t("scripts.fileDialog.jsFiles"),
@@ -173,7 +183,7 @@ function fileDialogLabels(titleKey) {
   };
 }
 
-async function importScript(droppedPath = null) {
+async function importScript(droppedPath: string | null = null) {
   try {
     const file = await pickScriptFile(fileDialogLabels("scripts.fileDialog.pickTitle"), droppedPath);
     if (!file) return;
@@ -189,7 +199,7 @@ async function importScript(droppedPath = null) {
   }
 }
 
-async function exportScript(script) {
+async function exportScript(script: ScriptItem) {
   try {
     const fileName = `${(script.name || "script").replace(/[\\/:*?"<>|]/g, "_")}.js`;
     const path = await exportScriptFile(
@@ -225,7 +235,7 @@ async function checkUpdates() {
   });
 }
 
-async function applyUpdate(script) {
+async function applyUpdate(script: ScriptItem) {
   try {
     await scriptsStore.applyScriptUpdate(script.id);
     showToast({
@@ -242,7 +252,7 @@ async function applyUpdate(script) {
   }
 }
 
-function requestDelete(script) {
+function requestDelete(script: ScriptItem) {
   deleteTarget.value = script;
 }
 

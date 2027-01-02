@@ -1,15 +1,15 @@
-<script setup>
+<script setup lang="ts">
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { storeToRefs } from "pinia";
 import { Shield, ArrowDown, ArrowUp, Activity } from "@lucide/vue";
 import NetworkInterfaceField from "./NetworkInterfaceField.vue";
 import ServiceHeader from "./ServiceHeader.vue";
-import { serviceEndpoint } from "./serviceEndpoint";
-import { useToasts } from "../../composables/useToasts";
-import { useWorkspaceStore } from "../../stores/workspaceStore";
-import { createLogger } from "../../utils/logger";
-import { formatBytes, formatRate } from "../../utils/formatBytes";
+import { serviceEndpoint } from "./serviceEndpoint.ts";
+import { useToasts } from "../../composables/useToasts.ts";
+import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
+import { createLogger } from "../../utils/logger.ts";
+import { formatBytes, formatRate } from "../../utils/formatBytes.ts";
 
 const { t } = useI18n();
 const logger = createLogger("frontend.workspace.proxy");
@@ -29,7 +29,7 @@ const downloadRateLabel = computed(() => formatRate(proxyStats.value?.downloadBy
 const uploadRateLabel = computed(() => formatRate(proxyStats.value?.uploadBytesPerSec || 0));
 const totalTrafficLabel = computed(() => formatBytes(totalTraffic.value));
 
-async function togglePower(enabled) {
+async function togglePower(enabled: boolean): Promise<void> {
   if (busy.value) return;
   busy.value = true;
   try {
@@ -59,7 +59,7 @@ async function togglePower(enabled) {
   }
 }
 
-async function updateBindIp(bindIp) {
+async function updateBindIp(bindIp: string): Promise<void> {
   if (!bindIp || bindIp === proxyConfig.value.bindIp || busy.value) return;
   busy.value = true;
   try {

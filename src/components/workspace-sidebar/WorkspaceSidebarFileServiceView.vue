@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 import AppTooltip from "../AppTooltip.vue";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -6,12 +6,13 @@ import { storeToRefs } from "pinia";
 import { Files, FolderOpen, Server, Trash2 } from "@lucide/vue";
 import NetworkInterfaceField from "./NetworkInterfaceField.vue";
 import ServiceHeader from "./ServiceHeader.vue";
-import { serviceEndpoint } from "./serviceEndpoint";
-import { useToasts } from "../../composables/useToasts";
-import { useWorkspaceStore } from "../../stores/workspaceStore";
-import { chooseSharedDirectory } from "../../services/fileService";
-import { formatBytes, formatRate } from "../../utils/formatBytes";
-import { createLogger } from "../../utils/logger";
+import { serviceEndpoint } from "./serviceEndpoint.ts";
+import { useToasts } from "../../composables/useToasts.ts";
+import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
+import { chooseSharedDirectory } from "../../services/fileService.ts";
+import { formatBytes, formatRate } from "../../utils/formatBytes.ts";
+import { createLogger } from "../../utils/logger.ts";
+import type { FileServiceTransfer } from "../../stores/workspaceFileServiceModule.ts";
 
 const { t } = useI18n();
 const logger = createLogger("frontend.workspace.file_service_view");
@@ -39,16 +40,19 @@ const hasHistory = computed(() =>
   fileServiceTransfers.value.some((item) => item.done || item.error),
 );
 
-function transferPercent(transfer) {
+function transferPercent(transfer: Pick<FileServiceTransfer, "total" | "transferred">): number {
   const total = Number(transfer.total) || 0;
   return total > 0 ? Math.min(99, Math.round((Number(transfer.transferred) / total) * 100)) : 0;
 }
 
-function transferDirectionLabel(transfer) {
+function transferDirectionLabel(transfer: Pick<FileServiceTransfer, "direction">): string {
   return t(`sidebar.fileService.direction.${transfer.direction === "write" ? "write" : "read"}`);
 }
 
-async function runOperation(action, operation) {
+async function runOperation(
+  action: string,
+  operation: () => Promise<unknown>,
+): Promise<void> {
   if (busy.value) return;
   busy.value = true;
   try {
@@ -65,7 +69,7 @@ async function runOperation(action, operation) {
   }
 }
 
-function toggleService(enabled) {
+function toggleService(enabled: boolean): Promise<void> | undefined {
   return runOperation("toggle", async () => {
     if (enabled) await workspace.startFileServiceServer(selectedProtocol.value);
     else await workspace.stopFileServiceServer();
@@ -76,7 +80,7 @@ function toggleService(enabled) {
   });
 }
 
-function updateBindIp(bindIp) {
+function updateBindIp(bindIp: string): Promise<void> | undefined {
   if (!bindIp || bindIp === fileServiceConfig.value.bindIp) return;
   return runOperation("bind_ip.update", () => workspace.updateFileServiceBindIp(bindIp));
 }

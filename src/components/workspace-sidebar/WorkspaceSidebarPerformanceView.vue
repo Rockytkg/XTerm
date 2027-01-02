@@ -1,20 +1,37 @@
-<script setup>
+<script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { Activity, Gauge, Network } from "@lucide/vue";
-import { formatLatency } from "./performanceFormatters";
-import { usePerformanceMetrics } from "./usePerformanceMetrics";
-import { connectionCan } from "../../utils/connectionCapabilities";
+import { formatLatency } from "./performanceFormatters.ts";
+import { usePerformanceMetrics } from "./usePerformanceMetrics.ts";
+import { connectionCan } from "../../utils/connectionCapabilities.ts";
 
-const props = defineProps({
-  activeConnection: { type: Object, default: null },
-  runtimeMetrics: { type: Object, default: null },
-});
+interface PerformanceConnectionSummary {
+  id?: string | null;
+  capabilities?: Record<string, boolean | undefined> | null;
+}
+
+const props = withDefaults(
+  defineProps<{
+    activeConnection?: PerformanceConnectionSummary | null;
+    runtimeMetrics?: Record<string, unknown> | null;
+  }>(),
+  { activeConnection: null, runtimeMetrics: null },
+);
 
 const { t, locale } = useI18n();
 const hasMetrics = computed(() => connectionCan(props.activeConnection, "metrics"));
+const metricsProps = {
+  get activeConnection() {
+    const connection = props.activeConnection;
+    return connection ? { ...connection, id: connection.id ?? undefined } : connection;
+  },
+  get runtimeMetrics() {
+    return props.runtimeMetrics;
+  },
+};
 const { detailRows, latencyMs, networkRates, runtimeUnavailable, statCards } =
-  usePerformanceMetrics(props, t, locale);
+  usePerformanceMetrics(metricsProps, t, locale);
 </script>
 
 <template>

@@ -1,11 +1,11 @@
-<script setup>
+<script setup lang="ts">
 import { computed } from "vue";
 import { storeToRefs } from "pinia";
 import { useI18n } from "vue-i18n";
 import { Copy as RestoreIcon, Minus, Monitor, Moon, Square, Sun, X } from "@lucide/vue";
 import AppTooltip from "../../components/AppTooltip.vue";
-import { useTauriWindowController } from "../../composables/useTauriWindowController";
-import { useWorkspaceStore } from "../../stores/workspaceStore";
+import { useTauriWindowController } from "../../composables/useTauriWindowController.ts";
+import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
 
 const { t } = useI18n();
 const workspace = useWorkspaceStore();
@@ -19,10 +19,12 @@ const titlebarThemeIcon = computed(() => {
   return Sun;
 });
 
-function titlebarAction(action) {
-  return (event) => {
+function titlebarAction(action: (event?: Event) => unknown) {
+  return (event: MouseEvent) => {
     // 鼠标点击后释放按钮焦点；键盘 Enter/Space（detail 为 0）保留按钮焦点便于连续操作。
-    if (event?.detail > 0) event.currentTarget.blur();
+    if (event.detail > 0 && event.currentTarget instanceof HTMLElement) {
+      event.currentTarget.blur();
+    }
     return action(event);
   };
 }

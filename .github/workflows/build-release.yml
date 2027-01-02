@@ -145,7 +145,7 @@ jobs:
           version: ${{ needs.version.outputs.version }}
       - name: Check frontend source and tests
         id: lint
-        run: pnpm exec eslint src tests --quiet
+        run: pnpm exec oxlint src tests --max-warnings=0
       - name: Run unit tests
         if: ${{ !cancelled() && (steps.lint.outcome == 'success' || steps.lint.outcome == 'failure') }}
         run: pnpm test

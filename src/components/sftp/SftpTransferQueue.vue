@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 import AppTooltip from "../AppTooltip.vue";
 import {
   CollapsibleContent,
@@ -19,37 +19,53 @@ import {
   Upload,
   X,
 } from "@lucide/vue";
-import { formatBytes } from "../../utils/formatBytes";
+import { formatBytes } from "../../utils/formatBytes.ts";
+import type { SftpTransferListItem } from "../../composables/useSftpTransfers.ts";
 
-defineProps({
-  activeTransfers: { type: Number, default: 0 },
-  cancelLabel: { type: String, required: true },
-  clearCompletedLabel: { type: String, required: true },
-  collapseLabel: { type: String, required: true },
-  completedLabel: { type: String, required: true },
-  completedTransfers: { type: Number, default: 0 },
-  expandLabel: { type: String, required: true },
-  isCollapsed: { type: Boolean, default: true },
-  noTransfersLabel: { type: String, required: true },
-  runningLabel: { type: String, required: true },
-  pauseLabel: { type: String, required: true },
-  removeLabel: { type: String, required: true },
-  resumeLabel: { type: String, required: true },
-  title: { type: String, required: true },
-  transfers: { type: Array, default: () => [] },
-});
+withDefaults(
+  defineProps<{
+    activeTransfers?: number;
+    cancelLabel: string;
+    clearCompletedLabel: string;
+    collapseLabel: string;
+    completedLabel: string;
+    completedTransfers?: number;
+    expandLabel: string;
+    isCollapsed?: boolean;
+    noTransfersLabel: string;
+    runningLabel: string;
+    pauseLabel: string;
+    removeLabel: string;
+    resumeLabel: string;
+    title: string;
+    transfers?: SftpTransferListItem[];
+  }>(),
+  {
+    activeTransfers: 0,
+    completedTransfers: 0,
+    isCollapsed: true,
+    transfers: () => [],
+  },
+);
 
-defineEmits(["cancel", "clearCompleted", "pause", "remove", "resume", "update:isCollapsed"]);
+defineEmits<{
+  cancel: [id: string];
+  clearCompleted: [];
+  pause: [id: string];
+  remove: [id: string];
+  resume: [id: string];
+  "update:isCollapsed": [value: boolean];
+}>();
 
 const activeStatuses = new Set(["queued", "running", "pausing"]);
 const controllableStatuses = new Set([...activeStatuses, "paused"]);
 const terminalStatuses = new Set(["done", "failed", "canceled"]);
 
-function isActive(status) {
+function isActive(status: string) {
   return activeStatuses.has(status);
 }
 
-function isControllable(status) {
+function isControllable(status: string) {
   return controllableStatuses.has(status);
 }
 </script>

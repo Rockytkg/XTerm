@@ -1,24 +1,36 @@
-<script setup>
+<script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import UiSelect from "../UiSelect.vue";
 import CredentialModeTabs from "./CredentialModeTabs.vue";
-import { toCredentialOptions } from "./connectionDialogModel";
-import { appFieldNames, NO_NATIVE_AUTOCOMPLETE } from "../../utils/autocomplete";
+import { toCredentialOptions } from "./connectionDialogModel.ts";
+import type {
+  ConnectionDialogForm,
+  ConnectionFieldErrors,
+  PasswordCredentialForm,
+} from "./connectionDialogModel.ts";
+import type { Credential } from "../../services/credentials.ts";
+import { appFieldNames, NO_NATIVE_AUTOCOMPLETE } from "../../utils/autocomplete.ts";
 
-const props = defineProps({
-  form: { type: Object, required: true },
-  errors: { type: Object, required: true },
-  filteredCredentials: { type: Array, default: () => [] },
-  selectedCredential: { type: Object, default: null },
-});
+const props = withDefaults(
+  defineProps<{
+    form: PasswordCredentialForm;
+    errors: ConnectionFieldErrors;
+    filteredCredentials?: readonly Credential[];
+    selectedCredential?: Credential | null;
+  }>(),
+  {
+    filteredCredentials: () => [],
+    selectedCredential: null,
+  },
+);
 
-const emit = defineEmits([
-  "auth-method-change",
-  "clear-field",
-  "credential-select",
-  "update-field",
-]);
+const emit = defineEmits<{
+  "auth-method-change": [method: string];
+  "clear-field": [field: keyof ConnectionDialogForm];
+  "credential-select": [credentialId: string];
+  "update-field": [field: keyof ConnectionDialogForm, value: string];
+}>();
 
 const { t } = useI18n();
 const hasFilteredCredentials = computed(() => props.filteredCredentials.length > 0);
@@ -35,11 +47,11 @@ const selectedSavedCredentialMissing = computed(
 );
 const credentialOptions = computed(() => toCredentialOptions(props.filteredCredentials, t));
 
-function updateField(field, value) {
+function updateField(field: keyof ConnectionDialogForm, value: string) {
   emit("update-field", field, value);
 }
 
-function selectCredentialMode(mode) {
+function selectCredentialMode(mode: string) {
   if (!mode) return;
   if (mode === "saved") {
     updateField("password", "");
@@ -48,6 +60,20 @@ function selectCredentialMode(mode) {
     return;
   }
   emit("auth-method-change", "password");
+}
+
+function onCredentialSelect(value: string | number) {
+  emit("credential-select", String(value));
+}
+
+function onUserInput(event: Event) {
+  updateField("user", (event.currentTarget as HTMLInputElement).value);
+  emit("clear-field", "user");
+}
+
+function onPasswordInput(event: Event) {
+  updateField("password", (event.currentTarget as HTMLInputElement).value);
+  emit("clear-field", "savedCredentialId");
 }
 </script>
 
@@ -74,10 +100,7 @@ function selectCredentialMode(mode) {
         :class="errors.user ? 'conn-input-error' : ''"
         :placeholder="t('credentials.fields.usernamePlaceholder')"
         :autocomplete="NO_NATIVE_AUTOCOMPLETE"
-        @input="
-          updateField('user', $event.target.value);
-          emit('clear-field', 'user');
-        "
+        @input="onUserInput"
       >
       <span
         v-if="errors.user"
@@ -96,7 +119,7 @@ function selectCredentialMode(mode) {
         class="ui-fill-inline"
         :options="credentialOptions"
         :invalid="Boolean(errors.savedCredentialId)"
-        @update:model-value="emit('credential-select', $event)"
+        @update:model-value="onCredentialSelect"
         @change="emit('clear-field', 'savedCredentialId')"
       />
       <div
@@ -132,10 +155,7 @@ function selectCredentialMode(mode) {
         :class="errors.savedCredentialId ? 'conn-input-error' : ''"
         :placeholder="t('credentials.fields.passwordPlaceholder')"
         :autocomplete="NO_NATIVE_AUTOCOMPLETE"
-        @input="
-          updateField('password', $event.target.value);
-          emit('clear-field', 'savedCredentialId');
-        "
+        @input="onPasswordInput"
       >
     </div>
   </div>

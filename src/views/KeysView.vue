@@ -1,5 +1,5 @@
-<script setup>
-import { DialogContent } from "../components/ModalContent.js";
+<script setup lang="ts">
+import { DialogContent } from "../components/ModalContent.ts";
 import ModalPortal from "../components/ModalPortal.vue";
 import { ref, computed, defineAsyncComponent, onBeforeUnmount, onMounted, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -32,28 +32,29 @@ import "../styles/settings-tab-switcher.scss";
 import "../styles/views-relationship.scss";
 import AppTooltip from "../components/AppTooltip.vue";
 import ConfirmDialog from "../components/ConfirmDialog.vue";
-import { appFieldNames, NO_NATIVE_AUTOCOMPLETE } from "../utils/autocomplete";
+import { appFieldNames, NO_NATIVE_AUTOCOMPLETE } from "../utils/autocomplete.ts";
 import {
   deleteUnusedCredentials,
   reorderCredentials,
-} from "../services/credentials";
-import { loadCredentialContext, loadCredentialRelations } from "../services/credentialContext";
-import { useAppPreferences } from "../composables/useAppPreferences";
-import { useCredentialEditor } from "../composables/useCredentialEditor";
-import { useDialogExitTeardown } from "../composables/useDialogExitTeardown";
+} from "../services/credentials.ts";
+import type { Credential, CredentialUsage } from "../services/credentials.ts";
+import { loadCredentialContext, loadCredentialRelations } from "../services/credentialContext.ts";
+import { useAppPreferences } from "../composables/useAppPreferences.ts";
+import { useCredentialEditor } from "../composables/useCredentialEditor.ts";
+import { useDialogExitTeardown } from "../composables/useDialogExitTeardown.ts";
 import {
   normalizeCredentialUsages,
   useCredentialDeleteFlow,
-} from "../composables/useCredentialDeleteFlow";
-import { useSortableList } from "../composables/useSortableList";
-import { useToasts } from "../composables/useToasts";
-import { supportsSavedCredential } from "../utils/connectionProtocols";
+} from "../composables/useCredentialDeleteFlow.ts";
+import { useSortableList } from "../composables/useSortableList.ts";
+import { useToasts } from "../composables/useToasts.ts";
+import { supportsSavedCredential } from "../utils/connectionProtocols.ts";
 import {
   buildCredentialTypeChangeImpact,
   CREDENTIAL_TYPE_CHANGE_ACTION,
-} from "../utils/credentialTypeChange";
-import { createLogger } from "../utils/logger";
-import { noop } from "../utils/noop";
+} from "../utils/credentialTypeChange.ts";
+import { createLogger } from "../utils/logger.ts";
+import { noop } from "../utils/noop.ts";
 
 const { t } = useI18n();
 const route = useRoute();
@@ -62,18 +63,36 @@ const { showToast } = useToasts();
 const { preferences } = useAppPreferences();
 const logger = createLogger("frontend.keys");
 
+type CredentialItem = Credential & { name: string; credType: string };
+
+interface CredentialConnection {
+  id: string;
+  name?: string;
+  protocol?: string;
+  savedCredentialId?: string | null;
+  [key: string]: any;
+}
+
+type TypeChangeAction =
+  (typeof CREDENTIAL_TYPE_CHANGE_ACTION)[keyof typeof CREDENTIAL_TYPE_CHANGE_ACTION];
+
+type CredentialSaveRequest = NonNullable<ReturnType<typeof buildCredentialSaveRequest>>;
+
 const CredentialGraphView = defineAsyncComponent(() => import("./CredentialGraphView.vue"));
 const loading = ref(false);
 const loadError = ref("");
-const credentials = ref([]);
-const connections = ref([]);
+const credentials = ref<CredentialItem[]>([]);
+const connections = ref<CredentialConnection[]>([]);
 const cleanupConfirmOpen = ref(false);
 const isCleaning = ref(false);
-const typeChangeConfirm = ref(null);
+const typeChangeConfirm = ref<{
+  impact: ReturnType<typeof buildCredentialTypeChangeImpact>;
+  request: CredentialSaveRequest;
+} | null>(null);
 const typeChangeDialogOpen = ref(false);
-const credentialUsages = ref([]);
-const layoutModes = Object.freeze(["graph", "cards"]);
-const listRef = ref(null);
+const credentialUsages = ref<CredentialUsage[]>([]);
+const layoutModes: readonly string[] = Object.freeze(["graph", "cards"]);
+const listRef = ref<HTMLDivElement | null>(null);
 const { scheduleExitTeardown, cancelExitTeardown } = useDialogExitTeardown();
 
 let unmounted = false;
@@ -106,16 +125,15 @@ onMounted(async () => {
   openCredentialEditorFromRoute();
 });
 
-const credentialLayoutMode = computed({
-  get() {
-    return layoutModes.includes(preferences.credentialLayoutMode)
-      ? preferences.credentialLayoutMode
-      : "graph";
-  },
-  set(value) {
-    preferences.credentialLayoutMode = layoutModes.includes(value) ? value : "graph";
-  },
-});
+const credentialLayoutMode = computed(() =>
+  layoutModes.includes(preferences.credentialLayoutMode)
+    ? preferences.credentialLayoutMode
+    : "graph",
+);
+function setCredentialLayoutMode(value: unknown) {
+  preferences.credentialLayoutMode =
+    typeof value === "string" && layoutModes.includes(value) ? value : "graph";
+}
 
 const isGraphLayout = computed(() => credentialLayoutMode.value === "graph");
 
@@ -151,7 +169,7 @@ function openCredentialEditorFromRoute() {
   clearEditQuery();
 }
 
-function onCredentialDeleteOpenChange(value) {
+function onCredentialDeleteOpenChange(value: boolean) {
   if (!value) cancelCredentialDelete();
 }
 
@@ -173,7 +191,7 @@ async function addCredential() {
   await persistCredentialSave(request);
 }
 
-async function persistCredentialSave(request) {
+async function persistCredentialSave(request: CredentialSaveRequest) {
   const saved = await persistCredentialRequest(request);
   if (!saved) return;
 
@@ -189,7 +207,7 @@ async function persistCredentialSave(request) {
   showToast({ type: "success", title: t("notifications.credentialSaved") });
 }
 
-async function resolveTypeChangeConfirm(action) {
+async function resolveTypeChangeConfirm(action: TypeChangeAction) {
   const pending = typeChangeConfirm.value;
   typeChangeDialogOpen.value = false;
   if (!pending) return;
@@ -215,7 +233,7 @@ async function refreshCredentialUsages() {
   }
 }
 
-function requestRemove(credential) {
+function requestRemove(credential: { id: string; name?: string }) {
   logger.info("credential.remove.requested", credential?.id);
   formError.value = "";
   requestCredentialDelete(credential);
@@ -232,7 +250,13 @@ async function confirmCleanupUnused() {
   formError.value = "";
   try {
     const result = await deleteUnusedCredentials();
-    const deletedIds = Array.isArray(result?.deletedIds) ? result.deletedIds : [];
+    const rawIds =
+      result && typeof result === "object" && "deletedIds" in result
+        ? (result as { deletedIds?: unknown }).deletedIds
+        : undefined;
+    const deletedIds: string[] = Array.isArray(rawIds)
+      ? rawIds.filter((id): id is string => typeof id === "string")
+      : [];
     if (deletedIds.length) {
       const deleted = new Set(deletedIds);
       credentials.value = credentials.value.filter((cred) => !deleted.has(cred.id));
@@ -258,7 +282,7 @@ async function confirmCleanupUnused() {
 }
 
 const credentialUsageMap = computed(() => {
-  const usageMap = new Map();
+  const usageMap = new Map<string, CredentialUsage[]>();
   for (const usage of credentialUsages.value) {
     if (!usage?.credentialId) continue;
     const list = usageMap.get(usage.credentialId) || [];
@@ -277,7 +301,7 @@ const graphConnections = computed(() =>
 const relationshipEdgeCount = computed(
   () => graphConnections.value.filter((connection) => connection.savedCredentialId).length,
 );
-function credentialUsagesFor(credentialId) {
+function credentialUsagesFor(credentialId: string) {
   return credentialUsageMap.value.get(credentialId) || [];
 }
 
@@ -289,7 +313,7 @@ const credentialCards = computed(() =>
   })),
 );
 
-function typeChangeUsageNames(usages) {
+function typeChangeUsageNames(usages: Array<{ connectionName?: string; connectionId?: string }>) {
   return usages
     .map((usage) => usage.connectionName || usage.connectionId)
     .filter(Boolean)
@@ -307,12 +331,14 @@ const { dragging } = useSortableList({
   filter: ".cred-card-actions, .cred-card-actions *",
   delay: 170,
   delayOnTouchOnly: false,
-  async onReorder(nextOrder) {
+  async onReorder(nextOrder: string[]) {
     const previousCredentials = [...credentials.value];
-    const credentialById = new Map(
+    const credentialById = new Map<string, CredentialItem>(
       credentials.value.map((credential) => [credential.id, credential]),
     );
-    credentials.value = nextOrder.map((id) => credentialById.get(id)).filter(Boolean);
+    credentials.value = nextOrder
+      .map((id) => credentialById.get(id))
+      .filter((credential): credential is CredentialItem => credential !== undefined);
     try {
       await reorderCredentials(nextOrder);
       await loadCredentialState();
@@ -321,7 +347,7 @@ const { dragging } = useSortableList({
       throw error;
     }
   },
-  onReorderError(error) {
+  onReorderError(error: unknown) {
     showToast({
       type: "error",
       title: t("notifications.credentialOrderSaveFailed"),
@@ -330,7 +356,7 @@ const { dragging } = useSortableList({
   },
 });
 
-function getDeleteUsages(credentialId) {
+function getDeleteUsages(credentialId: string) {
   return normalizeCredentialUsages(credentialUsagesFor(credentialId), credentialId);
 }
 
@@ -397,10 +423,11 @@ onBeforeUnmount(() => {
 
       <div class="relationship-actions">
         <ToggleGroupRoot
-          v-model="credentialLayoutMode"
+          :model-value="credentialLayoutMode"
           type="single"
           class="settings-tab-switcher credential-layout-switch"
           :aria-label="t('credentials.layout.label')"
+          @update:model-value="setCredentialLayoutMode"
         >
           <AppTooltip
             :content="t('credentials.layout.graph')"

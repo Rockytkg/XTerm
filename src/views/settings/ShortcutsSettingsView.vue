@@ -1,9 +1,9 @@
-<script setup>
+<script setup lang="ts">
 import { ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Keyboard } from "@lucide/vue";
 import { storeToRefs } from "pinia";
-import { useWorkspaceStore } from "../../stores/workspaceStore";
+import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
 
 const { t } = useI18n();
 const { preferences } = storeToRefs(useWorkspaceStore());
@@ -14,16 +14,18 @@ const shortcutRows = [
   ["serialRedetectBaudShortcut", "serialRedetectBaud", "serialRedetectBaudHint"],
   ["sessionRecordingShortcut", "sessionRecording", "sessionRecordingHint"],
   ["openDevToolsShortcut", "openDevTools", "openDevToolsHint"],
-];
+] as const;
 
-function shortcutKeyLabel(event) {
+type ShortcutPreferenceKey = (typeof shortcutRows)[number][0];
+
+function shortcutKeyLabel(event: KeyboardEvent) {
   if (["Control", "Alt", "Shift", "Meta"].includes(event.key)) return "";
   if (event.code === "Space" || event.key === " ") return "Space";
   if (event.key.length === 1) return event.key.toUpperCase();
   return event.key;
 }
 
-function formatShortcutEvent(event) {
+function formatShortcutEvent(event: KeyboardEvent) {
   const parts = [];
   if (event.ctrlKey) parts.push("Ctrl");
   if (event.altKey) parts.push("Alt");
@@ -34,12 +36,12 @@ function formatShortcutEvent(event) {
   return key ? parts.join("+") : "";
 }
 
-function captureShortcut(event, preferenceKey) {
+function captureShortcut(event: KeyboardEvent, preferenceKey: ShortcutPreferenceKey) {
   event.preventDefault();
   event.stopPropagation();
   if (event.key === "Escape") {
     shortcutCapture.value = "";
-    event.currentTarget?.blur?.();
+    if (event.currentTarget instanceof HTMLElement) event.currentTarget.blur();
     return;
   }
   if (
@@ -57,7 +59,7 @@ function captureShortcut(event, preferenceKey) {
   if (!shortcut) return;
   preferences.value[preferenceKey] = shortcut;
   shortcutCapture.value = "";
-  event.currentTarget?.blur?.();
+  if (event.currentTarget instanceof HTMLElement) event.currentTarget.blur();
 }
 </script>
 

@@ -1,14 +1,14 @@
-<script setup>
+<script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { Code2 } from "@lucide/vue";
 import { storeToRefs } from "pinia";
-import { useWorkspaceStore } from "../../stores/workspaceStore";
+import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
 import FontPicker from "../../components/FontPicker.vue";
 import UiSelect from "../../components/UiSelect.vue";
 import UiSwitch from "../../components/UiSwitch.vue";
-import { normalizeEditorThemeMode } from "../../utils/editorThemeMode";
-import { normalizeNumberPreference } from "../../utils/numberPreference";
+import { normalizeEditorThemeMode } from "../../utils/editorThemeMode.ts";
+import { normalizeNumberPreference } from "../../utils/numberPreference.ts";
 
 const { t } = useI18n();
 const { preferences } = storeToRefs(useWorkspaceStore());

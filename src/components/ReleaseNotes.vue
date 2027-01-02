@@ -1,10 +1,10 @@
-<script setup>
+<script setup lang="ts">
 import { computed } from "vue";
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
-import { openExternalUrl } from "../services/appInfo";
+import { openExternalUrl } from "../services/appInfo.ts";
 
-const props = defineProps({ source: { type: String, required: true } });
+const props = defineProps<{ source: string }>();
 
 // 发布说明来自外部，禁用原始 HTML 和远程图片，链接仅由系统浏览器打开。
 const markdown = new Marked({
@@ -22,7 +22,7 @@ const markdown = new Marked({
 });
 
 const html = computed(() =>
-  DOMPurify.sanitize(markdown.parse(props.source), {
+  DOMPurify.sanitize(markdown.parse(props.source, { async: false }), {
     ALLOWED_TAGS: [
       "h1", "h2", "h3", "h4", "h5", "h6", "p", "br", "hr", "strong", "em",
       "del", "a", "ul", "ol", "li", "pre", "code", "blockquote", "table",
@@ -34,9 +34,10 @@ const html = computed(() =>
   }),
 );
 
-function openLink(event) {
+function openLink(event: MouseEvent) {
+  if (!(event.target instanceof Element)) return;
   const link = event.target.closest("a[href]");
-  if (!link) return;
+  if (!(link instanceof HTMLAnchorElement)) return;
   event.preventDefault();
   if (link.protocol === "https:") return openExternalUrl(link.href);
 }

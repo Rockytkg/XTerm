@@ -1,16 +1,28 @@
-<script setup>
+<script setup lang="ts">
 import { computed } from "vue";
+import type { Component } from "vue";
 import { storeToRefs } from "pinia";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 import { FileCode, KeyRound, Network, Settings2 } from "@lucide/vue";
 import AppTooltip from "../../components/AppTooltip.vue";
-import { useWorkspaceStore } from "../../stores/workspaceStore";
-import { useWorkspaceUiStore } from "../../stores/workspaceUiStore";
+import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
+import { useWorkspaceUiStore } from "../../stores/workspaceUiStore.ts";
 
-defineProps({
-  navItems: { type: Array, default: () => [] },
-});
+interface NavItem {
+  id: string;
+  icon: Component;
+  labelKey: string;
+}
+
+withDefaults(
+  defineProps<{
+    navItems?: NavItem[];
+  }>(),
+  {
+    navItems: () => [],
+  },
+);
 
 const { t } = useI18n();
 const route = useRoute();
@@ -30,11 +42,11 @@ const collapsedNavItemClass = computed(() =>
   navExpanded.value ? "" : "w-[36px] justify-center px-0!",
 );
 
-function navigate(name) {
+function navigate(name: string) {
   router.push({ name });
 }
 
-function openWorkspaceTab(tabId) {
+function openWorkspaceTab(tabId: string) {
   if (activeTab.value !== tabId) workspace.selectTab(tabId);
   if (!isWorkspace.value) navigate("workspace");
 }

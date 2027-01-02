@@ -1,8 +1,8 @@
-<script setup>
-import { DialogContent } from "../../components/ModalContent.js";
+<script setup lang="ts">
+import { DialogContent } from "../../components/ModalContent.ts";
 import ModalPortal from "../../components/ModalPortal.vue";
 import ImportDropOverlay from "../../components/ImportDropOverlay.vue";
-import { useImportDrop } from "../../composables/useImportDrop";
+import { useImportDrop } from "../../composables/useImportDrop.ts";
 import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {
@@ -28,7 +28,7 @@ import AppTooltip from "../../components/AppTooltip.vue";
 import ConfirmDialog from "../../components/ConfirmDialog.vue";
 import UiMultiSelect from "../../components/UiMultiSelect.vue";
 import KeywordHighlightSchemeEditor from "./KeywordHighlightSchemeEditor.vue";
-import { useHighlightSchemes } from "../../composables/useHighlightSchemes";
+import { useHighlightSchemes } from "../../composables/useHighlightSchemes.ts";
 
 const { t } = useI18n();
 const {
@@ -48,19 +48,22 @@ const editingScheme = computed(
   () => schemes.value.find((scheme) => scheme.id === editingSchemeId.value) || null,
 );
 
-const schemeDialog = ref(null);
+type HighlightScheme = ReturnType<typeof useHighlightSchemes>["schemes"]["value"][number];
+type SchemeDialogState = { mode: "create" } | { mode: "edit"; id: string } | null;
+
+const schemeDialog = ref<SchemeDialogState>(null);
 const schemeFormName = ref("");
-const schemeFormThemes = ref([]);
-const schemeNameInput = ref(null);
+const schemeFormThemes = ref<string[]>([]);
+const schemeNameInput = ref<HTMLInputElement | null>(null);
 
 // 关闭时 schemeDialog 立即置空，而退出动画仍在播放；锁存 mode 让标题、
 // 图标与按钮文案在动画期间保持关闭前的取值，不闪回“新建”。
-const schemeDialogMode = ref("create");
+const schemeDialogMode = ref<"create" | "edit">("create");
 watch(schemeDialog, (dialog) => {
   if (dialog) schemeDialogMode.value = dialog.mode;
 });
 
-const deleteTarget = ref(null);
+const deleteTarget = ref<HighlightScheme | null>(null);
 const deleteDialogOpen = computed({
   get: () => !!deleteTarget.value,
   set: (value) => {
@@ -74,17 +77,17 @@ function openCreateSchemeDialog() {
   schemeDialog.value = { mode: "create" };
 }
 
-function openEditSchemeDialog(scheme) {
+function openEditSchemeDialog(scheme: HighlightScheme) {
   schemeFormName.value = scheme.name || "";
   schemeFormThemes.value = Array.isArray(scheme.themes) ? [...scheme.themes] : [];
   schemeDialog.value = { mode: "edit", id: scheme.id };
 }
 
-function closeSchemeDialog(open) {
+function closeSchemeDialog(open: boolean) {
   if (!open) schemeDialog.value = null;
 }
 
-function focusSchemeNameInput(event) {
+function focusSchemeNameInput(event: Event) {
   event.preventDefault();
   nextTick(() => schemeNameInput.value?.focus());
 }
@@ -107,7 +110,7 @@ function confirmRemoveScheme() {
   deleteTarget.value = null;
 }
 
-function getSchemeMeta(scheme) {
+function getSchemeMeta(scheme: HighlightScheme) {
   return t("settings.terminal.highlightSchemeMeta", {
     rules: scheme.rules?.length || 0,
     themes: scheme.themes?.length || 0,
@@ -126,7 +129,7 @@ const { importRoot, preview } = useImportDrop(
     ref="importRoot"
     class="relative settings-section highlight-settings-section"
   >
-    <ImportDropOverlay :preview="preview" />
+    <ImportDropOverlay :preview="preview ?? undefined" />
     <KeywordHighlightSchemeEditor
       v-if="editingScheme"
       :scheme="editingScheme"

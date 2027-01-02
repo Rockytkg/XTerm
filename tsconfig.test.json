@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "contentMappers": [],
+  "compilerOptions": {
+    "types": ["vite/client", "node"],
+    "lib": ["ES2024", "DOM", "DOM.Iterable"]
+  },
+  "include": ["tests/**/*.ts", "src/**/*.d.ts"],
+  "exclude": ["node_modules", "dist", "src-tauri"]
+}

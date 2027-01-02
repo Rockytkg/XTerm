@@ -1,13 +1,15 @@
-<script setup>
+<script setup lang="ts">
 import AppTooltip from "./AppTooltip.vue";
 import { ArrowLeft } from "@lucide/vue";
 
-defineProps({
-  backLabel: { type: String, required: true },
-  path: { type: String, required: true },
-  title: { type: String, required: true },
-});
-defineEmits(["back"]);
+defineProps<{
+  backLabel: string;
+  path: string;
+  title: string;
+}>();
+defineEmits<{
+  back: [];
+}>();
 </script>
 
 <template>

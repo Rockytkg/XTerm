@@ -1,12 +1,12 @@
-<script setup>
+<script setup lang="ts">
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Database, FolderCog, Power } from "@lucide/vue";
-import { useToasts } from "../../composables/useToasts";
-import { restartApp } from "../../services/appInfo";
-import { chooseDirectory, getPathSettings, setPathSettings } from "../../services/pathSettings";
+import { useToasts } from "../../composables/useToasts.ts";
+import { restartApp } from "../../services/appInfo.ts";
+import { chooseDirectory, getPathSettings, setPathSettings } from "../../services/pathSettings.ts";
 import ConfirmDialog from "../../components/ConfirmDialog.vue";
-import { createLogger } from "../../utils/logger";
+import { createLogger } from "../../utils/logger.ts";
 
 const logger = createLogger("frontend.settings.paths");
 
@@ -47,7 +47,7 @@ async function updatePathSettings() {
   }
 }
 
-async function browsePathSetting(key) {
+async function browsePathSetting(key: "installDir" | "dataDir" | "logDir") {
   try {
     const selected = await chooseDirectory(
       pathSettings.value[key],
