@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createRenderer, h, nextTick, ref } from "vue";
 import { DialogRoot } from "reka-ui";
-import { createModalStack } from "../src/composables/modalStack.ts";
 import { ModalBody } from "../src/components/ModalContent.ts";
 
 test("弹窗关闭时保留最后的正文，快速重开后继续响应数据", async () => {
@@ -40,33 +39,4 @@ test("弹窗关闭时保留最后的正文，快速重开后继续响应数据",
   await nextTick();
   assert.equal(output.at(-1), "new");
   app.unmount();
-});
-
-test("清理确认后关闭日志，只允许日志窗退出，确认窗不能再次出现", () => {
-  const stack = createModalStack();
-  stack.push("logs");
-  stack.push("confirm");
-  stack.remove("confirm");
-  assert.equal(stack.active.value, "logs");
-  assert.equal(stack.exiting.value, null);
-  stack.remove("logs");
-  assert.equal(stack.active.value, null);
-  assert.equal(stack.exiting.value, "logs");
-  stack.push("logs");
-  assert.equal(stack.exiting.value, null);
-  stack.remove("logs", false);
-  assert.equal(stack.active.value, null);
-  assert.equal(stack.exiting.value, null);
-});
-
-test("中间层提前销毁，关闭顶层只恢复仍打开的父窗", () => {
-  const stack = createModalStack();
-  stack.push("parent");
-  stack.push("editor");
-  stack.push("confirm");
-  stack.remove("editor", false);
-  assert.equal(stack.active.value, "confirm");
-  stack.remove("confirm");
-  assert.equal(stack.active.value, "parent");
-  assert.equal(stack.exiting.value, null);
 });

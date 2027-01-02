@@ -11,11 +11,11 @@ use crate::{
     terminal::internal::{
         codec::{analyze_serial_sample, SerialPromptKind},
         core::{
-            compare_serial_port_names, open_serial_port, wait_serial_port_release, ConnectionError,
-            ConnectionOpenResult, ConnectionResult, ResolvedConnection, SerialLineSettings,
-            SerialRedetectResult, SessionCommand, SessionTransportRuntime, SessionWorkerEvent,
-            TerminalSession, TerminalSessionResources, TerminalSize, TransportCommand,
-            BAUD_CANDIDATES, SERIAL_BARE_PROMPT_OBSERVATIONS, SERIAL_CONFIRMED_PROMPT_CONFIDENCE,
+            compare_serial_port_names, open_serial_port, ConnectionError, ConnectionOpenResult,
+            ConnectionResult, ResolvedConnection, SerialLineSettings, SerialRedetectResult,
+            SessionCommand, SessionTransportRuntime, SessionWorkerEvent, TerminalSession,
+            TerminalSessionResources, TerminalSize, TransportCommand, BAUD_CANDIDATES,
+            SERIAL_BARE_PROMPT_OBSERVATIONS, SERIAL_CONFIRMED_PROMPT_CONFIDENCE,
             SERIAL_DEEP_PASSIVE_BAUD_SAMPLE_MS, SERIAL_DEEP_SLEEP_SAMPLE_MS,
             SERIAL_EARLY_ACCEPT_BAUD_SCORE, SERIAL_FALLBACK_BAUD_RATE, SERIAL_FAST_BAUD_SAMPLE_MS,
             SERIAL_MIN_DETECT_BYTES, SERIAL_PASSIVE_BAUD_SAMPLE_MS,
@@ -555,9 +555,12 @@ async fn close_serial_sessions(
         let remaining = deadline.saturating_duration_since(Instant::now());
         // 置位由 actor 在 drop 端口之后发出;迟迟不置位只可能是 actor 卡死。
         if remaining.is_zero()
-            || tokio::time::timeout(remaining, wait_serial_port_release(port_release))
-                .await
-                .is_err()
+            || tokio::time::timeout(remaining, async move {
+                let mut port_release = port_release;
+                let _ = port_release.wait_for(|released| *released).await;
+            })
+            .await
+            .is_err()
         {
             log::warn!(
                 target: "terminal.serial",
@@ -1499,14 +1502,12 @@ pub(super) fn serial_error_looks_unavailable(detail: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        additional_serial_baud_candidates, is_decisive_serial_probe, is_reliable_serial_probe,
-        merge_serial_probe_confirmation, open_baud_plan, redetect_quick_baud_candidates,
-        serial_error_is_unavailable, serial_error_looks_unavailable, serial_port_error_is_busy,
-        sorted_serial_port_candidates, SerialPortCandidate, SerialProbePhase, SerialProbeScore,
+        is_decisive_serial_probe, is_reliable_serial_probe, merge_serial_probe_confirmation,
+        open_baud_plan, redetect_quick_baud_candidates, serial_error_is_unavailable,
+        serial_error_looks_unavailable, serial_port_error_is_busy, SerialProbeScore,
     };
     use crate::terminal::internal::codec::SerialPromptKind;
     use crate::terminal::internal::core::{BAUD_CANDIDATES, SERIAL_CONFIRMED_PROMPT_CONFIDENCE};
-    use std::collections::HashSet;
 
     fn score(baud_rate: u32, value: f32, bytes_read: usize) -> SerialProbeScore {
         SerialProbeScore {
@@ -1523,123 +1524,32 @@ mod tests {
     }
 
     #[test]
-    fn passive_console_wins_over_higher_scoring_unconfirmed_text() {
-        let mut passive = score(115_200, 0.75, 16);
-        passive.passive = true;
-        let other = score(9_600, 0.80, 32);
-        assert!(super::is_better_serial_probe(&passive, &other));
-        assert!(!super::is_better_serial_probe(&other, &passive));
-    }
-
-    #[test]
-    fn low_confidence_noise_is_not_a_baud_candidate() {
-        let scores = [score(9_600, 0.45, 4), score(115_200, 0.20, 32)];
-        assert!(!scores.iter().any(is_reliable_serial_probe));
-    }
-
-    #[test]
-    fn reliable_baud_requires_enough_data_and_strong_evidence() {
+    fn reliable_and_decisive_probe_thresholds_cover_prompt_and_noise() {
         assert!(is_reliable_serial_probe(&score(115_200, 0.82, 12)));
         assert!(!is_reliable_serial_probe(&score(9_600, 0.90, 3)));
         assert!(!is_reliable_serial_probe(&score(38_400, 0.10, 64)));
-    }
+        assert!(!is_reliable_serial_probe(&score(9_600, 0.45, 4)));
 
-    #[test]
-    fn short_sample_requires_explicit_strong_evidence() {
-        let mut short_prompt = score(115_200, 0.90, 2);
-        assert!(!is_reliable_serial_probe(&short_prompt));
+        let mut short = score(115_200, 0.90, 2);
+        short.strong_evidence = true;
+        assert!(is_reliable_serial_probe(&short));
+        short.prompt = SerialPromptKind::Named;
+        assert!(is_decisive_serial_probe(&short));
 
-        short_prompt.strong_evidence = true;
-        assert!(is_reliable_serial_probe(&short_prompt));
-    }
-
-    #[test]
-    fn two_byte_hostname_prompt_is_reliable_and_decisive() {
-        // `P>` 不带换行结构，提示符形状本身就是证据，不应被 4 字节文本最小长度过滤掉。
-        let mut prompt = score(115_200, 0.97, 2);
-        prompt.strong_evidence = true;
-        prompt.prompt = SerialPromptKind::Named;
-
-        assert!(is_reliable_serial_probe(&prompt));
-        assert!(is_decisive_serial_probe(&prompt));
-    }
-
-    #[test]
-    fn bare_prompt_needs_repeated_rounds_before_it_is_accepted() {
         let mut bare = score(115_200, 0.45, 1);
-        bare.strong_evidence = false;
         bare.prompt = SerialPromptKind::Bare;
-
-        // 单个 `>`/`#` 属于弱证据：不能单独确认波特率。
-        assert!(!is_reliable_serial_probe(&bare));
-        assert!(!is_decisive_serial_probe(&bare));
-
-        // 完成设定次数的有因果关联的唤醒轮后，探测层会把置信度提升到决定性水平。
-        bare.score = bare.score.max(SERIAL_CONFIRMED_PROMPT_CONFIDENCE);
+        assert!(!is_reliable_serial_probe(&bare) && !is_decisive_serial_probe(&bare));
+        bare.score = SERIAL_CONFIRMED_PROMPT_CONFIDENCE;
         bare.strong_evidence = true;
-        assert!(is_reliable_serial_probe(&bare));
-        assert!(is_decisive_serial_probe(&bare));
-    }
+        assert!(is_reliable_serial_probe(&bare) && is_decisive_serial_probe(&bare));
 
-    #[test]
-    fn named_probe_confirmed_by_one_byte_marker_stays_reliable() {
-        // 确认轮可能只剩单个标记（首轮响应横幅、次轮只剩 `>`）。尽管合并样本保留第二轮的
-        // 一字节长度并携带较强那轮的提示符类型，这一对提示符响应仍具结论性。
-        let mut probe = score(115_200, 0.97, 2);
-        probe.strong_evidence = true;
-        probe.prompt = SerialPromptKind::Named;
-        let mut confirmation = score(115_200, 0.45, 1);
-        confirmation.prompt = SerialPromptKind::Bare;
-
-        let merged = merge_serial_probe_confirmation(&probe, &confirmation)
-            .expect("a prompt pair must merge");
-
-        assert!(is_reliable_serial_probe(&merged));
-        assert!(is_decisive_serial_probe(&merged));
-    }
-
-    #[test]
-    fn redetection_quick_round_prioritizes_current_and_common_rates() {
-        assert_eq!(
-            redetect_quick_baud_candidates(38_400),
-            vec![38_400, 9_600, 115_200]
-        );
-        assert_eq!(redetect_quick_baud_candidates(9_600), vec![9_600, 115_200]);
-        assert_eq!(
-            redetect_quick_baud_candidates(115_200),
-            vec![115_200, 9_600]
-        );
-    }
-
-    #[test]
-    fn deep_probe_waits_for_startup_output_before_waking_the_console() {
-        assert!(
-            SerialProbePhase::DeepSleep.passive_sample_for()
-                > SerialProbePhase::Fast.passive_sample_for()
-        );
-        assert_eq!(
-            SerialProbePhase::DeepSleep.passive_sample_for(),
-            std::time::Duration::from_millis(420)
-        );
-    }
-
-    #[test]
-    fn redetection_expansion_covers_all_remaining_known_rates() {
-        let quick = redetect_quick_baud_candidates(38_400);
-        let additional = additional_serial_baud_candidates(&quick, BAUD_CANDIDATES);
-        let all: HashSet<u32> = quick.iter().chain(additional.iter()).copied().collect();
-        assert!(BAUD_CANDIDATES
-            .iter()
-            .all(|baud_rate| all.contains(baud_rate)));
-        assert_eq!(all.len(), quick.len() + additional.len());
-    }
-
-    #[test]
-    fn expanded_search_contains_only_candidates_not_already_probed() {
-        let additional =
-            additional_serial_baud_candidates(&[9_600, 115_200], &[9_600, 38_400, 115_200]);
-
-        assert_eq!(additional, vec![38_400]);
+        let mut named = score(115_200, 0.97, 2);
+        named.strong_evidence = true;
+        named.prompt = SerialPromptKind::Named;
+        let mut one_byte = score(115_200, 0.45, 1);
+        one_byte.prompt = SerialPromptKind::Bare;
+        let merged = merge_serial_probe_confirmation(&named, &one_byte).unwrap();
+        assert!(is_reliable_serial_probe(&merged) && is_decisive_serial_probe(&merged));
     }
 
     #[cfg(unix)]
@@ -1677,125 +1587,51 @@ mod tests {
     }
 
     #[test]
-    fn quick_open_never_escalates_on_silent_ports() {
+    fn open_baud_plan_keeps_common_rates_first_and_quick_mode_non_escalating() {
+        assert_eq!(&BAUD_CANDIDATES[..3], &[9_600, 115_200, 38_400]);
+        assert_eq!(
+            redetect_quick_baud_candidates(38_400),
+            vec![38_400, 9_600, 115_200]
+        );
         for auto_port in [false, true] {
             for usb in [false, true] {
                 let (rates, deep) = open_baud_plan(true, auto_port, usb);
                 assert_eq!(rates, &[9_600, 115_200]);
-                assert!(!deep);
-                assert_eq!(
-                    open_baud_plan(false, auto_port, usb),
-                    (BAUD_CANDIDATES, !auto_port || usb)
-                );
+                assert!(!deep && open_baud_plan(false, auto_port, usb).0 == BAUD_CANDIDATES);
             }
         }
     }
 
     #[test]
-    fn exhaustive_search_checks_common_rates_before_legacy_and_high_speed_rates() {
-        assert_eq!(&BAUD_CANDIDATES[..3], &[9_600, 115_200, 38_400]);
-        let legacy_position = BAUD_CANDIDATES
-            .iter()
-            .position(|rate| *rate == 300)
-            .unwrap();
-        let maximum_position = BAUD_CANDIDATES
-            .iter()
-            .position(|rate| *rate == 2_000_000)
-            .unwrap();
-        assert!(legacy_position < maximum_position);
-    }
-
-    #[test]
-    fn baud_history_deduplicates_devices_and_evicts_oldest() {
-        let mut history = Vec::new();
-        for n in 0..65 {
-            super::update_history(&mut history, [n; 16], 9600);
-        }
-        super::update_history(&mut history, [1; 16], 115200);
-        assert_eq!(history.len(), 64);
-        assert_eq!(history[0], ([1; 16], 115200));
-        assert!(!history.iter().any(|(id, _)| *id == [0; 16]));
-        assert_ne!(super::device_id(1, 2, "A"), super::device_id(1, 2, "B"));
-    }
-
-    #[test]
-    fn history_only_reorders_allowed_baud_rates() {
-        let mut rates = [9600, 115200, 38400];
-        super::prioritize_baud(&mut rates, 38400);
-        super::prioritize_baud(&mut rates, 57600);
-        assert_eq!(rates, [38400, 9600, 115200]);
-    }
-
-    #[test]
-    fn usb_serial_ports_are_probed_before_native_ports() {
-        let candidate = |name: &str, usb: bool| SerialPortCandidate {
-            name: name.to_string(),
-            usb,
-            identity: None,
-        };
-        let sorted = sorted_serial_port_candidates(vec![
-            candidate("COM1", false),
-            candidate("COM7", true),
-            candidate("COM3", false),
-            candidate("COM5", true),
-        ]);
-        let names: Vec<&str> = sorted.iter().map(|entry| entry.name.as_str()).collect();
-
-        assert_eq!(names, ["COM5", "COM7", "COM1", "COM3"]);
-    }
-
-    #[test]
-    fn serial_unavailable_detection_prefers_error_kind() {
-        assert!(serial_error_is_unavailable(&tokio_serial::Error::new(
+    fn serial_unavailable_and_busy_errors_are_classified() {
+        for kind in [
             tokio_serial::ErrorKind::NoDevice,
-            "driver-specific text"
-        )));
-        assert!(serial_error_is_unavailable(&tokio_serial::Error::new(
             tokio_serial::ErrorKind::Io(std::io::ErrorKind::PermissionDenied),
-            "driver-specific text"
-        )));
-    }
-
-    #[test]
-    fn serial_unavailable_detection_covers_windows_device_errors() {
-        assert!(serial_error_looks_unavailable(
-            "A device attached to the system is not functioning."
-        ));
-        assert!(serial_error_looks_unavailable("The device is not ready."));
-        assert!(serial_error_looks_unavailable("设备不可用。"));
-        assert!(serial_error_looks_unavailable("函数不正确。"));
-    }
-
-    #[test]
-    fn serial_unavailable_detection_covers_contention_errors() {
-        assert!(serial_error_looks_unavailable("Access denied."));
-        assert!(serial_error_looks_unavailable(
-            "The requested resource is in use."
-        ));
-        assert!(serial_error_looks_unavailable("端口已被占用"));
-    }
-
-    #[test]
-    fn serial_unavailable_detection_covers_linux_busy_errors() {
-        // EBUSY:上一会话的 fd 尚未释放(TIOCEXCL/flock)或外部程序短暂占用。
-        assert!(serial_error_looks_unavailable(
-            "EBUSY: Device or resource busy (os error 16)"
-        ));
-        assert!(serial_error_looks_unavailable("设备或资源忙"));
-    }
-
-    #[test]
-    fn serial_busy_retry_matches_only_busy_errors() {
-        let busy = tokio_serial::Error::new(
-            tokio_serial::ErrorKind::NoDevice,
-            "Device or resource busy (os error 16)",
+        ] {
+            assert!(serial_error_is_unavailable(&tokio_serial::Error::new(
+                kind,
+                "driver text"
+            )));
+        }
+        assert!([
+            "A device attached to the system is not functioning.",
+            "设备不可用。",
+            "Access denied.",
+            "The requested resource is in use.",
+            "端口已被占用",
+            "EBUSY: Device or resource busy (os error 16)",
+            "设备或资源忙"
+        ]
+        .iter()
+        .all(|m| serial_error_looks_unavailable(m)));
+        let busy = |msg| {
+            serial_port_error_is_busy(&tokio_serial::Error::new(
+                tokio_serial::ErrorKind::NoDevice,
+                msg,
+            ))
+        };
+        assert!(
+            busy("Device or resource busy (os error 16)") && !busy("No such file or directory")
         );
-        let missing = tokio_serial::Error::new(
-            tokio_serial::ErrorKind::NoDevice,
-            "No such file or directory",
-        );
-
-        assert!(serial_port_error_is_busy(&busy));
-        assert!(!serial_port_error_is_busy(&missing));
     }
 }

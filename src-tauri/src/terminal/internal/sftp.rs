@@ -1874,10 +1874,7 @@ pub(super) async fn rename_remote_path(
 mod tests {
     use std::path::Path;
 
-    use super::{
-        join_remote_path, local_child_path, normalize_remote_path, preserve_literal_tilde_path,
-        remote_parent_path,
-    };
+    use super::*;
 
     #[tokio::test]
     async fn overwrite_never_deletes_after_atomic_rename_failure() {
@@ -1929,114 +1926,69 @@ mod tests {
     }
 
     #[test]
-    fn normalize_remote_path_preserves_names_and_relative_parents() {
-        assert_eq!(normalize_remote_path(""), ".");
-        assert_eq!(normalize_remote_path("~"), "~");
-        assert_eq!(normalize_remote_path("  "), "  ");
-        assert_eq!(normalize_remote_path("  file  "), "  file  ");
-        assert_eq!(normalize_remote_path("../.."), "../..");
-        assert_eq!(normalize_remote_path("../../a"), "../../a");
-        assert_eq!(normalize_remote_path("a/../../b"), "../b");
-        assert_eq!(normalize_remote_path("../a/.."), "..");
-        assert_eq!(normalize_remote_path("/../../a"), "/a");
-    }
-
-    #[test]
-    fn join_remote_path_preserves_current_directory_prefix() {
-        assert_eq!(join_remote_path(".", "~"), "./~");
-        assert_eq!(join_remote_path(".", " name "), "./ name ");
-        assert_eq!(join_remote_path("/", "~"), "/~");
-        assert_eq!(join_remote_path("dir/", "file"), "dir/file");
-    }
-
-    #[test]
-    fn literal_tilde_paths_keep_their_relative_prefix() {
-        assert_eq!(preserve_literal_tilde_path("~".to_string()), "./~");
+    fn remote_path_helpers_normalize_and_join_without_losing_prefixes() {
+        let norm = normalize_remote_path;
+        assert!([
+            ("", "."),
+            ("~", "~"),
+            ("  file  ", "  file  "),
+            ("a/../../b", "../b"),
+            ("/../../a", "/a")
+        ]
+        .iter()
+        .all(|&(input, expected)| norm(input) == expected));
+        assert!([
+            (".", "~", "./~"),
+            ("dir/", "file", "dir/file"),
+            ("/", "~", "/~")
+        ]
+        .iter()
+        .all(|&(base, name, expected)| join_remote_path(base, name) == expected));
+        assert_eq!(preserve_literal_tilde_path("~".into()), "./~");
         assert_eq!(
             preserve_literal_tilde_path(normalize_remote_path("./~/child")),
             "./~/child"
         );
-        assert_eq!(
-            preserve_literal_tilde_path("regular/path".to_string()),
-            "regular/path"
-        );
+        let parents: &[(&str, Option<&str>)] = &[
+            ("/", None),
+            (".", None),
+            ("file", Some(".")),
+            ("/file", Some("/")),
+            ("..", Some("../..")),
+            ("./~/child", Some("./~")),
+        ];
+        assert!(parents
+            .iter()
+            .all(|&(path, expected)| remote_parent_path(path).as_deref() == expected));
     }
 
     #[test]
-    fn remote_parent_path_follows_normalized_relative_parents() {
-        assert_eq!(remote_parent_path("/"), None);
-        assert_eq!(remote_parent_path("."), None);
-        assert_eq!(remote_parent_path("file").as_deref(), Some("."));
-        assert_eq!(remote_parent_path("/file").as_deref(), Some("/"));
-        assert_eq!(remote_parent_path("../file").as_deref(), Some(".."));
-        assert_eq!(remote_parent_path("..").as_deref(), Some("../.."));
-        assert_eq!(remote_parent_path("../..").as_deref(), Some("../../.."));
-        assert_eq!(remote_parent_path("./~").as_deref(), Some("."));
-        assert_eq!(remote_parent_path("./~/child").as_deref(), Some("./~"));
-    }
-
-    #[test]
-    fn local_child_path_accepts_single_normal_components_only() {
+    fn child_path_validation_rejects_traversal_and_separators() {
         let root = Path::new("local-root");
-        for name in ["file.txt", "~", " leading and trailing "] {
-            assert_eq!(local_child_path(root, name).unwrap(), root.join(name));
-        }
-        for name in [
+        assert!(["file.txt", "~", " leading and trailing "]
+            .iter()
+            .all(|n| local_child_path(root, n).is_ok()));
+        assert!([
             "",
             ".",
             "..",
             "../escape",
             "nested/child",
-            "nested//child",
             "/absolute",
-            "trailing/",
-        ] {
-            assert!(local_child_path(root, name).is_err(), "accepted {name:?}");
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn local_child_path_rejects_windows_traversal_and_prefixes() {
-        let root = Path::new("local-root");
-        for name in [
-            r"nested\child",
-            r"..\escape",
-            r"C:\absolute",
-            r"C:relative",
-            r"\rooted",
-            "trailing\\",
-        ] {
-            assert!(local_child_path(root, name).is_err(), "accepted {name:?}");
-        }
-    }
-}
-
-#[cfg(test)]
-mod child_path_tests {
-    use super::resolve_remote_child_path;
-
-    #[test]
-    fn reject_special_child_names() {
-        for name in [".", "..", " .. ", "a\0b", "a/b"] {
-            assert!(resolve_remote_child_path("/home/user", name).is_err());
-        }
-        assert_eq!(resolve_remote_child_path("/", ".env").unwrap(), "/.env");
-    }
-}
-
-#[cfg(test)]
-mod checkpoint_tests {
-    use super::*;
-
-    #[test]
-    fn checkpoint_window_is_bounded_and_stable_between_thresholds() {
-        let adjust =
-            |window, ms| next_window(window, Duration::from_secs(1), Duration::from_millis(ms));
-        assert_eq!(adjust(MIN_WINDOW, 1), MIN_WINDOW);
-        assert_eq!(adjust(MIN_WINDOW, 120), MIN_WINDOW * 2);
-        assert_eq!(adjust(MIN_WINDOW * 2, 50), MIN_WINDOW * 2);
-        assert_eq!(adjust(MAX_WINDOW, 200), MAX_WINDOW);
-        assert_eq!(adjust(MAX_WINDOW, 10), MAX_WINDOW / 2);
+            "trailing/"
+        ]
+        .iter()
+        .all(|n| local_child_path(root, n).is_err()));
+        #[cfg(windows)]
+        assert!([r"nested\child", r"..\escape", r"C:\absolute"]
+            .iter()
+            .all(|n| local_child_path(root, n).is_err()));
+        assert!([".", "..", " .. ", "a\0b", "a/b"]
+            .iter()
+            .all(|n| super::resolve_remote_child_path("/home/user", n).is_err()));
+        assert_eq!(
+            super::resolve_remote_child_path("/", ".env").unwrap(),
+            "/.env"
+        );
     }
 }

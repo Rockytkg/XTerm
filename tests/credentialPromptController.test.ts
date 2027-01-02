@@ -6,321 +6,195 @@ import {
   isCredentialPromptError,
 } from "../src/stores/sshCredentialPromptController.ts";
 import type { CatalogConnection } from "../src/stores/connectionTypes.ts";
+import { createSshFlowHarness } from "./helpers/sshFlowHarness.ts";
 
 register("./helpers/mockServiceRunnerLoader.ts", import.meta.url);
 
-const { resetServiceRunnerState, resolveNext, serviceRunnerState } =
+const { resetServiceRunnerState, resolveNext, serviceRunnerState, findPendingCommand } =
   await import("./helpers/mockServiceRunner.ts");
 const { createSshConnectionFlow } = await import("../src/stores/sshConnectionFlow.ts");
 
 function createCredentialFlow(connection: { id: string; protocol: string }) {
-  const controller = createSshCredentialPromptController({
-    getConnection: (id: string) =>
-      id === connection.id ? (connection as unknown as CatalogConnection) : null,
+  return createSshFlowHarness(connection, {
+    createFlow: (deps) => createSshConnectionFlow(deps as never),
   });
-  const reconnects: unknown[][] = [];
-  const refreshes: unknown[] = [];
-  const flow = createSshConnectionFlow({
-    connectionRuntime: { isCurrent: () => true },
-    dispatchConnectionEvent: () => {},
-    getConnection: (id: string) =>
-      id === connection.id ? (connection as unknown as CatalogConnection) : null,
-    getSessionInstance: (sessionId: string) =>
-      sessionId === `${connection.protocol}-session` ? { connectionId: connection.id } : null,
-    hostKeyPromptController: { cancelPromptForConnection: () => {} },
-    refreshConnectionList: async () => refreshes.push(true),
-    reconnectSession: (...args: unknown[]) => reconnects.push(args),
-    sshCredentialPromptController: controller,
-  } as unknown as Parameters<typeof createSshConnectionFlow>[0]);
-  return { controller, flow, reconnects, refreshes };
 }
 
-function passwordInput(username = "") {
-  return {
-    authMethod: "password",
-    username,
-    password: "new-secret",
-    privateKey: "",
-    passphrase: "",
-    credentialPersistence: "temporary",
-  };
+const vncOpenErr = (flow: ReturnType<typeof createSshFlowHarness>["flow"]) =>
+  flow.handleOpenError("vnc-connection", { code: "vnc_auth_failed" }, { sessionId: "vnc-session" });
+
+const vncConnection = (savedCredentialId: string) => ({
+  id: "vnc-connection",
+  protocol: "vnc",
+  name: "desktop",
+  host: "vnc.local",
+  port: "5900",
+  user: "",
+  authMethod: "password",
+  savedCredentialId,
+  source: "profile",
+});
+
+const BASE_INPUT = {
+  authMethod: "password",
+  password: "new-secret",
+  privateKey: "",
+  passphrase: "",
+};
+const passwordInput = (username = "", credentialPersistence = "temporary") => ({
+  ...BASE_INPUT,
+  username,
+  credentialPersistence,
+});
+
+function fullVncProfile(savedCredentialId?: string) {
+  const details = { protocol: "vnc", authMethod: "password", savedCredentialId, viewOnly: true };
+  const options = { runtimeMetrics: false, terminalType: "xterm-256color" };
+  return { id: "vnc-connection", protocol: "vnc", name: "desktop", options, details };
 }
 
-async function resolveService(command: string, value?: unknown) {
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    if (serviceRunnerState.pending.some((entry) => entry.command === command)) {
-      resolveNext(command, value);
-      return;
-    }
-    await new Promise((resolve) => setImmediate(resolve));
+const pendingEntry = (command: string) => findPendingCommand(command);
+
+const steps = async (items: Array<[string, unknown]>) => {
+  for (const [command, value] of items) {
+    await pendingEntry(command);
+    resolveNext(command, value);
   }
-  throw new Error(`service ${command} was not requested`);
-}
+};
 
-test.beforeEach(() => {
-  resetServiceRunnerState();
-});
+test.beforeEach(resetServiceRunnerState);
 
-test("credential errors are recognized only for their own protocol", () => {
-  assert.equal(isCredentialPromptError({ code: "vnc_auth_failed" }, "vnc"), true);
-  assert.equal(isCredentialPromptError({ code: "vnc_auth_failed" }, "rdp"), false);
-  assert.equal(isCredentialPromptError({ code: "rdp_username_required" }, "rdp"), true);
-  assert.equal(isCredentialPromptError({ code: "rdp_connect_failed" }, "rdp"), false);
-});
+test("credential error codes and prompt options stay protocol-specific and normalize once", () => {
+  const errorCases: Array<[string, string, boolean]> = [
+    ["vnc_auth_failed", "vnc", true],
+    ["vnc_auth_failed", "rdp", false],
+    ["rdp_username_required", "rdp", true],
+    ["rdp_connect_failed", "rdp", false],
+    ["jump_auth_rejected", "ssh", false],
+    ["jump_key_invalid", "ssh", false],
+    ["jump_auth_failed", "ssh", false],
+    ["ssh_auth_rejected", "ssh", true],
+  ];
+  for (const [code, protocol, expected] of errorCases)
+    assert.equal(isCredentialPromptError({ code }, protocol), expected);
 
-test("VNC and RDP prompts retain protocol-specific credential requirements", () => {
-  const connections = {
+  const connections: Record<string, unknown> = {
     "vnc-connection": {
       id: "vnc-connection",
       protocol: "vnc",
-      host: "vnc.local",
       port: "5901",
-      savedCredentialId: "credential-1",
-      source: "profile",
+      savedCredentialId: "cred-1",
     },
-    "rdp-connection": {
-      id: "rdp-connection",
-      protocol: "rdp",
-      host: "rdp.local",
-      savedCredentialId: "credential-2",
-      source: "profile",
-    },
+    "rdp-connection": { id: "rdp-connection", protocol: "rdp", savedCredentialId: "cred-2" },
+    "ssh-conn": { id: "ssh-conn", protocol: "ssh", source: "saved" },
   };
   const controller = createSshCredentialPromptController({
-    getConnection: (id: string) =>
-      (connections as Record<string, unknown>)[id] as unknown as CatalogConnection | undefined,
+    getConnection: (id) => connections[id] as CatalogConnection,
   });
 
-  assert.equal(controller.setPromptForError("vnc-connection", { code: "vnc_auth_required" }), true);
-  assert.equal(controller.sshCredentialPrompt.value!.reason, "missing");
-  assert.equal(controller.sshCredentialPrompt.value!.usernameRequired, false);
-  assert.equal(controller.sshCredentialPrompt.value!.canUpdateCredential, false);
-  assert.equal(controller.sshCredentialPrompt.value!.connection.protocol, "vnc");
-
-  assert.equal(controller.setPromptForError("vnc-connection", { code: "vnc_auth_failed" }), true);
+  controller.setPromptForError("vnc-connection", { code: "vnc_auth_required" });
+  const missing = controller.sshCredentialPrompt.value!;
+  assert.deepEqual(
+    [missing.reason, missing.usernameRequired, missing.canUpdateCredential],
+    ["missing", false, false],
+  );
+  controller.setPromptForError("vnc-connection", { code: "vnc_auth_failed" });
   assert.equal(controller.sshCredentialPrompt.value!.canUpdateCredential, true);
 
-  assert.equal(
-    controller.setPromptForError("rdp-connection", { code: "rdp_username_required" }),
-    true,
-  );
+  controller.setPromptForError("rdp-connection", { code: "rdp_username_required" });
   assert.equal(controller.answerPrompt()!.connectionId, "vnc-connection");
-  assert.equal(controller.sshCredentialPrompt.value!.usernameRequired, true);
-  assert.equal(controller.sshCredentialPrompt.value!.connection.port, "3389");
-});
+  const rdp = controller.sshCredentialPrompt.value!;
+  assert.deepEqual([rdp.usernameRequired, rdp.connection.port], [true, "3389"]);
 
-test("credential prompt stores normalized ConnectionErrorInfo once", () => {
-  const connection = { id: "ssh-conn", protocol: "ssh", source: "saved" };
-  const controller = createSshCredentialPromptController({
-    getConnection: () => connection as unknown as CatalogConnection,
-  });
-  assert.equal(
-    controller.setPromptForError("ssh-conn", { code: "SSH_AUTH_REJECTED", detail: "denied" }),
-    true,
+  controller.setPromptForError("ssh-conn", { code: "SSH_AUTH_REJECTED", detail: "denied" });
+  assert.equal(controller.answerPrompt()!.connectionId, "rdp-connection");
+  const ssh = controller.sshCredentialPrompt.value!;
+  assert.deepEqual(
+    [ssh.error.code, ssh.error.detail, ssh.reason],
+    ["ssh_auth_rejected", "denied", "rejected"],
   );
-  const prompt = controller.sshCredentialPrompt.value!;
-  assert.equal(prompt.error.code, "ssh_auth_rejected");
-  assert.equal(prompt.error.detail, "denied");
-  assert.equal(prompt.reason, "rejected");
 });
 
-for (const protocol of ["vnc", "rdp"]) {
-  test(`${protocol} temporary credential answers reconnect with the protocol password option`, async () => {
-    const connection = {
-      id: `${protocol}-connection`,
+test("vnc/rdp temporary answers reconnect with protocol option; passthrough VNC answers desktop", async () => {
+  for (const protocol of ["vnc", "rdp"]) {
+    const { controller, flow, reconnects } = createCredentialFlow({
+      id: `${protocol}-c`,
       protocol,
-      host: `${protocol}.local`,
-      source: "profile",
-    };
-    const { controller, flow, reconnects } = createCredentialFlow(connection);
+    });
     const sessionId = `${protocol}-session`;
-
     assert.equal(
       flow.handleOpenError(
-        connection.id,
-        { code: `${protocol}_auth_failed`, detail: "rejected" },
+        `${protocol}-c`,
+        { code: `${protocol}_auth_failed` },
         { attemptToken: 7, sessionId },
       ),
       true,
     );
     assert.equal(controller.sshCredentialPrompt.value!.attemptToken, 7);
-
-    assert.equal(await flow.answerCredentialPrompt(passwordInput("administrator")), true);
+    assert.equal(await flow.answerCredentialPrompt(passwordInput("admin")), true);
     assert.deepEqual(reconnects, [[sessionId, { [`${protocol}Password`]: "new-secret" }]]);
     assert.equal(controller.sshCredentialPrompt.value, null);
-  });
-}
+  }
 
-test("passthrough VNC failures return the answer to the desktop instead of double reconnecting", async () => {
-  const connection = {
-    id: "vnc-connection",
-    protocol: "vnc",
-    host: "vnc.local",
-    source: "profile",
-  };
-  const { controller, flow, reconnects } = createCredentialFlow(connection);
+  const vnc = createCredentialFlow({ id: "vnc-c", protocol: "vnc" });
   const answers: unknown[] = [];
   const onAnswer = (input: unknown) => answers.push(input);
-
   assert.equal(
-    flow.requestCredentialPrompt(
+    vnc.flow.requestCredentialPrompt(
       "vnc-session",
-      { code: "vnc_auth_failed", detail: "rejected" },
+      { code: "vnc_auth_failed" },
       { onAnswer, usernameRequired: true },
     ),
     true,
   );
-  assert.equal(controller.sshCredentialPrompt.value!.onAnswer, onAnswer);
-  assert.equal(controller.sshCredentialPrompt.value!.usernameRequired, true);
-
-  assert.equal(await flow.answerCredentialPrompt(passwordInput("operator")), true);
-  assert.deepEqual(answers, [passwordInput("operator")]);
-  assert.deepEqual(reconnects, []);
+  assert.deepEqual(
+    [
+      vnc.controller.sshCredentialPrompt.value!.onAnswer,
+      vnc.controller.sshCredentialPrompt.value!.usernameRequired,
+    ],
+    [onAnswer, true],
+  );
+  assert.equal(await vnc.flow.answerCredentialPrompt(passwordInput("operator")), true);
+  assert.deepEqual([answers, vnc.reconnects], [[passwordInput("operator")], []]);
 });
 
-function fullVncProfile(connection: { id: string; savedCredentialId?: string }) {
-  return {
-    id: connection.id,
-    protocol: "vnc",
-    name: "desktop",
-    host: "vnc.local",
-    port: "5900",
-    user: "",
-    options: { runtimeMetrics: false },
-    details: {
-      protocol: "vnc",
-      authMethod: "password",
-      savedCredentialId: connection.savedCredentialId || undefined,
-      viewOnly: true,
-      shared: false,
-      quality: 3,
-      compression: 8,
-      scaleMode: "clip",
-      clipboardSync: false,
-      resizeSession: true,
-    },
+test("createNew/updateExisting persistence link credentials and reconnect without losing profile fields", async () => {
+  const createFlow = createCredentialFlow(vncConnection("old-credential"));
+  vncOpenErr(createFlow.flow);
+  const creating = createFlow.flow.answerCredentialPrompt(passwordInput("", "createNew"));
+  const profile = fullVncProfile("old-credential");
+  await steps([
+    ["credentials_create", { id: "new-credential" }],
+    ["connection_get", profile],
+  ]);
+  const update = (await pendingEntry("connection_update")).payload as {
+    profile: Record<string, unknown>;
   };
-}
-
-test("create-new persistence saves the credential and reconnects through the shared flow", async () => {
-  const connection = {
-    id: "vnc-connection",
-    protocol: "vnc",
-    host: "vnc.local",
-    name: "desktop",
-    user: "",
-    authMethod: "password",
-    savedCredentialId: "",
-    source: "profile",
-  };
-  const { controller, flow, reconnects, refreshes } = createCredentialFlow(connection);
-  assert.equal(
-    flow.handleOpenError(
-      connection.id,
-      { code: "vnc_auth_required" },
-      { sessionId: "vnc-session" },
-    ),
-    true,
-  );
-
-  const answering = flow.answerCredentialPrompt({
-    ...passwordInput(),
-    credentialPersistence: "createNew",
-  });
-  await resolveService("credentials_create", { id: "new-credential" });
-  await resolveService("connection_get", fullVncProfile(connection));
-  await resolveService("connection_update", null);
-
-  assert.equal(await answering, true);
-  assert.deepEqual(reconnects, [["vnc-session"]]);
-  assert.deepEqual(refreshes, [true]);
-  assert.equal(controller.sshCredentialPrompt.value, null);
-  assert.deepEqual(serviceRunnerState.pending, []);
-});
-
-test("update-existing persistence keeps the credential link and reconnects once", async () => {
-  const connection = {
-    id: "vnc-connection",
-    protocol: "vnc",
-    host: "vnc.local",
-    name: "desktop",
-    user: "",
-    authMethod: "password",
-    savedCredentialId: "credential-1",
-    source: "profile",
-  };
-  const { flow, reconnects, refreshes } = createCredentialFlow(connection);
-  assert.equal(
-    flow.handleOpenError(connection.id, { code: "vnc_auth_failed" }, { sessionId: "vnc-session" }),
-    true,
-  );
-
-  const answering = flow.answerCredentialPrompt({
-    ...passwordInput(),
-    credentialPersistence: "updateExisting",
-  });
-  const credential = { id: "credential-1", credType: "password", name: "desktop password" };
-  await resolveService("credentials_list", [credential]);
-  await resolveService("credentials_usages", []);
-  await resolveService("workspace_bootstrap", { connections: [connection] });
-  await resolveService("credentials_list", [credential]);
-  await resolveService("credentials_update", { id: "credential-1" });
-  await resolveService("connection_get", fullVncProfile(connection));
-
-  assert.equal(await answering, true);
-  assert.deepEqual(reconnects, [["vnc-session"]]);
-  assert.deepEqual(refreshes, [true]);
-  assert.equal(serviceRunnerState.calls.includes("connection_update"), false);
-  assert.deepEqual(serviceRunnerState.pending, []);
-});
-
-test("credential profile patches preserve VNC display and terminal options", async () => {
-  const connection = {
-    id: "vnc-connection",
-    protocol: "vnc",
-    name: "desktop",
-    host: "vnc.local",
-    port: "5900",
-    user: "",
-    authMethod: "password",
-    savedCredentialId: "old-credential",
-    source: "profile",
-  };
-  const profile = {
-    ...fullVncProfile(connection),
-    options: { runtimeMetrics: false, terminalType: "xterm-256color" },
-    details: {
-      ...fullVncProfile(connection).details,
-      clipboardSync: false,
-      resizeSession: true,
-    },
-  };
-  const { flow } = createCredentialFlow(connection);
-  flow.handleOpenError(connection.id, { code: "vnc_auth_failed" }, { sessionId: "vnc-session" });
-
-  const answering = flow.answerCredentialPrompt({
-    ...passwordInput(),
-    credentialPersistence: "createNew",
-  });
-  await resolveService("credentials_create", { id: "new-credential" });
-  await resolveService("connection_get", profile);
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    const entry = serviceRunnerState.pending.find((item) => item.command === "connection_update");
-    if (entry) break;
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-  const updateEntry = serviceRunnerState.pending.find(
-    (item) => item.command === "connection_update",
-  );
-  assert.ok(updateEntry);
-  const patched = (updateEntry.payload as { profile: Record<string, any> }).profile;
-  assert.deepEqual(patched.options, profile.options);
-  assert.deepEqual(patched.details, {
+  assert.deepEqual(update.profile.options, profile.options);
+  assert.deepEqual(update.profile.details, {
     ...profile.details,
     savedCredentialId: "new-credential",
   });
-  assert.equal(patched.password, undefined);
-  assert.equal(patched.clearPassword, true);
+  assert.deepEqual([update.profile.password, update.profile.clearPassword], [undefined, true]);
   resolveNext("connection_update", null);
-  assert.equal(await answering, true);
+  assert.equal(await creating, true);
+  assert.deepEqual([createFlow.reconnects, createFlow.refreshes], [[["vnc-session"]], [true]]);
+
+  resetServiceRunnerState();
+  const updateFlow = createCredentialFlow(vncConnection("credential-1"));
+  vncOpenErr(updateFlow.flow);
+  const updating = updateFlow.flow.answerCredentialPrompt(passwordInput("", "updateExisting"));
+  const credential = { id: "credential-1", credType: "password" };
+  await steps([
+    ["credentials_list", [credential]],
+    ["credentials_usages", []],
+    ["workspace_bootstrap", { connections: [vncConnection("credential-1")] }],
+    ["credentials_list", [credential]],
+    ["credentials_update", { id: "credential-1" }],
+    ["connection_get", fullVncProfile("credential-1")],
+  ]);
+  assert.equal(await updating, true);
+  assert.deepEqual([updateFlow.reconnects, updateFlow.refreshes], [[["vnc-session"]], [true]]);
+  assert.equal(serviceRunnerState.calls.includes("connection_update"), false);
+  assert.deepEqual(serviceRunnerState.pending, []);
 });

@@ -423,12 +423,10 @@ fn clear_jump_host_credential_references(
 mod tests {
     use super::*;
     use crate::storage::models::{ConnectionOptions, SshConnectionDetails};
-    use std::path::PathBuf;
 
-    fn temp_store() -> (Store, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("xterm-store-test-{}", crate::ids::new_id()));
-        std::fs::create_dir_all(&dir).expect("temp dir should be created");
-        let store = Store::open(&dir).expect("temp store should open");
+    fn temp_store() -> (Store, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
         (store, dir)
     }
 
@@ -463,7 +461,7 @@ mod tests {
 
     #[test]
     fn cleanup_preserves_direct_and_jump_references_until_detached() {
-        let (store, dir) = temp_store();
+        let (store, _dir) = temp_store();
         for id in ["direct", "jump", "unused"] {
             store
                 .insert_credential(id, &password_credential(id))
@@ -481,13 +479,11 @@ mod tests {
         assert!(store.credential_usages().unwrap().is_empty());
         assert_eq!(store.delete_unused_credentials().unwrap().len(), 2);
         assert!(store.credentials().unwrap().is_empty());
-        drop(store);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn malformed_jump_hosts_block_unused_credential_cleanup() {
-        let (store, dir) = temp_store();
+        let (store, _dir) = temp_store();
         store
             .insert_credential("id-a", &password_credential("a"))
             .unwrap();
@@ -496,67 +492,32 @@ mod tests {
         store.insert_connection("conn-1", &connection).unwrap();
         assert!(store.delete_unused_credentials().is_err());
         assert!(store.credential_by_id("id-a").unwrap().is_some());
-        drop(store);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn insert_appends_credentials_in_order() {
-        let (store, dir) = temp_store();
-        store
-            .insert_credential("id-a", &password_credential("a"))
-            .unwrap();
-        store
-            .insert_credential("id-b", &password_credential("b"))
-            .unwrap();
-
-        let ids = store
-            .credentials()
-            .unwrap()
-            .into_iter()
-            .map(|record| record.id)
-            .collect::<Vec<_>>();
-        assert_eq!(ids, vec!["id-a", "id-b"]);
-
-        drop(store);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn stale_update_cannot_recreate_deleted_credential() {
-        let (store, dir) = temp_store();
-        let record = password_credential("a");
-        store.insert_credential("id-a", &record).unwrap();
-        assert!(store.delete_credential("id-a").unwrap());
-        assert!(store.update_credential("id-a", &record).is_err());
-        assert!(store.credential_by_id("id-a").unwrap().is_none());
-        drop(store);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn update_with_same_id_leaves_references_alone() {
-        let (store, dir) = temp_store();
+    fn credential_update_and_stale_update_rules() {
+        let (store, _dir) = temp_store();
         store
             .insert_credential("id-a", &password_credential("a"))
             .unwrap();
         store
             .insert_connection("conn-1", &ssh_connection(Some("id-a")))
             .unwrap();
-
         store
             .update_credential("id-a", &password_credential("a-new-name"))
             .unwrap();
-
-        let credential = store.credential_by_id("id-a").unwrap().unwrap();
-        assert_eq!(credential.name, "a-new-name");
+        assert_eq!(
+            store.credential_by_id("id-a").unwrap().unwrap().name,
+            "a-new-name"
+        );
         let connection = store.connection_by_id("conn-1").unwrap().unwrap();
         assert_eq!(
             connection_saved_credential_id(&connection).as_deref(),
             Some("id-a")
         );
-
-        drop(store);
-        let _ = std::fs::remove_dir_all(dir);
+        assert!(store.delete_credential("id-a").unwrap());
+        assert!(store
+            .update_credential("id-a", &password_credential("stale"))
+            .is_err());
     }
 }

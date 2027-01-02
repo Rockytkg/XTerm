@@ -10,7 +10,7 @@ export const RDP_SERVER_MESSAGE = Object.freeze({
   CLIPBOARD_STALLED: 0x06,
 });
 
-export const RDP_CLIENT_MESSAGE = Object.freeze({
+const RDP_CLIENT_MESSAGE = Object.freeze({
   POINTER_MOVE: 0x01,
   POINTER_BUTTON: 0x02,
   WHEEL: 0x03,

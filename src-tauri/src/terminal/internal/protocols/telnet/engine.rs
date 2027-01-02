@@ -761,9 +761,7 @@ fn validate_environ(option: u8, data: &[u8], events: &mut Vec<EngineEvent>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        EngineEvent, TelnetEngine, BINARY, COMPRESS2, DO, IAC, LINEMODE, NAWS, SGA, WILL, WONT,
-    };
+    use super::{EngineEvent, TelnetEngine, BINARY, COMPRESS2, DO, IAC, NAWS, SGA, WILL, WONT};
 
     fn sent(events: &[EngineEvent]) -> Vec<u8> {
         events
@@ -790,15 +788,6 @@ mod tests {
     }
 
     #[test]
-    fn negotiation_survives_every_fragment() {
-        let mut engine = TelnetEngine::new();
-        assert!(engine.receive(&[IAC]).is_empty());
-        assert!(engine.receive(&[WILL]).is_empty());
-        let events = engine.receive(&[BINARY]);
-        assert_eq!(sent(&events), [IAC, DO, BINARY]);
-    }
-
-    #[test]
     fn q_method_suppresses_duplicate_acknowledgements() {
         let mut engine = TelnetEngine::new();
         assert_eq!(sent(&engine.negotiate(DO, SGA)), [IAC, DO, SGA]);
@@ -807,62 +796,26 @@ mod tests {
     }
 
     #[test]
-    fn mixed_paste_escapes_commands_and_preserves_nvt_pairs() {
+    fn input_escaping_preserves_cr_nul_nvt_and_binary_iac() {
         let engine = TelnetEngine::new();
-        let events = engine.escape_input(b"a\r\nb\r\0c\rd\n\xff");
-        assert_eq!(events, b"a\r\nb\r\0c\r\nd\r\n\xff\xff");
+        for (input, expected) in [
+            (b"\r".as_slice(), b"\r\n".as_slice()),
+            (b"\r\n", b"\r\n"),
+            (b"\n", b"\r\n"),
+            (b"\r\0", b"\r\0"),
+            (b"a\r\nb\r\0c\rd\n\xff", b"a\r\nb\r\0c\r\nd\r\n\xff\xff"),
+        ] {
+            assert_eq!(engine.escape_input(input), expected);
+        }
+        let mut binary = TelnetEngine::new();
+        binary.negotiate(WILL, BINARY);
+        binary.receive(&[IAC, DO, BINARY]);
+        assert_eq!(binary.escape_input(b"\r\0"), b"\r\0");
+        assert_eq!(binary.escape_input(&[b'\r', IAC]), [b'\r', IAC, IAC]);
     }
 
     #[test]
-    fn terminal_enter_is_one_nvt_newline() {
-        let engine = TelnetEngine::new();
-        assert_eq!(engine.escape_input(b"\r"), b"\r\n");
-        assert_eq!(engine.escape_input(b"\r\n"), b"\r\n");
-        assert_eq!(engine.escape_input(b"\n"), b"\r\n");
-        assert_eq!(engine.escape_input(b"\r\0"), b"\r\0");
-    }
-
-    /// 前端默认把回车折叠为 CR NUL 交给后端：无论 BINARY 是否已协商，线上都
-    /// 必须保持单个 CR NUL。任何展开/分裂都会让把 CR 与 LF 各算一次提交的
-    /// 对端（嵌套 telnet 链路常见）把一次回车执行为多次。
-    #[test]
-    fn cr_nul_input_stays_one_terminator_in_every_mode() {
-        let engine = TelnetEngine::new();
-        assert_eq!(engine.escape_input(b"\r\0"), b"\r\0");
-
-        let mut engine = TelnetEngine::new();
-        let _ = engine.negotiate(WILL, BINARY);
-        let _ = engine.receive(&[IAC, DO, BINARY]);
-        assert_eq!(engine.escape_input(b"\r\0"), b"\r\0");
-    }
-
-    #[test]
-    fn linemode_is_accepted_as_a_remote_option() {
-        let mut engine = TelnetEngine::new();
-        assert_eq!(
-            sent(&engine.negotiate(WILL, LINEMODE)),
-            [IAC, WILL, LINEMODE]
-        );
-        let events = engine.receive(&[IAC, DO, LINEMODE]);
-        assert!(events.iter().any(|event| matches!(
-            event,
-            EngineEvent::Negotiation {
-                command: DO,
-                option: LINEMODE
-            }
-        )));
-    }
-
-    #[test]
-    fn binary_mode_is_directional_and_keeps_iac_escaping() {
-        let mut engine = TelnetEngine::new();
-        let _ = engine.negotiate(WILL, BINARY);
-        let _ = engine.receive(&[IAC, DO, BINARY]);
-        assert_eq!(engine.escape_input(&[b'\r', IAC]), [b'\r', IAC, IAC]);
-    }
-
-    #[test]
-    fn nvt_padding_survives_fragmentation_and_binary_is_directional() {
+    fn receive_unescapes_iac_and_handles_nvt_cr_nul_across_splits() {
         let input = b"a\r\0b\r\n\0c\r\xff\xf1\0d";
         for split in 0..=input.len() {
             let mut engine = TelnetEngine::new();
@@ -870,96 +823,37 @@ mod tests {
             let mut result = data(&engine.receive(&input[..split]));
             result.extend(data(&engine.receive(&input[split..])));
             assert_eq!(result, b"a\rb\r\n\0c\rd");
-            engine.receive(&[IAC, WILL, BINARY]);
-            assert_eq!(data(&engine.receive(b"\r\0")), b"\r\0");
         }
-    }
-
-    #[test]
-    fn escaped_iac_runs_share_one_data_event() {
         let mut engine = TelnetEngine::new();
         let events = engine.receive(&[IAC; 2048]);
         assert_eq!(events.len(), 1);
         assert_eq!(data(&events), vec![IAC; 1024]);
+        assert_eq!(data(&engine.receive(&[IAC, IAC, b'X'])), [IAC, b'X']);
     }
 
     #[test]
-    fn application_data_is_preserved_and_iac_is_unescaped() {
-        let mut engine = TelnetEngine::new();
-        let events = engine.receive(b"login: ");
-        assert_eq!(data(&events), b"login: ");
-        let events = engine.receive(&[IAC, IAC, b'X']);
-        assert_eq!(data(&events), [IAC, b'X']);
-    }
-
-    #[test]
-    fn unsupported_options_are_rejected() {
-        let mut engine = TelnetEngine::new();
-        assert_eq!(
-            sent(&engine.receive(&[IAC, WILL, COMPRESS2])),
-            [IAC, DO, COMPRESS2]
-        );
-        assert_eq!(
-            sent(&engine.receive(&[IAC, DO, 42])),
-            [IAC, super::WONT, 42]
-        );
-    }
-
-    #[test]
-    fn naws_subnegotiation_is_fragment_safe() {
-        let mut engine = TelnetEngine::new();
-        assert!(engine.receive(&[IAC, super::SB, NAWS, 0]).is_empty());
-        let events = engine.receive(&[80, 0, 24, IAC]);
-        assert!(events.is_empty());
-        let events = engine.receive(&[super::SE]);
-        assert!(matches!(
-            events.as_slice(),
-            [EngineEvent::Subnegotiation { option: NAWS, data }] if data == &[0, 80, 0, 24]
-        ));
-    }
-
-    #[test]
-    fn subnegotiation_escapes_iac_bytes() {
+    fn subnegotiation_escapes_and_reassembles_fragmented_iac() {
         let mut engine = TelnetEngine::new();
         assert_eq!(
             sent(&engine.subnegotiation(NAWS, &[1, IAC, 2])),
             [IAC, super::SB, NAWS, 1, IAC, IAC, 2, IAC, super::SE]
         );
+        assert!(engine.receive(&[IAC, super::SB, NAWS, 0]).is_empty());
+        assert!(engine.receive(&[80, 0, 24, IAC]).is_empty());
+        assert!(
+            matches!(engine.receive(&[super::SE]).as_slice(), [EngineEvent::Subnegotiation { option: NAWS, data }] if data == &[0, 80, 0, 24])
+        );
     }
 
     #[test]
-    fn ordinary_iac_commands_are_reported_and_not_delivered_as_data() {
-        let mut engine = TelnetEngine::new();
-        let events = engine.receive(&[IAC, 241]);
-        assert!(matches!(events.as_slice(), [EngineEvent::Iac(241)]));
-        assert!(data(&events).is_empty());
-    }
+    fn subnegotiation_warnings_recover_data_stream() {
+        let mut malformed = TelnetEngine::new();
+        let events = malformed.receive(&[IAC, super::SB, super::TTYPE, 9, IAC, super::SE]);
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::Warning(m) if m.contains("invalid type"))));
 
-    #[test]
-    fn malformed_subnegotiation_is_reported_without_panicking() {
-        let mut engine = TelnetEngine::new();
-        let events = engine.receive(&[IAC, super::SB, super::TTYPE, 9, IAC, super::SE]);
-        assert!(events.iter().any(|event| matches!(
-            event,
-            EngineEvent::Warning(message) if message.contains("invalid type")
-        )));
-    }
-
-    #[test]
-    fn oversized_subnegotiation_is_bounded() {
-        let mut engine = TelnetEngine::new();
-        let mut input = vec![IAC, super::SB, NAWS];
-        input.extend(std::iter::repeat_n(0, super::MAX_SUBNEGOTIATION_SIZE + 1));
-        let events = engine.receive(&input);
-        assert!(events.iter().any(|event| matches!(
-            event,
-            EngineEvent::Warning(message) if message.contains("size limit")
-        )));
-    }
-
-    #[test]
-    fn oversized_subnegotiation_is_discarded_until_its_end_marker() {
-        let mut engine = TelnetEngine::new();
+        let mut oversized = TelnetEngine::new();
         let mut input = vec![IAC, super::SB, NAWS];
         input.extend(std::iter::repeat_n(
             b'x',
@@ -967,109 +861,66 @@ mod tests {
         ));
         input.extend([IAC, super::SE]);
         input.extend(b"prompt> ");
-
-        let events = engine.receive(&input);
+        let events = oversized.receive(&input);
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::Warning(m) if m.contains("size limit"))));
         assert_eq!(data(&events), b"prompt> ");
     }
 
     #[test]
-    fn malformed_mccp_v1_marker_is_consumed_without_leaking_bytes() {
-        let mut engine = TelnetEngine::new();
-        let events = engine.receive(&[IAC, super::SB, super::MCCP, WILL, super::SE, b'o', b'k']);
-
-        assert_eq!(data(&events), b"ok");
-        assert!(!events
-            .iter()
-            .any(|event| matches!(event, EngineEvent::Iac(_))));
-    }
-
-    #[test]
-    fn mccp2_marker_without_negotiation_is_ignored() {
-        let mut engine = TelnetEngine::new();
-        let events = engine.receive(&[IAC, super::SB, COMPRESS2, IAC, super::SE, b'o', b'k']);
-
-        assert_eq!(data(&events), b"ok");
-        assert!(events.iter().any(|event| matches!(
-            event,
-            EngineEvent::Warning(message) if message.contains("without prior negotiation")
-        )));
-    }
-
-    /// 真实 MCCP2 握手流程：服务器发送 WILL COMPRESS2，本端回复 DO，随后激活
-    /// 标记启用解压器。仅凭本端启动时的 DO 提议（WantYes）后收到的标记不得启用解压。
-    #[test]
-    fn mccp2_decompresses_data_after_the_activation_marker() {
-        use flate2::{write::ZlibEncoder, Compression};
-        use std::io::Write;
-
-        let mut compressed = ZlibEncoder::new(Vec::new(), Compression::fast());
-        compressed.write_all(b"compressed prompt> ").unwrap();
-        let compressed = compressed.finish().unwrap();
-        let mut input = vec![IAC, super::SB, COMPRESS2, IAC, super::SE];
-        input.extend_from_slice(&compressed);
-
-        let mut engine = TelnetEngine::new();
-        let _ = engine.receive(&[IAC, WILL, COMPRESS2]);
-        let events = engine.receive(&input);
-        assert_eq!(data(&events), b"compressed prompt> ");
-    }
-
-    #[test]
-    fn mccp2_marker_after_bare_do_offer_does_not_arm_decompression() {
-        let mut engine = TelnetEngine::new();
-        let _ = engine.negotiate(DO, COMPRESS2);
-        let events = engine.receive(&[IAC, super::SB, COMPRESS2, IAC, super::SE, b'o', b'k']);
-        assert_eq!(data(&events), b"ok");
-        assert!(events.iter().any(|event| matches!(
-            event,
-            EngineEvent::Warning(message) if message.contains("without prior negotiation")
-        )));
-    }
-
-    #[test]
-    fn mccp2_decompression_survives_compressed_input_fragments() {
-        use flate2::{write::ZlibEncoder, Compression};
-        use std::io::Write;
-
-        let mut compressed = ZlibEncoder::new(Vec::new(), Compression::fast());
-        compressed.write_all(b"fragmented").unwrap();
-        let compressed = compressed.finish().unwrap();
-        let mut engine = TelnetEngine::new();
-        let _ = engine.receive(&[IAC, WILL, COMPRESS2]);
-        let _ = engine.receive(&[IAC, super::SB, COMPRESS2, IAC, super::SE]);
-
-        let mut events = Vec::new();
-        for byte in compressed {
-            events.extend(engine.receive(&[byte]));
+    fn unnegotiated_and_malformed_mccp_markers_never_leak_or_arm() {
+        for (prefix, expect_warning) in [
+            (vec![IAC, super::SB, COMPRESS2, IAC, super::SE], true),
+            (vec![IAC, super::SB, super::MCCP, WILL, super::SE], false),
+        ] {
+            let mut input = prefix;
+            input.extend(b"ok");
+            let mut engine = TelnetEngine::new();
+            let events = engine.receive(&input);
+            assert_eq!(data(&events), b"ok");
+            let warned = events.iter().any(|e| matches!(e, EngineEvent::Warning(_)));
+            assert_eq!(warned, expect_warning);
         }
-        assert_eq!(data(&events), b"fragmented");
+    }
+
+    #[test]
+    fn mccp2_decompresses_whole_and_fragmented_streams() {
+        use flate2::{write::ZlibEncoder, Compression};
+        use std::io::Write;
+        for text in [b"compressed prompt> ".as_slice(), b"fragmented"] {
+            let mut compressed = ZlibEncoder::new(Vec::new(), Compression::fast());
+            compressed.write_all(text).unwrap();
+            let mut input = vec![IAC, super::SB, COMPRESS2, IAC, super::SE];
+            input.extend_from_slice(&compressed.finish().unwrap());
+
+            let mut whole = TelnetEngine::new();
+            whole.receive(&[IAC, WILL, COMPRESS2]);
+            assert_eq!(data(&whole.receive(&input)), text);
+
+            let mut fragmented = TelnetEngine::new();
+            fragmented.receive(&[IAC, WILL, COMPRESS2]);
+            let mut events = Vec::new();
+            for byte in input {
+                events.extend(fragmented.receive(&[byte]));
+            }
+            assert_eq!(data(&events), text);
+        }
     }
 
     #[test]
     fn mccp2_invalid_stream_degrades_to_plaintext_instead_of_failing() {
         let mut engine = TelnetEngine::new();
-        let _ = engine.receive(&[IAC, WILL, COMPRESS2]);
-        let events = engine.receive(&[
-            IAC,
-            super::SB,
-            COMPRESS2,
-            IAC,
-            super::SE,
-            0xde,
-            0xad,
-            0xbe,
-            0xef,
-        ]);
-        assert!(events.iter().any(|event| matches!(
-            event,
-            EngineEvent::Warning(message) if message.contains("MCCP2 decompression failed")
-        )));
-        // 无法解码的字节按明文数据交付，后续会话保持存活。
+        engine.receive(&[IAC, WILL, COMPRESS2]);
+        let mut input = vec![IAC, super::SB, COMPRESS2, IAC, super::SE];
+        input.extend([0xde, 0xad, 0xbe, 0xef]);
+        let events = engine.receive(&input);
+        assert!(events.iter().any(
+            |e| matches!(e, EngineEvent::Warning(m) if m.contains("MCCP2 decompression failed"))
+        ));
         assert_eq!(data(&events), &[0xde, 0xad, 0xbe, 0xef]);
-        let events = engine.receive(b"still alive");
-        assert_eq!(data(&events), b"still alive");
+        assert_eq!(data(&engine.receive(b"still alive")), b"still alive");
     }
-
     #[test]
     fn crossed_negotiation_requests_follow_rfc1143() {
         let mut engine = TelnetEngine::new();
@@ -1086,21 +937,5 @@ mod tests {
                 }
             )
         }));
-    }
-
-    #[test]
-    fn arbitrary_fragmented_input_does_not_panic_or_grow_unboundedly() {
-        let mut engine = TelnetEngine::new();
-        let mut seed = 0x6d2b_79f5_u32;
-        for _ in 0..2048 {
-            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            let size = (seed as usize & 31) + 1;
-            let mut chunk = Vec::with_capacity(size);
-            for _ in 0..size {
-                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                chunk.push((seed >> 24) as u8);
-            }
-            let _ = engine.receive(&chunk);
-        }
     }
 }

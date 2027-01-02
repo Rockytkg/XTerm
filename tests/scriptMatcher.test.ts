@@ -4,7 +4,6 @@ import {
   buildLiteralMatcher,
   matchLiteralPatterns,
 } from "../src/services/scripting/scriptMatcher.ts";
-import type { LiteralMatcher } from "../src/services/scripting/scriptMatcher.ts";
 
 test("多模式匹配与逐项查找的起点和优先级一致", () => {
   for (const patterns of [
@@ -14,7 +13,7 @@ test("多模式匹配与逐项查找的起点和优先级一致", () => {
     ["😀#", /x/, "#", "提示😀"],
     ["aaa", "aa", "a"],
   ]) {
-    const matcher = buildLiteralMatcher(patterns) as LiteralMatcher;
+    const matcher = buildLiteralMatcher(patterns)!;
     for (const text of ["xxabcd", "ushers", "abc", "提示😀#", "aaaaaa", ""]) {
       for (let offset = 0; offset <= text.length; offset++) {
         let expected: {

@@ -1,34 +1,14 @@
 import {
-  createTerminalSessionRuntimeController,
+  TerminalSessionRuntimeController,
   TERMINAL_SESSION_RUNTIME_EVENTS,
 } from "../utils/terminal/TerminalSessionRuntimeController.ts";
 import type { TerminalSessionRuntimeOptions } from "../utils/terminal/TerminalSessionRuntimeController.ts";
 
 export function useTerminalSessionRuntime({
-  drainOutput,
-  dropOutput,
-  getContext,
-  logger,
-  onInputError,
   onSessionData,
-  queueResizeSync,
-  releaseStatus,
-  setActiveSessionChannel,
-  transport,
-  writeStatus,
+  ...options
 }: TerminalSessionRuntimeOptions & { onSessionData: (payload: any) => void }) {
-  const controller = createTerminalSessionRuntimeController({
-    drainOutput,
-    dropOutput,
-    getContext,
-    logger,
-    onInputError,
-    queueResizeSync,
-    releaseStatus,
-    setActiveSessionChannel,
-    transport,
-    writeStatus,
-  });
+  const controller = new TerminalSessionRuntimeController(options);
   const stopSessionData = controller.on(
     TERMINAL_SESSION_RUNTIME_EVENTS.SESSION_DATA,
     onSessionData,

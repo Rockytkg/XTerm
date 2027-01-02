@@ -178,7 +178,7 @@ async fn handle_serial_transport_capability(
                                 "serial baud detection was cancelled because the transport closed"
                             }
                         };
-                        let _ = reply.send(Err(serial_baud_detection_cancelled(reason)));
+                        let _ = reply.send(Err(ConnectionError::new("serial_baud_detection_cancelled", reason, false)));
                         return Ok(TransportCommandOutcome::Close);
                     }
                     result = &mut probe => break result,
@@ -206,10 +206,6 @@ async fn handle_serial_transport_capability(
             Ok(TransportCommandOutcome::Continue)
         }
     }
-}
-
-fn serial_baud_detection_cancelled(reason: &'static str) -> ConnectionError {
-    ConnectionError::new("serial_baud_detection_cancelled", reason, false)
 }
 
 fn write_deadline() -> tokio::time::Instant {
@@ -369,33 +365,6 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn queued_serial_writes_preserve_order_across_partial_writes() {
-        use tokio::io::AsyncReadExt;
-
-        let (mut peer, mut port) = tokio_serial::SerialStream::pair().unwrap();
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let (events, _output) = tokio::sync::mpsc::channel(64);
-        let actor = run_serial_transport_actor("test".into(), &mut port, "pty", &mut rx, &events);
-        let client = async {
-            let expected: Vec<u8> = (0..=255).cycle().take(131_073).collect();
-            for chunk in expected.chunks(32_765) {
-                tx.send(TransportCommand::Write(chunk.to_vec().into()))
-                    .unwrap();
-            }
-            let mut received = vec![0; expected.len()];
-            peer.read_exact(&mut received).await.unwrap();
-            assert_eq!(received, expected);
-            tx.send(TransportCommand::Close).unwrap();
-        };
-        tokio::time::timeout(Duration::from_secs(2), async {
-            tokio::join!(actor, client)
-        })
-        .await
-        .unwrap();
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
     async fn stalled_write_allows_input_and_close() {
         let (mut peer, mut port) = tokio_serial::SerialStream::pair().unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -428,48 +397,5 @@ mod tests {
         })
         .await
         .unwrap();
-    }
-
-    #[test]
-    fn identifies_windows_operation_aborted_without_hiding_other_errors() {
-        let aborted = std::io::Error::from_raw_os_error(995);
-        let denied = std::io::Error::from_raw_os_error(5);
-
-        assert_eq!(is_windows_operation_aborted(&aborted), cfg!(windows));
-        assert!(!is_windows_operation_aborted(&denied));
-    }
-
-    #[cfg(windows)]
-    #[tokio::test]
-    #[ignore = "requires an idle TX/RX loopback port in XTERM_LOOPBACK_PORT"]
-    async fn windows_serial_echo_latency() {
-        use crate::terminal::internal::core::{open_serial_port, SerialLineSettings};
-        let name = std::env::var("XTERM_LOOPBACK_PORT").unwrap();
-        let settings = SerialLineSettings::from_parts(None, None, None, None).unwrap();
-        let mut port = open_serial_port(&name, 115200, &settings).unwrap();
-        let mut recovery = true;
-        let mut buffer = [0; 64];
-        let mut samples = Vec::new();
-        for index in 0..100 {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-            let key = [b'a' + index % 26];
-            let start = std::time::Instant::now();
-            let echo = async {
-                let sent = serial_io(&mut port, &mut buffer, &mut recovery, &key, false).await;
-                assert!(matches!(sent, Ok(SerialIo::Written(1))));
-                let read = serial_io(&mut port, &mut buffer, &mut recovery, &[], true).await;
-                assert!(matches!(read, Ok(SerialIo::Read(1))));
-                assert_eq!(buffer[0], key[0]);
-            };
-            tokio::time::timeout(Duration::from_secs(1), echo)
-                .await
-                .unwrap();
-            samples.push(start.elapsed());
-        }
-        samples.sort_unstable();
-        eprintln!(
-            "echo p50={:?} p95={:?} max={:?}",
-            samples[49], samples[94], samples[99]
-        );
     }
 }

@@ -1037,39 +1037,45 @@ fn map_mouse_button(button: u8) -> Option<MouseButton> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn expired_paste_discards_late_response_before_requesting_new_text() {
-        let mut backend = BridgeClipboardBackend::default();
-        let formats = [ClipboardFormat::new(ClipboardFormatId::CF_TEXT)];
-        backend.on_remote_copy(&formats);
-        backend.events.pop_front();
-        backend.expire_paste();
-        backend.on_remote_copy(&formats);
-        backend.on_format_data_response(FormatDataResponse::new_string("old"));
-        assert!(matches!(
-            backend.events.pop_front(),
-            Some(ClipboardEvent::ResponseReceived)
-        ));
-        assert!(matches!(
-            backend.events.pop_front(),
-            Some(ClipboardEvent::InitiatePaste(_))
-        ));
-        assert!(backend.events.is_empty());
+    fn event_tags(backend: &mut BridgeClipboardBackend) -> Vec<String> {
+        std::mem::take(&mut backend.events)
+            .into_iter()
+            .map(|e| match e {
+                ClipboardEvent::ResponseReceived => "response".into(),
+                ClipboardEvent::InitiatePaste(id) => format!("paste:{id:?}"),
+                ClipboardEvent::RemoteText(text) => format!("text:{text}"),
+                _ => "other".into(),
+            })
+            .collect()
     }
 
     #[test]
-    fn non_text_copy_invalidates_pending_response() {
-        let mut backend = BridgeClipboardBackend::default();
-        backend.on_remote_copy(&[ClipboardFormat::new(ClipboardFormatId::CF_TEXT)]);
-        backend.events.pop_front();
-        backend.on_remote_copy(&[]);
-        backend.on_format_data_response(FormatDataResponse::new_string("stale"));
-        assert!(matches!(
-            backend.events.pop_front(),
-            Some(ClipboardEvent::ResponseReceived)
-        ));
-        assert!(backend.events.is_empty());
-        assert!(matches!(backend.paste, PasteState::Idle));
+    fn stale_and_expired_paste_responses_are_discarded() {
+        for expire in [true, false] {
+            let mut backend = BridgeClipboardBackend::default();
+            let formats = [ClipboardFormat::new(ClipboardFormatId::CF_TEXT)];
+            backend.on_remote_copy(&formats);
+            backend.events.pop_front();
+            if expire {
+                backend.expire_paste();
+            }
+            if expire {
+                backend.on_remote_copy(&formats);
+            } else {
+                backend.on_remote_copy(&[]);
+            }
+            backend.on_format_data_response(FormatDataResponse::new_string("old"));
+            let expected: Vec<String> = if expire {
+                vec![
+                    "response".into(),
+                    format!("paste:{:?}", ClipboardFormatId::CF_TEXT),
+                ]
+            } else {
+                assert!(matches!(backend.paste, PasteState::Idle));
+                vec!["response".into()]
+            };
+            assert_eq!(event_tags(&mut backend), expected);
+        }
     }
 
     #[test]
@@ -1079,28 +1085,20 @@ mod tests {
         let unicode = ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT);
         backend.on_remote_copy(std::slice::from_ref(&plain));
         backend.on_remote_copy(&[plain]);
+        let unicode_tag = format!("paste:{:?}", ClipboardFormatId::CF_UNICODETEXT);
         backend.on_remote_copy(&[unicode]);
         assert_eq!(backend.events.len(), 1);
         backend.events.pop_front();
         backend.on_format_data_response(FormatDataResponse::new_string("old"));
-        assert!(matches!(
-            backend.events.pop_front(),
-            Some(ClipboardEvent::ResponseReceived)
-        ));
-        assert!(matches!(
-            backend.events.pop_front(),
-            Some(ClipboardEvent::InitiatePaste(
-                ClipboardFormatId::CF_UNICODETEXT
-            ))
-        ));
+        assert_eq!(
+            event_tags(&mut backend),
+            ["response".to_string(), unicode_tag]
+        );
         backend.on_format_data_response(FormatDataResponse::new_unicode_string("最新"));
-        assert!(matches!(
-            backend.events.pop_front(),
-            Some(ClipboardEvent::ResponseReceived)
-        ));
-        assert!(matches!(backend.events.pop_front(),
-            Some(ClipboardEvent::RemoteText(text)) if text == "最新"));
-        assert!(backend.events.is_empty());
+        assert_eq!(
+            event_tags(&mut backend),
+            ["response".to_string(), "text:最新".to_string()]
+        );
     }
 }
 
@@ -1112,25 +1110,16 @@ mod network_tests {
     #[test]
     fn coalesce_before_splitting_large_frames_without_filling_gaps() {
         let mut dirty = Vec::new();
-        let mut push = |left, right| {
-            queue_update(
-                &mut dirty,
-                InclusiveRectangle {
-                    left,
-                    right,
-                    top: 0,
-                    bottom: 2159,
-                },
-                3840,
-                2160,
-            )
-        };
-        push(0, 1999);
-        push(0, 1999);
-        push(2001, 3839);
-        push(0, 3840);
-        assert_eq!(dirty.len(), 2);
-        assert_eq!(dirty[0].right, 1999);
+        for (left, right) in [(0, 1999), (0, 1999), (2001, 3839), (0, 3840)] {
+            let rect = InclusiveRectangle {
+                left,
+                right,
+                top: 0,
+                bottom: 2159,
+            };
+            queue_update(&mut dirty, rect, 3840, 2160);
+        }
+        assert_eq!((dirty.len(), dirty[0].right), (2, 1999));
     }
 
     #[tokio::test]

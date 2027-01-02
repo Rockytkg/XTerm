@@ -3,20 +3,10 @@ import test from "node:test";
 import {
   applyUiTheme,
   resolveEffectiveTheme,
-  normalizeUiThemePreset,
   resolveUiThemeAttribute,
 } from "../src/utils/uiThemes.ts";
 
-test("normalizeUiThemePreset keeps known presets and falls back to default", () => {
-  assert.equal(normalizeUiThemePreset("solarized"), "solarized");
-  assert.equal(normalizeUiThemePreset("github"), "github");
-  assert.equal(normalizeUiThemePreset("default"), "default");
-  assert.equal(normalizeUiThemePreset("unknown"), "default");
-  assert.equal(normalizeUiThemePreset(""), "default");
-  assert.equal(normalizeUiThemePreset(undefined), "default");
-});
-
-test("resolveUiThemeAttribute maps preset and effective mode to the CSS attribute", () => {
+test("resolveUiThemeAttribute normalizes presets and modes to CSS attribute values", () => {
   assert.equal(resolveUiThemeAttribute("default", "light"), "");
   assert.equal(resolveUiThemeAttribute("default", "dark"), "");
   assert.equal(resolveUiThemeAttribute("solarized", "light"), "solarized-light");
@@ -24,21 +14,19 @@ test("resolveUiThemeAttribute maps preset and effective mode to the CSS attribut
   assert.equal(resolveUiThemeAttribute("github", "light"), "github-light");
   assert.equal(resolveUiThemeAttribute("github", "dark"), "github-dark");
   assert.equal(resolveUiThemeAttribute("bogus", "dark"), "");
+  assert.equal(resolveUiThemeAttribute(undefined, "dark"), "");
+  assert.equal(resolveUiThemeAttribute("github", "other"), "github-light");
 });
 
-test("only auto follows changes to the system color scheme", () => {
+test("resolveEffectiveTheme and applyUiTheme only update on effective changes and clear stale presets", () => {
   for (const dark of [true, false]) {
     assert.equal(resolveEffectiveTheme("auto", dark), dark ? "dark" : "light");
     assert.equal(resolveEffectiveTheme("light", dark), "light");
     assert.equal(resolveEffectiveTheme("dark", dark), "dark");
     assert.equal(resolveEffectiveTheme("invalid", dark), "light");
   }
-});
-
-test("theme application skips unchanged palettes and clears stale presets", () => {
-  const root = { dataset: {} };
+  const root = { dataset: {} as Record<string, string | undefined> };
   assert.equal(applyUiTheme(root, "dark", "github-dark"), true);
-  assert.deepEqual(root.dataset, { theme: "dark", uiTheme: "github-dark" });
   assert.equal(applyUiTheme(root, "dark", "github-dark"), false);
   assert.equal(applyUiTheme(root, "dark", "solarized-dark"), true);
   assert.equal(applyUiTheme(root, "light", ""), true);

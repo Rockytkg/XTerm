@@ -1,5 +1,5 @@
-import test from "node:test";
 import assert from "node:assert/strict";
+import test from "node:test";
 import { bindPreviewGestures, zoomAtPoint } from "../src/components/sftp/previewGestures.ts";
 
 function preview(image = false) {
@@ -7,13 +7,8 @@ function preview(image = false) {
   const zoom = { value: 100 };
   const frames = new Map<() => void, () => void>();
   const win = Object.assign(new EventTarget(), {
-    requestAnimationFrame(fn: () => void) {
-      frames.set(fn, fn);
-      return fn;
-    },
-    cancelAnimationFrame(fn: () => void) {
-      frames.delete(fn);
-    },
+    requestAnimationFrame: (fn: () => void) => (frames.set(fn, fn), fn),
+    cancelAnimationFrame: (fn: () => void) => frames.delete(fn),
   });
   const pane = Object.assign(new EventTarget(), {
     ownerDocument: { defaultView: win },
@@ -41,9 +36,7 @@ function preview(image = false) {
     image,
     zoom,
     signal: controller.signal,
-    apply(value) {
-      zoom.value = value;
-    },
+    apply: (value) => (zoom.value = value),
   });
   function send(type: string, props: Record<string, unknown> = {}) {
     const event = Object.assign(new Event(type, { cancelable: true }), {
@@ -57,10 +50,10 @@ function preview(image = false) {
     pane.dispatchEvent(event);
     return event.defaultPrevented;
   }
-  function flush() {
+  const flush = () => {
     for (const fn of frames.values()) fn();
     frames.clear();
-  }
+  };
   return { pane, win, zoom, frames, send, flush, controller };
 }
 

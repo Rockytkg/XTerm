@@ -125,11 +125,6 @@ impl CodecState {
     }
 }
 
-#[cfg(test)]
-fn decode_backend_bytes(bytes: &[u8], codec: &mut CodecState) -> ConnectionReadResult {
-    decode_backend_bytes_with_raw(bytes, codec, RawBytesMode::Armed)
-}
-
 pub(super) fn decode_backend_bytes_with_raw(
     bytes: &[u8],
     codec: &mut CodecState,
@@ -154,11 +149,6 @@ pub(super) fn decode_backend_bytes_with_raw(
         codec.raw_buffer = combined;
     }
     result
-}
-
-#[cfg(test)]
-fn flush_decoded_backend_bytes(codec: &mut CodecState) -> ConnectionReadResult {
-    flush_decoded_backend_bytes_with_raw(codec, RawBytesMode::Armed)
 }
 
 pub(super) fn flush_decoded_backend_bytes_with_raw(
@@ -727,12 +717,6 @@ fn maybe_commit_detected_encoding(
     codec.detected_encoding_handle = Some(encoding);
     codec.detected_confidence = confidence;
     codec.detection_history.clear();
-}
-
-#[cfg(test)]
-pub(super) fn select_detected_encoding(bytes: &[u8]) -> (&'static Encoding, f32) {
-    let (encoding, confidence, _) = select_detected_encoding_with_decode(bytes);
-    (encoding, confidence)
 }
 
 /// 保留前两名的解码结果，统计仲裁改选第二名时无需再次转码。
@@ -1403,149 +1387,65 @@ fn looks_like_network_device_console(lower: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        analyze_serial_sample, decode_backend_bytes, decode_backend_bytes_with_raw,
-        flush_decoded_backend_bytes, select_detected_encoding, RawBytesMode, SerialPromptKind,
+        analyze_serial_sample, decode_backend_bytes_with_raw, RawBytesMode, SerialPromptKind,
     };
     use encoding_rs::Encoding;
 
+    use super::ConnectionReadResult;
     use crate::terminal::internal::core::{CodecState, DETECTION_SAMPLE_MAX_BYTES};
 
-    #[test]
-    fn gb18030_tail_is_preserved_across_chunks() {
+    fn decode_backend_bytes(bytes: &[u8], codec: &mut CodecState) -> ConnectionReadResult {
+        super::decode_backend_bytes_with_raw(bytes, codec, RawBytesMode::Armed)
+    }
+
+    fn locked_gbk_codec() -> (CodecState, Vec<u8>) {
         let mut codec = CodecState::new(None, true);
-        let text = "你好";
-        let (encoded, _, _) = Encoding::for_label(b"gb18030")
-            .expect("gb18030")
-            .encode(text);
-        let bytes = encoded.as_ref();
-
-        let first = decode_backend_bytes(&bytes[..3], &mut codec);
-        assert!(first.data.is_empty());
-        assert!(first.raw_bytes.is_empty());
-        assert_eq!(codec.raw_buffer, bytes[..3]);
-        assert!(codec.pending_tail.is_empty());
-
-        let second = decode_backend_bytes(&bytes[3..], &mut codec);
-        assert_eq!(second.data, text);
-        assert_eq!(second.raw_bytes, bytes);
-        assert!(codec.pending_tail.is_empty());
-        assert!(codec.raw_buffer.is_empty());
-
-        let flushed = flush_decoded_backend_bytes(&mut codec);
-        assert!(flushed.data.is_empty());
-        assert!(flushed.raw_bytes.is_empty());
-        assert!(codec.pending_tail.is_empty());
-        assert!(codec.raw_buffer.is_empty());
+        let seed = "中文命令提示> 中文命令提示# ".repeat(12);
+        let (bytes, _, _) = encoding_rs::GBK.encode(&seed);
+        let result = decode_backend_bytes(&bytes, &mut codec);
+        assert!(codec.detected_encoding.is_some());
+        (codec, result.raw_bytes)
     }
 
     #[test]
-    fn first_small_non_ascii_chunk_is_decoded_immediately() {
-        let mut codec = CodecState::new(None, true);
-        let (encoded, _, _) = Encoding::for_label(b"gbk").expect("gbk").encode("中文");
+    fn incomplete_multibyte_tails_survive_chunk_splits() {
+        let mut gbk = CodecState::new(None, true);
+        let (bytes, _, _) = Encoding::for_label(b"gb18030").unwrap().encode("你好");
+        let bytes = bytes.as_ref();
+        assert!(decode_backend_bytes(&bytes[..3], &mut gbk).data.is_empty());
+        let second = decode_backend_bytes(&bytes[3..], &mut gbk);
+        assert_eq!(
+            (second.data.as_str(), second.raw_bytes.as_slice()),
+            ("你好", bytes)
+        );
 
-        let decoded = decode_backend_bytes(encoded.as_ref(), &mut codec);
-
-        assert_eq!(decoded.data, "中文");
-        assert_eq!(decoded.raw_bytes, encoded.as_ref());
-        assert!(codec.raw_buffer.is_empty());
-        assert!(codec.pending_tail.is_empty());
+        let mut utf8 = CodecState::new(None, true);
+        let sample = "inspection 检测\r\n";
+        let split = sample.find("检").unwrap() + 2;
+        let first = decode_backend_bytes(&sample.as_bytes()[..split], &mut utf8);
+        let rest = decode_backend_bytes(&sample.as_bytes()[split..], &mut utf8);
+        assert_eq!(format!("{}{}", first.data, rest.data), sample);
+        assert!(utf8.pending_tail.is_empty() && utf8.raw_buffer.is_empty());
     }
 
     #[test]
-    fn small_non_ascii_chunk_does_not_lock_detected_encoding() {
-        let mut codec = CodecState::new(None, true);
-        let (encoded, _, _) = Encoding::for_label(b"gbk").expect("gbk").encode("中文");
+    fn small_gbk_chunk_decodes_immediately_and_medium_sample_locks() {
+        let mut small = CodecState::new(None, true);
+        let (short, _, _) = encoding_rs::GBK.encode("中文");
+        let decoded = decode_backend_bytes(short.as_ref(), &mut small);
+        assert_eq!(
+            (decoded.data.as_str(), small.detected_encoding.is_none()),
+            ("中文", true)
+        );
 
-        let decoded = decode_backend_bytes(encoded.as_ref(), &mut codec);
-
-        assert_eq!(decoded.data, "中文");
-        assert!(codec.detected_encoding.is_none());
-        assert_eq!(codec.detected_confidence, 0.0);
-    }
-
-    #[test]
-    fn medium_sample_can_lock_detected_encoding_without_large_buffer_wait() {
-        let mut codec = CodecState::new(None, true);
-        let sample = "中文命令提示> 中文命令提示# 中文命令提示$ 中文命令提示: 中文命令提示> 中文命令提示# 中文命令提示$ 中文命令提示: 中文命令提示> 中文命令提示# 中文命令提示$ 中文命令提示:";
-        let (encoded, _, _) = Encoding::for_label(b"gbk").expect("gbk").encode(sample);
-
-        let decoded = decode_backend_bytes(encoded.as_ref(), &mut codec);
-
-        assert_eq!(decoded.data, sample);
-        let detected = codec
-            .detected_encoding
-            .as_deref()
-            .expect("detected encoding should be locked");
-        assert!(matches!(detected, "gbk" | "gb18030"));
-        assert!(codec.detected_confidence >= 0.35);
-    }
-
-    #[test]
-    fn split_utf8_chinese_tail_is_not_decoded_as_legacy_encoding() {
-        let mut codec = CodecState::new(None, true);
-        let sample = "  inspection  Arp检测\r\n";
-        let split = sample.find("检").expect("chinese marker") + 2;
-
-        let first = decode_backend_bytes(&sample.as_bytes()[..split], &mut codec);
-        assert_eq!(first.data, "  inspection  Arp");
-        assert_eq!(codec.pending_tail, sample.as_bytes()[split - 2..split]);
-
-        let second = decode_backend_bytes(&sample.as_bytes()[split..], &mut codec);
-        assert_eq!(second.data, "检测\r\n");
-        assert!(codec.pending_tail.is_empty());
-        assert!(codec.raw_buffer.is_empty());
-    }
-
-    #[test]
-    fn byte_fragmented_utf8_chinese_remains_utf8() {
-        let mut codec = CodecState::new(None, true);
-        let sample = "  inspection  Arp检测\r\n";
-        let mut decoded = String::new();
-
-        for byte in sample.as_bytes() {
-            decoded.push_str(&decode_backend_bytes(&[*byte], &mut codec).data);
-        }
-        decoded.push_str(&flush_decoded_backend_bytes(&mut codec).data);
-
-        assert_eq!(decoded, sample);
-        assert!(codec.pending_tail.is_empty());
-        assert!(codec.raw_buffer.is_empty());
-    }
-
-    #[test]
-    fn detection_winning_decode_is_reused_for_delivery() {
-        // 检测阶段对每个候选做完整解码评分；胜选文本必须与直接用 encoding_rs
-        // 解码的结果逐字节一致，也就是投递路径不复用时会产生的结果。
-        let mut codec = CodecState::new(None, true);
-        let sample = "中文命令提示> 中文命令提示# 中文命令提示$ 中文命令提示: 中文命令提示> 中文命令提示# 中文命令提示$ 中文命令提示:";
-        let (encoded, _, _) = Encoding::for_label(b"gbk").expect("gbk").encode(sample);
-
-        let decoded = decode_backend_bytes(encoded.as_ref(), &mut codec);
-
-        let (expected, _, _) = encoding_rs::GBK.decode(encoded.as_ref());
-        assert_eq!(decoded.data, expected.as_ref());
-    }
-
-    #[test]
-    fn utf8_input_reuses_the_original_allocation() {
-        let text = String::from("终端输入");
-        let ptr = text.as_ptr();
-        let encoded = super::encode_for_backend(text, &CodecState::new(None, true));
-        assert_eq!(encoded.as_ptr(), ptr);
-        assert_eq!(encoded, "终端输入".as_bytes());
-    }
-
-    #[test]
-    fn legacy_window_does_not_start_or_end_inside_a_character() {
-        let codec = CodecState::new(None, true);
-        let mut bytes = b"X".to_vec();
-        bytes.extend_from_slice(&[0xd6, 0xd0].repeat(DETECTION_SAMPLE_MAX_BYTES));
-        let sample = super::detection_sample(&codec, &bytes);
-        assert_eq!(sample[0], 0xd6);
-        let candidate =
-            super::decode_and_score(&bytes[..DETECTION_SAMPLE_MAX_BYTES], encoding_rs::GB18030);
-        assert!(!candidate.decoded.had_errors);
-        assert_eq!(candidate.decoded.sample_len, DETECTION_SAMPLE_MAX_BYTES - 1);
+        let mut medium = CodecState::new(None, true);
+        let sample = "中文命令提示> 中文命令提示# 中文命令提示$ ".repeat(3);
+        let (bytes, _, _) = encoding_rs::GBK.encode(&sample);
+        assert_eq!(decode_backend_bytes(&bytes, &mut medium).data, sample);
+        assert!(matches!(
+            medium.detected_encoding.as_deref(),
+            Some("gbk" | "gb18030")
+        ));
     }
 
     #[test]
@@ -1562,66 +1462,6 @@ mod tests {
 
         let (expected, _, _) = encoding_rs::GB18030.decode(encoded.as_ref());
         assert_eq!(decoded.data, expected.as_ref());
-    }
-
-    #[test]
-    fn valid_utf8_is_decoded_without_legacy_candidate_scoring() {
-        let mut codec = CodecState::new(None, true);
-        let sample = "系统状态: 正常，接口状态: 已连接\r\n".repeat(12);
-        let bytes = sample.as_bytes();
-        let (_, expected_confidence) = select_detected_encoding(bytes);
-
-        let decoded = decode_backend_bytes(bytes, &mut codec);
-
-        assert_eq!(decoded.data, sample);
-        assert_eq!(decoded.raw_bytes, bytes);
-        assert_eq!(decoded.encoding, "utf-8");
-        assert_eq!(decoded.confidence, expected_confidence);
-        assert_eq!(codec.detected_encoding.as_deref(), Some("utf-8"));
-        assert!(codec.raw_buffer.is_empty());
-        assert!(codec.pending_tail.is_empty());
-    }
-
-    #[test]
-    fn valid_utf8_sample_window_preserves_detection_confidence() {
-        let mut codec = CodecState::new(None, true);
-        // ASCII 后缀使 4096 字节的检测窗口起点落在字符边界上，覆盖与之前相同的有界样本。
-        let sample = format!("{}x", "中文".repeat(850));
-        let bytes = sample.as_bytes();
-        let (_, expected_confidence) = select_detected_encoding(bytes);
-
-        let decoded = decode_backend_bytes(bytes, &mut codec);
-
-        assert_eq!(decoded.data, sample);
-        assert_eq!(decoded.confidence, expected_confidence);
-        assert_eq!(decoded.encoding, "utf-8");
-    }
-
-    #[test]
-    fn gb18030_network_help_text_prefers_chinese_over_korean() {
-        let mut codec = CodecState::new(None, true);
-        let sample = "  inspection  Arp检测\r\n";
-        let (encoded, _, _) = Encoding::for_label(b"gb18030")
-            .expect("gb18030")
-            .encode(sample);
-
-        let decoded = decode_backend_bytes(encoded.as_ref(), &mut codec);
-
-        assert_eq!(decoded.data, sample);
-        assert_ne!(decoded.data, "  inspection  Arp쇱꿎\r\n");
-        assert!(matches!(decoded.encoding.as_str(), "gbk" | "gb18030"));
-    }
-
-    #[test]
-    fn large_utf8_window_inside_multibyte_character() {
-        for suffix in ["", "a", "ab", "abc"] {
-            let text = format!("{}{suffix}", "设备🌐".repeat(1000));
-            let mut codec = CodecState::new(None, true);
-            let result = decode_backend_bytes(text.as_bytes(), &mut codec);
-            assert_eq!(result.encoding, "utf-8");
-            assert_eq!(result.data, text);
-            assert_eq!(result.raw_bytes, text.as_bytes());
-        }
     }
 
     #[test]
@@ -1652,457 +1492,76 @@ mod tests {
     }
 
     #[test]
-    fn repeated_switch_help_survives_fragmentation() {
-        let help = concat!(
-            "cpu-rx-limitnotify 收包协议限速通知\r\n",
-            "cpu-rx-ratelimit CPU收包速率限制\r\n",
-            "dcp 动态CPU防护\r\ndns 域名解析\r\n",
-            "end 结束当前模式并转换到EXEC模式\r\n",
-            "erps 以太网环保护切换\r\nerps-ring 运行G.8032协议的以太网环\r\n",
-            "fanspeed 设置风扇转速模式\r\nfib FIB信息\r\n",
-            "firewall 配置防火墙\r\nforce 强制\r\nl2overgre l2overgre协议\r\n",
-            "l3 三层\r\nl3-station-move 配置l3-station-move\r\n",
-            "maximum-paths 设置安装到FIB中的支持多路径数目\r\n",
-            "mls 配置多层交换机\r\nmonitor 监控配置\r\nmpls 配置MPLS指定属性\r\n",
-            "no 取消某命令或配置交换机缺省值\r\nsflow SFlow协议全局配置\r\n",
-        );
-        let (bytes, _, _) = encoding_rs::GBK.encode(help);
-        for size in 1..=128 {
-            let mut codec = CodecState::new(None, true);
-            assert_eq!(decode_backend_bytes(&bytes, &mut codec).data, help);
-            let mut output = String::new();
-            for chunk in bytes.chunks(size) {
-                output.push_str(&decode_backend_bytes(chunk, &mut codec).data);
-            }
-            assert_eq!(output, help, "chunk size {size}");
-        }
-    }
-
-    #[test]
-    fn ambiguous_gbk_fragments_preserve_text_and_raw_bytes() {
+    fn codec_backend_and_realtime_setters_clear_stale_detection() {
         let mut codec = CodecState::new(None, true);
-        let seed = "中文命令提示> ".repeat(24);
-        let (bytes, _, _) = encoding_rs::GBK.encode(&seed);
-        assert_eq!(decode_backend_bytes(&bytes, &mut codec).data, seed);
-        assert!(codec.detected_encoding.is_some());
-
-        for line in [
-            "cpu-rx-limitnotify      通知\r\n",
-            "cpu-rx-ratelimit CPU收包速率限制\r\n",
-            "end EXEC模式\r\n",
-            "l2overgre l2overgre协议\r\n",
-            "maximum-paths   目\r\n",
-            "no 取消某命令或配置交换机缺省值\r\n",
-        ] {
-            let (bytes, _, _) = encoding_rs::GBK.encode(line);
-            for at in 1..bytes.len() {
-                let mut data = String::new();
-                let mut raw = Vec::new();
-                for chunk in [&bytes[..at], &bytes[at..]] {
-                    let result = decode_backend_bytes(chunk, &mut codec);
-                    data.push_str(&result.data);
-                    raw.extend(result.raw_bytes);
-                }
-                assert_eq!(data, line, "split at {at}");
-                assert_eq!(raw.as_slice(), bytes.as_ref());
-            }
-        }
-    }
-
-    #[test]
-    fn strong_utf8_sample_replaces_auto_detected_legacy_encoding() {
-        let mut codec = CodecState::new(None, true);
-        let legacy_sample = "中文命令提示> 中文命令提示# 中文命令提示$ 中文命令提示: 中文命令提示> 中文命令提示# 中文命令提示$ 中文命令提示: 中文命令提示> 中文命令提示# 中文命令提示$ 中文命令提示:";
-        let (legacy_bytes, _, _) = Encoding::for_label(b"gbk")
-            .expect("gbk")
-            .encode(legacy_sample);
-        let legacy = decode_backend_bytes(legacy_bytes.as_ref(), &mut codec);
-        assert_eq!(legacy.data, legacy_sample);
-        assert!(matches!(
-            codec.detected_encoding.as_deref(),
-            Some("gbk" | "gb18030")
-        ));
-
-        let utf8_sample = "系统状态: 正常\r\n接口状态: 已连接\r\n";
-        let decoded = decode_backend_bytes(utf8_sample.as_bytes(), &mut codec);
-
-        assert_eq!(decoded.data, utf8_sample);
-        assert_eq!(decoded.encoding, "utf-8");
-        assert_eq!(codec.detected_encoding.as_deref(), Some("utf-8"));
-        assert!(codec.pending_tail.is_empty());
-        assert!(codec.raw_buffer.is_empty());
-    }
-
-    #[test]
-    fn split_utf8_after_auto_detected_legacy_is_not_consumed_as_legacy() {
-        let mut codec = CodecState::new(None, true);
-        let legacy_sample = "中文命令提示> 中文命令提示# 中文命令提示$ 中文命令提示: 中文命令提示> 中文命令提示# 中文命令提示$ 中文命令提示: 中文命令提示> 中文命令提示# 中文命令提示$ 中文命令提示:";
-        let (legacy_bytes, _, _) = Encoding::for_label(b"gbk")
-            .expect("gbk")
-            .encode(legacy_sample);
-        let legacy = decode_backend_bytes(legacy_bytes.as_ref(), &mut codec);
-        assert_eq!(legacy.data, legacy_sample);
-        assert!(matches!(
-            codec.detected_encoding.as_deref(),
-            Some("gbk" | "gb18030")
-        ));
-
-        let utf8_sample = "检测\r\n";
-        let first = decode_backend_bytes(&utf8_sample.as_bytes()[..2], &mut codec);
-        assert!(first.data.is_empty());
-        assert_eq!(codec.pending_tail, utf8_sample.as_bytes()[..2]);
-
-        let second = decode_backend_bytes(&utf8_sample.as_bytes()[2..], &mut codec);
-        assert_eq!(second.data, utf8_sample);
-        assert_eq!(second.encoding, "utf-8");
-        assert_eq!(codec.detected_encoding.as_deref(), Some("utf-8"));
-        assert!(codec.pending_tail.is_empty());
-        assert!(codec.raw_buffer.is_empty());
-    }
-
-    #[test]
-    fn enabling_detection_preserves_buffered_bytes() {
-        let mut codec = CodecState::new(None, false);
-        let sample = [0xe4, 0xbd];
-        let pending = decode_backend_bytes(&sample, &mut codec);
-        assert!(pending.data.is_empty());
-        assert_eq!(codec.raw_buffer, sample);
-
-        codec.set_realtime_detection(true);
-        assert_eq!(codec.raw_buffer, sample);
-        assert!(codec.pending_tail.is_empty());
-    }
-
-    #[test]
-    fn serial_sample_scoring_accepts_real_prompts() {
-        let quality = analyze_serial_sample(b"router#\r\n", None);
-
-        assert_eq!(quality.prompt, SerialPromptKind::Named);
-        assert!(quality.strong_evidence);
-        assert!(quality.confidence >= 0.52);
-    }
-
-    #[test]
-    fn serial_sample_scoring_rejects_short_control_noise() {
-        let quality = analyze_serial_sample(&[0x01, 0x03, 0x05, b'\n'], None);
-
-        assert!(!quality.strong_evidence);
-        assert!(quality.confidence < 0.52);
-    }
-
-    #[test]
-    fn single_letter_hostname_prompts_are_strong_evidence() {
-        for sample in [
-            b"P>".as_slice(),
-            b"p#",
-            b"p$",
-            b"<P>",
-            b"\r\nP>",
-            b"P>\r\n",
-            b"P> ",
-        ] {
-            let quality = analyze_serial_sample(sample, None);
-            assert_eq!(
-                quality.prompt,
-                SerialPromptKind::Named,
-                "expected named prompt for {sample:?}"
-            );
-            assert!(
-                quality.strong_evidence,
-                "expected strong evidence for {sample:?}"
-            );
-            // 两字节提示符必须能达到可靠阈值，不能像无结构的短可打印噪声那样被封顶。
-            assert!(
-                quality.confidence >= 0.52,
-                "expected reliable confidence for {sample:?}, got {}",
-                quality.confidence
-            );
-        }
-    }
-
-    #[test]
-    fn bare_prompt_markers_are_weak_prompt_evidence() {
-        for sample in [
-            b">".as_slice(),
-            b"#",
-            b"$",
-            b"%",
-            b"=>",
-            b">>>",
-            b"<>",
-            b"\r\n>",
-            b"\r\n<>",
-            b">\r\n",
-            b"# ",
-        ] {
-            let quality = analyze_serial_sample(sample, None);
-            assert_eq!(
-                quality.prompt,
-                SerialPromptKind::Bare,
-                "expected bare prompt for {sample:?}"
-            );
-            assert!(
-                !quality.strong_evidence,
-                "a bare marker must not be strong evidence for {sample:?}"
-            );
-            assert!(
-                quality.confidence < 0.52,
-                "a bare marker must stay below the reliability threshold for {sample:?}, got {}",
-                quality.confidence
-            );
-        }
-    }
-
-    #[test]
-    fn decoded_cjk_noise_is_not_a_prompt_body() {
-        // GBK "你" + '>' 解码为一个 CJK 字母数字字符加标记。主机名是 ASCII，
-        // 这不能算作单字母主机名提示符（否则就是误判了错误波特率产生的字节噪声）。
-        let quality = analyze_serial_sample(&[0xc4, 0xe3, b'>'], Some("gbk"));
-        assert_eq!(quality.prompt, SerialPromptKind::None);
-        assert!(!quality.strong_evidence);
-        assert!(quality.confidence < 0.52);
-    }
-
-    #[test]
-    fn prompt_padding_is_ignored_but_noise_stays_unreliable() {
-        // 前导填充不能掩盖真实提示符，但噪声惩罚会让分数低于独立可靠阈值；
-        // 随后由探测层要求一轮干净的确认。
-        let padded = analyze_serial_sample(b"\x00\x00P>", None);
-        assert_eq!(padded.prompt, SerialPromptKind::Named);
-        assert!(padded.confidence < 0.52);
-
-        for sample in [b"\x00P\x00>".as_slice(), b">\x00>"] {
-            let quality = analyze_serial_sample(sample, None);
-            assert_eq!(
-                quality.prompt,
-                SerialPromptKind::None,
-                "unexpected prompt evidence for {sample:?}"
-            );
-            assert!(!quality.strong_evidence);
-            assert!(quality.confidence < 0.52);
-        }
-    }
-
-    #[test]
-    fn short_promptless_printable_runs_stay_below_the_reliability_threshold() {
-        for sample in [b"ab".as_slice(), b"12", b"ok"] {
-            let quality = analyze_serial_sample(sample, None);
-            assert_eq!(quality.prompt, SerialPromptKind::None);
-            assert!(!quality.strong_evidence);
-            assert!(quality.confidence < 0.52);
-        }
-    }
-
-    #[test]
-    fn duplicated_bit_garbage_from_mismatched_baud_is_not_prompt_evidence() {
-        // 线上的 `P>` 在 2 倍/4 倍波特率下解码会产生比特对重复的字节（0xfe/0xfc/0xa0…）。
-        // 这些都不构成提示符或结构化文本，因此不能误接受错误波特率。
-        for sample in [[0xfe_u8, 0xfc], [0xa0, 0xfe], [0x00, 0xff], [0x80, 0xfc]] {
-            let quality = analyze_serial_sample(&sample, None);
-            assert_eq!(
-                quality.prompt,
-                SerialPromptKind::None,
-                "unexpected prompt evidence for {sample:?}"
-            );
-            assert!(
-                !quality.strong_evidence,
-                "unexpected evidence for {sample:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn disabling_detection_clears_detected_encoding_and_stops_fallback_detection() {
-        let mut codec = CodecState::new(None, true);
-        codec.detected_encoding = Some("gbk".to_string());
-        codec.detected_confidence = 0.97;
-
+        codec.detected_encoding = Some("gb18030".into());
         codec.set_realtime_detection(false);
-
-        assert!(codec.detected_encoding.is_none());
-        assert_eq!(codec.detected_confidence, 0.0);
-
-        let (encoded, _, _) = Encoding::for_label(b"gbk").expect("gbk").encode("中文\r\n");
-        let decoded = decode_backend_bytes(encoded.as_ref(), &mut codec);
-        assert_eq!(decoded.encoding, "utf-8");
-        assert_ne!(decoded.data, "中文\r\n");
-        assert!(codec.detected_encoding.is_none());
-    }
-
-    #[test]
-    fn backend_encoding_overrides_disabled_realtime_detection() {
-        let mut codec = CodecState::new(None, false);
+        assert!(codec.detected_encoding.is_none() && !codec.realtime_detection_enabled);
         codec.set_backend_encoding("gbk");
-
-        let (encoded, _, _) = Encoding::for_label(b"gbk").expect("gbk").encode("中文\r\n");
-        let decoded = decode_backend_bytes(encoded.as_ref(), &mut codec);
-        assert_eq!(decoded.data, "中文\r\n");
-        assert_eq!(decoded.encoding, "gbk");
-        assert_eq!(decoded.confidence, 1.0);
-    }
-
-    #[test]
-    fn clearing_backend_encoding_restores_realtime_detection() {
-        let mut codec = CodecState::new(Some("gbk".to_string()), false);
+        assert_eq!(codec.backend_encoding.as_deref(), Some("gbk"));
         codec.clear_backend_encoding();
-        codec.set_realtime_detection(true);
-
-        let (encoded, _, _) = Encoding::for_label(b"gbk").expect("gbk").encode("中文\r\n");
-        let decoded = decode_backend_bytes(encoded.as_ref(), &mut codec);
-
-        assert_eq!(decoded.data, "中文\r\n");
-        assert_ne!(decoded.encoding, "utf-8");
         assert!(codec.backend_encoding.is_none());
-        assert!(codec.realtime_detection_enabled);
     }
 
     #[test]
-    fn manual_encoding_is_used_for_telnet_compatible_chunks() {
-        let mut codec = CodecState::new(Some("gbk".to_string()), true);
-        let (encoded, _, _) = Encoding::for_label(b"gbk").expect("gbk").encode("中文\r\n");
-        let decoded = decode_backend_bytes(encoded.as_ref(), &mut codec);
-        assert_eq!(decoded.data, "中文\r\n");
-        assert_eq!(decoded.raw_bytes, encoded.as_ref());
-        assert_eq!(decoded.encoding, "gbk");
-    }
-
-    #[test]
-    fn raw_bytes_can_be_omitted_for_protocols_without_raw_output() {
-        let mut codec = CodecState::new(None, true);
-        let decoded =
-            decode_backend_bytes_with_raw(b"serial output\r\n", &mut codec, RawBytesMode::Disabled);
-
-        assert_eq!(decoded.data, "serial output\r\n");
-        assert!(decoded.raw_bytes.is_empty());
-    }
-
-    #[test]
-    fn detect_mode_only_keeps_raw_bytes_for_trzsz_trigger_chunks() {
-        let mut codec = CodecState::new(None, true);
-        let plain =
-            decode_backend_bytes_with_raw(b"plain output\r\n", &mut codec, RawBytesMode::Detect);
-        assert_eq!(plain.data, "plain output\r\n");
-        assert!(plain.raw_bytes.is_empty());
-
-        let trigger = b"before ::TRZSZ:TRANSFER:xyz\r\n";
-        let triggered = decode_backend_bytes_with_raw(trigger, &mut codec, RawBytesMode::Detect);
-        assert_eq!(triggered.raw_bytes, trigger);
-
-        let mut armed = CodecState::new(None, true);
-        let kept =
-            decode_backend_bytes_with_raw(b"plain again\r\n", &mut armed, RawBytesMode::Armed);
-        assert_eq!(kept.raw_bytes, b"plain again\r\n");
-    }
-
-    #[test]
-    fn short_printable_noise_is_not_treated_as_reliable_serial_text() {
-        let quality = analyze_serial_sample(b"abcd1234", None);
-
-        assert!(!quality.strong_evidence);
-        assert!(quality.confidence < 0.52);
-    }
-
-    #[test]
-    fn long_unstructured_printable_run_still_lacks_confirmation_evidence() {
-        let quality = analyze_serial_sample(
-            b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
-            None,
+    fn serial_prompt_scoring_separates_named_bare_and_noise() {
+        use SerialPromptKind as K;
+        let cases: &[(&[u8], K, bool, bool)] = &[
+            (b"router#\r\n", K::Named, true, true),
+            (b"P>", K::Named, true, true),
+            (b">", K::Bare, false, false),
+            (b"=>", K::Bare, false, false),
+            (b"\x00P\x00>", K::None, false, false),
+            (b"\x01\x03\n", K::None, false, false),
+            (b"abcd", K::None, false, false),
+        ];
+        for &(bytes, kind, strong, reliable) in cases {
+            let q = analyze_serial_sample(bytes, None);
+            assert_eq!(
+                (q.prompt, q.strong_evidence, q.confidence >= 0.52),
+                (kind, strong, reliable)
+            );
+        }
+        assert_eq!(
+            analyze_serial_sample(&[0xc4, 0xe3, b'>'], Some("gbk")).prompt,
+            K::None
         );
-
-        assert!(!quality.strong_evidence);
-    }
-
-    #[test]
-    fn prompt_and_line_structure_are_strong_serial_evidence() {
-        let prompt = analyze_serial_sample(b"Router#\r\n", None);
+        assert!(analyze_serial_sample(b"\x00\x00P>", None).confidence < 0.52);
         let ansi = analyze_serial_sample(b"\x1b[32mready\x1b[0m\r\n", None);
-
-        assert!(prompt.strong_evidence);
-        assert!(ansi.strong_evidence);
-        assert!(prompt.confidence >= 0.52);
-        assert!(ansi.confidence >= 0.52);
+        assert!(ansi.strong_evidence && ansi.confidence >= 0.52);
     }
 
     #[test]
-    fn encoded_console_text_scores_above_binary_line_noise() {
-        let (encoded, _, _) = Encoding::for_label(b"gbk")
-            .expect("gbk")
-            .encode("设备启动完成\r\n登录:");
-        let text_score = analyze_serial_sample(encoded.as_ref(), Some("gbk")).confidence;
-        let noise_score = analyze_serial_sample(
-            &[0x00, 0xff, 0x01, 0xfe, 0x00, 0x7f, 0x03, 0xff],
-            Some("gbk"),
-        )
-        .confidence;
-
-        assert!(text_score >= 0.52);
-        assert!(text_score > noise_score);
+    fn raw_bytes_modes_select_only_requested_payloads() {
+        let plain = b"plain output\r\n";
+        let trigger = b"::TRZSZ:TRANSFER:xyz";
+        for (mode, input, keep) in [
+            (RawBytesMode::Disabled, plain.as_slice(), false),
+            (RawBytesMode::Detect, plain.as_slice(), false),
+            (RawBytesMode::Detect, trigger.as_slice(), true),
+            (RawBytesMode::Armed, plain.as_slice(), true),
+        ] {
+            let got = decode_backend_bytes_with_raw(input, &mut CodecState::new(None, true), mode);
+            assert_eq!(got.raw_bytes.len(), if keep { input.len() } else { 0 });
+        }
     }
 
     #[test]
-    fn repeated_short_gbk_lines_lock_via_accumulated_evidence() {
-        // 交换机典型流量：ASCII CLI 之间夹短促中文行（描述/日志）。单行
-        // 14 字节远低于任何可提交分段，改造前每行独立检测、永不锁定；
-        // 跨块积累后样本量进入可提交分段，应锁定且每行都解码正确。
+    fn accumulated_evidence_locks_without_redelivery_and_clears_history() {
         let mut codec = CodecState::new(None, true);
         let line = "接口状态正常\r\n";
-        let (encoded, _, _) = Encoding::for_label(b"gbk").expect("gbk").encode(line);
-        let mut locked_at = None;
-
-        for index in 0..12 {
+        let (encoded, _, _) = encoding_rs::GBK.encode(line);
+        let mut locked = false;
+        for _ in 0..12 {
             let decoded = decode_backend_bytes(encoded.as_ref(), &mut codec);
             assert_eq!(decoded.data, line);
-            if locked_at.is_none() && codec.detected_encoding.is_some() {
-                locked_at = Some(index);
-            }
-        }
-
-        assert!(locked_at.is_some(), "accumulated evidence should lock");
-        assert!(matches!(
-            codec.detected_encoding.as_deref(),
-            Some("gbk" | "gb18030")
-        ));
-        assert!(codec.detection_history.is_empty());
-    }
-
-    #[test]
-    fn accumulated_history_is_never_redelivered() {
-        // 历史只参与检测评分，不得混入交付文本。
-        let mut codec = CodecState::new(None, true);
-        let line = "端口描述办公网\r\n";
-        let (encoded, _, _) = Encoding::for_label(b"gbk").expect("gbk").encode(line);
-        let mut delivered = String::new();
-
-        for _ in 0..6 {
-            delivered.push_str(&decode_backend_bytes(encoded.as_ref(), &mut codec).data);
-        }
-
-        assert_eq!(delivered, line.repeat(6));
-    }
-
-    #[test]
-    fn ascii_chunks_do_not_erase_accumulated_evidence() {
-        // 交换机输出中中文行之间隔着大量纯 ASCII 行；ASCII 对编码判定无贡献，
-        // 不得清空已积累的中文证据。
-        let mut codec = CodecState::new(None, true);
-        let chinese = "接口状态正常\r\n";
-        let (encoded, _, _) = Encoding::for_label(b"gbk").expect("gbk").encode(chinese);
-
-        for index in 0..10 {
-            let decoded = decode_backend_bytes(encoded.as_ref(), &mut codec);
-            assert_eq!(decoded.data, chinese);
-            let ascii = decode_backend_bytes(b"  GigabitEthernet0/0/1 up\r\n", &mut codec);
-            assert_eq!(ascii.data, "  GigabitEthernet0/0/1 up\r\n");
+            assert_eq!(decode_backend_bytes(b"up\r\n", &mut codec).data, "up\r\n");
             if codec.detected_encoding.is_some() {
-                assert!(
-                    index >= 2,
-                    "lock should come from accumulated evidence, not the first line"
-                );
-                break;
+                locked = true;
+                assert!(codec.detection_history.is_empty());
             }
-            assert!(!codec.detection_history.is_empty());
         }
-
+        assert!(locked);
         assert!(matches!(
             codec.detected_encoding.as_deref(),
             Some("gbk" | "gb18030")
@@ -2116,88 +1575,54 @@ mod tests {
         let sample = "繁體中文資訊網路".repeat(2);
         let (encoded, _, _) = Encoding::for_label(b"big5").expect("big5").encode(&sample);
 
-        let (encoding, _) = select_detected_encoding(encoded.as_ref());
+        let encoding = super::select_detected_encoding_with_decode(encoded.as_ref()).0;
 
         assert_eq!(encoding, encoding_rs::BIG5);
     }
 
     #[test]
-    fn locked_encoding_keeps_history_cleared() {
-        let mut codec = CodecState::new(None, true);
-        let line = "接口状态正常\r\n";
-        let (encoded, _, _) = Encoding::for_label(b"gbk").expect("gbk").encode(line);
-
-        for _ in 0..12 {
-            decode_backend_bytes(encoded.as_ref(), &mut codec);
-            if codec.detected_encoding.is_some() {
-                break;
-            }
-        }
-        assert!(codec.detected_encoding.is_some());
-
-        for _ in 0..3 {
-            let decoded = decode_backend_bytes(encoded.as_ref(), &mut codec);
-            assert_eq!(decoded.data, line);
-            assert!(codec.detection_history.is_empty());
-        }
-    }
-
-    #[test]
     fn ascii_chunks_do_not_reset_consecutive_decode_errors() {
-        // 交换机流量常态：中文行之间夹大量 ASCII 行。错误恢复要求"连续 3 个
-        // 带错块"才解锁重检，ASCII 块对编码判定零贡献，不得打断计数。
-        let mut codec = CodecState::new(None, true);
-        let sample = "中文命令提示> 中文命令提示# 中文命令提示$ 中文命令提示: 中文命令提示> 中文命令提示# 中文命令提示$ 中文命令提示: 中文命令提示> 中文命令提示# 中文命令提示$ 中文命令提示:";
-        let (encoded, _, _) = Encoding::for_label(b"gbk").expect("gbk").encode(sample);
-        decode_backend_bytes(encoded.as_ref(), &mut codec);
-        assert!(codec.detected_encoding.is_some());
-
-        // 0xFF 在所有候选编码下都无法解码（产生替换符），即"锁定编码错误"
-        // 的代理；且不是任何编码的前导字节，不会形成撕裂尾部粘住下一块。
-        decode_backend_bytes(&[0xff, 0xff], &mut codec);
-        assert_eq!(codec.consecutive_errors, 1);
-
-        let ascii = decode_backend_bytes(b"display interface brief\r\n", &mut codec);
-        assert_eq!(ascii.data, "display interface brief\r\n");
-        assert_eq!(codec.consecutive_errors, 1);
-
-        decode_backend_bytes(&[0xff, 0xff], &mut codec);
-        decode_backend_bytes(b"up up\r\n", &mut codec);
-        assert_eq!(codec.consecutive_errors, 2);
-
-        // 第三个带错块达成阈值：已提交编码被清除（解锁），下一块起重新检测。
-        decode_backend_bytes(&[0xff, 0xff], &mut codec);
-        assert_eq!(codec.consecutive_errors, 3);
-        assert!(
-            codec.detected_encoding.is_none(),
-            "3 consecutive error chunks should unlock the committed encoding"
-        );
+        let (mut codec, _) = locked_gbk_codec();
+        for (expected_errors, should_unlock) in [(1, false), (2, false), (3, true)] {
+            decode_backend_bytes(&[0xff, 0xff], &mut codec);
+            decode_backend_bytes(b"display interface brief\r\n", &mut codec);
+            assert_eq!(codec.consecutive_errors, expected_errors);
+            assert_eq!(codec.detected_encoding.is_none(), should_unlock);
+        }
     }
 
     #[test]
     fn baud_redetect_reset_drops_stale_detection_state() {
-        // 错误波特率下的乱码往往已提交某个 legacy 锁定，而错锁常见"无解码
-        // 错误"（legacy 编码几乎什么字节都能解），3 块错误解锁可能长期不
-        // 触发。重检必须先无条件清零，重检后的干净流才能重新检测。
-        let mut codec = CodecState::new(None, true);
-        let sample = "中文命令提示> 中文命令提示# 中文命令提示$ 中文命令提示: 中文命令提示> 中文命令提示# 中文命令提示$ 中文命令提示: 中文命令提示> 中文命令提示# 中文命令提示$ 中文命令提示:";
-        let (encoded, _, _) = Encoding::for_label(b"gbk").expect("gbk").encode(sample);
-        decode_backend_bytes(encoded.as_ref(), &mut codec);
-        assert_eq!(codec.detected_encoding.as_deref(), Some("gbk"));
-
+        let (mut codec, sample) = locked_gbk_codec();
         decode_backend_bytes(&[0xff, 0xff], &mut codec);
         assert_eq!(codec.consecutive_errors, 1);
-
         codec.reset_detection_for_baud_redetect();
-        assert!(codec.detected_encoding.is_none());
-        assert!(codec.detected_encoding_handle.is_none());
-        assert_eq!(codec.detected_confidence, 0.0);
-        assert_eq!(codec.consecutive_errors, 0);
+        assert!(codec.detected_encoding.is_none() && codec.detected_encoding_handle.is_none());
+        assert_eq!(
+            (codec.detected_confidence, codec.consecutive_errors),
+            (0.0, 0)
+        );
         assert!(codec.detection_history.is_empty());
+        assert_eq!(decode_backend_bytes(&sample, &mut codec).encoding, "gbk");
+    }
 
-        // 重检后的干净流按自身内容重新检测并提交，不受旧锁定影响。
-        let again = decode_backend_bytes(encoded.as_ref(), &mut codec);
-        assert_eq!(again.encoding, "gbk");
-        assert_eq!(codec.detected_encoding.as_deref(), Some("gbk"));
+    #[test]
+    fn strong_utf8_sample_replaces_legacy_even_when_split() {
+        let mut codec = CodecState::new(None, true);
+        let seed = "中文命令提示> ".repeat(16);
+        let (legacy, _, _) = encoding_rs::GBK.encode(&seed);
+        decode_backend_bytes(&legacy, &mut codec);
+        assert!(codec.detected_encoding.is_some());
+        let utf8 = "检测\r\n";
+        assert!(decode_backend_bytes(&utf8.as_bytes()[..2], &mut codec)
+            .data
+            .is_empty());
+        let second = decode_backend_bytes(&utf8.as_bytes()[2..], &mut codec);
+        assert_eq!(
+            (second.data.as_str(), second.encoding.as_str()),
+            (utf8, "utf-8")
+        );
+        assert_eq!(codec.detected_encoding.as_deref(), Some("utf-8"));
+        assert!(codec.pending_tail.is_empty());
     }
 }

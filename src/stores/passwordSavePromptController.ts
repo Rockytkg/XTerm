@@ -10,7 +10,7 @@ export type ProvenCredential = {
   passphrase?: string;
 };
 
-export type PasswordSavePrompt = {
+type PasswordSavePrompt = {
   connectionId: string;
   name: string;
   credType: "key" | "password";

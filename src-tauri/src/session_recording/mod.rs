@@ -300,28 +300,20 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[tokio::test]
-    async fn unselected_path_is_rejected_without_creating_file() {
-        let dir = temp_test_dir("unselected");
+    async fn recording_paths_require_dialog_authorization() {
+        let dir = temp_test_dir("auth");
         let path = dir.join("never-authorized.txt");
-
         let result = session_recording_append(SessionRecordingAppendRequest {
             path: path.to_string_lossy().into_owned(),
-            data: "payload".to_string(),
+            data: "payload".into(),
         })
         .await;
+        assert!(result.is_err() && !path.exists());
 
-        assert!(result.is_err());
-        assert!(!path.exists());
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn selected_dialog_path_is_authorized() {
-        let dir = temp_test_dir("selected");
         let selected = dir.join("selected.txt");
         authorize_recording_path(&selected);
         assert!(is_recording_path_authorized(&selected));
-        assert!(!is_recording_path_authorized(&dir.join("other.txt")));
+        assert!(!is_recording_path_authorized(&path));
         fs::remove_dir_all(&dir).ok();
     }
 
@@ -332,31 +324,27 @@ mod tests {
         let fresh_path = dir.join("fresh.txt");
         let mut writers = HashMap::new();
         let base = Instant::now();
-        for path in [&stale_path, &fresh_path] {
+        for (path, age_offset) in [(&stale_path, 0), (&fresh_path, 20)] {
             let file = OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(path)
                 .unwrap();
+            let last_used = base + Duration::from_secs(age_offset);
             writers.insert(
                 path.clone(),
                 RecordingWriter {
                     file,
                     size: 0,
-                    last_used: base,
+                    last_used,
                 },
             );
         }
-        // fresh 在 stale 过期前刷新过使用时间。
-        writers.get_mut(&fresh_path).unwrap().last_used = base + Duration::from_secs(20);
-
         prune_idle_writers_at(
             &mut writers,
             base + WRITER_IDLE_TIMEOUT + Duration::from_secs(1),
         );
-
-        assert!(!writers.contains_key(&stale_path));
-        assert!(writers.contains_key(&fresh_path));
+        assert!(!writers.contains_key(&stale_path) && writers.contains_key(&fresh_path));
         fs::remove_dir_all(&dir).ok();
     }
 
@@ -374,65 +362,23 @@ mod tests {
     }
 
     #[test]
-    fn rotation_moves_previous_content_to_dot_1_and_continues_in_a_fresh_file() {
+    fn rotation_tracks_existing_size_and_replaces_previous_rotation() {
         let dir = temp_test_dir("rotate");
         let path = dir.join("session.txt");
-        let max = 10;
-
-        append_recording(&path, b"aaaa", max).unwrap();
-        append_recording(&path, b"bbbbbb", max).unwrap();
-        // 4 + 6 == 10，尚未超过上限。
+        append_recording(&path, b"aaaa", 10).unwrap();
+        append_recording(&path, b"bbbbbb", 10).unwrap();
         assert!(!rotated_path(&path).exists());
+        append_recording(&path, b"cc", 10).unwrap();
+        assert_eq!(fs::read(rotated_path(&path)).unwrap(), b"aaaabbbbbb");
+        append_recording(&path, b"dddd", 4).unwrap();
+        assert_eq!(fs::read(rotated_path(&path)).unwrap(), b"cc");
+        append_recording(&path, b"eeee", 4).unwrap();
+        assert_eq!(fs::read(rotated_path(&path)).unwrap(), b"dddd");
 
-        append_recording(&path, b"cc", max).unwrap();
-        let rotated = fs::read(rotated_path(&path)).unwrap();
-        assert_eq!(rotated, b"aaaabbbbbb");
-
-        // 新文件接收后续追加的数据块。
-        append_recording(&path, &[b'x'; 16 * 1024], u64::MAX).unwrap();
-        let current = fs::read(&path).unwrap();
-        assert!(current.starts_with(b"cc"));
-        assert_eq!(current.len(), 2 + 16 * 1024);
-
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn second_rotation_replaces_the_previous_dot_1_file() {
-        let dir = temp_test_dir("rotate-twice");
-        let path = dir.join("session.txt");
-        let max = 4;
-
-        append_recording(&path, b"aaaa", max).unwrap();
-        append_recording(&path, b"bbbb", max).unwrap();
-        append_recording(&path, b"cccc", max).unwrap();
-
-        assert_eq!(fs::read(rotated_path(&path)).unwrap(), b"bbbb");
-
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn existing_file_size_counts_toward_the_rotation_limit() {
-        let dir = temp_test_dir("existing");
-        let path = dir.join("session.txt");
-        fs::write(&path, b"0123456789").unwrap();
-
-        append_recording(&path, b"ab", 10).unwrap();
-
-        assert_eq!(fs::read(rotated_path(&path)).unwrap(), b"0123456789");
-
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn append_creates_missing_file() {
-        let dir = temp_test_dir("create");
-        let path = dir.join("new.txt");
-
-        append_recording(&path, b"hello", 1024).unwrap();
-
-        assert!(path.exists());
+        let existing = dir.join("existing.txt");
+        fs::write(&existing, b"0123456789").unwrap();
+        append_recording(&existing, b"ab", 10).unwrap();
+        assert_eq!(fs::read(rotated_path(&existing)).unwrap(), b"0123456789");
         fs::remove_dir_all(&dir).ok();
     }
 }

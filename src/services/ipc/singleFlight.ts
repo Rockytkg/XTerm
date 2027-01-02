@@ -8,16 +8,19 @@ interface CachedPromiseAccessor<T> {
   clear(): void;
 }
 
+function invokeTask<T>(task: () => Promise<T>): Promise<T> {
+  try {
+    return Promise.resolve(task());
+  } catch (error) {
+    return Promise.reject(error);
+  }
+}
+
 export function createSingleFlight<T>(task: () => Promise<T>): () => Promise<T> {
   let inFlight: Promise<T> | null = null;
   return () => {
     if (inFlight) return inFlight;
-    let request: Promise<T>;
-    try {
-      request = Promise.resolve(task());
-    } catch (error) {
-      return Promise.reject(error);
-    }
+    const request = invokeTask(task);
     const tracked = request.finally(() => {
       if (inFlight === tracked) inFlight = null;
     });
@@ -27,31 +30,20 @@ export function createSingleFlight<T>(task: () => Promise<T>): () => Promise<T> 
 }
 
 /**
- * 成功后持久缓存同一 Promise；默认失败清空缓存以便下次重试。
+ * 成功后持久缓存同一 Promise；失败清空缓存以便下次重试。
  */
-export function createCachedPromise<T>(
-  task: () => Promise<T>,
-  options?: { clearOnError?: boolean },
-): CachedPromiseAccessor<T> {
-  const clearOnError = options?.clearOnError !== false;
+export function createCachedPromise<T>(task: () => Promise<T>): CachedPromiseAccessor<T> {
   let cached: Promise<T> | null = null;
   const accessor = (() => {
     if (cached) return cached;
-    let request: Promise<T>;
-    try {
-      request = Promise.resolve(task());
-    } catch (error) {
-      return Promise.reject(error);
-    }
+    const request = invokeTask(task);
     cached = request;
-    if (clearOnError) {
-      request.then(
-        () => {},
-        () => {
-          if (cached === request) cached = null;
-        },
-      );
-    }
+    request.then(
+      () => {},
+      () => {
+        if (cached === request) cached = null;
+      },
+    );
     return request;
   }) as CachedPromiseAccessor<T>;
   accessor.clear = () => {
@@ -69,28 +61,13 @@ export function createKeyedCache<K, V>(options?: { onError?: (error: unknown, ke
   function get(key: K, load: () => Promise<V>): Promise<V> {
     const existing = cache.get(key);
     if (existing) return existing;
-    let request: Promise<V>;
-    try {
-      request = Promise.resolve(load());
-    } catch (error) {
-      if (onError) return Promise.resolve(onError(error, key));
-      return Promise.reject(error);
-    }
-    const tracked = onError
-      ? request.catch((error: unknown) => {
-          if (cache.get(key) === tracked) cache.delete(key);
-          return onError(error, key);
-        })
-      : request;
+    const request = invokeTask(load);
+    const tracked = request.catch((error: unknown) => {
+      if (cache.get(key) === tracked) cache.delete(key);
+      if (onError) return onError(error, key);
+      throw error;
+    });
     cache.set(key, tracked);
-    if (!onError) {
-      tracked.then(
-        () => {},
-        () => {
-          if (cache.get(key) === tracked) cache.delete(key);
-        },
-      );
-    }
     return tracked;
   }
   return {

@@ -1,212 +1,130 @@
 import assert from "node:assert/strict";
+import { register } from "node:module";
 import test from "node:test";
+import type { TestContext } from "node:test";
 import { effectScope, nextTick, ref } from "vue";
 
-import { register } from "node:module";
+register("./helpers/mockServiceRunnerLoader.ts", import.meta.url);
 
-register(
-  `data:text/javascript,${encodeURIComponent(`
-    export async function resolve(specifier, context, nextResolve) {
-      try {
-        return await nextResolve(specifier, context);
-      } catch (error) {
-        if (
-          error?.code === "ERR_MODULE_NOT_FOUND" &&
-          (specifier.startsWith("./") || specifier.startsWith("../"))
-        ) {
-          return nextResolve(specifier + ".ts", context);
-        }
-        if (error?.code === "ERR_UNSUPPORTED_DIR_IMPORT") {
-          return nextResolve(specifier + "/index.js", context);
-        }
-        throw error;
-      }
-    }
-  `)}`,
-  import.meta.url,
-);
-
-type InvokeHandler = (payload: any) => unknown;
-
-const ipcCalls: Array<{ command: string; payload: unknown }> = [];
-let invokeHandlers: Record<string, InvokeHandler | undefined> = {};
-
-globalThis.window = {
-  setTimeout: (...args: any[]) => (setTimeout as (...a: any[]) => any)(...args),
-  clearTimeout: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
-  __TAURI_INTERNALS__: {
-    transformCallback: () => 1,
-    unregisterCallback: () => {},
-    invoke: (command: string, payload: unknown) => {
-      if (command.startsWith("plugin:log|")) return Promise.resolve(null);
-      ipcCalls.push({ command, payload });
-      const handler = invokeHandlers[command];
-      return handler ? handler(payload) : Promise.resolve(null);
-    },
-  },
-} as unknown as Window & typeof globalThis;
-
+const { resetServiceRunnerState, serviceRunnerState } =
+  await import("./helpers/mockServiceRunner.ts");
 const { createWorkspaceRuntimeMetricsController } =
   await import("../src/stores/workspaceRuntimeMetricsController.ts");
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-function deferred() {
-  let resolve: (value?: unknown) => void = () => {};
-  let reject: (reason?: unknown) => void = () => {};
-  const promise = new Promise<unknown>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
+async function flushMicrotasks() {
+  for (let i = 0; i < 12; i++) await Promise.resolve();
 }
 
-async function mountMetrics({ activeChannelRef }: { activeChannelRef: { value: string } }) {
+async function advance(t: TestContext, ms = 260) {
+  t.mock.timers.tick(ms);
+  await nextTick();
+  await flushMicrotasks();
+}
+
+function takeNext(command: string) {
+  const i = serviceRunnerState.pending.findIndex((e) => e.command === command);
+  assert.notEqual(i, -1, `no pending ${command}`);
+  return serviceRunnerState.pending.splice(i, 1)[0];
+}
+
+const sessionOf = (entry: { payload?: any }) => entry.payload?.request?.sessionId as string;
+
+async function mountMetrics(t: TestContext) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  resetServiceRunnerState();
   const activeConnection = ref("conn-1");
   const activeConnectionInfo = ref({
     connectionId: "conn-1",
     sessionId: "s1",
-    capabilities: { metrics: true },
+    capabilities: { metrics: true } as Record<string, boolean>,
   });
   let sessionId = "s1";
+  const activeChannel = ref("");
   const scope = effectScope();
   scope.run(() => {
     createWorkspaceRuntimeMetricsController({
       activeConnection,
       activeConnectionInfo,
       getActiveSession: () => sessionId,
-      getActiveBackendChannel: () => activeChannelRef.value as unknown as number | null,
+      getActiveBackendChannel: () => activeChannel.value as unknown as number | null,
     });
   });
-  // 触发首次 watch 调度启动 settle 定时器。
-  activeChannelRef.value = "chan-1";
+  t.after(() => scope.stop());
+  activeChannel.value = "chan-1";
   await nextTick();
   return {
-    setSession(nextSession: string, channel = "chan-1") {
+    async setSession(nextSession: string, channel = "chan-1") {
       sessionId = nextSession;
       activeConnectionInfo.value = {
         connectionId: "conn-1",
         sessionId: nextSession,
-        capabilities: nextSession ? { metrics: true } : { metrics: false },
+        capabilities: { metrics: true },
       };
-      activeChannelRef.value = channel;
+      activeChannel.value = channel;
+      await nextTick();
+      await flushMicrotasks();
     },
-    dispose: () => scope.stop(),
   };
 }
 
-test("start/stop 严格串行：start 未完成前不发 stop，start 完成后才执行排队的 stop", async () => {
-  invokeHandlers = {};
-  ipcCalls.length = 0;
-  const startGate = deferred();
-  const order: string[] = [];
-  invokeHandlers.terminal_metrics_start = () => {
-    order.push("start");
-    return startGate.promise.then(() => {
-      order.push("start-resolved");
-    });
-  };
-  invokeHandlers.terminal_metrics_stop = () => {
-    order.push("stop");
-    return Promise.resolve();
-  };
-
-  const activeChannelRef = ref("");
-  const mounted = await mountMetrics({ activeChannelRef });
-  try {
-    await sleep(300);
-    assert.deepEqual(order, ["start"]);
-
-    mounted.setSession("s2", "chan-2");
-    await nextTick();
-    mounted.setSession("s1", "chan-1");
-    await nextTick();
-    await sleep(10);
-    assert.deepEqual(order, ["start"], "stop must queue behind the in-flight start");
-
-    startGate.resolve();
-    await sleep(300);
-    assert.ok(order.indexOf("stop") > order.indexOf("start-resolved"));
-  } finally {
-    mounted.dispose();
-  }
+test("start/stop 严格串行：start 未完成前不发 stop，完成后才执行排队 stop", async (t) => {
+  const m = await mountMetrics(t);
+  await advance(t);
+  const start = takeNext("terminal_metrics_start");
+  assert.equal(sessionOf(start), "s1");
+  await m.setSession("s2", "chan-2");
+  await m.setSession("s1", "chan-1");
+  assert.equal(
+    serviceRunnerState.pending.filter((e) => e.command === "terminal_metrics_stop").length,
+    0,
+  );
+  start.resolve(undefined);
+  await flushMicrotasks();
+  const stop = takeNext("terminal_metrics_stop");
+  assert.equal(sessionOf(stop), "s1");
+  stop.resolve(undefined);
+  await advance(t);
+  assert.equal(sessionOf(takeNext("terminal_metrics_start")), "s1");
 });
 
-test("会话切换只按活跃会话发一次 stop，CONNECTION_NOT_ACTIVE 幂等容错不阻断后续 start", async () => {
-  invokeHandlers = {};
-  ipcCalls.length = 0;
-  const order: string[] = [];
-  invokeHandlers.terminal_metrics_start = (payload) => {
-    order.push(`start:${payload.request.sessionId}`);
-    return Promise.resolve();
-  };
-  invokeHandlers.terminal_metrics_stop = (payload) => {
-    order.push(`stop:${payload.request.sessionId}`);
-    return Promise.reject('{"code":"CONNECTION_NOT_ACTIVE","detail":"already gone"}');
-  };
-
-  const activeChannelRef = ref("");
-  const mounted = await mountMetrics({ activeChannelRef });
-  try {
-    await sleep(300);
-    mounted.setSession("s2", "chan-2");
-    await nextTick();
-    await sleep(300);
-    mounted.setSession("s2", "chan-2");
-    await nextTick();
-    await sleep(50);
-
-    assert.deepEqual(order, ["start:s1", "stop:s1", "start:s2"]);
-  } finally {
-    mounted.dispose();
-  }
+test("会话切换只按活跃会话发一次 stop，CONNECTION_NOT_ACTIVE 幂等容错不阻断后续 start", async (t) => {
+  const m = await mountMetrics(t);
+  await advance(t);
+  const seen: string[] = [];
+  const firstStart = takeNext("terminal_metrics_start");
+  seen.push(`start:${sessionOf(firstStart)}`);
+  firstStart.resolve(undefined);
+  await flushMicrotasks();
+  await m.setSession("s2", "chan-2");
+  const stop = takeNext("terminal_metrics_stop");
+  seen.push(`stop:${sessionOf(stop)}`);
+  stop.reject('{"code":"CONNECTION_NOT_ACTIVE","detail":"already gone"}');
+  await advance(t);
+  const secondStart = takeNext("terminal_metrics_start");
+  seen.push(`start:${sessionOf(secondStart)}`);
+  secondStart.resolve(undefined);
+  await advance(t);
+  assert.deepEqual(seen, ["start:s1", "stop:s1", "start:s2"]);
+  assert.equal(serviceRunnerState.pending.length, 0);
 });
 
-test("start/stop 抛错只记录不抛出，也不阻断后续生命周期链上的任务", async () => {
-  invokeHandlers = {};
-  ipcCalls.length = 0;
-  const order: string[] = [];
-  invokeHandlers.terminal_metrics_start = (payload) => {
-    order.push(`start:${payload.request.sessionId}`);
-    return payload.request.sessionId === "s1"
-      ? Promise.reject(new Error("start boom"))
-      : Promise.resolve();
-  };
-  invokeHandlers.terminal_metrics_stop = (payload) => {
-    order.push(`stop:${payload.request.sessionId}`);
-    return Promise.reject(new Error("stop boom"));
-  };
-
-  const activeChannelRef = ref("");
-  const mounted = await mountMetrics({ activeChannelRef });
-  try {
-    await sleep(300);
-    mounted.setSession("s2", "chan-2");
-    await nextTick();
-    await sleep(300);
-    mounted.setSession("s3", "chan-3");
-    await nextTick();
-    await sleep(300);
-
-    // s1 start 失败：entry.started 仍为 false，不空发 stop:s1。
-    assert.equal(order.includes("stop:s1"), false);
-    // s2 start 成功后的 stop:s2 拒绝只记日志，后续 start:s3 照常执行。
-    const seq = [
-      order.indexOf("start:s1"),
-      order.indexOf("start:s2"),
-      order.indexOf("stop:s2"),
-      order.indexOf("start:s3"),
-    ];
-    assert.ok(
-      seq.every((index) => index >= 0),
-      order.join(","),
-    );
-    assert.deepEqual(
-      seq,
-      [...seq].sort((a, b) => a - b),
-      order.join(","),
-    );
-  } finally {
-    mounted.dispose();
-  }
+test("start/stop 抛错只记录不抛出：失败的 start 不空发 stop，失败的 stop 不阻断后续 start", async (t) => {
+  const m = await mountMetrics(t);
+  await advance(t);
+  const firstStart = takeNext("terminal_metrics_start");
+  firstStart.reject(new Error("start boom"));
+  await flushMicrotasks();
+  assert.equal(serviceRunnerState.pending.length, 0);
+  await m.setSession("s2", "chan-2");
+  await advance(t);
+  const secondStart = takeNext("terminal_metrics_start");
+  secondStart.resolve(undefined);
+  await flushMicrotasks();
+  await m.setSession("s3", "chan-3");
+  const stop = takeNext("terminal_metrics_stop");
+  assert.equal(sessionOf(stop), "s2");
+  stop.reject(new Error("stop boom"));
+  await advance(t);
+  assert.equal(sessionOf(takeNext("terminal_metrics_start")), "s3");
+  assert.equal(serviceRunnerState.pending.length, 0);
 });

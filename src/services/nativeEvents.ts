@@ -17,7 +17,7 @@ function runUnsubscribe(unsubscribe: Unsubscribe, onError?: (error: unknown) => 
 
 /**
  * 把 `Unsubscribe | Promise<Unsubscribe>` 归一为同步、幂等的 Unsubscribe。
- * Promise 晚到时若已退订会立即执行底层退订，兼容返回 `Promise<unlisten>` 的测试桩。
+ * 底层 listen 异步就绪前调用方可能已退订，晚到的句柄必须在到达时立即释放。
  */
 export function normalizeUnsubscribe(
   subscription: MaybeAsyncUnsubscribe | null | undefined,
@@ -92,7 +92,6 @@ export function subscribeNative<T>(
 }
 
 export interface DisposerGroup {
-  add(disposer: Unsubscribe | null | undefined): Unsubscribe;
   track(subscription: MaybeAsyncUnsubscribe | null | undefined): Promise<Unsubscribe>;
   dispose(): void;
   isDisposed(): boolean;
@@ -138,7 +137,6 @@ export function createDisposerGroup(): DisposerGroup {
   }
 
   return {
-    add,
     track,
     dispose,
     isDisposed: () => disposed,

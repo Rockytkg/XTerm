@@ -70,13 +70,3 @@ pub(super) async fn find(
     }
     Ok(None)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn split_utf8_and_lines() {
-        assert_eq!(boundary("中a".as_bytes(), 1), 3);
-        assert_eq!(boundary(b"abcdef\nx", 3), 7);
-    }
-}

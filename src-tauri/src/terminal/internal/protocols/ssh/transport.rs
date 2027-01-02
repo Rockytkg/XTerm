@@ -208,7 +208,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn eof_and_exit_status_can_arrive_in_either_order() {
+    fn shell_ending_requires_both_eof_and_status_and_flags_unexpected_drop() {
         for eof_first in [true, false] {
             let mut end = ShellEnding::default();
             let mut messages = [ChannelMsg::Eof, ChannelMsg::ExitStatus { exit_status: 7 }];
@@ -224,10 +224,6 @@ mod tests {
                 matches!(end.finish(true), SessionWorkerEvent::Failed(reason) if reason.ends_with("status 7"))
             );
         }
-    }
-
-    #[test]
-    fn dropped_receiver_does_not_imply_remote_close() {
         assert!(
             matches!(ShellEnding::default().finish(false), SessionWorkerEvent::Failed(reason) if reason == "SSH transport stream ended unexpectedly")
         );

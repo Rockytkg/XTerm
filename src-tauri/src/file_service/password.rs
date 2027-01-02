@@ -129,48 +129,26 @@ mod tests {
     }
 
     #[test]
-    fn keyring_password_wins_over_the_default() {
+    fn vault_password_resolution_and_updates_follow_default_rules() {
         let vault = FakeVault::default();
-        vault.write("keyring-secret").unwrap();
-
-        assert_eq!(resolve_password(&vault), "keyring-secret");
-    }
-
-    #[test]
-    fn missing_password_falls_back_to_the_default() {
-        let vault = FakeVault::default();
-
         assert_eq!(resolve_password(&vault), DEFAULT_FILE_SERVICE_PASSWORD);
         assert!(!is_explicit_password(DEFAULT_FILE_SERVICE_PASSWORD));
-    }
-
-    #[test]
-    fn empty_password_resets_to_default_and_clears_the_vault() {
-        let vault = FakeVault::default();
-        vault.write("secret").unwrap();
-
-        let resolved = set_password(&vault, "").unwrap();
-
-        assert_eq!(resolved, DEFAULT_FILE_SERVICE_PASSWORD);
-        assert_eq!(vault.read().unwrap(), None);
-    }
-
-    #[test]
-    fn non_empty_password_is_written_to_the_vault() {
-        let vault = FakeVault::default();
-
-        let resolved = set_password(&vault, "s3cret").unwrap();
-
-        assert_eq!(resolved, "s3cret");
-        assert_eq!(vault.read().unwrap().as_deref(), Some("s3cret"));
+        vault.write("keyring-secret").unwrap();
+        assert_eq!(resolve_password(&vault), "keyring-secret");
+        assert_eq!(set_password(&vault, "s3cret").unwrap(), "s3cret");
         assert!(is_explicit_password("s3cret"));
+        assert_eq!(
+            set_password(&vault, "").unwrap(),
+            DEFAULT_FILE_SERVICE_PASSWORD
+        );
+        assert_eq!(vault.read().unwrap(), None);
     }
 
     #[test]
     fn password_comparison_matches_only_identical_passwords() {
         assert!(passwords_equal("s3cret", "s3cret"));
-        assert!(!passwords_equal("s3cret", "s3creT"));
-        assert!(!passwords_equal("s3cret", "s3cret-longer"));
-        assert!(!passwords_equal("", "s3cret"));
+        for other in ["s3creT", "s3cret-longer", ""] {
+            assert!(!passwords_equal("s3cret", other));
+        }
     }
 }

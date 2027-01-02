@@ -1,203 +1,83 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createTerminalSessionRuntimeController } from "../src/utils/terminal/TerminalSessionRuntimeController.ts";
-import type {
-  TerminalSessionRuntimeContext,
-  TerminalSessionRuntimeOptions,
-} from "../src/utils/terminal/TerminalSessionRuntimeController.ts";
+import { TerminalSessionRuntimeController } from "../src/utils/terminal/TerminalSessionRuntimeController.ts";
+import type { TerminalSessionRuntimeContext } from "../src/utils/terminal/TerminalSessionRuntimeController.ts";
 
-type WithResolversFn = <T = unknown>() => {
-  promise: Promise<T>;
-  resolve: (value?: T | PromiseLike<T>) => void;
-  reject: (reason?: unknown) => void;
-};
-
-const PromiseConstructorWithResolvers = Promise as unknown as { withResolvers: WithResolversFn };
-
-test("initial connection status survives a queued deactivate without a channel", async () => {
-  let dropCount = 0;
+function runtimeFixture(
+  drainOutput?: () => unknown,
+  contextOverrides: Partial<TerminalSessionRuntimeContext> = {},
+) {
+  const frames: Array<Record<string, any>> = [];
+  const inputTexts: string[] = [];
   const statuses: string[] = [];
-  const controller = createTerminalSessionRuntimeController({
-    drainOutput: () => Promise.resolve(),
-    dropOutput: () => {
-      dropCount += 1;
-    },
-    getContext: () => ({
-      connectionId: "connection-1",
-      connectionStatus: "connecting",
-      disposed: false,
-      hasActiveConnection: true,
-      isForeground: true,
-      sessionId: "",
-      terminalReady: true,
-    }),
-    logger: null,
-    queueResizeSync: () => {},
-    setActiveSessionChannel: () => {},
-    transport: { send: () => Promise.resolve() },
-    writeStatus: (status) => statuses.push(status),
-  });
-
-  controller.syncRuntimeResources();
-  controller.handleConnectionStatus("connecting", null);
-  await Promise.resolve();
-
-  assert.deepEqual(statuses, ["connecting"]);
-  assert.equal(dropCount, 0);
-});
-
-test("connected lifecycle status is rendered from workspace state", () => {
-  const statuses: string[] = [];
-  const controller = createTerminalSessionRuntimeController({
-    drainOutput: () => Promise.resolve(),
-    dropOutput: () => {},
-    getContext: () => ({
-      connectionId: "connection-1",
-      connectionStatus: "connected",
-      disposed: false,
-      hasActiveConnection: true,
-      isForeground: true,
-      sessionId: "",
-      terminalReady: true,
-    }),
-    logger: null,
-    queueResizeSync: () => {},
-    setActiveSessionChannel: () => {},
-    transport: { send: () => Promise.resolve() },
-    writeStatus: (status) => statuses.push(status),
-  });
-
-  controller.handleConnectionStatus("connected", null);
-
-  assert.deepEqual(statuses, ["connected"]);
-});
-
-test("non-presentational disconnect states release stale connection progress", () => {
   const released: string[] = [];
-  const controller = createTerminalSessionRuntimeController({
-    drainOutput: () => Promise.resolve(),
-    dropOutput: () => {},
-    getContext: () => ({
-      connectionId: "connection-1",
-      disposed: false,
-      hasActiveConnection: true,
-      isForeground: true,
-      sessionId: "",
-      terminalReady: true,
-    }),
-    logger: null,
-    queueResizeSync: () => {},
-    releaseStatus: () => released.push("release"),
-    setActiveSessionChannel: () => {},
-    transport: { send: () => Promise.resolve() },
-    writeStatus: () => {},
-  });
-
-  controller.handleConnectionStatus("disconnecting", "disconnecting");
-  controller.handleConnectionStatus("idle", null);
-
-  assert.deepEqual(released, ["release", "release"]);
-});
-
-test("terminal input uses one monotonic sequence per active channel", async () => {
-  const frames: Array<Record<string, any>> = [];
-  const context = {
-    connectionId: "connection-1",
-    connectionStatus: "connected",
-    disposed: false,
-    hasActiveConnection: true,
-    isForeground: true,
-    sessionId: "session-1",
-    terminalReady: true,
-  };
-  const controller = createTerminalSessionRuntimeController({
-    drainOutput: () => Promise.resolve(),
-    dropOutput: () => {},
-    getContext: () => context,
-    logger: null,
-    queueResizeSync: () => {},
-    setActiveSessionChannel: () => {},
-    transport: {
-      send: (frame) => {
-        frames.push(frame);
-        return Promise.resolve();
-      },
-    },
-    writeStatus: () => {},
-  });
-  controller.channel = { sessionId: "session-1", channelId: 7 };
-
-  controller.queueText("\r");
-  controller.queueText("show version\r");
-  await Promise.resolve();
-
-  assert.deepEqual(
-    frames.map((frame) => frame.data),
-    ["\r", "show version\r"],
-  );
-  assert.equal(frames[1].inputSequence, frames[0].inputSequence + 1);
-});
-
-test("terminal input is discarded while serial baud detection owns the port", () => {
-  const frames: any[] = [];
-  const controller = createTerminalSessionRuntimeController({
-    drainOutput: () => Promise.resolve(),
-    dropOutput: () => {},
-    getContext: () => ({
-      connectionId: "connection-1",
-      connectionPhase: "serialBaudDetection",
-      connectionStatus: "connected",
-      disposed: false,
-      hasActiveConnection: true,
-      isForeground: true,
-      sessionId: "session-1",
-      terminalReady: true,
-    }),
-    logger: null,
-    queueResizeSync: () => {},
-    setActiveSessionChannel: () => {},
-    transport: {
-      send: (frame: unknown) => frames.push(frame),
-    } as unknown as TerminalSessionRuntimeOptions["transport"],
-    writeStatus: () => {},
-  });
-  controller.channel = { sessionId: "session-1", channelId: 7 };
-
-  controller.queueText("\r");
-
-  assert.deepEqual(frames, []);
-});
-
-function runtimeFixture(drainOutput?: () => unknown) {
-  const frames: Array<Record<string, any>> = [];
+  let dropCount = 0;
   const context: TerminalSessionRuntimeContext = {
     sessionId: "new",
     isForeground: true,
     connectionStatus: "connected",
     terminalReady: true,
+    ...contextOverrides,
   };
-  const controller = createTerminalSessionRuntimeController({
+  const controller = new TerminalSessionRuntimeController({
     getContext: () => context,
     drainOutput,
+    dropOutput: () => void dropCount++,
+    releaseStatus: () => void released.push("release"),
     transport: {
       async send(frame) {
         frames.push(frame);
+        if (frame.type === "terminal.input.text") inputTexts.push(frame.data);
         return { sessionId: context.sessionId, channelId: 3 };
       },
     },
+    writeStatus: (status: string) => void statuses.push(status),
   });
-  return { controller, frames, context };
+  return {
+    controller,
+    frames,
+    context,
+    statuses,
+    released,
+    inputTexts,
+    types: () => frames.map((f) => f.type),
+    dropCount: () => dropCount,
+  };
 }
 
-test("queued idle cleanup preserves input for a newly connected session", async () => {
-  const { controller, frames, context } = runtimeFixture();
-  context.sessionId = "";
-  const cleanup = controller.deactivate();
-  context.sessionId = "new";
-  controller.queueText("first");
-  await cleanup;
-  await controller.activate();
-  assert.equal(frames.at(-1)!.data, "first");
+test("生命周期状态映射与 disconnecting/idle 释放进度，未建通道的 deactivate 不 drop 输出", async () => {
+  const { controller, statuses, released, dropCount } = runtimeFixture(undefined, {
+    sessionId: "",
+    connectionStatus: "connecting",
+    hasActiveConnection: true,
+  });
+  controller.syncRuntimeResources();
+  controller.handleConnectionStatus("connecting", null);
+  await Promise.resolve();
+  assert.deepEqual(statuses, ["connecting"]);
+  assert.equal(dropCount(), 0);
+  controller.handleConnectionStatus("connected");
+  controller.handleConnectionStatus("connecting", "hostKeyChallenge");
+  controller.handleConnectionStatus("disconnecting", "disconnecting");
+  controller.handleConnectionStatus("idle", null);
+  assert.deepEqual(statuses, ["connecting", "connected", "hostKeyConfirmation"]);
+  assert.deepEqual(released, ["release", "release"]);
+});
+
+test("terminal input 单调序号递增，串口波特率检测阶段输入被丢弃", async () => {
+  const { controller, frames, inputTexts, context } = runtimeFixture(undefined, {
+    connectionPhase: "serialBaudDetection",
+  });
+  controller.channel = { sessionId: "new", channelId: 7 };
+  controller.queueText("\r");
+  assert.deepEqual(inputTexts, []);
+  context.connectionPhase = null;
+  controller.queueText("\r");
+  controller.queueText("show version\r");
+  await Promise.resolve();
+  assert.deepEqual(inputTexts, ["\r", "show version\r"]);
+  const seqs = frames.filter((f) => f.type === "terminal.input.text").map((f) => f.inputSequence);
+  assert.equal(seqs[1], seqs[0] + 1);
 });
 
 test("drain failure after detach releases the channel without retrying the drain", async () => {
@@ -207,12 +87,12 @@ test("drain failure after detach releases the channel without retrying the drain
   });
   await controller.activate();
   await controller.deactivate();
-  assert.equal(controller.hasActiveChannel(), false);
+  assert.equal(controller.currentChannel(), null);
   assert.equal(drains, 2);
 });
 
-test("disposal and suspension immediately stop input before asynchronous detach", async () => {
-  const { controller, frames, context } = runtimeFixture();
+test("disposal and suspension immediately stop input and activation before async detach finishes", async () => {
+  const { controller, frames, context, types } = runtimeFixture();
   await controller.activate();
   context.disposed = true;
   controller.queueText("discard");
@@ -221,61 +101,50 @@ test("disposal and suspension immediately stop input before asynchronous detach"
   controller.queueText("discard");
   assert.equal(frames.length, 1);
   await suspended;
+  assert.equal(await controller.activate(), false);
+  assert.deepEqual(types(), ["terminal.attach", "terminal.detach"]);
 });
 
 test("replay failure preserves input order on the attached channel", async () => {
-  const { controller, frames } = runtimeFixture(async () => {
-    controller.queueText("first");
+  const h = runtimeFixture();
+  h.controller.drainOutput = async () => {
+    h.controller.queueText("first");
     throw new Error("replay interrupted");
-  });
-  assert.equal(await controller.activate(), true);
-  controller.queueText("second");
-  assert.deepEqual(
-    frames.slice(1).map((frame) => frame.data),
-    ["first", "second"],
-  );
+  };
+  assert.equal(await h.controller.activate(), true);
+  h.controller.queueText("second");
+  assert.deepEqual(h.inputTexts, ["first", "second"]);
 });
 
 test("foreground input cannot overtake keys buffered before a background switch", async () => {
-  const { controller, frames, context } = runtimeFixture(() => {
-    context.isForeground = false;
+  let h!: ReturnType<typeof runtimeFixture>;
+  h = runtimeFixture(() => {
+    h.context.isForeground = false;
   });
-  controller.queueText("first");
-  await controller.activate();
-  context.isForeground = true;
-  controller.queueText("second");
-  assert.deepEqual(
-    frames.slice(1).map((frame) => frame.data),
-    ["first", "second"],
-  );
+  h.controller.queueText("first");
+  await h.controller.activate();
+  h.context.isForeground = true;
+  h.controller.queueText("second");
+  assert.deepEqual(h.inputTexts, ["first", "second"]);
 });
 
 test("attached input does not wait for replay or a renderer callback", async () => {
-  let finish!: () => void;
-  const rendering = new Promise<void>((resolve) => {
-    finish = resolve;
-  });
-  let started!: () => void;
-  const replay = new Promise<void>((resolve) => {
-    started = resolve;
-  });
-  const { controller, frames } = runtimeFixture(() => {
-    started();
-    return rendering;
+  const gate = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const { controller, inputTexts } = runtimeFixture(() => {
+    started.resolve();
+    return gate.promise;
   });
   controller.queueText("first");
-  await replay;
+  await started.promise;
   controller.queueText("second");
-  assert.deepEqual(
-    frames.slice(1).map((frame) => frame.data),
-    ["first", "second"],
-  );
-  finish();
+  assert.deepEqual(inputTexts, ["first", "second"]);
+  gate.resolve();
   await controller.activate();
 });
 
 test("presentation replay does not attach and concurrent sync shares a single request", async () => {
-  const { controller, context, frames } = runtimeFixture();
+  const { controller, context, frames, types } = runtimeFixture();
   context.hasActiveConnection = true;
   controller.handleConnectionStatus("connected");
   await Promise.resolve();
@@ -283,17 +152,14 @@ test("presentation replay does not attach and concurrent sync shares a single re
   const first = controller.syncRuntimeResources();
   assert.equal(controller.syncRuntimeResources(), first);
   await first;
-  assert.deepEqual(
-    frames.map((frame) => frame.type),
-    ["terminal.attach"],
-  );
+  assert.deepEqual(types(), ["terminal.attach"]);
 });
 
 test("pending keystrokes do not turn an attach failure into repeated retries", async () => {
-  const { controller, frames } = runtimeFixture();
+  const { controller, inputTexts } = runtimeFixture();
   let attempts = 0;
   const send = controller.transport.send;
-  controller.transport.send = (frame) => {
+  controller.transport.send = (frame: any) => {
     if (frame.type === "terminal.attach" && ++attempts === 1) throw new Error("offline");
     return send(frame);
   };
@@ -302,10 +168,7 @@ test("pending keystrokes do not turn an attach failure into repeated retries", a
   assert.equal(attempts, 1);
   controller.queueText("fresh");
   await controller.activate();
-  assert.deepEqual(
-    frames.slice(1).map((frame) => frame.data),
-    ["fresh"],
-  );
+  assert.deepEqual(inputTexts, ["fresh"]);
 });
 
 test("rapid session switches skip obsolete targets and release the original lease once", async () => {
@@ -316,7 +179,7 @@ test("rapid session switches skip obsolete targets and release the original leas
   context.sessionId = "final";
   await Promise.all([skipped, controller.syncRuntimeResources()]);
   assert.deepEqual(
-    frames.map((frame) => [frame.type, frame.sessionId]),
+    frames.map((f) => [f.type, f.sessionId]),
     [
       ["terminal.attach", "new"],
       ["terminal.detach", "new"],
@@ -326,14 +189,12 @@ test("rapid session switches skip obsolete targets and release the original leas
 });
 
 test("resume during detach preserves input and waits for a fresh subscription", async () => {
-  const { controller, frames } = runtimeFixture();
+  const { controller, frames, types } = runtimeFixture();
   await controller.activate();
-  const detach = PromiseConstructorWithResolvers.withResolvers();
+  const detach = Promise.withResolvers<void>();
   const send = controller.transport.send;
-  controller.transport.send = (frame) => {
-    if (frame.type === "terminal.detach") return detach.promise;
-    return send(frame);
-  };
+  controller.transport.send = (frame: any) =>
+    frame.type === "terminal.detach" ? detach.promise : send(frame);
   const suspend = controller.suspendForBackground();
   await Promise.resolve();
   const resume = controller.resumeFromBackground();
@@ -342,18 +203,15 @@ test("resume during detach preserves input and waits for a fresh subscription", 
   assert.equal(frames.length, 1);
   detach.resolve();
   await Promise.all([suspend, resume]);
-  assert.deepEqual(
-    frames.map((frame) => frame.type),
-    ["terminal.attach", "terminal.attach", "terminal.input.text"],
-  );
+  assert.deepEqual(types(), ["terminal.attach", "terminal.attach", "terminal.input.text"]);
   assert.equal(frames.at(-1)!.data, "x");
 });
 
 test("a late attach releases its exact lease before opening the next session", async () => {
   const { controller, context, frames } = runtimeFixture();
-  const attach = PromiseConstructorWithResolvers.withResolvers();
+  const attach = Promise.withResolvers<any>();
   const send = controller.transport.send;
-  controller.transport.send = (frame) =>
+  controller.transport.send = (frame: any) =>
     frame.type === "terminal.attach" && frame.sessionId === "new" ? attach.promise : send(frame);
   const first = controller.activate();
   await Promise.resolve();
@@ -361,41 +219,38 @@ test("a late attach releases its exact lease before opening the next session", a
   const second = controller.syncRuntimeResources();
   attach.resolve({ sessionId: "new", channelId: 1, subscriptionId: 42, alreadyActive: true });
   await Promise.all([first, second]);
-  assert.equal(frames[0].type, "terminal.detach");
-  assert.equal(frames[0].subscriptionId, 42);
-  assert.equal(controller.currentChannel()!.sessionId, "next");
+  assert.deepEqual(
+    [frames[0].type, frames[0].subscriptionId, controller.currentChannel()!.sessionId],
+    ["terminal.detach", 42, "next"],
+  );
 });
 
 test("disconnecting preserves tail output and replaying closed only releases the lease once", async () => {
   const { controller, frames, context } = runtimeFixture();
   context.hasActiveConnection = true;
   let releases = 0;
-  controller.transport.dropSubscription = () => {
-    releases += 1;
-  };
+  controller.transport.dropSubscription = () => void releases++;
   await controller.activate();
   context.connectionStatus = "disconnecting";
   await controller.syncRuntimeResources();
-  assert.equal(controller.hasActiveChannel(), true);
+  assert.ok(controller.currentChannel());
   context.connectionStatus = "closed";
   await controller.syncRuntimeResources();
   controller.handleConnectionStatus("closed");
   controller.handleConnectionStatus("closed");
-  assert.equal(controller.hasActiveChannel(), false);
-  assert.equal(releases, 1);
-  assert.equal(frames.length, 1);
+  assert.deepEqual([controller.currentChannel(), releases, frames.length], [null, 1, 1]);
 });
 
 test("late callbacks cannot write after reattaching with the same channel id", async () => {
   const { controller, frames } = runtimeFixture();
-  const data: any[] = [];
+  const data: unknown[] = [];
   controller.on("session:data", (payload) => data.push(payload.data));
   await controller.activate();
   await controller.deactivate();
   await controller.activate();
-  const output = (data: unknown) => ({
+  const output = (text: unknown) => ({
     type: "terminal.output",
-    payload: { sessionId: "new", channelId: 3, data },
+    payload: { sessionId: "new", channelId: 3, data: text },
   });
   frames[0].onOutput(output("stale"));
   frames[2].onOutput(output("current"));

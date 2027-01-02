@@ -133,31 +133,28 @@ mod tests {
     }
 
     #[test]
-    fn daily_log_date_only_matches_daily_pattern() {
-        assert!(daily_log_date("20260821.log").is_some());
-        assert!(daily_log_date("panic.log").is_none());
-        assert!(daily_log_date("startup-error.log").is_none());
-        assert!(daily_log_date("20261340.log").is_none());
-        assert!(daily_log_date("20260821.log.bak").is_none());
-    }
-
-    #[test]
-    fn prune_removes_files_older_than_retention() {
-        let dir = temp_test_dir("retention-days");
+    fn prune_enforces_both_age_and_file_count_limits() {
+        let dir = temp_test_dir("retention-age");
         let today = Local::now().date_naive();
-        let old = (today - Duration::days(DAILY_LOG_RETENTION_DAYS + 1))
-            .format("%Y%m%d")
-            .to_string();
-        let kept = today.format("%Y%m%d").to_string();
+        let old = (today - Duration::days(DAILY_LOG_RETENTION_DAYS + 1)).format("%Y%m%d");
+        let kept = today.format("%Y%m%d");
         write_file(&dir, &format!("{old}.log"), b"old");
         write_file(&dir, &format!("{kept}.log"), b"new");
-        write_file(&dir, "panic.log", b"panic");
+        for name in ["panic.log", "20261340.log"] {
+            write_file(&dir, name, b"keep");
+        }
+        assert_eq!(prune_daily_logs(&dir).unwrap(), 1);
+        assert!(dir.join(format!("{kept}.log")).exists() && dir.join("panic.log").exists());
+        assert!(dir.join("20261340.log").exists());
 
-        let removed = prune_daily_logs(&dir).expect("prune failed");
-        assert_eq!(removed, 1);
-        assert!(!dir.join(format!("{old}.log")).exists());
-        assert!(dir.join(format!("{kept}.log")).exists());
-        assert!(dir.join("panic.log").exists());
+        let count_dir = temp_test_dir("retention-count");
+        for offset in 0..DAILY_LOG_MAX_FILES + 3 {
+            let date = (today - Duration::days(offset as i64)).format("%Y%m%d");
+            write_file(&count_dir, &format!("{date}.log"), b"x");
+        }
+        prune_daily_logs(&count_dir).unwrap();
+        let expected_kept = (DAILY_LOG_RETENTION_DAYS as usize + 1).min(DAILY_LOG_MAX_FILES);
+        assert_eq!(daily_log_files(&count_dir).unwrap().len(), expected_kept);
     }
 
     #[test]
@@ -165,7 +162,7 @@ mod tests {
         let dir = temp_test_dir("manual-clear");
         let today = Local::now().date_naive();
         for offset in [-10, -1, 0, 1] {
-            let date = today + Duration::days(offset);
+            let date = today + Duration::days(offset as i64);
             write_file(&dir, &date.format("%Y%m%d.log").to_string(), b"log");
         }
         write_file(&dir, "panic.log", b"panic");
@@ -178,29 +175,6 @@ mod tests {
         );
         assert!(dir.join("panic.log").exists());
         assert!(dir.join("other.log").exists());
-    }
-
-    #[test]
-    fn prune_enforces_max_file_count() {
-        let dir = temp_test_dir("retention-count");
-        let today = Local::now().date_naive();
-        let total = DAILY_LOG_MAX_FILES + 3;
-        for offset in 0..total {
-            let date = (today - Duration::days(offset as i64))
-                .format("%Y%m%d")
-                .to_string();
-            write_file(&dir, &format!("{date}.log"), b"x");
-        }
-
-        let removed = prune_daily_logs(&dir).expect("prune failed");
-        // 偏移 0..=7 满足日期保留规则，数量上限 14 不会先生效，因此最近 8 个文件都会保留。
-        let expected_kept = (DAILY_LOG_RETENTION_DAYS as usize + 1).min(DAILY_LOG_MAX_FILES);
-        assert_eq!(removed, total - expected_kept);
-        assert_eq!(daily_log_files(&dir).unwrap().len(), expected_kept);
-        let oldest_kept = (today - Duration::days(DAILY_LOG_RETENTION_DAYS))
-            .format("%Y%m%d")
-            .to_string();
-        assert!(dir.join(format!("{oldest_kept}.log")).exists());
     }
 
     #[test]

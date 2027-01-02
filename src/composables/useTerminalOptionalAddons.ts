@@ -1,8 +1,8 @@
 import type { Terminal } from "@xterm/xterm";
 import type { WebglAddon } from "@xterm/addon-webgl";
 import type { TauriLigaturesAddon } from "../utils/terminal/addons/ligatures/TauriLigaturesAddon.ts";
-// WebGL context 丢失（GPU 重置、驱动崩溃）后的自动恢复退避。尝试耗尽后保持
-// DOM 渲染器；返回前台时的常规 sync 也会重新尝试加载。
+// WebGL context 丢失（GPU 重置、驱动崩溃）后的自动恢复退避。快速连续丢失耗尽尝试后
+// 闩锁在当前 generation 内保持 DOM 渲染器，直到用户切换开关或终端重建复位。
 const WEBGL_CONTEXT_RECOVERY_DELAYS_MS = [2_000, 5_000, 15_000];
 // 在滚动时间窗口内反复丢失上下文通常表示 GPU/驱动不稳定。用时间戳滑窗而不是
 // 一个长期存活的“稳定 30s”定时器，避免后台终端仅为记账保留定时器。

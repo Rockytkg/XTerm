@@ -1,116 +1,61 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  CONNECTION_PROTOCOLS,
-  isRdpProtocol,
-  isSshProtocol,
-  requiresPasswordCredential,
-  supportsSavedCredential,
-} from "../src/utils/connectionProtocols.ts";
+import { CONNECTION_PROTOCOLS, isRdpProtocol } from "../src/utils/connectionProtocols.ts";
 import {
   buildConnectionProfile,
   createProtocolDraft,
 } from "../src/components/connection-dialog/connectionDialogModel.ts";
 import { mergeConnectionProfileOptions } from "../src/utils/connectionProfileOptions.ts";
 
-test("rdp is a first-class password-only protocol", () => {
-  assert.ok(CONNECTION_PROTOCOLS.includes("rdp"));
-  assert.equal(isRdpProtocol("rdp"), true);
-  assert.equal(isRdpProtocol("RDP"), true);
-  assert.equal(isRdpProtocol("vnc"), false);
-  assert.equal(requiresPasswordCredential("rdp"), true);
-  assert.equal(supportsSavedCredential("rdp"), true);
-  assert.equal(isSshProtocol("rdp"), false);
-});
-
-test("rdp protocol draft carries display defaults", () => {
-  const draft = createProtocolDraft("rdp");
-  assert.equal(draft.port, 3389);
-  assert.equal(draft.authMethod, "password");
-  assert.equal(draft.domain, "");
-  assert.equal(draft.scaleMode, "fit");
-  assert.equal(draft.clipboardSync, true);
-  assert.equal(draft.resizeSession, false);
-});
-
-test("rdp draft restores values from an existing profile", () => {
-  const profile = {
-    name: "ci-windows",
-    host: "builder.local",
+test("rdp 草稿默认值与 profile 构建/恢复往返一致（空 domain 不写入 details）", () => {
+  assert.ok(CONNECTION_PROTOCOLS.includes("rdp") && isRdpProtocol("RDP") && !isRdpProtocol("vnc"));
+  const defaultDraft = createProtocolDraft("rdp");
+  assert.deepEqual(
+    [
+      defaultDraft.port,
+      defaultDraft.authMethod,
+      defaultDraft.scaleMode,
+      defaultDraft.clipboardSync,
+    ],
+    [3389, "password", "fit", true],
+  );
+  const form = {
+    name: "desktop",
+    host: "rdp.example.com",
     port: "3390",
     user: "admin",
-    details: {
-      protocol: "rdp",
-      authMethod: "password",
-      savedCredentialId: "cred-1",
-      domain: "CORP",
-      scaleMode: "clip",
-      clipboardSync: false,
-      resizeSession: true,
-    },
-  };
-  const draft = createProtocolDraft("rdp", profile);
-  assert.equal(draft.host, "builder.local");
-  assert.equal(draft.port, "3390");
-  assert.equal(draft.user, "admin");
-  assert.equal(draft.savedCredentialId, "cred-1");
-  assert.equal(draft.domain, "CORP");
-  assert.equal(draft.scaleMode, "clip");
-  assert.equal(draft.clipboardSync, false);
-  assert.equal(draft.resizeSession, true);
-});
-
-test("building an rdp profile writes display options into details", () => {
-  const profile = buildConnectionProfile({
-    id: "conn-1",
-    protocol: "rdp",
-    form: {
-      name: "desktop",
-      host: "rdp.example.com",
-      port: "3389",
-      user: "admin",
-      authMethod: "password",
-      domain: "CORP",
-      scaleMode: "none",
-      clipboardSync: true,
-      resizeSession: true,
-    },
-    savedCredentialId: "cred-9",
-  });
-  assert.equal(profile.protocol, "rdp");
-  assert.equal(profile.host, "rdp.example.com");
-  assert.equal(profile.port, "3389");
-  assert.equal(profile.user, "admin");
-  assert.deepEqual(profile.details, {
-    protocol: "rdp",
     authMethod: "password",
-    savedCredentialId: "cred-9",
     domain: "CORP",
     scaleMode: "none",
     clipboardSync: true,
     resizeSession: true,
-  });
-});
-
-test("building an rdp profile drops an empty domain", () => {
+  };
   const profile = buildConnectionProfile({
     id: "conn-1",
     protocol: "rdp",
-    form: {
-      name: "desktop",
-      host: "rdp.example.com",
-      port: "3389",
-      user: "admin",
-      domain: "  ",
-      scaleMode: "fit",
-      clipboardSync: true,
-      resizeSession: false,
-    },
+    form,
+    savedCredentialId: "cred-9",
   });
-  assert.equal("domain" in profile.details, false);
+  for (const key of ["domain", "scaleMode", "clipboardSync", "resizeSession"] as const) {
+    assert.equal(profile.details?.[key], form[key], key);
+  }
+  assert.equal(profile.details?.savedCredentialId, "cred-9");
+  const restored = createProtocolDraft("rdp", profile);
+  for (const key of ["domain", "scaleMode", "clipboardSync", "resizeSession"] as const) {
+    assert.equal(restored[key], form[key], key);
+  }
+  assert.equal(restored.host, form.host);
+  assert.equal(restored.port, form.port);
+  assert.equal(restored.savedCredentialId, "cred-9");
+  const noDomain = buildConnectionProfile({
+    id: "c2",
+    protocol: "rdp",
+    form: { ...form, domain: "  " },
+  });
+  assert.equal("domain" in noDomain.details, false);
 });
 
-test("sidebar rdp toggles merge into profile details, not options", () => {
+test("侧边栏 rdp 开关合并进 details 而非 options，删除 undefined 项且不修改原 profile", () => {
   const profile = {
     id: "conn-1",
     protocol: "rdp",
@@ -122,11 +67,7 @@ test("sidebar rdp toggles merge into profile details, not options", () => {
     rdpScaleMode: "clip",
     rdpClipboardSync: undefined,
   });
-  assert.ok(merged.details);
-  assert.equal(merged.details.domain, "LAB");
-  assert.equal(merged.details.scaleMode, "clip");
-  assert.equal("clipboardSync" in merged.details, false);
+  assert.deepEqual(merged.details, { protocol: "rdp", domain: "LAB", scaleMode: "clip" });
   assert.deepEqual(merged.options, { terminalHighlightEnabled: true });
-  // 原 profile 不被修改（不可变更新）
   assert.equal(profile.details.domain, "CORP");
 });

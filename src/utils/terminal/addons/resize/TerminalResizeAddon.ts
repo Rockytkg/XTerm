@@ -366,19 +366,16 @@ export class TerminalResizeAddon implements ITerminalAddon {
     }
   }
 
-  _syncBackendSize(size: { sessionId?: string; cols: number; rows: number } | null = null) {
-    const terminal = this._terminal;
+  _syncBackendSize(size: { sessionId: string; cols: number; rows: number }) {
     const sessionId = this._getSessionId();
-    if (size && size.sessionId !== sessionId) return;
-    if (!terminal || !sessionId || !this._canSyncBackend()) return;
-
-    const nextSize = size ?? { cols: terminal.cols, rows: terminal.rows };
-    if (!nextSize?.cols || !nextSize?.rows) return;
+    if (size.sessionId !== sessionId || !this._terminal || !sessionId || !this._canSyncBackend())
+      return;
+    if (!size.cols || !size.rows) return;
 
     const snapshot = {
       sessionId,
-      cols: nextSize.cols,
-      rows: nextSize.rows,
+      cols: size.cols,
+      rows: size.rows,
       ...this._readPixelSize(),
     };
 

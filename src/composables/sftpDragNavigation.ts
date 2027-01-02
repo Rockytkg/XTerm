@@ -3,11 +3,10 @@ import { nextTick } from "vue";
 const ENTER_DIRECTORY_DELAY_MS = 460;
 
 export function normalizeRemotePath(path?: string | null): string {
-  const rawPath = path || "";
   if (!path) return ".";
-  const absolute = rawPath.startsWith("/");
+  const absolute = path.startsWith("/");
   const parts: string[] = [];
-  for (const part of rawPath.split("/")) {
+  for (const part of path.split("/")) {
     if (!part || part === ".") continue;
     if (part === "..") {
       if (parts.length && parts[parts.length - 1] !== "..") {

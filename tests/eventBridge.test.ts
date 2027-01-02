@@ -2,39 +2,35 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createEventBridge } from "../src/utils/eventBridge.ts";
 
-function createLoggerStub() {
-  return { error() {} };
-}
+const logger = { error() {} };
 
 test("event bridge observes events emitted while the native listener starts", async () => {
   const payloads: unknown[] = [];
-  const observe = createEventBridge({
+  const dispose = await createEventBridge({
     eventName: "state-change",
     logName: "state.change",
-    logger: createLoggerStub(),
+    logger,
     subscribe(_eventName, handler) {
       handler({ payload: { revision: 1 } });
       return () => {};
     },
-  });
-
-  const dispose = await observe((payload) => payloads.push(payload));
+  })((payload) => payloads.push(payload));
   assert.deepEqual(payloads, [{ revision: 1 }]);
   dispose();
 });
 
-test("event bridge keeps duplicate handlers isolated by subscription", async () => {
+test("event bridge isolates duplicate handlers per subscription and shares one native listen", async () => {
   let emit!: (event: { payload?: unknown }) => void;
   let startCount = 0;
   let stopCount = 0;
-  let callCount = 0;
-  const handler = () => {
-    callCount += 1;
+  let calls = 0;
+  const shared = () => {
+    calls += 1;
   };
   const observe = createEventBridge({
     eventName: "state-change",
     logName: "state.change",
-    logger: createLoggerStub(),
+    logger,
     subscribe(_eventName, listener) {
       startCount += 1;
       emit = listener;
@@ -43,19 +39,18 @@ test("event bridge keeps duplicate handlers isolated by subscription", async () 
       };
     },
   });
-
-  const [disposeFirst, disposeSecond] = await Promise.all([observe(handler), observe(handler)]);
+  const [d1, d2] = await Promise.all([observe(shared), observe(shared)]);
   assert.equal(startCount, 1);
-
   emit({ payload: "first" });
-  assert.equal(callCount, 2);
-  disposeFirst();
+  assert.equal(calls, 2);
+  d1();
   emit({ payload: "second" });
-  assert.equal(callCount, 3);
+  assert.equal(calls, 3);
   assert.equal(stopCount, 0);
-
-  disposeSecond();
-  disposeSecond();
+  d2();
+  d2();
+  emit({ payload: "stopped" });
+  assert.equal(calls, 3);
   assert.equal(stopCount, 1);
 });
 
@@ -65,19 +60,16 @@ test("event bridge stops cleanly when last observer leaves before native subscri
   const observe = createEventBridge({
     eventName: "state-change",
     logName: "state.change",
-    logger: createLoggerStub(),
+    logger,
     subscribe: () =>
       new Promise<() => void>((resolve) => {
         resolveSubscribe = resolve;
       }),
   });
-
-  const observerPromise = observe(() => {});
-  const pendingDispose = observerPromise.then((dispose) => dispose());
+  const pendingDispose = observe(() => {}).then((dispose) => dispose());
   resolveSubscribe(() => {
     stopCount += 1;
   });
   await pendingDispose;
-
   assert.equal(stopCount, 1);
 });

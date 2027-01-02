@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
+import { register } from "node:module";
 import test from "node:test";
 import {
   CONTEXT_MENU_LAYOUT,
@@ -6,165 +8,113 @@ import {
   contextMenuHeight,
   contextMenuPosition,
   isContextMenuActivatable,
-  isKeyboardContextMenuEvent,
   isContextMenuDangerItem,
+  isKeyboardContextMenuEvent,
   nextActivatableMenuIndex,
   normalizeContextMenuItems,
   typeaheadMenuIndex,
 } from "../src/utils/contextMenu.ts";
 
-test("danger menu items are detected by tone or delete-ish id", () => {
-  assert.equal(isContextMenuDangerItem({ id: "sftp-delete" }), true);
-  assert.equal(isContextMenuDangerItem({ id: "custom", tone: "danger" }), true);
-  assert.equal(isContextMenuDangerItem({ id: "sftp-refresh" }), false);
-  assert.equal(isContextMenuDangerItem(null), false);
-  assert.equal(isContextMenuDangerItem(undefined), false);
-});
+const pos = (x: number, y: number, width = 180, height = 200, viewWidth = 1024, viewHeight = 768) =>
+  contextMenuPosition({ x, y, width, height, viewWidth, viewHeight });
+const anchor = (
+  e: Record<string, unknown>,
+  active: unknown = null,
+  fallback = { x: 200, y: 200 },
+) => contextMenuAnchor(e, active as { getBoundingClientRect?: () => DOMRect } | null, fallback);
 
-test("normalize flattens nested arrays and drops empty entries", () => {
-  const items = normalizeContextMenuItems([[{ id: "a" }], null, [{ id: "b" }]]);
-  assert.deepEqual(
-    items.map((item) => item.id),
-    ["a", "b"],
-  );
-});
-
-test("normalize keeps preserved disabled global edit items, drops other disabled items", () => {
-  const items = normalizeContextMenuItems([
-    { id: "global-paste", enabled: false },
-    { id: "custom", enabled: false },
-    { id: "visible" },
-  ]);
-  assert.deepEqual(
-    items.map((item) => item.id),
-    ["global-paste", "visible"],
-  );
-  assert.equal(items[0].enabled, false);
-});
-
-test("normalize collapses duplicate separators and trims edges", () => {
+test("菜单项规整、危险项/可激活判定、高度与键盘导航", () => {
   const items = normalizeContextMenuItems([
     { type: "separator" },
-    { id: "a" },
+    [{ id: "global-paste", enabled: false }],
+    { id: "custom", enabled: false },
+    { label: "x" },
     { type: "separator" },
     { type: "separator" },
     { id: "b" },
     { type: "separator" },
   ]);
+  const shape = items.map((i) => (i.type === "separator" ? "sep" : `${i.id}:${i.enabled}`));
+  assert.deepEqual(shape, ["global-paste:false", "item-1:true", "sep", "b:true"]);
   assert.deepEqual(
-    items.map((item) => item.type),
-    ["item", "separator", "item"],
+    normalizeContextMenuItems([[{ id: "a" }], null, [{ id: "b" }]]).map((i) => i.id),
+    ["a", "b"],
   );
-});
 
-test("normalize assigns fallback ids and defaults enabled to true", () => {
-  const items = normalizeContextMenuItems([{ label: "x" }]);
-  assert.equal(items[0].id, "item-0");
-  assert.equal(items[0].enabled, true);
-  assert.equal(items[0].type, "item");
-});
-
-test("menu height clamps to min and max", () => {
-  assert.equal(contextMenuHeight([]), CONTEXT_MENU_LAYOUT.minHeight);
-  const manyItems = Array.from({ length: 100 }, (_, index) => ({ id: `i-${index}` }));
-  assert.equal(contextMenuHeight(manyItems), CONTEXT_MENU_LAYOUT.maxHeight);
-});
-
-test("menu height sums items and separators", () => {
-  const height = contextMenuHeight([{ id: "a" }, { type: "separator" }, { id: "b" }]);
-  assert.equal(
-    height,
-    CONTEXT_MENU_LAYOUT.verticalPadding +
-      CONTEXT_MENU_LAYOUT.itemHeight * 2 +
-      CONTEXT_MENU_LAYOUT.separatorHeight,
-  );
-});
-
-test("activatable items exclude separators and disabled entries", () => {
+  assert.equal(isContextMenuDangerItem({ id: "sftp-delete" }), true);
+  assert.equal(isContextMenuDangerItem({ id: "c", tone: "danger" }), true);
+  assert.equal(isContextMenuDangerItem({ id: "sftp-refresh" }), false);
+  assert.equal(isContextMenuDangerItem(null), false);
   assert.equal(isContextMenuActivatable({ type: "item", enabled: true }), true);
   assert.equal(isContextMenuActivatable({ type: "item", enabled: false }), false);
   assert.equal(isContextMenuActivatable({ type: "separator" }), false);
   assert.equal(isContextMenuActivatable(null), false);
-});
 
-test("next activatable index skips disabled items and separators, wrapping around", () => {
-  const items = [
-    { type: "item", enabled: false },
-    { type: "item" },
-    { type: "separator" },
-    { type: "item" },
-  ];
-  assert.equal(nextActivatableMenuIndex(items, -1, 1), 1);
-  assert.equal(nextActivatableMenuIndex(items, 1, 1), 3);
-  assert.equal(nextActivatableMenuIndex(items, 3, 1), 1);
-  assert.equal(nextActivatableMenuIndex(items, 1, -1), 3);
-  assert.equal(nextActivatableMenuIndex(items, items.length, -1), 3);
-});
-
-test("next activatable index returns -1 when nothing is activatable", () => {
-  assert.equal(nextActivatableMenuIndex([], 0, 1), -1);
+  const layout = CONTEXT_MENU_LAYOUT;
+  assert.equal(contextMenuHeight([]), layout.minHeight);
   assert.equal(
-    nextActivatableMenuIndex([{ type: "item", enabled: false }, { type: "separator" }], 0, 1),
-    -1,
+    contextMenuHeight(Array.from({ length: 100 }, (_, i) => ({ id: `i-${i}` }))),
+    layout.maxHeight,
+  );
+  assert.equal(
+    contextMenuHeight([{ id: "a" }, { type: "separator" }, { id: "b" }]),
+    layout.verticalPadding + layout.itemHeight * 2 + layout.separatorHeight,
+  );
+
+  const nav = [
+    { type: "item", enabled: false },
+    { type: "item", label: "Copy" },
+    { type: "separator" },
+    { type: "item", label: "Paste" },
+  ];
+  assert.deepEqual(
+    [nextActivatableMenuIndex(nav, -1, 1), nextActivatableMenuIndex(nav, 1, 1)],
+    [1, 3],
+  );
+  assert.deepEqual(
+    [nextActivatableMenuIndex(nav, 3, 1), nextActivatableMenuIndex(nav, 1, -1)],
+    [1, 3],
+  );
+  assert.equal(nextActivatableMenuIndex([], 0, 1), -1);
+  assert.equal(nextActivatableMenuIndex([nav[0], nav[2]], 0, 1), -1);
+  assert.deepEqual(
+    [
+      typeaheadMenuIndex(nav, -1, "c"),
+      typeaheadMenuIndex(nav, 1, "P"),
+      typeaheadMenuIndex(nav, 3, "copy"),
+      typeaheadMenuIndex(nav, 1, "z"),
+    ],
+    [1, 3, 1, -1],
   );
 });
 
-test("typeahead jumps to next item whose label starts with the char", () => {
-  const items = [
-    { type: "item", label: "Copy" },
-    { type: "item", label: "Cut", enabled: false },
-    { type: "item", label: "Paste" },
-    { type: "item", label: "Clear" },
-  ];
-  // 大小写不敏感；禁用项（Cut）被跳过；从当前位置之后继续找并环绕。
-  assert.equal(typeaheadMenuIndex(items, -1, "c"), 0);
-  assert.equal(typeaheadMenuIndex(items, 0, "C"), 3);
-  assert.equal(typeaheadMenuIndex(items, 3, "p"), 2);
-  assert.equal(typeaheadMenuIndex(items, 0, "z"), -1);
-});
+test("菜单定位、键盘事件判定与锚点", () => {
+  assert.deepEqual(pos(100, 100), { x: 100, y: 100 });
+  assert.deepEqual(pos(1000, 740), { x: 820, y: 540 });
+  const margin = CONTEXT_MENU_LAYOUT.screenMargin;
+  assert.deepEqual(pos(5, 5, 180, 540, 150, 300), { x: margin, y: margin });
 
-test("menu position stays below-right of the pointer when space allows", () => {
-  const { x, y } = contextMenuPosition({
-    x: 100,
-    y: 100,
-    width: 180,
-    height: 200,
-    viewWidth: 1024,
-    viewHeight: 768,
+  const active = {
+    getBoundingClientRect: () => ({ left: 40, bottom: 72, width: 20, height: 22 }) as DOMRect,
+  };
+  assert.equal(
+    isKeyboardContextMenuEvent({ type: "contextmenu", clientX: 10, clientY: 20 }),
+    false,
+  );
+  assert.equal(isKeyboardContextMenuEvent({ detail: 0, clientX: 0, clientY: 0 }), true);
+  assert.equal(isKeyboardContextMenuEvent({ type: "keydown", clientX: 100, clientY: 100 }), true);
+  assert.deepEqual(anchor({ type: "contextmenu", clientX: 10, clientY: 20 }, active), {
+    x: 10,
+    y: 20,
   });
-  assert.equal(x, 100);
-  assert.equal(y, 100);
-});
-
-test("menu position flips to the other side of the pointer near viewport edges", () => {
-  const { x, y } = contextMenuPosition({
-    x: 1000,
-    y: 740,
-    width: 180,
-    height: 200,
-    viewWidth: 1024,
-    viewHeight: 768,
-  });
-  assert.equal(x, 1000 - 180);
-  assert.equal(y, 740 - 200);
-});
-
-test("menu position clamps into the safe margin on tiny viewports", () => {
-  const { x, y } = contextMenuPosition({
-    x: 5,
-    y: 5,
-    width: 180,
-    height: 540,
-    viewWidth: 150,
-    viewHeight: 300,
-  });
-  assert.equal(x, CONTEXT_MENU_LAYOUT.screenMargin);
-  assert.equal(y, CONTEXT_MENU_LAYOUT.screenMargin);
+  assert.deepEqual(
+    anchor({ type: "contextmenu", detail: 0, clientX: 0, clientY: 0 }, active, { x: 0, y: 0 }),
+    { x: 40, y: 72 },
+  );
+  assert.deepEqual(anchor({ type: "keydown" }), { x: 200, y: 200 });
 });
 
 test("菜单只在打开时监听外部交互，卸载服务后释放全部监听", async (t) => {
-  const { register } = await import("node:module");
-  const { getEventListeners } = await import("node:events");
   register("./helpers/mockSftpServiceLoader.ts", import.meta.url);
   const menu = await import("../src/services/contextMenu.ts");
   const globals = {
@@ -208,34 +158,27 @@ test("菜单只在打开时监听外部交互，卸载服务后释放全部监�
   assert.equal(pressKey("Tab").defaultPrevented, false);
   assert.equal(menu.contextMenuState.visible, false);
 
-  // preserveFocus：方向键与 Enter 由菜单消费且不关闭，打字/组合键关闭并放行给终端。
+  // preserveFocus：导航键由菜单消费且不关闭，打字/组合键关闭并放行；Escape 拦截防穿透但 IME 内放行。
   const forwarded: string[] = [];
-  const unregister = menu.registerContextMenuKeyHandler((event) => {
-    forwarded.push(event.key);
-    return true;
-  });
+  const unregister = menu.registerContextMenuKeyHandler(
+    (event) => (forwarded.push(event.key), true),
+  );
   await open(true);
-  const arrow = pressKey("ArrowDown");
-  assert.equal(arrow.defaultPrevented, true);
-  assert.deepEqual(forwarded, ["ArrowDown"]);
-  assert.equal(menu.contextMenuState.visible, true);
+  assert.equal(pressKey("ArrowDown").defaultPrevented, true);
+  assert.deepEqual([forwarded, menu.contextMenuState.visible], [["ArrowDown"], true]);
   assert.equal(pressKey("a").defaultPrevented, false);
   assert.equal(menu.contextMenuState.visible, false);
   await open(true);
   assert.equal(pressKey("c", { ctrlKey: true }).defaultPrevented, false);
-  assert.equal(menu.contextMenuState.visible, false);
-
-  // Escape 关闭并拦截防穿透，IME 组合输入中的 Escape 交给输入法。
   await open(true);
-  const escape = pressKey("Escape");
-  assert.equal(escape.defaultPrevented, true);
+  assert.equal(pressKey("Escape").defaultPrevented, true);
   assert.equal(menu.contextMenuState.visible, false);
   await open(true);
   assert.equal(pressKey("Escape", { isComposing: true }).defaultPrevented, false);
   assert.equal(menu.contextMenuState.visible, true);
   unregister();
 
-  // 键盘唤出（坐标 0,0）强制菜单接管焦点。
+  // 键盘唤出（坐标 0,0）强制菜单接管焦点；blur 关闭菜单并恢复空闲监听。
   (document as unknown as { activeElement: unknown }).activeElement = null;
   window.innerWidth = 1024;
   window.innerHeight = 768;
@@ -254,42 +197,13 @@ test("菜单只在打开时监听外部交互，卸载服务后释放全部监�
   assert.notDeepEqual([menu.contextMenuState.x, menu.contextMenuState.y], [0, 0]);
   menu.dismissContextMenu();
   assert.deepEqual(counts(), idle);
-
   await open();
   window.dispatchEvent(new Event("blur"));
-  assert.equal(menu.contextMenuState.visible, false);
-  assert.deepEqual(counts(), idle);
+  assert.deepEqual([menu.contextMenuState.visible, ...counts()], [false, ...idle]);
   await open();
   dispose();
   assert.deepEqual(
     counts(),
     idle.map(() => 0),
-  );
-});
-
-test("键盘唤出菜单事件与锚点贴当前焦点元素下缘，鼠标事件用指针坐标", () => {
-  const active = {
-    getBoundingClientRect: () =>
-      ({ left: 40, top: 50, bottom: 72, width: 20, height: 22 }) as unknown as DOMRect,
-  };
-  const fallback = { x: 200, y: 200 };
-  assert.equal(
-    isKeyboardContextMenuEvent({ type: "contextmenu", clientX: 10, clientY: 20 }),
-    false,
-  );
-  assert.equal(isKeyboardContextMenuEvent({ detail: 0, clientX: 0, clientY: 0 }), true);
-  assert.equal(isKeyboardContextMenuEvent({ type: "keydown", clientX: 100, clientY: 100 }), true);
-
-  assert.deepEqual(
-    contextMenuAnchor({ type: "contextmenu", clientX: 10, clientY: 20 }, active, fallback),
-    { x: 10, y: 20 },
-  );
-  assert.deepEqual(
-    contextMenuAnchor({ type: "contextmenu", detail: 0, clientX: 0, clientY: 0 }, active, fallback),
-    { x: 40, y: 72 },
-  );
-  assert.deepEqual(
-    contextMenuAnchor({ type: "keydown", key: "F10" } as { type: string }, null, fallback),
-    fallback,
   );
 });

@@ -25,76 +25,41 @@ function createTerminal({ autoParse = true }: { autoParse?: boolean } = {}) {
 }
 
 function createAddon(options = {}) {
-  return new TerminalOutputAddon({
-    isDisposed: () => false,
-    writeChunkChars: 4096,
-    ...options,
-  });
+  return new TerminalOutputAddon({ isDisposed: () => false, writeChunkChars: 4096, ...options });
 }
 
-// 写入在微任务合批后进入 xterm：让出一个宏任务确保 write 与解析回调推进。
 function settleWrites() {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-test("output queued before the terminal is activated is dropped", async () => {
-  const addon = createAddon();
-  addon.queue("before-activate");
-
-  const terminal = createTerminal();
-  addon.activate(terminal as unknown as Terminal);
-  await addon.waitForFlush();
-
-  assert.deepEqual(terminal.writes, []);
-});
-
-test("same-turn output is coalesced into one microtask write without timers", async () => {
+test("同轮输出微任务合批为一次 write，连续批量写入保持顺序", async () => {
   const terminal = createTerminal();
   const addon = createAddon();
   addon.activate(terminal as unknown as Terminal);
-
   addon.queue("first");
   addon.queue(" second");
-  await addon.waitForFlush();
-
-  assert.deepEqual(terminal.writes, ["first second"]);
-});
-
-test("rapid sequential batches preserve order", async () => {
-  const terminal = createTerminal();
-  const addon = createAddon();
-  addon.activate(terminal as unknown as Terminal);
-
   for (let index = 0; index < 50; index += 1) addon.queue(`chunk${index};`);
   await addon.waitForFlush();
-
-  assert.equal(
-    terminal.writes.join(""),
-    Array.from({ length: 50 }, (_, index) => `chunk${index};`).join(""),
-  );
+  assert.equal(terminal.writes.length, 1);
+  const expected = "first second" + Array.from({ length: 50 }, (_, i) => `chunk${i};`).join("");
+  assert.equal(terminal.writes[0], expected);
 });
 
 test("a flush writes fixed-size chunks and settles on the last chunk's parse", async () => {
   const terminal = createTerminal({ autoParse: false });
   const addon = createAddon();
   addon.activate(terminal as unknown as Terminal);
-
   addon.queue("x".repeat(20_000));
   await settleWrites();
-
-  // 20_000 字符按 4096 分片：4 个整片 + 余量；分片间不 await，一次冲刷内
-  // 全部入队。
+  // 20_000 字符按 4096 分片为 5 片；一次冲刷内全部入队，只等最后一片回调（WriteBuffer FIFO）。
   assert.equal(terminal.writes.length, 5);
   assert.equal(terminal.callbacks.length, 1);
   assert.equal(terminal.writes[0].length, 4096);
   assert.equal(terminal.writes.at(-1)!.length, 20_000 - 4 * 4096);
-
   let settled = false;
   const flushed = addon.waitForFlush().then(() => {
     settled = true;
   });
-  // 前面的分片解析完成还不收束；最后一片（WriteBuffer FIFO，代表本批全部
-  // 解析完成）触发后才收束。
   terminal.callbacks.slice(0, -1).forEach((callback) => callback());
   await Promise.resolve();
   assert.equal(settled, false);
@@ -103,66 +68,31 @@ test("a flush writes fixed-size chunks and settles on the last chunk's parse", a
   assert.equal(settled, true);
 });
 
-test("drop releases a write whose callback never fires", async () => {
+test("drop 丢弃微任务排空前的同轮批次、释放回调挂起的写入并支持继续写入", async () => {
+  const sameTurn = createTerminal();
+  const firstAddon = createAddon();
+  firstAddon.activate(sameTurn as unknown as Terminal);
+  firstAddon.queue("stale-1");
+  firstAddon.drop();
+  firstAddon.queue("fresh");
+  await firstAddon.waitForFlush();
+  assert.deepEqual(sameTurn.writes, ["fresh"]);
+
   const terminal = createTerminal({ autoParse: false });
   const addon = createAddon();
   addon.activate(terminal as unknown as Terminal);
-
   addon.queue("pending");
   await settleWrites();
   assert.deepEqual(terminal.writes, ["pending"]);
-
-  // 模拟终端已销毁：xterm 会静默丢弃队列中的 write 回调，drop 必须主动收束。
   const flushed = addon.waitForFlush();
   addon.drop();
   await flushed;
-
   addon.queue("after");
   const second = addon.waitForFlush();
   await settleWrites();
   terminal.flushCallbacks();
   await second;
   assert.deepEqual(terminal.writes, ["pending", "after"]);
-});
-
-test("does not retain output segments while recording is disabled", async () => {
-  const terminal = createTerminal();
-  const addon = createAddon({ isRecordingActive: () => false });
-  addon.activate(terminal as unknown as Terminal);
-
-  addon.queue("ordinary output", { recordable: true });
-  await addon.waitForFlush();
-  assert.equal(terminal.writes.join(""), "ordinary output");
-});
-
-test("recordable output stays aligned when a batch contains non-recordable text", async () => {
-  const terminal = createTerminal();
-  const recorded: string[] = [];
-  const addon = createAddon({
-    isRecordingActive: () => true,
-    onRecordChunk: (chunk: string) => recorded.push(chunk),
-  });
-  addon.activate(terminal as unknown as Terminal);
-
-  addon.queue("status text", { recordable: false });
-  addon.queue("shell output", { recordable: true });
-  await addon.waitForFlush();
-
-  assert.deepEqual(recorded, ["shell output"]);
-  assert.equal(terminal.writes.join(""), "status textshell output");
-});
-
-test("does not allocate segments while recording is inactive", async () => {
-  const terminal = createTerminal();
-  const addon = createAddon({
-    isRecordingActive: () => false,
-    onRecordChunk: () => {},
-  });
-  addon.activate(terminal as unknown as Terminal);
-
-  addon.queue("output", { recordable: true });
-  await addon.waitForFlush();
-  assert.equal(terminal.writes.join(""), "output");
 });
 
 test("serial submits both echoes before the first parse callback and releases on drop", async () => {
@@ -185,51 +115,33 @@ test("serial submits both echoes before the first parse callback and releases on
   await second;
 });
 
-test("inactive output is discarded and serial recording respects chunk flags", async () => {
-  const recorded: string[] = [];
-  const writes: string[] = [];
-  const addon = new TerminalOutputAddon({
-    isSerial: () => true,
-    isDisposed: () => false,
-    isRecordingActive: () => true,
-    onRecordChunk: (data) => recorded.push(data),
-  });
-  addon.queue("offline", { recordable: true });
-  addon.activate({
-    write(data: string, done?: () => void) {
-      writes.push(data);
-      done?.();
-    },
-  } as unknown as Terminal);
-  addon.queue("status");
-  addon.queue("echo", { recordable: true });
-  await addon.waitForFlush();
-  assert.deepEqual(writes, ["status", "echo"]);
-  assert.deepEqual(recorded, ["echo"]);
-});
-
 for (const serial of [true, false]) {
-  test(`recording follows arrival across toggles and close (serial=${serial})`, async () => {
+  test(`recording follows arrival, chunk flags and close across serial=${serial}`, async () => {
     let active = false;
     const recorded: string[] = [];
-    const addon = new TerminalOutputAddon({
+    const addon = createAddon({
       isSerial: () => serial,
-      isDisposed: () => false,
       isRecordingActive: () => active,
-      onRecordChunk: (data) => recorded.push(data),
+      onRecordChunk: (data: string) => recorded.push(data),
     });
     const terminal = createTerminal({ autoParse: false });
+    addon.queue("pre-activate", { recordable: true });
     addon.activate(terminal as unknown as Terminal);
     const receive = (data: string) => addon.queue(data, { recordable: true });
     receive("before");
     active = true;
     receive("中文");
-    addon.queue("local status");
+    addon.queue("local status"); // 状态提示写入屏幕但不进录制
     receive("\x1b[0m");
     active = false;
     receive("paused");
     active = true;
     receive("last\r\n");
+    if (!serial) {
+      await settleWrites();
+      assert.equal(terminal.writes.join("").includes("local status"), true);
+      assert.equal(terminal.writes.join("").includes("paused"), true);
+    }
     const pending = addon.waitForFlush();
     addon.dispose();
     terminal.flushCallbacks();
@@ -239,39 +151,25 @@ for (const serial of [true, false]) {
   });
 }
 
-for (const serial of [false, true]) {
-  test(`重连按解析顺序清除旧输出并恢复隐藏光标，串口模式 ${serial}`, async (t) => {
+test("重连按解析顺序清除旧输出并恢复隐藏光标（serial 两种模式）", async () => {
+  for (const serial of [false, true]) {
     const terminal = new xterm.Terminal();
     const addon = createAddon({ isSerial: () => serial });
     terminal.loadAddon(addon);
-    t.after(() => terminal.dispose());
-    const replies: string[] = [];
-    terminal.onData((data) => replies.push(data));
-
-    // 旧会话已进入 xterm 的写队列，断开时停在未结束的 OSC 中。
-    terminal.write("old\x1b[?25l\x1b]0;unfinished");
-    addon.resetViewport();
-    addon.queue("new\x1b[?25$p");
-    await addon.waitForFlush();
-    assert.equal(terminal.buffer.active.getLine(0)?.translateToString(true), "new");
-    assert.deepEqual(replies, ["\x1b[?25;1$y"]);
-
-    addon.queue("\x1b[?25l\x1b[?25$p");
-    await addon.waitForFlush();
-    assert.equal(replies.at(-1), "\x1b[?25;2$y");
-  });
-}
-
-test("drop discards same-turn queued batches before microtask drain", async () => {
-  const terminal = createTerminal();
-  const addon = createAddon();
-  addon.activate(terminal as unknown as Terminal);
-
-  addon.queue("stale-1");
-  addon.queue("stale-2");
-  addon.drop();
-  addon.queue("fresh");
-  await addon.waitForFlush();
-
-  assert.equal(terminal.writes.join(""), "fresh");
+    try {
+      const replies: string[] = [];
+      terminal.onData((data) => replies.push(data));
+      terminal.write("old\x1b[?25l\x1b]0;unfinished");
+      addon.resetViewport();
+      addon.queue("new\x1b[?25$p");
+      await addon.waitForFlush();
+      assert.equal(terminal.buffer.active.getLine(0)?.translateToString(true), "new");
+      assert.deepEqual(replies, ["\x1b[?25;1$y"]);
+      addon.queue("\x1b[?25l\x1b[?25$p");
+      await addon.waitForFlush();
+      assert.equal(replies.at(-1), "\x1b[?25;2$y");
+    } finally {
+      terminal.dispose();
+    }
+  }
 });

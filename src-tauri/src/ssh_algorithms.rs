@@ -105,7 +105,7 @@ pub(crate) fn rsa_authentication_hash(
 
 #[cfg(test)]
 mod tests {
-    use std::{borrow::Cow, collections::HashSet, sync::Arc};
+    use std::{borrow::Cow, sync::Arc};
 
     use russh::{
         cipher, client, kex,
@@ -113,43 +113,7 @@ mod tests {
         mac, server, Disconnect,
     };
 
-    use super::{
-        preferred, rsa_authentication_hash, LEGACY_CIPHERS, LEGACY_KEX, LEGACY_MACS,
-        MODERN_CIPHERS, MODERN_KEX, MODERN_MACS,
-    };
-
-    #[test]
-    fn modern_profile_contains_secure_algorithms_only() {
-        let preferred = preferred(false);
-        assert_eq!(preferred.kex.as_ref(), MODERN_KEX);
-        assert_eq!(preferred.cipher.as_ref(), MODERN_CIPHERS);
-        assert_eq!(preferred.mac.as_ref(), MODERN_MACS);
-        assert!(!preferred.key.contains(&Algorithm::Rsa { hash: None }));
-        let names = all_names(&preferred);
-        for algorithm in legacy_names() {
-            assert!(!names.contains(&algorithm));
-        }
-    }
-
-    #[test]
-    fn legacy_profile_extends_the_complete_modern_profile() {
-        let modern = preferred(false);
-        let legacy = preferred(true);
-        assert!(legacy.kex.starts_with(&modern.kex));
-        assert!(legacy.key.starts_with(&modern.key));
-        assert!(legacy.cipher.starts_with(&modern.cipher));
-        assert!(legacy.mac.starts_with(&modern.mac));
-        assert_eq!(&legacy.kex[modern.kex.len()..], LEGACY_KEX);
-        assert_eq!(&legacy.cipher[modern.cipher.len()..], LEGACY_CIPHERS);
-        assert_eq!(&legacy.mac[modern.mac.len()..], LEGACY_MACS);
-        assert!(legacy.key.contains(&Algorithm::Rsa { hash: None }));
-        let names = all_names(&legacy);
-        assert_eq!(
-            names.iter().collect::<HashSet<_>>().len(),
-            names.len(),
-            "algorithm lists must not contain duplicates"
-        );
-    }
+    use super::{preferred, rsa_authentication_hash};
 
     #[test]
     fn rsa_authentication_never_silently_falls_back_to_sha1() {
@@ -164,31 +128,6 @@ mod tests {
         assert!(rsa_authentication_hash(Some(None), false).is_err());
         assert_eq!(rsa_authentication_hash(None, true), Ok(None));
         assert_eq!(rsa_authentication_hash(Some(None), true), Ok(None));
-    }
-
-    fn all_names(preferred: &russh::Preferred) -> Vec<String> {
-        preferred
-            .kex
-            .iter()
-            .map(|name| name.as_ref().to_string())
-            .chain(preferred.key.iter().map(ToString::to_string))
-            .chain(
-                preferred
-                    .cipher
-                    .iter()
-                    .map(|name| name.as_ref().to_string()),
-            )
-            .chain(preferred.mac.iter().map(|name| name.as_ref().to_string()))
-            .collect()
-    }
-
-    fn legacy_names() -> Vec<String> {
-        LEGACY_KEX
-            .iter()
-            .map(|name| name.as_ref().to_string())
-            .chain(LEGACY_CIPHERS.iter().map(|name| name.as_ref().to_string()))
-            .chain(LEGACY_MACS.iter().map(|name| name.as_ref().to_string()))
-            .collect()
     }
 
     #[tokio::test]

@@ -1,17 +1,48 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createRenderer, defineComponent, nextTick, ref } from "vue";
+import { nextTick, ref } from "vue";
 import { createPinia } from "pinia";
 import { useWorkspaceSidebar } from "../src/composables/useWorkspaceSidebar.ts";
+import { mountHeadless } from "./helpers/headlessMount.ts";
 import {
   clampWorkspaceSidebarWidth,
   isSidebarOpenForView,
   resolveSidebarToggle,
-  WORKSPACE_SIDEBAR_MAX_WIDTH,
   WORKSPACE_SIDEBAR_MIN_WIDTH,
 } from "../src/utils/workspaceSidebar.ts";
 
-function mountSidebarComposable(options: Parameters<typeof useWorkspaceSidebar>[0]) {
+test("sidebar pure rules and width clamp handle invalid values", () => {
+  assert.deepEqual([120, 300.4, 900, Number.NaN, undefined].map(clampWorkspaceSidebarWidth), [
+    280,
+    300,
+    640,
+    null,
+    null,
+  ]);
+  const openCases: Array<[string | null, boolean, boolean, boolean]> = [
+    ["proxy", true, false, true],
+    ["session", true, false, false],
+    ["session", true, true, true],
+    ["proxy", false, false, false],
+    [null, true, true, false],
+    ["unknown", true, true, false],
+  ];
+  for (const [view, shell, hasSession, expected] of openCases) {
+    assert.equal(isSidebarOpenForView(view, shell, hasSession), expected);
+  }
+  const toggleCases: Array<[string | null, string | null, boolean, string | null]> = [
+    [null, "proxy", false, "proxy"],
+    ["proxy", "proxy", false, null],
+    [null, "session", false, null],
+    [null, "session", true, "session"],
+    ["session", "unknown", true, null],
+  ];
+  for (const [current, target, hasSession, expected] of toggleCases) {
+    assert.equal(resolveSidebarToggle(current, target, hasSession), expected);
+  }
+});
+
+test("sidebar width persists while closed and session-only view closes when session disappears", async () => {
   const frames = new Map<number, () => void>();
   let nextFrameId = 1;
   globalThis.window = {
@@ -20,80 +51,23 @@ function mountSidebarComposable(options: Parameters<typeof useWorkspaceSidebar>[
       frames.set(id, callback);
       return id;
     },
-    cancelAnimationFrame(id: number) {
-      frames.delete(id);
-    },
+    cancelAnimationFrame: (id: number) => void frames.delete(id),
   } as unknown as Window & typeof globalThis;
   const flushFrames = () => {
-    for (const [id, callback] of [...frames]) {
+    for (const [id, cb] of [...frames]) {
       frames.delete(id);
-      callback();
+      cb();
     }
   };
 
-  type MockNode = {
-    parent?: MockNode | null;
-    children?: MockNode[];
-    type?: string;
-    text?: string;
-    comment?: string;
-  };
-  const nodeOps = {
-    createElement: (type: string) => ({ type, children: [] as MockNode[] }),
-    createText: (text: string) => ({ text }),
-    createComment: (text: string) => ({ comment: text }),
-    setText() {},
-    setElementText() {},
-    insert(child: MockNode, parent: MockNode) {
-      parent.children!.push(child);
-      child.parent = parent;
-    },
-    remove() {},
-    patchProp() {},
-    parentNode: (node: MockNode) => node?.parent ?? null,
-    nextSibling: () => null,
-  };
-  const renderer = createRenderer(nodeOps);
-  let sidebar: ReturnType<typeof useWorkspaceSidebar> | undefined;
-  const app = renderer.createApp(
-    defineComponent({
-      setup() {
-        sidebar = useWorkspaceSidebar(options);
-        return () => null;
-      },
-    }),
+  const sessionTabs = ref<Array<{ id: string }>>([{ id: "s1" }]);
+  const { result: sidebar, unmount } = mountHeadless(
+    () => useWorkspaceSidebar({ isShellTab: ref(true), sessionTabs }),
+    (app) => app.use(createPinia()),
   );
-  app.use(createPinia());
-  const root = { children: [] };
-  app.mount(root);
-
-  return {
-    sidebar: sidebar as ReturnType<typeof useWorkspaceSidebar>,
-    flushFrames,
-    unmount() {
-      app.unmount();
-      delete (globalThis as { window?: Window }).window;
-    },
-  };
-}
-
-test("sidebar width clamps to 280..640 px and initial width is the minimum width", async () => {
-  assert.equal(WORKSPACE_SIDEBAR_MIN_WIDTH, 280);
-  assert.equal(WORKSPACE_SIDEBAR_MAX_WIDTH, 640);
-  assert.equal(clampWorkspaceSidebarWidth(120), 280);
-  assert.equal(clampWorkspaceSidebarWidth(300.4), 300);
-  assert.equal(clampWorkspaceSidebarWidth(900), 640);
-  assert.equal(clampWorkspaceSidebarWidth(Number.NaN), null);
-  assert.equal(clampWorkspaceSidebarWidth(undefined), null);
-
-  const isShellTab = ref(true);
-  const sessionTabs = ref([{ id: "s1" }]);
-  const mounted = mountSidebarComposable({ isShellTab, sessionTabs });
-  const { sidebar, flushFrames } = mounted;
   try {
     assert.equal(sidebar.rightSidebarWidth.value, WORKSPACE_SIDEBAR_MIN_WIDTH);
     assert.equal(sidebar.rightSidebarOpen.value, false);
-
     sidebar.toggleRightSidebarView("session");
     await nextTick();
     assert.equal(sidebar.rightSidebarOpen.value, true);
@@ -104,39 +78,15 @@ test("sidebar width clamps to 280..640 px and initial width is the minimum width
 
     sidebar.toggleRightSidebarView("session");
     await nextTick();
-    assert.equal(sidebar.rightSidebarOpen.value, false);
     sidebar.handleWorkspaceSplitLayout([1200, 0]);
     flushFrames();
-    assert.equal(sidebar.rightSidebarWidth.value, 300);
+    assert.deepEqual(
+      [sidebar.rightSidebarOpen.value, sidebar.rightSidebarWidth.value],
+      [false, 300],
+    );
 
-    sidebar.toggleRightSidebarView("session");
+    sessionTabs.value = [];
     await nextTick();
-    assert.equal(sidebar.rightSidebarOpen.value, true);
-    assert.equal(sidebar.rightSidebarWidth.value, 300);
-  } finally {
-    mounted.unmount();
-  }
-});
-
-test("sidebar view rules separate service views from session-only views", async () => {
-  assert.equal(isSidebarOpenForView("proxy", true, false), true);
-  assert.equal(isSidebarOpenForView("session", true, false), false);
-  assert.equal(isSidebarOpenForView("session", true, true), true);
-  assert.equal(isSidebarOpenForView("proxy", false, false), false);
-  assert.equal(isSidebarOpenForView(null, true, true), false);
-  assert.equal(isSidebarOpenForView("unknown", true, true), false);
-
-  assert.equal(resolveSidebarToggle(null, "proxy", false), "proxy");
-  assert.equal(resolveSidebarToggle("proxy", "proxy", false), null);
-  assert.equal(resolveSidebarToggle(null, "session", false), null);
-  assert.equal(resolveSidebarToggle(null, "session", true), "session");
-  assert.equal(resolveSidebarToggle("session", "unknown", true), null);
-
-  const isShellTab = ref(true);
-  const sessionTabs = ref<Array<{ id: string }>>([]);
-  const mounted = mountSidebarComposable({ isShellTab, sessionTabs });
-  try {
-    const { sidebar } = mounted;
     sidebar.toggleRightSidebarView("session");
     assert.equal(sidebar.rightSidebarView.value, null);
     sidebar.toggleRightSidebarView("file-service");
@@ -150,10 +100,10 @@ test("sidebar view rules separate service views from session-only views", async 
     assert.equal(sidebar.rightSidebarView.value, null);
 
     sidebar.toggleRightSidebarView("proxy");
-    assert.equal(sidebar.rightSidebarView.value, "proxy");
     await nextTick();
     assert.equal(sidebar.rightSidebarView.value, "proxy");
   } finally {
-    mounted.unmount();
+    unmount();
+    delete (globalThis as { window?: Window }).window;
   }
 });

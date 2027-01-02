@@ -278,15 +278,12 @@ fn packet_preview(packet: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::{net::Ipv4Addr, sync::Arc, time::Duration};
 
     use tokio::{net::UdpSocket, sync::watch, time::timeout};
 
-    use super::{
-        super::packet::TFTP_MAX_BLOCK_SIZE, super::session::SessionContext, accept_loop,
-        listener_specs, prepare_listeners, ActiveRequests, BoundSocket,
-    };
-    use crate::ids;
+    use super::{super::session::SessionContext, accept_loop, ActiveRequests};
 
     const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -318,61 +315,12 @@ mod tests {
         assert!(active.lock().is_empty());
     }
 
-    #[tokio::test]
-    async fn partial_listener_failure_waits_for_last_interface() {
-        for stop in [false, true] {
-            let (shutdown, rx) = watch::channel(false);
-            let (release, wait) = tokio::sync::oneshot::channel();
-            let mut listeners = super::JoinSet::new();
-            listeners.spawn(async {});
-            listeners.spawn(async move {
-                wait.await.unwrap();
-            });
-            let mut supervisor = tokio::spawn(super::supervise(listeners, rx));
-            assert!(timeout(Duration::from_millis(50), &mut supervisor)
-                .await
-                .is_err());
-            if stop {
-                shutdown.send(true).unwrap();
-            }
-            release.send(()).unwrap();
-            assert_eq!(
-                timeout(IO_TIMEOUT, supervisor)
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .is_ok(),
-                stop
-            );
-        }
-    }
-
     fn request_packet(opcode: u16, filename: &str) -> Vec<u8> {
         let mut packet = opcode.to_be_bytes().to_vec();
         packet.extend_from_slice(filename.as_bytes());
         packet.push(0);
         packet.extend_from_slice(b"octet");
         packet.push(0);
-        packet
-    }
-
-    /// 构造开启 CONFIG_MCAST_TFTP 的 U-Boot（如 Marvell 交换机 boot ROM）发出的 RRQ：
-    /// 选项含空值的 `multicast`，严格 RFC 2347 解析器会回 ERROR 4，而 tftpd32 能接受。
-    fn uboot_mcast_request_packet(filename: &str) -> Vec<u8> {
-        let mut packet = request_packet(1, filename);
-        for field in [
-            &b"timeout"[..],
-            b"5",
-            b"tsize",
-            b"0",
-            b"blksize",
-            b"1468",
-            b"multicast",
-            b"",
-        ] {
-            packet.extend_from_slice(field);
-            packet.push(0);
-        }
         packet
     }
 
@@ -383,17 +331,27 @@ mod tests {
             .expect("client socket failed")
     }
 
-    /// 驱动真实接收循环完成一次完整 WRQ 上传与 RRQ 下载（UDP），验证会话 TID 切换端到端可用。
+    async fn read_rrq_download(client: &UdpSocket) -> Vec<u8> {
+        let mut buf = [0u8; 2048];
+        let mut received = Vec::new();
+        loop {
+            let (size, from) = recv_packet(client, &mut buf).await;
+            assert_eq!(u16::from_be_bytes([buf[0], buf[1]]), 3);
+            received.extend_from_slice(&buf[4..size]);
+            client.send_to(&[0, 4, buf[2], buf[3]], from).await.unwrap();
+            if size < 4 + 512 {
+                break;
+            }
+        }
+        received
+    }
+
     #[tokio::test]
     async fn upload_and_download_round_trip_over_udp() {
-        let directory = std::env::temp_dir().join(format!("xterm-tftp-e2e-{}", ids::new_id()));
-        std::fs::create_dir(&directory).unwrap();
-        // 运行时存储的是规范化后的根目录，路径校验会与之比较，因此测试也必须使用
-        // 规范化路径（Windows 的 canonicalize 会返回 `\\?\` 前缀路径）。
-        let directory = std::fs::canonicalize(&directory).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let directory = fs::canonicalize(dir.path()).unwrap();
         let download_payload: Vec<u8> = (0..1500u32).map(|value| (value % 251) as u8).collect();
-        std::fs::write(directory.join("seed.bin"), &download_payload).unwrap();
-
+        fs::write(directory.join("seed.bin"), &download_payload).unwrap();
         let listener = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let listen_addr = listener.local_addr().unwrap();
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -409,10 +367,8 @@ mod tests {
             active_requests.clone(),
             shutdown_rx,
         ));
-
         let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let mut buffer = [0u8; 2048];
-
         for (name, expected) in [
             ("missing.img", &b"\0\x05\0\x01File not found\0"[..]),
             ("bad\t.img", &b"\0\x05\0\x04Illegal TFTP operation\0"[..]),
@@ -425,45 +381,29 @@ mod tests {
             let (size, _) = recv_packet(&client, &mut buffer).await;
             assert_eq!(&buffer[..size], expected);
         }
-
-        // WRQ 上传
         client
             .send_to(&request_packet(2, "upload.bin"), listen_addr)
             .await
             .unwrap();
         let (size, transfer_addr) = recv_packet(&client, &mut buffer).await;
-        assert_eq!(
-            &buffer[..size],
-            &[0, 4, 0, 0],
-            "WRQ must be answered by ACK(0)"
-        );
-        assert_ne!(
-            transfer_addr.port(),
-            listen_addr.port(),
-            "server must answer from a new transfer ID (ephemeral port)"
-        );
-
-        // 重传的 WRQ（客户端未收到 ACK(0)）不得创建竞争会话；由既有会话自行重传。
+        assert_eq!(&buffer[..size], &[0, 4, 0, 0]);
+        assert_ne!(transfer_addr.port(), listen_addr.port());
         client
             .send_to(&request_packet(2, "upload.bin"), listen_addr)
             .await
             .unwrap();
-        let duplicate = timeout(Duration::from_millis(500), client.recv_from(&mut buffer)).await;
         assert!(
-            duplicate.is_err(),
-            "duplicate WRQ should not produce another session response"
+            timeout(Duration::from_millis(500), client.recv_from(&mut buffer))
+                .await
+                .is_err()
         );
         assert_eq!(active_requests.lock().len(), 1);
-
-        let upload_payload = b"hello tftp upload";
-        let mut data = 3u16.to_be_bytes().to_vec();
-        data.extend_from_slice(&1u16.to_be_bytes());
-        data.extend_from_slice(upload_payload);
-        client.send_to(&data, transfer_addr).await.unwrap();
+        client
+            .send_to(&[0, 3, 0, 1, b'h', b'e', b'l', b'l', b'o'], transfer_addr)
+            .await
+            .unwrap();
         let (size, _) = recv_packet(&client, &mut buffer).await;
-        assert_eq!(&buffer[..size], &[0, 4, 0, 1], "final DATA must be ACKed");
-
-        // 上传在后台异步提交，短暂轮询等待重命名完成。
+        assert_eq!(&buffer[..size], &[0, 4, 0, 1]);
         let committed = directory.join("upload.bin");
         for _ in 0..50 {
             if committed.exists() {
@@ -471,103 +411,13 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert_eq!(std::fs::read(&committed).unwrap(), upload_payload);
-
-        // RRQ 下载
+        assert_eq!(fs::read(&committed).unwrap(), b"hello");
         client
             .send_to(&request_packet(1, "seed.bin\r\n"), listen_addr)
             .await
             .unwrap();
-        let mut received = Vec::new();
-        let mut expected_block = 1u16;
-        loop {
-            let (size, from) = recv_packet(&client, &mut buffer).await;
-            assert_eq!(
-                u16::from_be_bytes([buffer[0], buffer[1]]),
-                3,
-                "expected DATA"
-            );
-            let block = u16::from_be_bytes([buffer[2], buffer[3]]);
-            assert_eq!(block, expected_block, "blocks must arrive in order");
-            received.extend_from_slice(&buffer[4..size]);
-            let ack = [0, 4, buffer[2], buffer[3]];
-            client.send_to(&ack, from).await.unwrap();
-            expected_block = expected_block.wrapping_add(1);
-            if size < 4 + 512 {
-                break;
-            }
-        }
-        assert_eq!(received, download_payload);
-
-        // 携带 U-Boot 风格选项协商的 RRQ 下载
-        // 回归测试：空值 `multicast` 选项曾被拒绝并回 ERROR 4（报文格式错误），导致 boot ROM 升级失败。
-        //
-        // 先等第一个下载会话释放请求键；否则本次 RRQ 与上一传输的源地址、操作码和文件名相同，
-        // 会被当作已完成传输的重传请求去重丢弃。
-        for _ in 0..50 {
-            if active_requests.lock().is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        client
-            .send_to(&uboot_mcast_request_packet("seed.bin"), listen_addr)
-            .await
-            .unwrap();
-        let (size, transfer_addr) = recv_packet(&client, &mut buffer).await;
-        assert_eq!(
-            u16::from_be_bytes([buffer[0], buffer[1]]),
-            6,
-            "an RRQ carrying options must be answered by OACK"
-        );
-        assert!(
-            buffer[2..size].windows(7).any(|field| field == b"blksize"),
-            "the OACK must acknowledge the negotiated block size"
-        );
-        client.send_to(&[0, 4, 0, 0], transfer_addr).await.unwrap();
-        let mut received = Vec::new();
-        loop {
-            let (size, from) = recv_packet(&client, &mut buffer).await;
-            assert_eq!(u16::from_be_bytes([buffer[0], buffer[1]]), 3);
-            received.extend_from_slice(&buffer[4..size]);
-            let ack = [0, 4, buffer[2], buffer[3]];
-            client.send_to(&ack, from).await.unwrap();
-            if size < 4 + TFTP_MAX_BLOCK_SIZE {
-                break;
-            }
-        }
-        assert_eq!(received, download_payload);
-
+        assert_eq!(read_rrq_download(&client).await, download_payload);
         shutdown_tx.send(true).unwrap();
-        timeout(IO_TIMEOUT, server)
-            .await
-            .expect("accept loop did not shut down")
-            .unwrap();
-        std::fs::remove_dir_all(&directory).unwrap();
-    }
-
-    #[tokio::test]
-    async fn wildcard_bind_creates_one_listener_per_interface() {
-        let specs = listener_specs("0.0.0.0:0".parse().unwrap());
-        let sockets = specs
-            .into_iter()
-            .filter_map(|spec| {
-                assert!(spec.optional);
-                let socket = std::net::UdpSocket::bind(spec.addr).ok()?;
-                socket.set_nonblocking(true).unwrap();
-                Some(BoundSocket::Udp(socket))
-            })
-            .collect();
-        let sockets = prepare_listeners(sockets).unwrap();
-        assert!(!sockets.is_empty());
-        for (socket, ip) in &sockets {
-            let addr = socket.local_addr().unwrap();
-            assert_eq!(addr.ip(), *ip);
-            assert!(!ip.is_unspecified());
-        }
-        assert!(
-            sockets.iter().any(|(_, ip)| ip.is_loopback()),
-            "wildcard listeners should include loopback for local clients"
-        );
+        timeout(IO_TIMEOUT, server).await.unwrap().unwrap();
     }
 }

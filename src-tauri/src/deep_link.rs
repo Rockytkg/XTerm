@@ -264,52 +264,37 @@ mod tests {
     use super::{decode, is_supported_deeplink, parse_uri};
 
     #[test]
-    fn unicode_arguments_and_mixed_case_schemes() {
-        assert!(!is_supported_deeplink("a中文路径"));
-        assert!(parse_uri("a中文路径").is_none());
-        assert!(is_supported_deeplink("TeLnEt://主机"));
-        assert_eq!(parse_uri("SsH://用户@主机").unwrap().host, "主机");
-    }
-
-    #[test]
-    fn percent_decoding_reassembles_multibyte_utf8() {
-        // 回归测试：若把每个转义字节各自转成 char，%E4%B8%AD 会变成乱码而非“中”。
-        assert_eq!(decode("%E4%B8%AD").as_deref(), Some("中"));
-        assert_eq!(decode("user%40name").as_deref(), Some("user@name"));
-        assert_eq!(decode("a+b%20").as_deref(), Some("a+b "));
-        assert_eq!(decode("plain").as_deref(), Some("plain"));
-        for bad in ["a%2", "%GG", "%ff"] {
-            assert!(parse_uri(&format!("ssh://user:{bad}@host")).is_none());
-        }
-    }
-
-    #[test]
-    fn parse_uri_decodes_non_ascii_user_and_password() {
+    fn deep_link_parsing_decodes_utf8_case_and_credentials() {
+        assert!([
+            ("%E4%B8%AD", "中"),
+            ("user%40name", "user@name"),
+            ("a+b%20", "a+b ")
+        ]
+        .iter()
+        .all(|&(a, b)| decode(a).as_deref() == Some(b)));
+        assert!(["a%2", "%GG", "%ff"]
+            .iter()
+            .all(|bad| parse_uri(&format!("ssh://user:{bad}@host")).is_none()));
         let parsed = parse_uri("ssh://%E4%B8%AD:%E5%AF%86%E7%A0%81@example.com:2222").unwrap();
-        assert_eq!(parsed.user.as_deref(), Some("中"));
-        assert_eq!(parsed.password.as_deref(), Some("密码"));
-        assert_eq!(parsed.host, "example.com");
-        assert_eq!(parsed.port, 2222);
-    }
-
-    #[test]
-    fn parse_uri_preserves_an_explicit_empty_password() {
-        // ssh://user:@host 表示显式空密码；只有无冒号的 userinfo 才算未提供密码。
-        let parsed = parse_uri("ssh://root:@example.com").unwrap();
-        assert_eq!(parsed.user.as_deref(), Some("root"));
-        assert_eq!(parsed.password.as_deref(), Some(""));
-        let parsed = parse_uri("ssh://root@example.com").unwrap();
-        assert_eq!(parsed.password, None);
-    }
-
-    #[test]
-    fn parse_uri_accepts_uppercase_schemes() {
-        // RFC 3986 §3.1 规定 scheme 不区分大小写，Windows 移交的 URI 保留用户原始大小写。
-        let parsed = parse_uri("SSH://admin@example.com").unwrap();
-        assert_eq!(parsed.host, "example.com");
-        assert_eq!(parsed.port, 22);
-        let parsed = parse_uri("Telnet://10.0.0.1:2323").unwrap();
-        assert_eq!(parsed.host, "10.0.0.1");
-        assert_eq!(parsed.port, 2323);
+        assert_eq!(
+            (
+                parsed.user.as_deref(),
+                parsed.password.as_deref(),
+                parsed.port
+            ),
+            (Some("中"), Some("密码"), 2222)
+        );
+        assert_eq!(
+            parse_uri("ssh://root:@example.com")
+                .unwrap()
+                .password
+                .as_deref(),
+            Some("")
+        );
+        assert_eq!(parse_uri("ssh://root@example.com").unwrap().password, None);
+        assert_eq!(parse_uri("SSH://admin@example.com").unwrap().port, 22);
+        assert_eq!(parse_uri("Telnet://10.0.0.1:2323").unwrap().port, 2323);
+        assert_eq!(parse_uri("SsH://用户@主机").unwrap().host, "主机");
+        assert!(parse_uri("a中文路径").is_none() && !is_supported_deeplink("a中文路径"));
     }
 }

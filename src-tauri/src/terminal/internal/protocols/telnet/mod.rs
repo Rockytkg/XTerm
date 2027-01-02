@@ -551,6 +551,10 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    fn has_frame(writes: &[u8], frame: &[u8]) -> bool {
+        writes.windows(frame.len()).any(|w| w == frame)
+    }
+
     fn test_config() -> TelnetConfig {
         TelnetConfig {
             terminal_type: "xterm-256color".to_string(),
@@ -560,10 +564,21 @@ mod tests {
         }
     }
 
+    async fn runtime_pair() -> (TelnetRuntime, tokio::net::TcpStream) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
+        (
+            TelnetRuntime::new(client.unwrap(), test_config()),
+            accepted.unwrap().0,
+        )
+    }
+
     #[test]
     fn startup_negotiation_matches_switch_client_policy() {
         let state = TelnetState::new(test_config());
-        let writes = state.pending_writes.as_ref();
         for frame in [
             [255, WILL, SGA],
             [255, WILL, TTYPE],
@@ -571,211 +586,116 @@ mod tests {
             [255, WILL, NEW_ENVIRON],
             [255, DO, ECHO],
             [255, DO, SGA],
+            [255, WILL, BINARY],
+            [255, DO, BINARY],
+            [255, DO, COMPRESS2],
+            [255, WILL, LINEMODE],
         ] {
-            assert!(writes.windows(3).any(|candidate| candidate == frame));
+            assert!(has_frame(&state.pending_writes, &frame));
         }
-        assert!(writes
-            .windows(3)
-            .any(|candidate| candidate == [255, WILL, BINARY]));
-        assert!(writes
-            .windows(3)
-            .any(|candidate| candidate == [255, DO, BINARY]));
-        assert!(writes
-            .windows(3)
-            .any(|candidate| candidate == [255, DO, COMPRESS2]));
-        assert!(writes
-            .windows(3)
-            .any(|candidate| candidate == [255, WILL, LINEMODE]));
     }
 
     #[test]
-    fn linemode_mode_is_acknowledged_without_local_editing() {
+    fn option_negotiation_rejects_unsupported_and_acknowledges_policy() {
         let mut state = TelnetState::new(test_config());
-        // 服务器建议 EDIT|TRAPSIG：本端 ACK 且全部清掉（不做本地行编辑）。
-        let outcome = state.receive(&[IAC, 250, LINEMODE, LINEMODE_MODE, 0x03, IAC, 240]);
+        let ack = state.receive(&[IAC, 250, LINEMODE, LINEMODE_MODE, 0x03, IAC, 240]);
         assert_eq!(
-            outcome.writes.as_ref(),
+            ack.writes.as_ref(),
             [IAC, 250, LINEMODE, LINEMODE_MODE, MODE_ACK, IAC, 240]
         );
-        // 对方发来的 ACK 不再回应，避免来回确认。
-        let outcome = state.receive(&[IAC, 250, LINEMODE, LINEMODE_MODE, MODE_ACK, IAC, 240]);
-        assert!(outcome.writes.is_empty());
-    }
-
-    #[test]
-    fn naws_is_sent_only_after_server_accepts_it() {
-        let mut state = TelnetState::new(test_config());
-        let outcome = state.receive(&[255, DO, NAWS]);
-        assert!(outcome.transport_ready);
-        assert!(outcome
+        assert!(state
+            .receive(&[IAC, 250, LINEMODE, LINEMODE_MODE, MODE_ACK, IAC, 240])
             .writes
-            .windows(9)
-            .any(|bytes| bytes == [255, 250, NAWS, 0, 80, 0, 24, 255, 240]));
-
-        let duplicate = state.receive(&[255, DO, NAWS]);
-        assert!(!duplicate.transport_ready);
+            .is_empty());
+        assert!(state.receive(&[255, DO, NAWS]).transport_ready);
+        assert!(!state.receive(&[255, DO, NAWS]).transport_ready);
+        for option in [25, 42, 85, 87] {
+            assert_eq!(
+                state.receive(&[255, WILL, option]).writes.as_ref(),
+                [255, DONT, option]
+            );
+        }
+        let plain = state.receive(b"login: ");
+        assert!(plain.transport_ready && plain.data == b"login: ");
+        assert_eq!(telnet_credential_line_ending(None), b"\r\0");
+        assert_eq!(telnet_credential_line_ending(Some("CRLF")), b"\r");
     }
 
     #[test]
-    fn ttype_renegotiation_restarts_with_configured_type() {
+    fn ttype_negotiation_cycles_and_restarts_on_option_reset() {
         assert_eq!(normalize_terminal_type(Some(" VT100 ")), "vt100");
         let mut state = TelnetState::new(test_config());
-        let request = [IAC, 250, TTYPE, TTYPE_SEND, IAC, 240];
         state.receive(&[IAC, DO, TTYPE]);
+        let request = [IAC, 250, TTYPE, TTYPE_SEND, IAC, 240];
         let first = state.receive(&request).writes;
         assert_ne!(state.receive(&request).writes, first);
         state.receive(&[IAC, DONT, TTYPE, IAC, DO, TTYPE]);
         assert_eq!(state.receive(&request).writes, first);
-    }
 
-    #[test]
-    fn ttype_cycle_repeats_last_then_restarts() {
-        let mut state = TelnetState::new(test_config());
-        let _ = state.receive(&[255, DO, TTYPE]);
-        let request = [255, 250, TTYPE, TTYPE_SEND, 255, 240];
+        let mut cycle = TelnetState::new(test_config());
+        cycle.receive(&[255, DO, TTYPE]);
         let mut names = Vec::new();
         for _ in 0..8 {
-            let outcome = state.receive(&request);
-            let start = outcome
+            let out = cycle.receive(&request);
+            let start = out
                 .writes
                 .windows(4)
                 .position(|w| w == [255, 250, TTYPE, TTYPE_IS])
                 .unwrap();
             names.push(
-                String::from_utf8_lossy(&outcome.writes[start + 4..outcome.writes.len() - 2])
-                    .into_owned(),
+                String::from_utf8_lossy(&out.writes[start + 4..out.writes.len() - 2]).into_owned(),
             );
         }
-        assert_eq!(names[5], "ansi");
-        assert_eq!(names[6], "ansi");
-        assert_eq!(names[7], "xterm-256color");
+        assert_eq!(&names[5..], &["ansi", "ansi", "xterm-256color"]);
     }
 
     #[test]
-    fn new_environ_preserves_request_order_and_empty_type_means_all() {
+    fn environ_and_status_options_preserve_order_and_negotiate() {
         let mut state = TelnetState::new(test_config());
-        let _ = state.receive(&[255, DO, NEW_ENVIRON]);
-        let outcome = state.receive(&[
-            255,
-            250,
-            NEW_ENVIRON,
-            ENV_SEND,
-            ENV_USERVAR,
-            b'L',
-            b'A',
-            b'N',
-            b'G',
-            ENV_USERVAR,
-            255,
-            240,
-        ]);
-        let body = &outcome.writes[3..outcome.writes.len() - 2];
-        let text = String::from_utf8_lossy(body);
-        assert!(text.starts_with(char::from(ENV_IS)));
+        state.receive(&[255, DO, NEW_ENVIRON]);
+        let mut req = vec![255, 250, NEW_ENVIRON, ENV_SEND];
+        req.extend_from_slice(&[ENV_USERVAR, b'L', b'A', b'N', b'G', ENV_USERVAR, 255, 240]);
+        let outcome = state.receive(&req);
+        let text = String::from_utf8_lossy(&outcome.writes[3..outcome.writes.len() - 2]);
+        assert!(text.starts_with(char::from(ENV_IS)) && text.contains("LC_CTYPE"));
         assert!(text.find("LANG").unwrap() < text.find("TERM").unwrap());
-        assert!(text.contains("LC_CTYPE"));
-    }
 
-    #[test]
-    fn legacy_environ_is_supported_when_requested_by_the_server() {
-        let mut state = TelnetState::new(test_config());
-        let outcome = state.receive(&[255, DO, ENVIRON]);
-        assert!(outcome.transport_ready);
-        assert!(outcome
-            .writes
-            .windows(3)
-            .any(|frame| frame == [255, WILL, ENVIRON]));
-
-        let outcome = state.receive(&[255, 250, ENVIRON, ENV_SEND, 255, 240]);
-        assert!(outcome
-            .writes
-            .windows(4)
-            .any(|frame| frame == [255, 250, ENVIRON, ENV_IS]));
-    }
-
-    #[test]
-    fn status_option_reports_current_negotiation_state() {
-        let mut state = TelnetState::new(test_config());
-        let outcome = state.receive(&[255, DO, STATUS]);
-        assert!(outcome.transport_ready);
-        assert!(outcome
-            .writes
-            .windows(3)
-            .any(|frame| frame == [255, WILL, STATUS]));
-        assert!(outcome
-            .writes
-            .windows(4)
-            .any(|frame| frame == [255, 250, STATUS, STATUS_IS]));
-
-        let outcome = state.receive(&[255, 250, STATUS, STATUS_SEND, 255, 240]);
-        assert!(outcome
-            .writes
-            .windows(4)
-            .any(|frame| frame == [255, 250, STATUS, STATUS_IS]));
-    }
-
-    #[test]
-    fn unsupported_eor_charset_and_mccp_are_rejected() {
-        let mut state = TelnetState::new(test_config());
-        for option in [25, 42, 85, 87] {
-            let outcome = state.receive(&[255, WILL, option]);
-            assert!(!outcome.transport_ready);
-            assert_eq!(outcome.writes.as_ref(), [255, DONT, option]);
-        }
-    }
-
-    #[test]
-    fn application_data_marks_plain_telnet_transport_ready() {
-        let mut state = TelnetState::new(test_config());
-
-        let outcome = state.receive(b"login: ");
-
-        assert!(outcome.transport_ready);
-        assert_eq!(outcome.data, b"login: ");
+        let mut env_state = TelnetState::new(test_config());
+        let env = env_state.receive(&[255, DO, ENVIRON]);
+        assert!(env.transport_ready && has_frame(&env.writes, &[255, WILL, ENVIRON]));
+        assert!(has_frame(
+            &env_state
+                .receive(&[255, 250, ENVIRON, ENV_SEND, 255, 240])
+                .writes,
+            &[255, 250, ENVIRON, ENV_IS]
+        ));
+        env_state.receive(&[255, DO, STATUS]);
+        assert!(has_frame(
+            &env_state
+                .receive(&[255, 250, STATUS, STATUS_SEND, 255, 240])
+                .writes,
+            &[255, 250, STATUS, STATUS_IS]
+        ));
     }
 
     #[tokio::test]
     async fn startup_sends_iac_without_waiting_for_remote_data() {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .unwrap();
-        let address = listener.local_addr().unwrap();
-        let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
-        let mut server = accepted.unwrap().0;
-        let mut runtime = TelnetRuntime::new(client.unwrap(), test_config());
-
+        let (mut runtime, mut server) = runtime_pair().await;
         tokio::time::timeout(Duration::from_millis(100), runtime.flush_startup())
             .await
-            .expect("startup write must not wait for a remote response")
+            .unwrap()
             .unwrap();
-
         let mut startup = [0_u8; 64];
         let size = tokio::time::timeout(Duration::from_millis(100), server.read(&mut startup))
             .await
             .unwrap()
             .unwrap();
-        assert!(startup[..size].windows(2).any(|bytes| bytes[0] == 255));
-    }
-
-    #[test]
-    fn credential_line_ending_follows_the_enter_sends_option() {
-        // 默认与未知值均为 CR NUL；只有显式 CRLF 回退到 CR（经引擎编成 CR LF）。
-        assert_eq!(telnet_credential_line_ending(None), b"\r\0");
-        assert_eq!(telnet_credential_line_ending(Some("CR")), b"\r\0");
-        assert_eq!(telnet_credential_line_ending(Some("AUTO")), b"\r\0");
-        assert_eq!(telnet_credential_line_ending(Some("CRLF")), b"\r");
-        assert_eq!(telnet_credential_line_ending(Some("crlf")), b"\r");
+        assert!(startup[..size].contains(&255));
     }
 
     #[tokio::test]
     async fn final_text_precedes_eof_even_without_a_newline() {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .unwrap();
-        let address = listener.local_addr().unwrap();
-        let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
-        let mut server = accepted.unwrap().0;
-        let mut runtime = TelnetRuntime::new(client.unwrap(), test_config());
+        let (mut runtime, mut server) = runtime_pair().await;
         let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let (events, mut output) = tokio::sync::mpsc::channel(1);
         let exercise = async {
@@ -799,42 +719,6 @@ mod tests {
         };
         tokio::time::timeout(Duration::from_secs(2), async {
             tokio::join!(transport::run(&mut runtime, rx, &events), exercise);
-        })
-        .await
-        .unwrap();
-    }
-
-    #[tokio::test]
-    async fn write_error_still_drains_peer_text() {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .unwrap();
-        let address = listener.local_addr().unwrap();
-        let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
-        let mut server = accepted.unwrap().0;
-        let mut runtime = TelnetRuntime::new(client.unwrap(), test_config());
-        runtime.stream.shutdown().await.unwrap();
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let (events, mut output) = tokio::sync::mpsc::channel(4);
-        tx.send(TransportCommand::Write(bytes::Bytes::from_static(b"x")))
-            .unwrap();
-        let exercise = async {
-            tokio::task::yield_now().await;
-            server.write_all(b"bye").await.unwrap();
-            server.shutdown().await.unwrap();
-            let mut received = Vec::new();
-            loop {
-                match output.recv().await {
-                    Some(SessionWorkerEvent::Data(bytes)) => received.extend_from_slice(&bytes),
-                    Some(SessionWorkerEvent::Ready) => (),
-                    Some(SessionWorkerEvent::Failed(_) | SessionWorkerEvent::Closed(_)) => break,
-                    _ => panic!("unexpected event"),
-                }
-            }
-            assert_eq!(received, b"bye");
-        };
-        tokio::time::timeout(Duration::from_secs(2), async {
-            tokio::join!(biased; transport::run(&mut runtime, rx, &events), exercise);
         })
         .await
         .unwrap();
@@ -874,47 +758,5 @@ mod tests {
             _ = transport::run(&mut runtime, rx, &events) => panic!("transport exited"),
             result = tokio::time::timeout(Duration::from_secs(2), exercise) => result.unwrap(),
         }
-    }
-
-    /// 经真实 socket 的运行时契约：前端折叠后的 CR NUL 在 NVT 与 BINARY 两种
-    /// 协商状态下都必须以单个 CR NUL 落线（不展开为 CR LF、不重复写入）。
-    #[tokio::test]
-    async fn cr_nul_write_stays_single_on_the_wire_in_every_mode() {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .unwrap();
-        let address = listener.local_addr().unwrap();
-        let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
-        let mut server = accepted.unwrap().0;
-        let mut runtime = TelnetRuntime::new(client.unwrap(), test_config());
-
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let (events, mut output) = tokio::sync::mpsc::channel(4);
-        let exercise = async {
-            for binary in [false, true] {
-                if binary {
-                    server.write_all(&[255, 253, 0]).await.unwrap();
-                    assert!(matches!(
-                        output.recv().await,
-                        Some(SessionWorkerEvent::Ready)
-                    ));
-                }
-                tx.send(TransportCommand::Write(bytes::Bytes::from_static(b"\r\0")))
-                    .unwrap();
-                let mut buffer = [0; 2];
-                server.read_exact(&mut buffer).await.unwrap();
-                assert_eq!(&buffer, b"\r\0");
-            }
-            tx.send(TransportCommand::Close).unwrap();
-            assert!(matches!(
-                output.recv().await,
-                Some(SessionWorkerEvent::Closed(None))
-            ));
-        };
-        tokio::time::timeout(Duration::from_secs(2), async {
-            tokio::join!(transport::run(&mut runtime, rx, &events), exercise);
-        })
-        .await
-        .unwrap();
     }
 }

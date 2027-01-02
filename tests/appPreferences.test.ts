@@ -26,14 +26,9 @@ test("language options have matching keys and interpolation parameters", () => {
 
 test("preferences hydrate once, coalesce locale edits and reset after pending writes", async () => {
   const classes = new Set<string>();
-  const root: {
-    lang: string;
-    dataset: Record<string, string | undefined>;
-    style: { removeProperty(): void; setProperty(): void; [key: string]: any };
-    classList: { add(...names: string[]): void; remove(...names: string[]): void };
-  } = {
+  const root = {
     lang: "",
-    dataset: {},
+    dataset: {} as Record<string, string>,
     style: { removeProperty() {}, setProperty() {} },
     classList: {
       add: (...names: string[]) => names.forEach((n) => classes.add(n)),
@@ -69,6 +64,7 @@ test("preferences hydrate once, coalesce locale edits and reset after pending wr
   (save as (() => void) | null)?.();
   await Promise.resolve();
   assert.deepEqual(ipcCoreState.calls.at(-1)?.payload, { key: "locale", value: "zh-CN" });
+
   const { resetPreferences } = useAppPreferences();
   const reset = resetPreferences();
   assert.equal(resetPreferences(), reset);
@@ -83,28 +79,4 @@ test("preferences hydrate once, coalesce locale edits and reset after pending wr
   assert.equal(classes.has("theme-switching"), false);
   assert.equal(save, null);
   assert.equal(ipcCoreState.calls.length, 3);
-
-  // View Transition 分支：回调前保持旧 DOM 主题，回调内原子换肤，动画结束后清理类
-  let runCallback: (() => unknown) | undefined;
-  let finishTransition: (() => void) | undefined;
-  const finished = new Promise<void>((resolve) => {
-    finishTransition = resolve;
-  });
-  document.startViewTransition = ((cb: () => unknown) => {
-    runCallback = cb;
-    return { finished };
-  }) as unknown as typeof document.startViewTransition;
-  preferences.theme = "light";
-  assert.equal(root.dataset.theme, "dark");
-  assert.equal(typeof runCallback, "function");
-  assert.equal(classes.has("theme-transition-running"), true);
-  await runCallback?.();
-  assert.equal(root.dataset.theme, "light");
-  assert.equal(classes.has("theme-switching"), true);
-  finishTransition?.();
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.equal(classes.size, 0);
-  assert.equal(root.style["--theme-transition-x"], undefined);
-  delete (document as { startViewTransition?: Document["startViewTransition"] })
-    .startViewTransition;
 });

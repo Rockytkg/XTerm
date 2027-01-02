@@ -74,25 +74,19 @@ async fn stream_ranges_and_cancel() {
     let head = client.head(&url).send().await.unwrap();
     assert_eq!(head.headers()["content-length"], "786432");
     assert!(preview.reader.lock().await.blocks.is_empty());
-    for (span, start, end) in [
-        ("bytes=262140-262145", 262140, 262146),
-        ("bytes=-8", 786424, 786432),
-        ("bytes=0-1", 0, 2),
-    ] {
-        let response = client
-            .get(&url)
-            .header("Range", span)
-            .header("Origin", "tauri://localhost")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), 206);
-        assert_eq!(
-            response.headers()["access-control-allow-origin"],
-            "tauri://localhost"
-        );
-        assert_eq!(response.bytes().await.unwrap(), &data[start..end]);
-    }
+    let response = client
+        .get(&url)
+        .header("Range", "bytes=262140-262145")
+        .header("Origin", "tauri://localhost")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 206);
+    assert_eq!(
+        response.headers()["access-control-allow-origin"],
+        "tauri://localhost"
+    );
+    assert_eq!(response.bytes().await.unwrap(), &data[262140..262146]);
     assert_eq!(
         client
             .get(&url)

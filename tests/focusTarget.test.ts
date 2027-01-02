@@ -10,7 +10,6 @@ import {
 function fakeElement({ tag = "input", type = "text", connected = true, visible = true } = {}) {
   const el: any = {
     tagName: tag.toUpperCase(),
-    nodeName: tag.toUpperCase(),
     type,
     isConnected: connected,
     focused: 0,
@@ -21,12 +20,6 @@ function fakeElement({ tag = "input", type = "text", connected = true, visible =
       if (selector.includes("input") && tag === "input") return el;
       return null;
     },
-    matches(selector: string) {
-      return selector === ":disabled" ? !!el.disabled : false;
-    },
-    querySelectorAll() {
-      return el.children || [];
-    },
     focus() {
       this.focused += 1;
     },
@@ -34,67 +27,47 @@ function fakeElement({ tag = "input", type = "text", connected = true, visible =
   return el;
 }
 
-test("isVisibleFocusTarget rejects detached, hidden, inert and disabled elements", () => {
+test("焦点可见性与文本输入目标判定排除无效元素/非文本输入，autofocus 只挑可见项", () => {
   assert.equal(isVisibleFocusTarget(fakeElement()), true);
-  assert.equal(isVisibleFocusTarget(fakeElement({ connected: false })), false);
-  assert.equal(isVisibleFocusTarget(fakeElement({ visible: false })), false);
-  const inertChild = fakeElement();
-  inertChild.inert = true;
-  assert.equal(isVisibleFocusTarget(inertChild), false);
-  const disabled = fakeElement();
-  disabled.disabled = true;
+  for (const el of [fakeElement({ connected: false }), fakeElement({ visible: false })]) {
+    assert.equal(isVisibleFocusTarget(el), false);
+  }
+  const inert = Object.assign(fakeElement(), { inert: true });
+  const disabled = Object.assign(fakeElement(), { matches: (s: string) => s === ":disabled" });
+  assert.equal(isVisibleFocusTarget(inert), false);
   assert.equal(isVisibleFocusTarget(disabled), false);
-});
-
-test("isTextEntryTarget covers text inputs, contenteditable and editors but not buttons", () => {
-  assert.equal(isTextEntryTarget(fakeElement({ tag: "input", type: "text" })), true);
-  assert.equal(isTextEntryTarget(fakeElement({ tag: "input", type: "password" })), true);
-  assert.equal(isTextEntryTarget(fakeElement({ tag: "input", type: "checkbox" })), false);
-  assert.equal(isTextEntryTarget(fakeElement({ tag: "button" })), false);
-  assert.equal(isTextEntryTarget(fakeElement({ tag: "textarea" })), true);
-  const editable = fakeElement({ tag: "div" });
-  editable.isContentEditable = true;
-  assert.equal(isTextEntryTarget(editable), true);
-});
-
-test("findAutofocusTarget only picks visible data-autofocus elements", () => {
+  for (const [el, expected] of [
+    [fakeElement({ type: "text" }), true],
+    [fakeElement({ type: "password" }), true],
+    [fakeElement({ type: "checkbox" }), false],
+    [fakeElement({ tag: "button" }), false],
+    [fakeElement({ tag: "textarea" }), true],
+  ] as const) {
+    assert.equal(isTextEntryTarget(el), expected);
+  }
   const preferred = fakeElement();
-  const hidden = fakeElement({ visible: false });
-  const container = fakeElement({ tag: "div" });
-  container.querySelectorAll = (sel: string) =>
-    sel === "[data-autofocus]" ? [hidden, preferred] : [];
+  const container = { querySelectorAll: () => [fakeElement({ visible: false }), preferred] };
   assert.equal(findAutofocusTarget(container), preferred);
-  container.querySelectorAll = () => [];
-  assert.equal(findAutofocusTarget(container), null);
+  assert.equal(findAutofocusTarget({ querySelectorAll: () => [] }), null);
 });
 
-test("focusFirstTarget skips invalid candidates and verifies focus actually landed", () => {
+test("focusFirstTarget 跳过无效候选并核对 activeElement 真正落地后才停止", () => {
   const doc = { activeElement: null as unknown };
-  const detached = fakeElement({ connected: false });
-  detached.ownerDocument = doc;
-  const button = fakeElement({ tag: "button" });
-  button.ownerDocument = doc;
-  button.focus = () => {
-    button.focused += 1;
-    doc.activeElement = button;
+  const withDoc = (el: any) => Object.assign(el, { ownerDocument: doc });
+  const landing = (el: any) => {
+    el.focus = () => {
+      el.focused += 1;
+      doc.activeElement = el;
+    };
+    return el;
   };
-  // 模拟目标仍处 inert 或焦点被拒绝：focus() 不报错但 activeElement 未变化。
-  const rejected = fakeElement();
-  rejected.ownerDocument = doc;
-  const later = fakeElement();
-  later.ownerDocument = doc;
-  later.focus = () => {
-    later.focused += 1;
-    doc.activeElement = later;
-  };
-
+  const button = withDoc(landing(fakeElement({ tag: "button" })));
+  const later = withDoc(landing(fakeElement()));
+  const rejected = withDoc(fakeElement()); // focus() 不报错但 activeElement 不变（如仍处 inert）
+  const detached = withDoc(fakeElement({ connected: false }));
   assert.equal(focusFirstTarget([null, () => detached, button, later]), true);
-  assert.equal(button.focused, 1);
-  assert.equal(later.focused, 0);
-
+  assert.deepEqual([button.focused, later.focused], [1, 0]);
   assert.equal(focusFirstTarget([rejected, later]), true);
-  assert.equal(rejected.focused, 1);
-  assert.equal(later.focused, 1);
-
+  assert.deepEqual([rejected.focused, later.focused], [1, 1]);
   assert.equal(focusFirstTarget([rejected, detached, null]), false);
 });

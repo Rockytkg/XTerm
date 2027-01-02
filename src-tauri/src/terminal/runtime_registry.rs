@@ -328,34 +328,20 @@ mod tests {
     }
 
     #[test]
-    fn lifecycle_changes_only_publish_for_live_sessions() {
+    fn lifecycle_and_multi_session_ownership_track_live_sessions() {
         let registry = TerminalRuntimeRegistry::new();
         registry.bind_session_connection("s", "c");
         assert!(registry.update_session_lifecycle("s", SessionLifecycle::Ready));
         assert!(!registry.update_session_lifecycle("s", SessionLifecycle::Ready));
         assert!(registry.update_session_lifecycle("s", SessionLifecycle::Closed));
+        registry.bind_session_connection("s2", "c");
+        assert_eq!(registry.session_ids_for_connection("c"), vec!["s", "s2"]);
+        assert_eq!(
+            registry.unbind_session_connection("s2").as_deref(),
+            Some("c")
+        );
+        assert_eq!(registry.session_ids_for_connection("c"), vec!["s"]);
         registry.unbind_session_connection("s");
         assert!(!registry.update_session_lifecycle("s", SessionLifecycle::Ready));
-    }
-
-    #[test]
-    fn one_connection_can_own_multiple_independent_sessions() {
-        let registry = TerminalRuntimeRegistry::new();
-
-        registry.bind_session_connection("session-1", "connection-1");
-        registry.bind_session_connection("session-2", "connection-1");
-
-        assert_eq!(
-            registry.session_ids_for_connection("connection-1"),
-            vec!["session-1", "session-2"]
-        );
-        assert_eq!(
-            registry.unbind_session_connection("session-2").as_deref(),
-            Some("connection-1")
-        );
-        assert_eq!(
-            registry.session_ids_for_connection("connection-1"),
-            vec!["session-1"]
-        );
     }
 }

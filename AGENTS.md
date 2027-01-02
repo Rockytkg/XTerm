@@ -41,7 +41,7 @@ XTerm 是 Tauri 2 桌面终端工作区：集成 SSH / Telnet / 串口 / VNC / R
 
 - 缩进 2 空格；Prettier 配置：`printWidth: 100`、双引号、分号、`trailingComma: "all"`、`lf`。Rust 用 `rustfmt`。
 - **`.vue` 文件不要跑 `prettier --write`**（项目不对 `.vue` 跑 Prettier；样式经 `stylelint --fix`、脚本经 `oxlint` 检查）。
-- Oxlint（`oxlint.config.ts`，`defineConfig` 类型化配置）：启用 `typescript`/`unicorn`/`oxc`/`vue` 插件与 `correctness` 类别，`no-unused-vars` 的 args/caughtErrors/vars 以 `_` 前缀豁免，`typescript/consistent-type-imports` 强制 `import type`（不启用 `import` 插件避免 `@xterm` 默认导出误报）；原生元素 `title` 禁令由 `tests/uiConventions.test.ts` 校验，图标按钮提供 `aria-label`。
+- Oxlint（`oxlint.config.ts`，`defineConfig` 类型化配置）：启用 `typescript`/`unicorn`/`oxc`/`vue` 插件与 `correctness` 类别，`no-unused-vars` 的 args/caughtErrors/vars 以 `_` 前缀豁免，`typescript/consistent-type-imports` 强制 `import type`（不启用 `import` 插件避免 `@xterm` 默认导出误报）；原生元素不写 `title`（提示统一用 `AppTooltip`），图标按钮提供 `aria-label`。
 - 命名：JS 变量/函数 `camelCase`，Rust `snake_case`，CSS 类名与资源文件 kebab-case，Vue 统一 `<script setup>`。
 - TypeScript 工具链：`typescript` 直接锁定 `7.1.2`（原生编译器 `tsc` 与 `./ast`、`./sync` API），不设 TS6 别名桥接，也不使用 `vue-tsc`/`typescript-eslint`；`.vue` 类型检查由 `tsconfig.json` 顶层官方 `contentMappers`（`@vue/content-mapper`，仅映射 `src/**/*.vue`）配合 `tsc --runExternalCode` 完成，IDE 侧使用 TS7 原生语言服务读取同一 `contentMappers` 配置。
 - TypeScript：开 `strict` 与 `verbatimModuleSyntax`、`erasableSyntaxOnly`；仅类型导入必须 `import type`（Node 类型剥离不在运行期保留普通 import），相对导入写显式 `.ts` 后缀（`.vue` 保留 `.vue`）；禁用 `enum`/`namespace`/构造函数参数属性（用 `as const` 对象+联合类型）；组件 props/emits 优先类型化 `defineProps<T>()`（默认值用 `withDefaults`）与 `defineEmits`，不随意滥用 `any` 或 `@ts-ignore`。

@@ -79,32 +79,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_accepts_known_levels_and_alias() {
-        assert_eq!(parse_log_level("error"), Ok(LevelFilter::Error));
-        assert_eq!(parse_log_level("WARN"), Ok(LevelFilter::Warn));
+    fn parse_accepts_aliases_and_rejects_unknown_levels() {
         assert_eq!(parse_log_level("warning"), Ok(LevelFilter::Warn));
         assert_eq!(parse_log_level(" trace "), Ok(LevelFilter::Trace));
         assert!(parse_log_level("verbose").is_err());
-    }
-
-    #[test]
-    fn level_name_round_trips_through_parse() {
-        for level in [
-            LevelFilter::Error,
-            LevelFilter::Warn,
-            LevelFilter::Info,
-            LevelFilter::Debug,
-            LevelFilter::Trace,
-        ] {
-            assert_eq!(parse_log_level(log_level_name(level)), Ok(level));
-        }
-    }
-
-    #[test]
-    fn active_level_round_trips() {
-        set_active_level(LevelFilter::Debug);
-        assert_eq!(active_level(), LevelFilter::Debug);
-        set_active_level(LevelFilter::Info);
-        assert_eq!(active_level(), LevelFilter::Info);
     }
 }

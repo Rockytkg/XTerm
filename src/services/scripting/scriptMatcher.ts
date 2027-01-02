@@ -9,7 +9,7 @@ interface MatcherNode {
   fail: MatcherNode | null;
 }
 
-export interface LiteralMatcher {
+interface LiteralMatcher {
   root: MatcherNode;
   maxLength: number;
 }

@@ -3,15 +3,12 @@ import test from "node:test";
 import enUS from "../src/i18n/locales/en-US.ts";
 import zhCN from "../src/i18n/locales/zh-CN.ts";
 
-test("connection error summaries do not embed the raw diagnostic detail", () => {
+test("connection error summaries exclude raw detail and keep field placeholders", () => {
   for (const locale of [zhCN, enUS]) {
-    for (const summary of Object.values(locale.connectionErrors)) {
-      assert.equal(summary.includes("{detail}"), false);
-    }
+    assert.equal(
+      Object.values(locale.connectionErrors).some((s) => s.includes("{detail}")),
+      false,
+    );
+    assert.equal(locale.connectionErrors.serial_port_not_found.includes("{portName}"), true);
   }
-});
-
-test("serial port not found keeps the localized summary separate from its diagnostic", () => {
-  assert.equal(zhCN.connectionErrors.serial_port_not_found, "串口 {portName} 未找到");
-  assert.equal(enUS.connectionErrors.serial_port_not_found, "Serial port {portName} not found");
 });

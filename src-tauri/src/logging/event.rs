@@ -93,12 +93,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sanitize_flattens_control_characters() {
+    fn log_values_sanitize_controls_and_escape_quotes() {
         assert_eq!(sanitize_log_value("a\r\nb\tc"), "a  b c");
-    }
-
-    #[test]
-    fn escape_quotes_and_backslashes() {
         assert_eq!(escape_log_value("a\"b\\c"), "a\\\"b\\\\c");
     }
 }

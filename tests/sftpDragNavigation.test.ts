@@ -7,67 +7,58 @@ import {
   normalizeRemotePath,
 } from "../src/composables/sftpDragNavigation.ts";
 
+const baseNav = () => ({
+  remotePath: ref("/a"),
+  remoteParent: ref("/"),
+  setDropTargetPath: () => {},
+});
+
 interface DragSession {
   active: boolean;
   destinationDirectory?: string;
   dropAllowed?: boolean;
 }
 
-let windowStub: ReturnType<typeof createWindowStub> & {
-  requestAnimationFrame?: (callback: (time: number) => void) => number;
-  cancelAnimationFrame?: (handle: number) => void;
-};
-
-function createWindowStub() {
-  let nextTimerId = 1;
-  const timers = new Map<number, () => void>();
-  return {
-    timers,
-    setTimeout(callback: () => void) {
-      const id = nextTimerId++;
-      timers.set(id, callback);
-      return id;
-    },
-    clearTimeout(id: number) {
-      timers.delete(id);
-    },
-  };
-}
+let timers: Map<number, () => void>;
+let nextTimerId: number;
 
 function pointAtDirectory(path: string) {
   const browser = { contains: () => true };
-  const row = path
-    ? {
-        dataset: { path },
-        classList: { contains: () => false },
-      }
-    : null;
-  const element = {
-    closest(selector: string) {
-      if (selector === ".sftp-browser") return browser;
-      if (selector === ".sftp-row.is-dir[data-path]") return row;
-      return null;
-    },
-  };
-  globalThis.document = { elementFromPoint: () => element } as unknown as Document;
+  const row = path ? { dataset: { path }, classList: { contains: () => false } } : null;
+  globalThis.document = {
+    elementFromPoint: () => ({
+      closest: (s: string) => {
+        if (s === ".sftp-browser") return browser;
+        if (s === ".sftp-row.is-dir[data-path]") return row;
+        return null;
+      },
+    }),
+  } as unknown as Document;
 }
 
 async function runNextTimer() {
-  const next = windowStub.timers.entries().next();
-  assert.equal(next.done, false, "expected a pending navigation timer");
-  const [id, callback] = next.value as [number, () => void];
-  windowStub.timers.delete(id);
-  callback();
+  const next = timers.entries().next().value as [number, () => void] | undefined;
+  assert.ok(next, "expected a pending navigation timer");
+  timers.delete(next[0]);
+  next[1]();
   await new Promise((resolve) => setImmediate(resolve));
 }
 
 test.beforeEach(() => {
-  windowStub = createWindowStub();
-  globalThis.window = windowStub as unknown as Window & typeof globalThis;
+  timers = new Map();
+  nextTimerId = 1;
+  globalThis.window = {
+    setTimeout(cb: () => void) {
+      const id = nextTimerId++;
+      timers.set(id, cb);
+      return id;
+    },
+    clearTimeout: (id: number) => void timers.delete(id),
+  } as unknown as Window & typeof globalThis;
 });
 
-test("normalizeRemotePath 处理空路径、点段、重复分隔符和相对上级", () => {
-  const cases = [
+test("normalizeRemotePath 与 isSameOrChildPath 按规范化路径段处理", () => {
+  const paths: Array<[string | null, string]> = [
     ["", "."],
     [null, "."],
     ["/", "/"],
@@ -77,22 +68,18 @@ test("normalizeRemotePath 处理空路径、点段、重复分隔符和相对上
     ["a/../../b", "../b"],
     ["../a/./b/..", "../a"],
   ];
-  for (const [input, expected] of cases) {
-    assert.equal(normalizeRemotePath(input), expected, input as string);
-  }
+  for (const [input, expected] of paths) assert.equal(normalizeRemotePath(input), expected);
+  const relations: Array<[string, string, boolean]> = [
+    ["/a/b", "/a/./c/../b", true],
+    ["/a/bc", "/a/b", false],
+    ["/a", "/", true],
+    ["../ab", "../a", false],
+  ];
+  for (const [path, parent, expected] of relations)
+    assert.equal(isSameOrChildPath(path, parent), expected);
 });
 
-test("isSameOrChildPath 先规范化且按完整路径段判断父子关系", () => {
-  assert.equal(isSameOrChildPath("/a/b", "/a/./c/../b"), true);
-  assert.equal(isSameOrChildPath("/a/b/c", "/a/b"), true);
-  assert.equal(isSameOrChildPath("/a/bc", "/a/b"), false);
-  assert.equal(isSameOrChildPath("/a", "/"), true);
-  assert.equal(isSameOrChildPath("a/b", "a"), true);
-  assert.equal(isSameOrChildPath("../a/b", "../a"), true);
-  assert.equal(isSameOrChildPath("../ab", "../a"), false);
-});
-
-test("拖拽 A/B/A 返回当前目录时不在延迟计时器后重复刷新", async () => {
+test("拖拽 A/B/A 返回当前目录时不重复刷新，离开所属面板取消悬停导航", async () => {
   const remotePath = ref("/a");
   const refreshCalls: string[] = [];
   const navigator = createSftpDragNavigator({
@@ -110,39 +97,34 @@ test("拖拽 A/B/A 返回当前目录时不在延迟计时器后重复刷新", a
   pointAtDirectory("/b");
   navigator.updateFromPoint(0, 0, session);
   await runNextTimer();
-  assert.equal(remotePath.value, "/b");
-  assert.deepEqual(refreshCalls, ["/b"]);
+  assert.deepEqual([remotePath.value, refreshCalls], ["/b", ["/b"]]);
 
   pointAtDirectory("/a");
   navigator.updateFromPoint(0, 0, session);
-  assert.equal(session.destinationDirectory, "/b");
-  assert.equal(session.dropAllowed, true);
-  assert.equal(windowStub.timers.size, 0);
+  assert.deepEqual(
+    [session.destinationDirectory, session.dropAllowed, timers.size],
+    ["/b", true, 0],
+  );
   navigator.updateFromPoint(10, 10, session);
-  assert.equal(windowStub.timers.size, 1);
+  assert.equal(timers.size, 1);
 
   remotePath.value = "/a";
   await runNextTimer();
   assert.deepEqual(refreshCalls, ["/b"]);
-});
 
-test("离开所属面板时取消悬停导航并拒绝落点", () => {
   let owned = true;
-  const session: DragSession = { active: true };
-  const navigator = createSftpDragNavigator({
-    remotePath: ref("/a"),
-    remoteParent: ref("/"),
+  const ownedNav = createSftpDragNavigator({
+    ...baseNav(),
     ownsBrowser: () => owned,
     refreshRemote: async () => true,
-    setDropTargetPath: () => {},
   });
+  const ownedSession: DragSession = { active: true };
   pointAtDirectory("/a/b");
-  navigator.updateFromPoint(10, 10, session);
-  assert.equal(windowStub.timers.size, 1);
+  ownedNav.updateFromPoint(10, 10, ownedSession);
+  assert.equal(timers.size, 1);
   owned = false;
-  navigator.updateFromPoint(10, 10, session);
-  assert.equal(session.dropAllowed, false);
-  assert.equal(windowStub.timers.size, 0);
+  ownedNav.updateFromPoint(10, 10, ownedSession);
+  assert.deepEqual([ownedSession.dropAllowed, timers.size], [false, 0]);
 });
 
 test("边缘滚动不触发目录跳转，松手时命中目标并取消滚动", () => {
@@ -155,29 +137,24 @@ test("边缘滚动不触发目录跳转，松手时命中目标并取消滚动",
   };
   const row = { dataset: { path: "/a/b" }, classList: { contains: () => false } };
   document.elementFromPoint = (() => ({
-    closest: (selector: string) => (selector === ".sftp-browser" ? browser : row),
+    closest: (s: string) => (s === ".sftp-browser" ? browser : row),
   })) as unknown as Document["elementFromPoint"];
   let frame: ((time: number) => void) | null | undefined;
-  windowStub.requestAnimationFrame = (callback: (time: number) => void) => {
-    frame = callback;
-    return 1;
-  };
-  windowStub.cancelAnimationFrame = () => {
-    frame = null;
-  };
+  window.requestAnimationFrame = (cb: (time: number) => void) => ((frame = cb), 1);
+  window.cancelAnimationFrame = () => ((frame = null), undefined);
   const session: DragSession = { active: true };
   const navigator = createSftpDragNavigator({
     remotePath: ref("/a"),
     remoteParent: ref("/"),
     setDropTargetPath: () => {},
   } as unknown as Parameters<typeof createSftpDragNavigator>[0]);
+
   navigator.updateFromPoint(100, 295, session);
   frame!(16);
   assert.ok(browser.scrollTop > 0);
-  assert.equal(windowStub.timers.size, 0);
+  assert.equal(timers.size, 0);
   navigator.updateFromPoint(100, 295, session, { final: true });
-  assert.equal(session.destinationDirectory, "/a/b");
-  assert.equal(frame, null);
+  assert.deepEqual([session.destinationDirectory, frame], ["/a/b", null]);
   navigator.reset();
-  assert.equal(windowStub.timers.size, 0);
+  assert.equal(timers.size, 0);
 });

@@ -10,13 +10,10 @@ import { createTerminalKeyHandler } from "../src/utils/terminal/createTerminalKe
 import type { TerminalKeyHandlerOptions } from "../src/utils/terminal/createTerminalKeyHandler.ts";
 import { BACKSPACE_SENDS } from "../src/utils/terminalSessionOptions.ts";
 
-test("all protocols default to BS backspace", () => {
-  assert.equal(createProtocolDraft("serial").backspaceSends, BACKSPACE_SENDS.BS);
-  assert.equal(createProtocolDraft("telnet").backspaceSends, BACKSPACE_SENDS.BS);
-  assert.equal(createProtocolDraft("ssh").backspaceSends, BACKSPACE_SENDS.BS);
-});
-
-test("profiles omit the BS default and persist explicit DEL", () => {
+test("profiles default to BS backspace and only persist explicit DEL", () => {
+  for (const protocol of ["serial", "telnet", "ssh"]) {
+    assert.equal(createProtocolDraft(protocol).backspaceSends, BACKSPACE_SENDS.BS);
+  }
   const base: BuildConnectionProfileInput = {
     id: "conn-1",
     protocol: "serial",
@@ -33,17 +30,16 @@ test("profiles omit the BS default and persist explicit DEL", () => {
       encoding: "auto",
     },
   };
-  const defaultProfile = buildConnectionProfile({
+  const bs = buildConnectionProfile({
     ...base,
     form: { ...base.form, backspaceSends: BACKSPACE_SENDS.BS },
   });
-  assert.equal(defaultProfile.options.backspaceSends, undefined);
-
-  const delProfile = buildConnectionProfile({
+  assert.equal(bs.options.backspaceSends, undefined);
+  const del = buildConnectionProfile({
     ...base,
     form: { ...base.form, backspaceSends: BACKSPACE_SENDS.DEL },
   });
-  assert.equal(delProfile.options.backspaceSends, BACKSPACE_SENDS.DEL);
+  assert.equal(del.options.backspaceSends, BACKSPACE_SENDS.DEL);
 });
 
 test("xterm 按键入口实时读取退格设置，组合输入和修饰键不发送 BS", (t) => {

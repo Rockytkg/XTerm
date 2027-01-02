@@ -3,9 +3,7 @@ import test from "node:test";
 import { ref, shallowReactive } from "vue";
 import { useSftpVisibleRows } from "../src/composables/useSftpVisibleRows.ts";
 
-function files(count: number) {
-  return Array.from({ length: count }, (_, index) => ({ path: "/file-" + index }));
-}
+const files = (count: number) => Array.from({ length: count }, (_, i) => ({ path: `/file-${i}` }));
 
 test("虚拟列表从 1000 行收缩到 100 行时 clamp 滚动起点且保留可见行", () => {
   const props = shallowReactive({ filteredRemoteFiles: files(1000) });

@@ -9,10 +9,6 @@ export const NAME_CONFLICT_ACTION = {
   SKIP: "skip",
 };
 
-function mapEntriesByName(entries: Array<Record<string, any>>) {
-  return new Map<string, Record<string, any>>((entries || []).map((entry) => [entry.name, entry]));
-}
-
 export function remoteNameFromPath(path: string): string {
   const normalized = normalizeRemotePath(path);
   if (normalized === "/" || normalized === ".") return normalized;
@@ -30,7 +26,7 @@ export async function loadRemoteEntriesByName({
 }): Promise<Map<string, any>> {
   if (!connectionId || !sessionId) return new Map();
   const result = await listRemoteSftp(connectionId, sessionId, path);
-  return mapEntriesByName(result?.entries || []);
+  return new Map((result?.entries || []).map((entry) => [entry.name, entry]));
 }
 
 export async function resolveNameConflict({

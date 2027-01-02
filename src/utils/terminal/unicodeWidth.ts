@@ -4,8 +4,8 @@ import type { IUnicodeVersionProvider, Terminal } from "@xterm/xterm";
 function createUnicode11Provider(): IUnicodeVersionProvider {
   let provider: IUnicodeVersionProvider | null = null;
   const addon = new Unicode11Addon();
-  // 只捕获 addon 公开注册的 provider；此处伪 terminal 仅实现公开 unicode.register 接口，
-  // 让布局与录制复用 xterm 的 Unicode 11 宽度表，无需伪造完整 Terminal 实例。
+  // 伪 terminal 仅实现 unicode.register 以复用 Unicode 11 宽度表；升级 addon 须确认
+  // activate 仍只调用 register，否则模块加载期直接抛错。
   const minimalTerminal = {
     unicode: {
       register(value: IUnicodeVersionProvider) {
@@ -20,10 +20,6 @@ function createUnicode11Provider(): IUnicodeVersionProvider {
 }
 
 const unicode11Provider = createUnicode11Provider();
-
-// 注意：上面的伪 activate 依赖 @xterm/addon-unicode11 的 activate 只调用
-// terminal.unicode.register(...) 这一内部形状；升级该 addon 时必须复核，
-// 否则会在模块加载期直接抛错。
 
 export function getTerminalCodePointWidth(codePoint: number): number {
   return unicode11Provider.wcwidth(codePoint);

@@ -9,9 +9,7 @@ test("drag upload completion waits for cleanup and transfer mode restoration", a
   const filter = new LocalTrzszFilter({
     sendToServer: () => {},
     writeToTerminal: () => {},
-    onTransferModeChange: async (enabled: boolean) => {
-      events.push(`mode:${enabled}`);
-    },
+    onTransferModeChange: (enabled: boolean) => void events.push(`mode:${enabled}`),
   } as unknown as LocalTrzszFilterOptions);
   filter._upload = async () => {
     filter._transfer!.cleanup = async () => {
@@ -19,9 +17,7 @@ test("drag upload completion waits for cleanup and transfer mode restoration", a
       events.push("cleanup");
     };
   };
-  filter._uploadResolve = () => events.push("resolved");
-
+  filter._uploadResolve = () => void events.push("resolved");
   await filter._detectAndHandle("::TRZSZ:TRANSFER:R:1.2.3");
-
   assert.deepEqual(events, ["mode:true", "cleanup", "mode:false", "resolved"]);
 });

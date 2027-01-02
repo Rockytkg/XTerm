@@ -9,10 +9,7 @@ use crate::{
         api::dto::*,
         app::{connection_service, session_service},
         domain::ConnectionError,
-        internal::{
-            core::{wait_serial_port_release, SessionInput},
-            SshRuntimeMetricsRequest,
-        },
+        internal::{core::SessionInput, SshRuntimeMetricsRequest},
     },
 };
 
@@ -66,10 +63,10 @@ pub(crate) async fn terminal_session_close(
         .and_then(|session| session.resources.subscribe_serial_port_release());
     session_service::close(state.inner(), &request.session_id);
     if let Some(port_release) = port_release {
-        if tokio::time::timeout(
-            Duration::from_secs(3),
-            wait_serial_port_release(port_release),
-        )
+        if tokio::time::timeout(Duration::from_secs(3), async move {
+            let mut port_release = port_release;
+            let _ = port_release.wait_for(|released| *released).await;
+        })
         .await
         .is_err()
         {

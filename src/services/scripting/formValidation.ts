@@ -1,7 +1,7 @@
 // 脚本表单校验：必填（required）、内置格式规则（type: url/email/phone/number）
 // 与自定义正则（pattern），供脚本交互弹窗（xterm.form/input）与新建脚本弹窗共用。
 // 返回 { fieldKey: 错误码 }，空对象表示全部通过；错误码对应 scripts.validation.* 文案，
-// 字段可用 message 自定义错误文案覆盖。
+// 自定义文案由弹窗组件读取字段的 message 属性覆盖。
 
 interface ScriptFormField {
   key: string;
@@ -21,13 +21,13 @@ const EMAIL_RE = /^[\w.+-]+@[\w-]+(\.[\w-]+)+$/;
 const PHONE_RE = /^1[3-9]\d{9}$/;
 
 const BUILTIN_RULES: Record<string, BuiltinRule> = Object.freeze({
-  url: { error: "invalidUrl", test: (value: string) => isValidHttpUrl(value) },
+  url: { error: "invalidUrl", test: isValidHttpUrl },
   email: { error: "invalidEmail", test: (value: string) => EMAIL_RE.test(value) },
   phone: { error: "invalidPhone", test: (value: string) => PHONE_RE.test(value) },
   number: { error: "invalidNumber", test: (value: string) => Number.isFinite(Number(value)) },
 });
 
-export function isValidHttpUrl(value: unknown): boolean {
+function isValidHttpUrl(value: string): boolean {
   try {
     const url = new URL(String(value).trim());
     return url.protocol === "http:" || url.protocol === "https:";
@@ -62,7 +62,7 @@ export function validateScriptFields(
   for (const field of Array.isArray(fields) ? fields : []) {
     if (!field?.key) continue;
     const value = values?.[field.key];
-    if (["switch", "checkbox"].includes(field.type ?? "")) continue;
+    if (field.type === "switch" || field.type === "checkbox") continue;
 
     if (isEmptyValue(value)) {
       if (field.required) errors[field.key] = "required";

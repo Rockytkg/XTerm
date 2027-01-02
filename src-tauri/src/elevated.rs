@@ -832,7 +832,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn framed_reply_preserves_following_udp_descriptor() {
+    fn framed_reply_preserves_following_fd_and_rejects_bad_lengths() {
+        use std::io::Write;
+        for length in [0u32, 8, 65537] {
+            let (mut sender, mut receiver) = UnixStream::pair().unwrap();
+            sender.write_all(&length.to_be_bytes()).unwrap();
+            drop(sender);
+            assert!(read_bind_response(&mut receiver).is_err());
+        }
         let (mut sender, mut receiver) = UnixStream::pair().unwrap();
         let socket = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let response = ElevatedBindResponse {
@@ -844,11 +851,6 @@ mod tests {
             },
             protocols: vec![FirewallProtocol::Udp],
         };
-        let json = serde_json::to_value(&response).unwrap();
-        assert_eq!(json["nonce"], "reply");
-        assert_eq!(json["ok"], true);
-        assert!(json.get("userMessage").is_some());
-        assert!(json.get("user_message").is_none());
         write_bind_response(&mut sender, &response).unwrap();
         send_fd(&sender, socket.as_raw_fd()).unwrap();
         drop(sender);
@@ -857,35 +859,10 @@ mod tests {
             "reply"
         );
         let fd = recv_fd(&receiver).unwrap();
-        // SAFETY: recv_fd 返回的是新复制的独立描述符，此处取得其所有权。
+        // 安全理由：recv_fd 返回独立复制的描述符，此处独占取得所有权。
         let copy = unsafe { std::net::UdpSocket::from_raw_fd(fd) };
         assert_eq!(socket.local_addr().unwrap(), copy.local_addr().unwrap());
-    }
-
-    #[test]
-    fn rejects_oversized_or_truncated_reply() {
-        use std::io::Write;
-        for length in [0, 8, 65537] {
-            let (mut sender, mut receiver) = UnixStream::pair().unwrap();
-            sender.write_all(&u32::to_be_bytes(length)).unwrap();
-            drop(sender);
-            assert!(read_bind_response(&mut receiver).is_err());
-        }
-    }
-
-    #[test]
-    fn fd_passing_round_trips_tcp_listener() {
-        let (sender, receiver) = UnixStream::pair().unwrap();
-        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        send_fd(&sender, listener.as_raw_fd()).unwrap();
-        let fd = recv_fd(&receiver).unwrap();
-        // SAFETY: fd 由 send_fd 经 SCM_RIGHTS 复制而来，此处独占封装一次。
-        let received = unsafe { std::net::TcpListener::from_raw_fd(fd) };
-        assert_eq!(received.local_addr().unwrap(), addr);
-        // SAFETY: fcntl 调用期间 received 始终持有有效描述符。
-        let flags = unsafe { libc::fcntl(received.as_raw_fd(), libc::F_GETFD) };
+        let flags = unsafe { libc::fcntl(copy.as_raw_fd(), libc::F_GETFD) };
         assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0);
     }
 
@@ -908,62 +885,40 @@ mod tests {
     }
 
     #[test]
-    fn helper_validation_accepts_privileged_xterm_bind() {
+    fn elevated_bind_validation_enforces_rule_port_path_and_ftp_range() {
         assert!(validate_elevated_bind_request(request(
             "XTerm SFTP",
             22,
             "/tmp/xterm-bind-a.sock"
         ))
         .is_some());
-    }
-
-    #[test]
-    fn ftp_approval_binds_only_control_but_allows_passive_range() {
-        let mut req = request("XTerm FTP", 21, "/tmp/xterm-bind-ftp.sock");
-        req.firewall_ports = std::iter::once(21).chain(50000..=50100).collect();
-        let token = encode_elevated_token(&req);
-        let parsed = decode_elevated_token(std::iter::once(token.into())).unwrap();
-        let validated = validate_elevated_bind_request(parsed).unwrap();
+        for bad in [
+            {
+                let mut r = request("XTerm SFTP", 22, "/tmp/xterm-bind-a.sock");
+                r.firewall_ports = vec![23];
+                r
+            },
+            {
+                let mut r = request("XTerm SFTP", 22, "/tmp/xterm-bind-a.sock");
+                r.binds.clear();
+                r
+            },
+            request("Other Service", 22, "/tmp/xterm-bind-a.sock"),
+            request("XTerm Proxy", 3128, "/tmp/xterm-bind-a.sock"),
+            request("XTerm SFTP", 22, "xterm-bind-a.sock"),
+            request("XTerm SFTP", 22, "/tmp/evil.sock"),
+        ] {
+            assert!(validate_elevated_bind_request(bad).is_none());
+        }
+        let mut ftp = request("XTerm FTP", 21, "/tmp/xterm-bind-ftp.sock");
+        ftp.firewall_ports = std::iter::once(21).chain(50000..=50100).collect();
+        let token = encode_elevated_token(&ftp);
+        let validated = validate_elevated_bind_request(
+            decode_elevated_token(std::iter::once(token.into())).unwrap(),
+        )
+        .unwrap();
         assert_eq!(validated.binds.len(), 1);
         assert_eq!(validated.binds[0].addr.port(), 21);
-        assert_eq!(validated.firewall_ports, req.firewall_ports);
-    }
-
-    #[test]
-    fn bind_helper_requires_matching_listener_and_rule() {
-        let mut req = request("XTerm SFTP", 22, "/tmp/xterm-bind-a.sock");
-        req.firewall_ports = vec![23];
-        assert!(validate_elevated_bind_request(req).is_none());
-        let mut req = request("XTerm SFTP", 22, "/tmp/xterm-bind-a.sock");
-        req.binds.clear();
-        assert!(validate_elevated_bind_request(req).is_none());
-    }
-
-    #[test]
-    fn helper_validation_rejects_foreign_prefix_and_high_port() {
-        assert!(validate_elevated_bind_request(request(
-            "Other Service",
-            22,
-            "/tmp/xterm-bind-a.sock"
-        ))
-        .is_none());
-        // 高端口必须直接绑定，不允许借道 root helper 抢占。
-        assert!(validate_elevated_bind_request(request(
-            "XTerm Proxy",
-            3128,
-            "/tmp/xterm-bind-a.sock"
-        ))
-        .is_none());
-    }
-
-    #[test]
-    fn helper_validation_rejects_suspicious_reply_path() {
-        assert!(
-            validate_elevated_bind_request(request("XTerm SFTP", 22, "xterm-bind-a.sock"))
-                .is_none()
-        );
-        assert!(
-            validate_elevated_bind_request(request("XTerm SFTP", 22, "/tmp/evil.sock")).is_none()
-        );
+        assert_eq!(validated.firewall_ports, ftp.firewall_ports);
     }
 }

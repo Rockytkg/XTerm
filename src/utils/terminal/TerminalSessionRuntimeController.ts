@@ -73,7 +73,6 @@ export interface TerminalSessionRuntimeOptions {
 
 export const TERMINAL_SESSION_RUNTIME_EVENTS = Object.freeze({
   SESSION_DATA: "session:data",
-  CHANNEL_CHANGED: "channel:changed",
 });
 
 const CONNECTION_PHASE = Object.freeze({
@@ -81,14 +80,13 @@ const CONNECTION_PHASE = Object.freeze({
   SERIAL_BAUD_DETECTION: "serialBaudDetection",
 });
 
-const TERMINAL_STATUS = Object.freeze({
-  CLOSED: "closed",
-  CONNECTED: "connected",
-  CONNECTING: "connecting",
-  FAILED: "failed",
-  HOST_KEY_CONFIRMATION: "hostKeyConfirmation",
-  SECURE_SESSION: "secureSession",
-});
+const WRITTEN_CONNECTION_STATUS: Record<string, string> = {
+  connecting: "connecting",
+  connected: "connected",
+  authenticating: "secureSession",
+  failed: "failed",
+  closed: "closed",
+};
 
 const MAX_PENDING_INPUTS = 256;
 
@@ -152,24 +150,12 @@ export class TerminalSessionRuntimeController {
     return this.bus.on(type, handler);
   }
 
-  emit(type: string, payload?: unknown): number {
-    return this.bus.emit(type, payload);
-  }
-
   currentContext() {
     return this.getContext?.() ?? {};
   }
 
   currentChannel() {
     return this.channel;
-  }
-
-  currentChannelId() {
-    return this.channel?.channelId ?? null;
-  }
-
-  hasActiveChannel() {
-    return !!this.channel;
   }
 
   canSyncBackend() {
@@ -188,7 +174,7 @@ export class TerminalSessionRuntimeController {
     const context = this.currentContext();
     return {
       sessionId: context.sessionId || "",
-      sessionChannelId: this.currentChannelId(),
+      sessionChannelId: this.channel?.channelId ?? null,
       closingSessionId: this.closingChannel.sessionId,
       closingSessionChannelId: this.closingChannel.channelId,
       terminalOutputCursor,
@@ -337,21 +323,12 @@ export class TerminalSessionRuntimeController {
   }
 
   applyConnectionStatus(status: string, phase: string | null = null) {
-    if (phase === CONNECTION_PHASE.HOST_KEY_CHALLENGE) {
-      this.writeStatus?.(TERMINAL_STATUS.HOST_KEY_CONFIRMATION);
-    } else if (status === "connecting") {
-      this.writeStatus?.(TERMINAL_STATUS.CONNECTING);
-    } else if (status === "authenticating") {
-      this.writeStatus?.(TERMINAL_STATUS.SECURE_SESSION);
-    } else if (status === "connected") {
-      this.writeStatus?.(TERMINAL_STATUS.CONNECTED);
-    } else if (status === "failed") {
-      this.writeStatus?.(TERMINAL_STATUS.FAILED);
-    } else if (status === "closed") {
-      this.writeStatus?.(TERMINAL_STATUS.CLOSED);
-    } else if (status === "disconnecting" || status === "idle") {
-      this.releaseStatus?.();
-    }
+    const mapped =
+      phase === CONNECTION_PHASE.HOST_KEY_CHALLENGE
+        ? "hostKeyConfirmation"
+        : WRITTEN_CONNECTION_STATUS[status];
+    if (mapped) this.writeStatus?.(mapped);
+    else if (status === "disconnecting" || status === "idle") this.releaseStatus?.();
   }
 
   flushPendingInputs() {
@@ -440,7 +417,7 @@ export class TerminalSessionRuntimeController {
     return detached;
   }
 
-  canActivate(context: TerminalSessionRuntimeContext = this.currentContext()) {
+  canActivate(context: TerminalSessionRuntimeContext) {
     return (
       !this.suspended &&
       !!context.terminalReady &&
@@ -448,10 +425,6 @@ export class TerminalSessionRuntimeController {
       context.connectionStatus === "connected" &&
       !context.disposed
     );
-  }
-
-  isSuspended() {
-    return this.suspended;
   }
 
   suspendForBackground() {
@@ -470,7 +443,7 @@ export class TerminalSessionRuntimeController {
     let outputLease: { sessionId?: string | null; channelId?: number | null } | null = null;
     const deliver = (payload: any) => {
       if (activationKey === this.activationKey && leaseOwnsPayload(outputLease, payload)) {
-        this.emit(TERMINAL_SESSION_RUNTIME_EVENTS.SESSION_DATA, payload);
+        this.bus.emit(TERMINAL_SESSION_RUNTIME_EVENTS.SESSION_DATA, payload);
       }
     };
     try {
@@ -502,7 +475,6 @@ export class TerminalSessionRuntimeController {
       };
       this.setActiveSessionChannel?.(this.channel, true);
       this.closingChannel = { sessionId: "", channelId: null };
-      this.emit(TERMINAL_SESSION_RUNTIME_EVENTS.CHANNEL_CHANGED, this.channel);
       outputLease = lease;
       for (const payload of pendingOutputPayloads ?? []) deliver(payload);
       pendingOutputPayloads = null;
@@ -575,10 +547,5 @@ export class TerminalSessionRuntimeController {
         (entry) => entry.sessionId !== resolvedSessionId,
       );
     }
-    this.emit(TERMINAL_SESSION_RUNTIME_EVENTS.CHANNEL_CHANGED, null);
   }
-}
-
-export function createTerminalSessionRuntimeController(options: TerminalSessionRuntimeOptions) {
-  return new TerminalSessionRuntimeController(options);
 }

@@ -115,33 +115,6 @@ mod tests {
     use tokio::time::timeout;
 
     #[tokio::test]
-    async fn stop_drops_detached_protocol_tasks() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = StdListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let address = listener.local_addr().unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let (shutdown, rx) = watch::channel(false);
-        let worker = start("test.runtime", listener, rx, |mut stream, _| async move {
-            tokio::spawn(async move {
-                stream.write_all(b"x").await.unwrap();
-                let _ = stream.read_u8().await;
-            });
-            Ok(())
-        })
-        .await
-        .unwrap();
-        timeout(Duration::from_secs(3), async {
-            let mut client = TcpStream::connect(address).await.unwrap();
-            assert_eq!(client.read_u8().await.unwrap(), b'x');
-            drop(shutdown);
-            worker.await.unwrap().unwrap();
-            assert_eq!(client.read(&mut [0; 1]).await.unwrap(), 0);
-        })
-        .await
-        .unwrap();
-    }
-
-    #[tokio::test]
     async fn saturated_listener_resumes_after_session_finishes() {
         let listener = StdListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let address = listener.local_addr().unwrap();

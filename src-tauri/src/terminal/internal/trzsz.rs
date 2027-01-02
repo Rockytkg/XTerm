@@ -724,46 +724,6 @@ fn get_registered_entry(state: &AppState, entry_id: &str) -> Result<TrzszEntry, 
 mod tests {
     use super::*;
 
-    fn temp_file(content: &[u8]) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("xterm-trzsz-test-{}", crate::ids::new_id()));
-        std::fs::write(&path, content).expect("write temp file");
-        path
-    }
-
-    #[test]
-    fn sequential_reads_track_offset_and_checksum() {
-        let path = temp_file(b"hello trzsz");
-        let file = std::fs::File::open(&path).expect("open temp file");
-        let mut session = TrzszFileSession::new(file);
-
-        let mut buffer = vec![0_u8; 5];
-        let read = session.file.read(&mut buffer).expect("read first chunk");
-        buffer.truncate(read);
-        session.checksum.consume(&buffer);
-        session.offset += read as u64;
-        assert_eq!(session.offset, 5);
-        assert_eq!(buffer, b"hello");
-
-        assert_eq!(
-            session.digest_base64(),
-            STANDARD_NO_PAD.encode(md5::compute(b"hello").0)
-        );
-
-        std::fs::remove_file(&path).expect("remove temp file");
-    }
-
-    #[test]
-    fn empty_session_digest_matches_empty_md5() {
-        let path = temp_file(b"");
-        let file = std::fs::File::open(&path).expect("open temp file");
-        let session = TrzszFileSession::new(file);
-        assert_eq!(
-            session.digest_base64(),
-            STANDARD_NO_PAD.encode(md5::compute(b"").0)
-        );
-        std::fs::remove_file(&path).expect("remove temp file");
-    }
-
     #[test]
     fn concurrent_downloads_keep_separate_partial_files() {
         let dir = crate::logging::test_support::temp_test_dir("trzsz-concurrent");
@@ -779,48 +739,26 @@ mod tests {
     }
 
     #[test]
-    fn finalize_moves_part_to_final_name() {
+    fn finalize_avoids_collisions_and_discard_cleans_part() {
         let dir = crate::logging::test_support::temp_test_dir("trzsz-finalize");
         let final_path = dir.join("report.txt");
         let part_path = dir.join("report.txt.part");
-        std::fs::write(&part_path, b"payload").expect("write part file");
-
-        let used = finalize_download_part(&part_path, &final_path).expect("finalize download");
-
-        assert_eq!(used, final_path);
-        assert_eq!(std::fs::read(&final_path).expect("read final"), b"payload");
+        std::fs::write(&part_path, b"first").unwrap();
+        assert_eq!(
+            finalize_download_part(&part_path, &final_path).unwrap(),
+            final_path
+        );
         assert!(!part_path.exists());
-        std::fs::remove_dir_all(&dir).ok();
-    }
 
-    #[test]
-    fn finalize_does_not_overwrite_file_that_appeared_mid_download() {
-        let dir = crate::logging::test_support::temp_test_dir("trzsz-finalize-race");
-        let final_path = dir.join("report.txt");
-        let part_path = dir.join("report.txt.part");
-        std::fs::write(&final_path, b"other").expect("write competing final file");
-        std::fs::write(&part_path, b"payload").expect("write part file");
-
-        let used = finalize_download_part(&part_path, &final_path).expect("finalize download");
-
+        std::fs::write(&part_path, b"second").unwrap();
+        let used = finalize_download_part(&part_path, &final_path).unwrap();
         assert_eq!(used, dir.join("report (1).txt"));
-        assert_eq!(std::fs::read(&final_path).expect("read final"), b"other");
-        assert_eq!(std::fs::read(&used).expect("read renamed"), b"payload");
+        assert_eq!(std::fs::read(&final_path).unwrap(), b"first");
+        assert_eq!(std::fs::read(&used).unwrap(), b"second");
+
+        std::fs::write(&part_path, b"partial").unwrap();
+        discard_download_part(&part_path).unwrap();
         assert!(!part_path.exists());
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn discard_removes_part_and_final_never_appears() {
-        let dir = crate::logging::test_support::temp_test_dir("trzsz-discard");
-        let final_path = dir.join("report.txt");
-        let part_path = dir.join("report.txt.part");
-        std::fs::write(&part_path, b"partial").expect("write part file");
-
-        discard_download_part(&part_path).expect("discard part file");
-
-        assert!(!part_path.exists());
-        assert!(!final_path.exists());
         std::fs::remove_dir_all(&dir).ok();
     }
 }

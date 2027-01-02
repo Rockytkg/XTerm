@@ -195,21 +195,40 @@ mod tests {
     use super::{encode_frame, ClientMessage, ServerMessage};
 
     #[test]
-    fn disconnect_preserves_utf8_at_length_limit() {
+    fn disconnect_truncates_to_u16_without_splitting_utf8() {
         let prefix = "a".repeat(65534);
         let encoded = ServerMessage::Disconnect(format!("{prefix}断开")).encode();
         assert_eq!(&encoded[..3], &[5, 254, 255]);
         assert_eq!(&encoded[3..], prefix.as_bytes());
+
+        let bytes = ServerMessage::Disconnect("x".repeat(usize::from(u16::MAX) + 10)).encode();
+        assert_eq!(u16::from_le_bytes([bytes[1], bytes[2]]), u16::MAX);
+        assert_eq!(bytes.len(), 3 + usize::from(u16::MAX));
     }
 
     #[test]
-    fn hello_roundtrip_layout() {
-        let bytes = ServerMessage::Hello {
+    fn server_message_encodings_have_exact_wire_layout() {
+        let hello = ServerMessage::Hello {
             width: 1920,
             height: 1080,
-        }
-        .encode();
-        assert_eq!(bytes, [0x01, 0x80, 0x07, 0x38, 0x04]);
+        };
+        assert_eq!(hello.encode(), [0x01, 0x80, 0x07, 0x38, 0x04]);
+        let resize = ServerMessage::Resize {
+            width: 800,
+            height: 600,
+        };
+        assert_eq!(resize.encode(), [0x03, 0x20, 0x03, 0x58, 0x02]);
+        assert_eq!(ServerMessage::ClipboardStalled(true).encode(), [0x06, 1]);
+        assert_eq!(
+            ServerMessage::Disconnect("bye".into()).encode(),
+            [5, 3, 0, b'b', b'y', b'e']
+        );
+        let text = ServerMessage::ClipboardText("héllo".into()).encode();
+        assert_eq!(
+            (text[0], u32::from_le_bytes(text[1..5].try_into().unwrap())),
+            (4, 6)
+        );
+        assert_eq!(&text[5..], "héllo".as_bytes());
     }
 
     #[test]
@@ -226,73 +245,39 @@ mod tests {
     }
 
     #[test]
-    fn resize_and_clipboard_layout() {
-        assert_eq!(ServerMessage::ClipboardStalled(true).encode(), [0x06, 1]);
-        assert_eq!(ServerMessage::ClipboardStalled(false).encode(), [0x06, 0]);
-        let bytes = ServerMessage::Resize {
-            width: 800,
-            height: 600,
-        }
-        .encode();
-        assert_eq!(bytes, [0x03, 0x20, 0x03, 0x58, 0x02]);
-
-        let bytes = ServerMessage::ClipboardText("héllo".to_string()).encode();
-        assert_eq!(bytes[0], 0x04);
-        assert_eq!(u32::from_le_bytes(bytes[1..5].try_into().unwrap()), 6);
-        assert_eq!(&bytes[5..], "héllo".as_bytes());
-
-        let bytes = ServerMessage::Disconnect("bye".to_string()).encode();
-        assert_eq!(bytes, [0x05, 0x03, 0x00, b'b', b'y', b'e']);
-    }
-
-    #[test]
-    fn disconnect_reason_is_truncated_to_u16() {
-        let reason = "x".repeat(usize::from(u16::MAX) + 10);
-        let bytes = ServerMessage::Disconnect(reason).encode();
-        assert_eq!(u16::from_le_bytes([bytes[1], bytes[2]]), u16::MAX);
-        assert_eq!(bytes.len(), 3 + usize::from(u16::MAX));
-    }
-
-    #[test]
-    fn client_messages_decode() {
-        assert_eq!(
-            ClientMessage::decode(&[0x01, 0x05, 0x00, 0x0a, 0x00]),
-            Ok(ClientMessage::PointerMove { x: 5, y: 10 })
-        );
-        assert_eq!(
-            ClientMessage::decode(&[0x02, 0x01, 0x01]),
-            Ok(ClientMessage::PointerButton {
-                button: 1,
-                pressed: true
-            })
-        );
-        assert_eq!(
-            ClientMessage::decode(&[0x03, 0x78, 0xff]),
-            Ok(ClientMessage::Wheel { delta: -136 })
-        );
-        assert_eq!(
-            ClientMessage::decode(&[0x04, 0x1c, 0x00, 0x01, 0x00]),
-            Ok(ClientMessage::Key {
-                scancode: 0x1c,
-                pressed: true,
-                extended: false
-            })
-        );
-        assert_eq!(
-            ClientMessage::decode(&[0x05, 0x00, 0x04, 0x00, 0x03]),
-            Ok(ClientMessage::ResizeRequest {
-                width: 1024,
-                height: 768
-            })
-        );
-        let text = "clipboard";
-        let mut msg = vec![0x06];
-        msg.extend_from_slice(&(text.len() as u32).to_le_bytes());
-        msg.extend_from_slice(text.as_bytes());
-        assert_eq!(
-            ClientMessage::decode(&msg),
-            Ok(ClientMessage::ClipboardText(text.to_string()))
-        );
+    fn client_messages_decode_known_frames() {
+        use ClientMessage as M;
+        let key = |scancode| M::Key {
+            scancode,
+            pressed: true,
+            extended: false,
+        };
+        let cases: &[(&[u8], ClientMessage)] = &[
+            (&[0x01, 5, 0, 10, 0], M::PointerMove { x: 5, y: 10 }),
+            (
+                &[0x02, 1, 1],
+                M::PointerButton {
+                    button: 1,
+                    pressed: true,
+                },
+            ),
+            (&[0x03, 0x78, 0xff], M::Wheel { delta: -136 }),
+            (&[0x04, 0x1c, 0, 1, 0], key(0x1c)),
+            (
+                &[0x05, 0, 4, 0, 3],
+                M::ResizeRequest {
+                    width: 1024,
+                    height: 768,
+                },
+            ),
+            (
+                &[0x06, 2, 0, 0, 0, b'o', b'k'],
+                M::ClipboardText("ok".into()),
+            ),
+        ];
+        assert!(cases
+            .iter()
+            .all(|(bytes, expected)| ClientMessage::decode(bytes).unwrap() == *expected));
     }
 
     #[test]

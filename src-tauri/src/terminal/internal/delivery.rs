@@ -609,54 +609,75 @@ fn next_char_boundary(text: &str, mut index: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::{
-        next_char_boundary, plan_output_batch, previous_char_boundary, should_flush_live_output,
-        OutputBatch, SessionDeliveryState, REPLAY_CACHE_MAX_BYTES,
+        next_char_boundary, plan_output_batch, previous_char_boundary, OutputBatch,
+        SessionDeliveryState, REPLAY_CACHE_MAX_BYTES,
     };
-    use base64::engine::general_purpose::STANDARD_NO_PAD;
-    use base64::Engine as _;
+    use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine as _};
 
     fn delivery() -> SessionDeliveryState {
-        SessionDeliveryState::new("connection".to_string(), false)
+        SessionDeliveryState::new("connection".into(), false)
     }
 
     fn raw_delivery() -> SessionDeliveryState {
-        let mut delivery = SessionDeliveryState::new("connection".to_string(), true);
-        delivery.active_channel_id = Some(7);
-        delivery.raw_output_enabled = true;
-        delivery
+        let mut state = SessionDeliveryState::new("connection".into(), true);
+        state.raw_output_enabled = true;
+        state.active_channel_id = Some(7);
+        state
+    }
+
+    fn text_batch(state: &mut SessionDeliveryState, max: usize) -> (String, usize, usize) {
+        match plan_output_batch(state, 7, max) {
+            Some(OutputBatch::Text {
+                data,
+                start_offset,
+                end_offset,
+            }) => (data, start_offset, end_offset),
+            _ => panic!("expected text batch"),
+        }
+    }
+
+    fn raw_batch(state: &mut SessionDeliveryState, max: usize) -> (Vec<u8>, String, usize, usize) {
+        match plan_output_batch(state, 7, max) {
+            Some(OutputBatch::RawBytes {
+                data_base64,
+                encoding,
+                start_offset,
+                end_offset,
+            }) => (
+                STANDARD_NO_PAD.decode(data_base64).unwrap(),
+                encoding,
+                start_offset,
+                end_offset,
+            ),
+            _ => panic!("expected raw batch"),
+        }
     }
 
     #[test]
-    fn final_output_covers_unattached_and_in_flight_utf8_text() {
+    fn final_output_covers_text_tail_and_skips_binary_transfers() {
         let mut state = delivery();
         assert!(state.final_output().is_none());
-        let tail = "x".repeat(super::OUTPUT_FLUSH_MAX_BYTES - 1);
         state.push_cached_output("old中".into(), "utf-8".into(), None);
-        state.push_cached_output(tail.clone(), "utf-8".into(), None);
-        let early = state.final_output().unwrap();
-        assert_eq!(early.start_offset, 0);
-        assert_eq!(early.data, format!("old中{tail}"));
-        state.delivered_offset = state.next_offset;
-        let sent = state.final_output().unwrap();
-        assert_eq!(sent.start_offset, 3);
-        assert_eq!(sent.end_offset, state.next_offset);
-        assert_eq!(sent.data, format!("中{tail}"));
+        let sent_all = state.final_output().unwrap();
+        assert_eq!(
+            (sent_all.start_offset, sent_all.data.as_str()),
+            (0, "old中")
+        );
+
+        let mut raw = raw_delivery();
+        raw.push_cached_output("binary".into(), "utf-8".into(), Some(vec![1, 2]));
+        assert!(raw.final_output().is_none());
+        raw.raw_output_enabled = false;
+        raw.push_cached_output("done".into(), "utf-8".into(), None);
+        let tail = raw.final_output().unwrap();
+        assert_eq!(
+            (tail.start_offset, tail.end_offset, tail.data.as_str()),
+            (6, 10, "done")
+        );
     }
 
     #[test]
-    fn final_output_never_replays_binary_transfers_as_text() {
-        let mut state = raw_delivery();
-        state.push_cached_output("binary".into(), "utf-8".into(), Some(vec![1, 2]));
-        assert!(state.final_output().is_none());
-        state.raw_output_enabled = false;
-        state.push_cached_output("done".into(), "utf-8".into(), None);
-        let tail = state.final_output().unwrap();
-        assert_eq!((tail.start_offset, tail.end_offset), (6, 10));
-        assert_eq!(tail.data, "done");
-    }
-
-    #[test]
-    fn delivered_history_retains_only_the_in_flight_tail_and_pending_bytes() {
+    fn cache_retains_only_recent_tail_and_tracks_delivered_cursor() {
         let mut state = delivery();
         let size = super::OUTPUT_FLUSH_MAX_BYTES;
         for _ in 0..8 {
@@ -664,359 +685,126 @@ mod tests {
             state.mark_delivered(state.next_offset);
         }
         assert_eq!(state.cache_bytes, size);
-        state.push_cached_output("尾".into(), "utf-8".into(), None);
-        let batch = plan_output_batch(&mut state, 7, size).unwrap();
-        assert_eq!(batch.end_offset(), state.next_offset);
-        let tail = state.final_output().unwrap();
-        assert!(tail.data.ends_with('尾'));
-        assert_eq!(tail.data.len(), size);
+
+        let mut capped = delivery();
+        capped.push_cached_output(
+            "y".repeat(REPLAY_CACHE_MAX_BYTES + 1024),
+            "utf-8".into(),
+            None,
+        );
+        assert_eq!(capped.cache_bytes, REPLAY_CACHE_MAX_BYTES);
+        assert_eq!(capped.base_offset + capped.cache_bytes, capped.next_offset);
+        assert_eq!(capped.delivered_offset, capped.base_offset);
+
+        let mut cursor_state = delivery();
+        for (text, enc) in [("aaa", "utf-8"), ("bbb", "gbk"), ("ccc", "utf-8")] {
+            cursor_state.push_cached_output(text.into(), enc.into(), None);
+        }
+        for (offset, expected) in [(6, 2), (7, 2), (9, 3)] {
+            cursor_state.delivered_offset = offset;
+            cursor_state.sync_delivery_cursor();
+            assert_eq!(cursor_state.delivery_cursor, expected);
+        }
+        assert_eq!(previous_char_boundary("流量审计", 2), 0);
+        assert_eq!(next_char_boundary("流量审计", 1), 3);
     }
 
     #[test]
-    fn detached_raw_stream_retains_exact_bytes_for_the_next_channel() {
+    fn raw_batches_preserve_bytes_encodings_and_detached_streams() {
         let mut state = raw_delivery();
         state.active_channel_id = None;
         state.push_cached_output("流".into(), "gbk".into(), Some(vec![0xc1, 0xf7]));
-        state.active_channel_id = Some(8);
-        let Some(OutputBatch::RawBytes { data_base64, .. }) =
-            plan_output_batch(&mut state, 8, 1024)
-        else {
-            panic!("raw bytes lost")
-        };
-        assert_eq!(STANDARD_NO_PAD.decode(data_base64).unwrap(), [0xc1, 0xf7]);
-    }
+        state.active_channel_id = Some(7);
+        assert_eq!(raw_batch(&mut state, 1024).0, vec![0xc1, 0xf7]);
 
-    #[test]
-    fn trickle_output_flushes_immediately_without_coalescing() {
-        let mut delivery = delivery();
-        delivery.active_channel_id = Some(7);
-        // 无待交付字节时不冲刷。
-        assert!(!should_flush_live_output(&delivery));
-
-        delivery.push_cached_output("echo".to_string(), "utf-8".to_string(), None);
-        assert!(should_flush_live_output(&delivery));
-
-        delivery.active_channel_id = None;
-        assert!(!should_flush_live_output(&delivery));
-        delivery.active_channel_id = Some(8);
-        assert!(should_flush_live_output(&delivery));
-    }
-
-    #[test]
-    fn replay_cache_byte_cap_trims_unbroken_output() {
-        let mut delivery = delivery();
-        let blob = "x".repeat(16 * 1024 * 1024);
-        delivery.push_cached_output(blob, "utf-8".to_string(), None);
-
-        assert!(delivery.cache_bytes <= REPLAY_CACHE_MAX_BYTES);
-        assert_eq!(
-            delivery.base_offset + delivery.cache_bytes,
-            delivery.next_offset
+        let mut split = raw_delivery();
+        split.push_cached_output(
+            "流量".into(),
+            "gbk".into(),
+            Some(vec![0xc1, 0xf7, 0xc1, 0xbf]),
         );
-        assert_eq!(delivery.delivered_offset, delivery.base_offset);
-    }
-
-    #[test]
-    fn replay_cache_byte_cap_keeps_the_recent_tail() {
-        let mut delivery = delivery();
-        let blob = "y".repeat(REPLAY_CACHE_MAX_BYTES + 1024);
-        delivery.push_cached_output(blob, "utf-8".to_string(), None);
-
-        assert_eq!(delivery.cache_bytes, REPLAY_CACHE_MAX_BYTES);
-        let retained: usize = delivery.cache.iter().map(|chunk| chunk.data.len()).sum();
-        assert_eq!(retained, REPLAY_CACHE_MAX_BYTES);
-        assert!(delivery
-            .cache
-            .iter()
-            .all(|chunk| chunk.data.bytes().all(|byte| byte == b'y')));
-    }
-
-    #[test]
-    fn delivery_cursor_skips_fully_delivered_chunks() {
-        let mut delivery = delivery();
-        // 交替编码阻止尾块合并，保留三个独立块来验证游标语义。
-        delivery.push_cached_output("aaa".to_string(), "utf-8".to_string(), None);
-        delivery.push_cached_output("bbb".to_string(), "gbk".to_string(), None);
-        delivery.push_cached_output("ccc".to_string(), "utf-8".to_string(), None);
-
-        delivery.delivered_offset = 6;
-        delivery.sync_delivery_cursor();
-        assert_eq!(delivery.delivery_cursor, 2);
-
-        delivery.delivered_offset = 7;
-        delivery.sync_delivery_cursor();
-        assert_eq!(delivery.delivery_cursor, 2);
-
-        delivery.delivered_offset = 9;
-        delivery.sync_delivery_cursor();
-        assert_eq!(delivery.delivery_cursor, 3);
-    }
-
-    #[test]
-    fn output_offsets_are_normalized_to_utf8_boundaries() {
-        let text = "流量审计";
-        assert_eq!(previous_char_boundary(text, 2), 0);
-        assert_eq!(next_char_boundary(text, 1), 3);
-        assert_eq!(next_char_boundary(text, 3), 3);
-    }
-
-    #[test]
-    fn raw_batches_stop_at_encoding_changes() {
-        let mut delivery = raw_delivery();
-        delivery.push_cached_output("中".into(), "gbk".into(), Some(vec![0xd6, 0xd0]));
-        delivery.push_cached_output("a".into(), "utf-8".into(), Some(vec![b'a']));
-        for (expected, end) in [("gbk", 3), ("utf-8", 4)] {
-            let batch = plan_output_batch(&mut delivery, 7, 1024).unwrap();
-            assert_eq!(batch.end_offset(), end);
-            assert!(
-                matches!(batch, OutputBatch::RawBytes { encoding, .. } if encoding == expected)
+        split.push_cached_output(
+            "审计".into(),
+            "gbk".into(),
+            Some(vec![0xc9, 0xf3, 0xbc, 0xc6]),
+        );
+        for (bytes, range) in [
+            (vec![0xc1, 0xf7, 0xc1, 0xbf], (0, 6)),
+            (vec![0xc9, 0xf3, 0xbc, 0xc6], (6, 12)),
+        ] {
+            assert_eq!(
+                raw_batch(&mut split, 4),
+                (bytes, "gbk".into(), range.0, range.1)
             );
-            delivery.delivered_offset = end;
+            split.delivered_offset = range.1;
         }
+        assert!(plan_output_batch(&mut split, 7, 4).is_none());
+
+        let mut change = raw_delivery();
+        change.push_cached_output("中".into(), "gbk".into(), Some(vec![0xd6, 0xd0]));
+        change.push_cached_output("a".into(), "utf-8".into(), Some(vec![b'a']));
+        assert_eq!(raw_batch(&mut change, 1024).1, "gbk");
+        change.delivered_offset = 3;
+        assert_eq!(raw_batch(&mut change, 1024).1, "utf-8");
+        let mut big = raw_delivery();
+        let raw: Vec<u8> = [0xc1, 0xf7].repeat(100).to_vec();
+        big.push_cached_output("流".repeat(100), "gbk".into(), Some(raw.clone()));
+        assert_eq!(raw_batch(&mut big, 128), (raw, "gbk".into(), 0, 300));
     }
 
     #[test]
-    fn raw_batches_align_to_chunk_boundaries_with_exact_bytes() {
-        // 类 GBK 块：解码后文本（6 个 UTF-8 字节）比原始字节流（4 字节）长，
-        // 因此按文本字节数设定的批次上限不能切开原始载荷。
-        let mut delivery = raw_delivery();
-        delivery.push_cached_output(
-            "流量".to_string(),
-            "gbk".to_string(),
-            Some(vec![0xC1, 0xF7, 0xC1, 0xBF]),
+    fn raw_mode_sends_uncached_and_partial_text_as_text() {
+        let mut state = raw_delivery();
+        state.push_cached_output("hello ".into(), "utf-8".into(), None);
+        state.push_cached_output(
+            "流量".into(),
+            "gbk".into(),
+            Some(vec![0xc1, 0xf7, 0xc1, 0xbf]),
         );
-        delivery.push_cached_output(
-            "审计".to_string(),
-            "gbk".to_string(),
-            Some(vec![0xC9, 0xF3, 0xBC, 0xC6]),
+        assert_eq!(text_batch(&mut state, 1024), ("hello ".into(), 0, 6));
+        state.delivered_offset = 6;
+        assert_eq!(raw_batch(&mut state, 1024).0, vec![0xc1, 0xf7, 0xc1, 0xbf]);
+
+        let mut partial = raw_delivery();
+        partial.push_cached_output(
+            "流量审计".into(),
+            "gbk".into(),
+            Some(vec![0xc1, 0xf7, 0xc1, 0xbf, 0xc9, 0xf3, 0xbc, 0xc6]),
         );
-
-        let batch = plan_output_batch(&mut delivery, 7, 4).expect("first batch");
-        let end = batch.end_offset();
-        match batch {
-            OutputBatch::RawBytes {
-                data_base64,
-                encoding,
-                start_offset,
-                end_offset,
-            } => {
-                assert_eq!(
-                    STANDARD_NO_PAD.decode(data_base64).expect("valid Base64"),
-                    vec![0xC1, 0xF7, 0xC1, 0xBF]
-                );
-                assert_eq!(encoding, "gbk");
-                assert_eq!((start_offset, end_offset), (0, 6));
-            }
-            _ => panic!("expected a raw bytes batch"),
-        }
-        delivery.delivered_offset = end;
-
-        let batch = plan_output_batch(&mut delivery, 7, 4).expect("second batch");
-        let end = batch.end_offset();
-        match batch {
-            OutputBatch::RawBytes {
-                data_base64,
-                start_offset,
-                end_offset,
-                ..
-            } => {
-                assert_eq!(
-                    STANDARD_NO_PAD.decode(data_base64).expect("valid Base64"),
-                    vec![0xC9, 0xF3, 0xBC, 0xC6]
-                );
-                assert_eq!((start_offset, end_offset), (6, 12));
-            }
-            _ => panic!("expected a raw bytes batch"),
-        }
-        delivery.delivered_offset = end;
-
-        assert!(plan_output_batch(&mut delivery, 7, 4).is_none());
+        partial.delivered_offset = 6;
+        assert_eq!(text_batch(&mut partial, 1024), ("审计".into(), 6, 12));
     }
 
     #[test]
-    fn raw_batch_emits_oversized_chunk_whole_instead_of_splitting() {
-        let mut delivery = raw_delivery();
-        let mut raw = Vec::new();
-        for _ in 0..100 {
-            raw.extend_from_slice(&[0xC1, 0xF7]);
+    fn tail_merge_respects_cap_raw_boundaries_and_cursor() {
+        let mut merged = delivery();
+        for i in 0..100 {
+            merged.push_cached_output(format!("chunk{i}\n"), "utf-8".into(), None);
         }
-        delivery.push_cached_output("流".repeat(100), "gbk".to_string(), Some(raw.clone()));
+        assert_eq!(merged.cache.len(), 1);
 
-        let batch = plan_output_batch(&mut delivery, 7, 128).expect("batch");
-        match batch {
-            OutputBatch::RawBytes {
-                data_base64,
-                start_offset,
-                end_offset,
-                ..
-            } => {
-                assert_eq!(STANDARD_NO_PAD.decode(data_base64).unwrap(), raw);
-                assert_eq!((start_offset, end_offset), (0, 300));
-            }
-            _ => panic!("expected a raw bytes batch"),
-        }
-    }
-
-    #[test]
-    fn raw_mode_never_sends_recoded_text_as_bytes() {
-        let mut delivery = raw_delivery();
-        // 无原始字节的块（进入 raw 模式前已缓存，或原始字节被裁剪丢弃）
-        // 后跟一个带原始字节的块。
-        delivery.push_cached_output("hello ".to_string(), "utf-8".to_string(), None);
-        delivery.push_cached_output(
-            "流量".to_string(),
-            "gbk".to_string(),
-            Some(vec![0xC1, 0xF7, 0xC1, 0xBF]),
-        );
-
-        let batch = plan_output_batch(&mut delivery, 7, 1024).expect("text batch");
-        let end = batch.end_offset();
-        match batch {
-            OutputBatch::Text {
-                data,
-                start_offset,
-                end_offset,
-                ..
-            } => {
-                // 文本段必须在带原始字节的块之前停止。
-                assert_eq!(data, "hello ");
-                assert_eq!((start_offset, end_offset), (0, 6));
-            }
-            OutputBatch::RawBytes { .. } => panic!("recoded text must never pose as raw bytes"),
-        }
-        delivery.delivered_offset = end;
-
-        let batch = plan_output_batch(&mut delivery, 7, 1024).expect("raw batch");
-        match batch {
-            OutputBatch::RawBytes {
-                data_base64,
-                start_offset,
-                end_offset,
-                ..
-            } => {
-                assert_eq!(
-                    STANDARD_NO_PAD.decode(data_base64).expect("valid Base64"),
-                    vec![0xC1, 0xF7, 0xC1, 0xBF]
-                );
-                assert_eq!((start_offset, end_offset), (6, 12));
-            }
-            _ => panic!("expected a raw bytes batch"),
-        }
-    }
-
-    #[test]
-    fn raw_mode_delivers_partially_consumed_chunk_remainder_as_text() {
-        let mut delivery = raw_delivery();
-        delivery.push_cached_output(
-            "流量审计".to_string(),
-            "gbk".to_string(),
-            Some(vec![0xC1, 0xF7, 0xC1, 0xBF, 0xC9, 0xF3, 0xBC, 0xC6]),
-        );
-        // 前半部分在进入 raw 模式前已投递，整块重发原始字节会造成重复输出，
-        // 因此剩余部分改以文本发出。
-        delivery.delivered_offset = 6;
-
-        let batch = plan_output_batch(&mut delivery, 7, 1024).expect("batch");
-        match batch {
-            OutputBatch::Text {
-                data,
-                start_offset,
-                end_offset,
-                ..
-            } => {
-                assert_eq!(data, "审计");
-                assert_eq!((start_offset, end_offset), (6, 12));
-            }
-            OutputBatch::RawBytes { .. } => panic!("partial chunk must not be resent as raw bytes"),
-        }
-    }
-
-    #[test]
-    fn small_text_chunks_merge_into_the_tail_chunk() {
-        let mut delivery = delivery();
-        for index in 0..100 {
-            delivery.push_cached_output(format!("chunk{index}\n"), "utf-8".to_string(), None);
-        }
-
-        assert_eq!(delivery.cache.len(), 1);
-        let chunk = &delivery.cache[0];
-        assert_eq!(chunk.start_offset, 0);
-        assert_eq!(chunk.end_offset, delivery.next_offset);
-        assert_eq!(delivery.cache_bytes, chunk.cached_bytes());
-        assert!(chunk.data.starts_with("chunk0\n"));
-        assert!(chunk.data.ends_with("chunk99\n"));
-    }
-
-    #[test]
-    fn tail_merge_stops_at_the_chunk_cap() {
-        let mut delivery = delivery();
-        delivery.push_cached_output(
+        let mut capped = delivery();
+        capped.push_cached_output(
             "x".repeat(super::CACHE_CHUNK_MERGE_MAX_BYTES),
-            "utf-8".to_string(),
+            "utf-8".into(),
             None,
         );
-        delivery.push_cached_output("y".to_string(), "utf-8".to_string(), None);
+        capped.push_cached_output("y".into(), "utf-8".into(), None);
+        assert_eq!(capped.cache.len(), 2);
 
-        assert_eq!(delivery.cache.len(), 2);
-        assert_eq!(
-            delivery.cache[0].data.len(),
-            super::CACHE_CHUNK_MERGE_MAX_BYTES
-        );
-        assert_eq!(delivery.cache[1].data, "y");
-        assert_eq!(
-            delivery.cache[1].start_offset,
-            super::CACHE_CHUNK_MERGE_MAX_BYTES
-        );
-    }
+        let mut raw = raw_delivery();
+        raw.push_cached_output("hello".into(), "utf-8".into(), None);
+        raw.push_cached_output("流量".into(), "gbk".into(), Some(vec![0xc1, 0xf7]));
+        raw.push_cached_output("world".into(), "utf-8".into(), None);
+        raw.push_cached_output("!".into(), "ascii".into(), None);
+        assert_eq!(raw.cache.len(), 4);
 
-    #[test]
-    fn chunks_with_raw_bytes_or_a_new_encoding_do_not_merge() {
-        let mut delivery = raw_delivery();
-        delivery.push_cached_output("hello".to_string(), "utf-8".to_string(), None);
-        // raw 通道已武装：后续块保留 raw bytes，不得并入纯文本尾块。
-        delivery.push_cached_output(
-            "流量".to_string(),
-            "gbk".to_string(),
-            Some(vec![0xC1, 0xF7, 0xC1, 0xBF]),
-        );
-        delivery.push_cached_output("world".to_string(), "utf-8".to_string(), None);
-        delivery.push_cached_output("!".to_string(), "ascii".to_string(), None);
-
-        assert_eq!(delivery.cache.len(), 4);
-        assert_eq!(delivery.cache[1].raw_bytes.len(), 4);
-        assert_eq!(delivery.cache[2].data, "world");
-        assert_eq!(delivery.cache[3].data, "!");
-        let total: usize = delivery.cache.iter().map(|chunk| chunk.data.len()).sum();
-        assert_eq!(
-            total,
-            "hello".len() + "流量".len() + "world".len() + "!".len()
-        );
-    }
-
-    #[test]
-    fn tail_merge_rewinds_the_delivery_cursor_past_a_fully_delivered_tail() {
-        let mut delivery = delivery();
-        delivery.push_cached_output("abc".to_string(), "utf-8".to_string(), None);
-        // 完整交付一次后游标越过尾块。
-        let batch = plan_output_batch(&mut delivery, 7, 1024).expect("first batch");
-        delivery.delivered_offset = batch.end_offset();
-        delivery.sync_delivery_cursor();
-        assert_eq!(delivery.delivery_cursor, 1);
-
-        // 新数据合并进尾块后必须仍然可交付，不能落在游标之后。
-        delivery.push_cached_output("def".to_string(), "utf-8".to_string(), None);
-        assert_eq!(delivery.cache.len(), 1);
-        let batch = plan_output_batch(&mut delivery, 7, 1024).expect("merged bytes deliverable");
-        match batch {
-            OutputBatch::Text {
-                data,
-                start_offset,
-                end_offset,
-            } => {
-                assert_eq!(data, "def");
-                assert_eq!((start_offset, end_offset), (3, 6));
-            }
-            OutputBatch::RawBytes { .. } => panic!("expected a text batch"),
-        }
+        let mut cursor = delivery();
+        cursor.push_cached_output("abc".into(), "utf-8".into(), None);
+        cursor.delivered_offset = text_batch(&mut cursor, 1024).2;
+        cursor.sync_delivery_cursor();
+        assert_eq!(cursor.delivery_cursor, 1);
+        cursor.push_cached_output("def".into(), "utf-8".into(), None);
+        assert_eq!(text_batch(&mut cursor, 1024), ("def".into(), 3, 6));
     }
 }

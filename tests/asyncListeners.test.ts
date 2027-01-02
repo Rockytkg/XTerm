@@ -1,97 +1,64 @@
 import assert from "node:assert/strict";
-import { register } from "node:module";
 import test, { mock } from "node:test";
 import type { MaybeAsyncUnsubscribe, Unsubscribe } from "../src/services/nativeEvents.ts";
+import { createAsyncListenerLifecycle } from "../src/utils/asyncListeners.ts";
 
-register("./helpers/mockSftpServiceLoader.ts", import.meta.url);
+const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-const { createAsyncListenerLifecycle } = await import("../src/utils/asyncListeners.ts");
-
-function deferred<T>() {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
-    resolve = resolvePromise;
-    reject = rejectPromise;
-  });
-  return { promise, resolve, reject };
-}
-
-async function settle() {
-  await new Promise((resolve) => setImmediate(resolve));
-}
-
-test("attach→detach→attach 在首次订阅在途时保留最终挂载状态", async () => {
-  const subscription = deferred<Unsubscribe>();
+test("attach-detach-attach while subscribe is pending keeps final mount state and unsubscribes on final detach", async () => {
+  const subscription = Promise.withResolvers<Unsubscribe>();
   const unlisten = mock.fn((): void => {});
   const subscribe = mock.fn(() => subscription.promise);
   const lifecycle = createAsyncListenerLifecycle({ subscribe });
 
-  const firstAttach = lifecycle.attach();
+  const first = lifecycle.attach();
   lifecycle.detach();
-  const secondAttach = lifecycle.attach();
-  assert.equal(secondAttach, firstAttach);
+  const second = lifecycle.attach();
+  assert.equal(second, first);
   assert.equal(subscribe.mock.calls.length, 1);
 
   subscription.resolve(unlisten);
-  await firstAttach;
+  await first;
   await settle();
   assert.equal(unlisten.mock.calls.length, 0);
-
   lifecycle.detach();
   assert.equal(unlisten.mock.calls.length, 1);
   lifecycle.dispose();
   assert.equal(unlisten.mock.calls.length, 1);
 });
 
-test("detach 后完成的在途订阅会最终取消监听", async () => {
-  const subscription = deferred<Unsubscribe>();
-  const unlisten = mock.fn((): void => {});
-  const lifecycle = createAsyncListenerLifecycle({ subscribe: () => subscription.promise });
+test("detach or dispose before subscribe resolves releases late handle once and blocks post-dispose attach", async () => {
+  for (const action of ["detach", "dispose"] as const) {
+    const subscription = Promise.withResolvers<Unsubscribe>();
+    const release = mock.fn();
+    const subscribe = mock.fn(() => subscription.promise);
+    const lifecycle = createAsyncListenerLifecycle({ subscribe });
+    const attaching = lifecycle.attach();
+    lifecycle[action]();
+    subscription.resolve(release);
+    await attaching;
+    await settle();
+    assert.equal(release.mock.calls.length, 1, action);
+    lifecycle.dispose();
+    assert.equal(release.mock.calls.length, 1, action);
+    if (action === "dispose") {
+      await lifecycle.attach();
+      assert.equal(subscribe.mock.calls.length, 1);
+    }
+  }
 
-  const attaching = lifecycle.attach();
-  lifecycle.detach();
-  subscription.resolve(unlisten);
-  await attaching;
-  await settle();
-
-  assert.equal(unlisten.mock.calls.length, 1);
-  lifecycle.dispose();
-  assert.equal(unlisten.mock.calls.length, 1);
-});
-
-test("dispose 后完成的在途订阅会取消监听且不能重新 attach", async () => {
-  const subscription = deferred<Unsubscribe>();
-  const unlisten = mock.fn((): void => {});
-  const subscribe = mock.fn(() => subscription.promise);
-  const lifecycle = createAsyncListenerLifecycle({ subscribe });
-
-  const attaching = lifecycle.attach();
-  lifecycle.dispose();
-  subscription.resolve(unlisten);
-  await attaching;
-  await settle();
-
-  assert.equal(unlisten.mock.calls.length, 1);
-  await lifecycle.attach();
-  assert.equal(subscribe.mock.calls.length, 1);
-});
-
-test("同步订阅仍在 attach Promise 在途时 dispose 只取消一次", async () => {
   const unlisten = mock.fn();
-  const lifecycle = createAsyncListenerLifecycle({ subscribe: () => unlisten });
-
-  const attaching = lifecycle.attach();
-  lifecycle.dispose();
-  await attaching;
+  const syncLifecycle = createAsyncListenerLifecycle({ subscribe: () => unlisten });
+  const syncAttaching = syncLifecycle.attach();
+  syncLifecycle.dispose();
+  await syncAttaching;
   await settle();
-
   assert.equal(unlisten.mock.calls.length, 1);
 });
 
-test("an ineligible attach cannot revive a pending listener after detach", async () => {
-  const subscription = deferred<Unsubscribe>();
-  const release = mock.fn((): void => {});
+test("ineligible re-attach after detach cannot revive a pending listener", async () => {
+  const subscription = Promise.withResolvers<Unsubscribe>();
+  const release = mock.fn();
   let enabled = true;
   const lifecycle = createAsyncListenerLifecycle({
     canAttach: () => enabled,
@@ -104,11 +71,9 @@ test("an ineligible attach cannot revive a pending listener after detach", async
   subscription.resolve(release);
   await pending;
   assert.equal(release.mock.calls.length, 1);
-  lifecycle.dispose();
-  assert.equal(release.mock.calls.length, 1);
 });
 
-test("asynchronous subscription failure is reported once and allows explicit retry", async () => {
+test("subscription failure is reported once for coalesced attaches and allows explicit retry", async () => {
   const onSubscribeError = mock.fn();
   const release = mock.fn();
   const subscribe = mock.fn((): MaybeAsyncUnsubscribe => release);

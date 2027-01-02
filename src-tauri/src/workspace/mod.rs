@@ -1339,15 +1339,10 @@ mod tests {
             user: String::new(),
             options: ConnectionOptions {
                 terminal_type: Some("vt100".to_string()),
-                encoding: None,
-                backspace_sends: None,
-                telnet_enter_sends: None,
                 ssh_allow_legacy_algorithms: Some(true),
                 realtime_encoding_detection: Some(false),
-                terminal_highlight_enabled: Some(true),
                 terminal_more_prompt_cleanup: Some(true),
-                runtime_metrics: None,
-                password_prompt_dismissed: None,
+                ..Default::default()
             },
             details: ConnectionDetails::Telnet(TelnetConnectionDetails {
                 auth_method: Some("password".to_string()),
@@ -1357,43 +1352,37 @@ mod tests {
         }
     }
 
-    #[test]
-    fn connection_list_item_includes_more_prompt_cleanup_flag() {
-        let item = ConnectionListItem::from(StoredConnectionRecord {
-            id: "conn-1".to_string(),
-            connection: stored_connection(),
-        });
-
-        assert_eq!(item.terminal_more_prompt_cleanup, Some(true));
-        assert_eq!(item.realtime_encoding_detection, Some(false));
+    fn list_item(connection: StoredConnection) -> ConnectionListItem {
+        ConnectionListItem::from(StoredConnectionRecord {
+            id: "conn-1".into(),
+            connection,
+        })
     }
 
     #[test]
-    fn connection_list_item_reports_password_set_only_for_non_empty_password() {
+    fn profile_and_list_mapping_preserve_options_and_password_presence() {
         let mut stored = stored_connection();
-        stored.password = Some("ciphertext".to_string());
-        let item = ConnectionListItem::from(StoredConnectionRecord {
-            id: "conn-1".to_string(),
-            connection: stored,
-        });
-        assert!(item.password_set);
-
-        let mut stored = stored_connection();
+        let item = list_item(stored.clone());
+        assert_eq!(
+            (
+                item.terminal_more_prompt_cleanup,
+                item.realtime_encoding_detection
+            ),
+            (Some(true), Some(false))
+        );
+        stored.password = Some("ciphertext".into());
+        assert!(list_item(stored.clone()).password_set);
         stored.password = Some(String::new());
-        let item = ConnectionListItem::from(StoredConnectionRecord {
-            id: "conn-1".to_string(),
-            connection: stored,
-        });
-        assert!(!item.password_set);
-    }
-
-    #[test]
-    fn legacy_ssh_algorithm_flag_round_trips_through_workspace_profile() {
-        let profile = connection_profile_from_stored("conn-1".to_string(), stored_connection())
-            .expect("profile from stored");
+        assert!(!list_item(stored.clone()).password_set);
+        let profile = connection_profile_from_stored("conn-1".into(), stored).unwrap();
         assert_eq!(profile.options.ssh_allow_legacy_algorithms, Some(true));
-        let stored = StoredConnection::try_from(&profile).expect("stored from profile");
-        assert_eq!(stored.options.ssh_allow_legacy_algorithms, Some(true));
+        assert_eq!(
+            StoredConnection::try_from(&profile)
+                .unwrap()
+                .options
+                .ssh_allow_legacy_algorithms,
+            Some(true)
+        );
     }
 
     fn profile_with_password(password: Option<&str>, dismissed: Option<bool>) -> ConnectionProfile {
@@ -1405,41 +1394,28 @@ mod tests {
     }
 
     #[test]
-    fn password_update_absent_fields_preserve_previous_state() {
+    fn password_update_merge_preserves_or_resets_state_by_change_kind() {
         let previous = profile_with_password(Some("old"), Some(true));
-        let mut next = profile_with_password(None, None);
-        merge_connection_password_update(&mut next, &previous);
-        assert_eq!(next.password.as_deref(), Some("old"));
-        assert_eq!(next.options.password_prompt_dismissed, Some(true));
-    }
-
-    #[test]
-    fn password_change_resets_save_prompt_dismissal() {
-        let previous = profile_with_password(Some("old"), Some(true));
-        let mut next = profile_with_password(Some("new"), None);
-        merge_connection_password_update(&mut next, &previous);
-        assert_eq!(next.password.as_deref(), Some("new"));
-        assert_eq!(next.options.password_prompt_dismissed, None);
-    }
-
-    #[test]
-    fn clearing_and_explicit_empty_are_distinct() {
-        let previous = profile_with_password(Some("old"), Some(true));
-        let mut next = profile_with_password(Some(""), None);
-        merge_connection_password_update(&mut next, &previous);
-        assert_eq!(next.password.as_deref(), Some(""));
-        next.clear_password = true;
-        merge_connection_password_update(&mut next, &previous);
-        assert_eq!(next.password, None);
-        assert_eq!(next.options.password_prompt_dismissed, None);
-    }
-
-    #[test]
-    fn unchanged_password_keeps_dismissal() {
-        let previous = profile_with_password(Some("same"), Some(true));
-        let mut next = profile_with_password(Some("same"), None);
-        merge_connection_password_update(&mut next, &previous);
-        assert_eq!(next.password.as_deref(), Some("same"));
-        assert_eq!(next.options.password_prompt_dismissed, Some(true));
+        for (next_pw, expected_pw, expected_dismiss) in [
+            (None, Some("old"), Some(true)),
+            (Some("new"), Some("new"), None),
+            (Some("old"), Some("old"), Some(true)),
+            (Some(""), Some(""), None),
+        ] {
+            let mut next = profile_with_password(next_pw, None);
+            merge_connection_password_update(&mut next, &previous);
+            assert_eq!(next.password.as_deref(), expected_pw);
+            assert_eq!(next.options.password_prompt_dismissed, expected_dismiss);
+        }
+        let mut cleared = profile_with_password(None, None);
+        cleared.clear_password = true;
+        merge_connection_password_update(&mut cleared, &previous);
+        assert_eq!(
+            (
+                cleared.password.as_deref(),
+                cleared.options.password_prompt_dismissed
+            ),
+            (None, None)
+        );
     }
 }

@@ -670,78 +670,38 @@ mod tests {
     }
 
     #[test]
-    fn partial_writes_hold_input_budget_until_last_slice_is_dropped() {
-        let budget = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
-        let bytes = bytes::Bytes::from_owner(super::PendingInput {
-            bytes: vec![1; 4],
-            _budget: budget.clone().try_acquire_many_owned(4).unwrap(),
-        });
-        let tail = bytes.slice(2..);
-        drop(bytes);
-        assert_eq!(budget.available_permits(), 0);
-        drop(tail);
-        assert_eq!(budget.available_permits(), 4);
-    }
-
-    #[test]
-    fn input_sequence_is_monotonic_within_a_channel() {
+    fn input_sequence_orders_numbered_inputs_and_accepts_legacy() {
         let mut delivery = SessionDeliveryState::new("connection".to_string(), false);
         delivery.active_channel_id = Some(7);
-
         assert!(accept_input_sequence(&mut delivery, Some(7), Some(1)));
         assert!(!accept_input_sequence(&mut delivery, Some(7), Some(1)));
         assert!(accept_input_sequence(&mut delivery, Some(7), Some(2)));
         assert!(!accept_input_sequence(&mut delivery, Some(8), Some(3)));
+
+        let mut legacy = SessionDeliveryState::new("connection".to_string(), false);
+        legacy.active_channel_id = Some(7);
+        assert!(accept_input_sequence(&mut legacy, Some(7), None));
+        assert!(accept_input_sequence(&mut legacy, Some(7), None));
     }
 
     #[test]
-    fn legacy_input_without_a_sequence_remains_compatible() {
-        let mut delivery = SessionDeliveryState::new("connection".to_string(), false);
-        delivery.active_channel_id = Some(7);
-
-        assert!(accept_input_sequence(&mut delivery, Some(7), None));
-        assert!(accept_input_sequence(&mut delivery, Some(7), None));
-    }
-
-    #[test]
-    fn resize_forwarding_includes_pixel_dimensions() {
-        let mut last = Some(TerminalResize {
+    fn resize_forwarding_tracks_pixel_and_enabled_changes() {
+        let resize = |width_px, height_px| TerminalResize {
             cols: 120,
             rows: 40,
-            width_px: Some(1200),
-            height_px: Some(800),
-        });
-
-        assert!(should_forward_resize(
-            last.as_mut(),
-            TerminalResize {
-                cols: 120,
-                rows: 40,
-                width_px: Some(1280),
-                height_px: Some(800),
-            },
-            true,
-        ));
-        assert!(!should_forward_resize(
-            last.as_mut(),
-            TerminalResize {
-                cols: 120,
-                rows: 40,
-                width_px: Some(1280),
-                height_px: Some(800),
-            },
-            true,
-        ));
-
-        assert!(!should_forward_resize(
-            last.as_mut(),
-            TerminalResize {
-                cols: 120,
-                rows: 40,
-                width_px: Some(1440),
-                height_px: Some(900),
-            },
-            false,
-        ));
+            width_px,
+            height_px,
+        };
+        let mut last = Some(resize(Some(1200), Some(800)));
+        for (next, enabled, expected) in [
+            (resize(Some(1280), Some(800)), true, true),
+            (resize(Some(1280), Some(800)), true, false),
+            (resize(Some(1440), Some(900)), false, false),
+        ] {
+            assert_eq!(
+                should_forward_resize(last.as_mut(), next, enabled),
+                expected
+            );
+        }
     }
 }

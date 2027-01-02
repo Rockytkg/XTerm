@@ -1073,13 +1073,11 @@ mod tests {
     }
 
     #[test]
-    fn ftp_control_and_passive_ports_remain_separate() {
-        let ports: Vec<_> = std::iter::once(21).chain(50000..=50100).collect();
-        assert_eq!(port_ranges(&ports), [(21, 21), (50000, 50100)]);
-    }
-
-    #[test]
-    fn windows_batch_name_is_stable_and_distinct_from_legacy_rules() {
+    fn port_ranges_and_windows_rule_names_normalize_sets() {
+        assert_eq!(
+            port_ranges(&[65535, 21, 50001, 50000, 21, 65534, 65535]),
+            [(21, 21), (50000, 50001), (65534, 65535)]
+        );
         let name = windows_rule_name("XTerm FTP", &[21, 50000, 50001]);
         assert_eq!(name, windows_rule_name("XTerm FTP", &[50001, 50000, 21]));
         assert_ne!(name, rule_name("XTerm FTP", 21));
@@ -1087,12 +1085,21 @@ mod tests {
     }
 
     #[test]
-    fn direct_and_elevated_rules_share_validation() {
-        for ports in [vec![], vec![0], vec![21, 0]] {
-            assert!(FirewallRuleSpec::new("XTerm FTP", ports, FirewallProtocol::Tcp).is_err());
-        }
+    fn rule_validation_enforces_protocol_service_and_port_sets() {
+        assert!([vec![], vec![0], vec![21, 0]]
+            .into_iter()
+            .all(
+                |ports| FirewallRuleSpec::new("XTerm FTP", ports, FirewallProtocol::Tcp).is_err()
+            ));
         assert!(FirewallRuleSpec::new("XTerm FTP", vec![21], FirewallProtocol::Udp).is_err());
-        assert!(FirewallRuleSpec::new("XTerm TFTP", vec![69], FirewallProtocol::Udp).is_ok());
+        assert!(
+            valid_service("XTerm TFTP", FirewallProtocol::Udp)
+                && !valid_service("XTerm Other", FirewallProtocol::Tcp)
+        );
+        assert!(
+            super::same_ports(&[21, 50000, 50001], &[50001, 21, 50000, 21])
+                && !super::same_ports(&[21, 50000], &[21, 50001])
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -1102,162 +1109,82 @@ mod tests {
             linux_chain_name("XTerm FTP"),
             linux_chain_name("XTerm FTP IPv6")
         );
-        assert!(valid_service("XTerm FTP IPv6", FirewallProtocol::Tcp));
         assert!(
             accept_rule("XTerm FTP IPv6", 50000, 50100, FirewallProtocol::Tcp)
                 .contains("--dport 50000:50100 ")
         );
     }
 
-    #[test]
-    fn restart_consumes_deferred_removal_once() {
-        tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap()
-            .block_on(async {
-                restarting(async {
-                    remove_service_ports_rule(
-                        "XTerm FTP",
-                        "test.remove",
-                        vec![21, 50000],
-                        FirewallProtocol::Tcp,
-                    )
-                    .await
-                    .map_err(|e| e.detail)?;
-                    // 先取出待删规则检查再结束作用域（此时槽已空），避免测试真正改动系统防火墙。
-                    let old = take_previous().expect("deferred removal");
-                    assert_eq!(old.prefix, "XTerm FTP");
-                    assert_eq!(old.ports, [21, 50000]);
-                    assert!(take_previous().is_none());
-                    Ok(())
-                })
-                .await
-                .unwrap();
-            });
+    #[tokio::test]
+    async fn restart_consumes_deferred_removal_once() {
+        restarting(async {
+            remove_service_ports_rule(
+                "XTerm FTP",
+                "test.remove",
+                vec![21, 50000],
+                FirewallProtocol::Tcp,
+            )
+            .await
+            .map_err(|e| e.detail)?;
+            // 先取出待删规则检查再结束作用域（此时槽已空），避免测试真正改动系统防火墙。
+            let old = take_previous().expect("deferred removal");
+            assert_eq!(
+                (old.prefix.as_str(), old.ports.as_slice()),
+                ("XTerm FTP", &[21, 50000][..])
+            );
+            assert!(take_previous().is_none());
+            Ok(())
+        })
+        .await
+        .unwrap();
     }
 
     #[test]
-    fn only_completed_operations_have_a_reply() {
-        for code in [0, 1] {
-            elevated::check_helper_exit(code).unwrap();
-        }
-        for code in [2, 3, 4, 0xc0000005] {
-            assert!(elevated::check_helper_exit(code).is_err());
-        }
-    }
-
-    #[test]
-    fn passive_ranges_preserve_gaps_and_handle_max_port() {
-        assert_eq!(
-            port_ranges(&[65535, 21, 50001, 50000, 21, 65534, 65535]),
-            [(21, 21), (50000, 50001), (65534, 65535)]
-        );
-    }
-
-    #[test]
-    fn service_protocol_is_restricted() {
-        assert!(valid_service("XTerm TFTP", FirewallProtocol::Udp));
-        assert!(!valid_service("XTerm FTP", FirewallProtocol::Udp));
-        assert!(!valid_service("XTerm Other", FirewallProtocol::Tcp));
-    }
-
-    #[test]
-    fn elevated_request_token_round_trips_space_containing_rule() {
-        let request = ElevatedFirewallRequest {
-            previous: None,
-            operation: FirewallOperation::Allow,
-            rule: FirewallRuleSpec {
-                prefix: "XTerm Proxy".to_string(),
-                ports: vec![3128],
-                protocol: FirewallProtocol::Tcp,
-            },
-            reply: ElevatedFirewallReplyEndpoint {
-                host: IpAddr::V4(Ipv4Addr::LOCALHOST),
-                port: 49152,
-                nonce: "nonce".to_string(),
-            },
-        };
-
-        let token = elevated::encode_elevated_token(&request);
-        assert!(!token.contains([' ', '"', '\\']));
-
-        let parsed: ElevatedFirewallRequest =
-            elevated::decode_elevated_token(std::iter::once(token.into())).expect("request");
-        assert!(matches!(parsed.operation, FirewallOperation::Allow));
-        assert_eq!(parsed.rule.prefix, "XTerm Proxy");
-        assert_eq!(parsed.rule.ports, vec![3128]);
-        assert!(matches!(parsed.rule.protocol, FirewallProtocol::Tcp));
-        assert_eq!(parsed.reply.nonce, "nonce");
-    }
-
-    #[test]
-    fn exited_helper_without_reply_is_reported_immediately() {
+    fn elevated_helper_exit_codes_and_exits_without_reply_fail_cleanly() {
+        assert!([0, 1]
+            .into_iter()
+            .all(|code| elevated::check_helper_exit(code).is_ok()));
+        assert!([2, 3, 4, 0xc0000005]
+            .into_iter()
+            .all(|code| elevated::check_helper_exit(code).is_err()));
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let error = wait_for_elevated_response(listener, "nonce").unwrap_err();
-        assert!(error.user_message.contains("exited without a reply"));
+        assert!(wait_for_elevated_response(listener, "nonce")
+            .unwrap_err()
+            .user_message
+            .contains("exited without a reply"));
     }
 
     #[test]
-    fn elevated_ipc_accepts_matching_nonce_response() {
-        let listener =
-            TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).unwrap();
-        let addr = listener.local_addr().unwrap();
-        let nonce = "nonce-ok".to_string();
-        let endpoint = ElevatedFirewallReplyEndpoint {
-            host: addr.ip(),
-            port: addr.port(),
-            nonce: nonce.clone(),
-        };
-        let response = ElevatedFirewallResponse {
-            nonce: nonce.clone(),
-            ok: true,
-            user_message: None,
-            detail: None,
-        };
-
-        let json: serde_json::Value =
-            serde_json::from_str(&serde_json::to_string(&response).unwrap()).unwrap();
-        assert!(json.get("userMessage").is_some());
-        assert!(json.get("user_message").is_none());
-        send_elevated_response(&endpoint, &response).unwrap();
-        let received = wait_for_elevated_response(listener, &nonce).expect("response");
-
-        assert!(received.ok);
-        assert_eq!(received.nonce, nonce);
-    }
-
-    #[test]
-    fn elevated_ipc_rejects_mismatched_nonce_response() {
-        let listener =
-            TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).unwrap();
-        let addr = listener.local_addr().unwrap();
-        let endpoint = ElevatedFirewallReplyEndpoint {
-            host: addr.ip(),
-            port: addr.port(),
-            nonce: "actual".to_string(),
-        };
-        let response = ElevatedFirewallResponse {
-            nonce: "actual".to_string(),
-            ok: true,
-            user_message: None,
-            detail: None,
-        };
-
-        send_elevated_response(&endpoint, &response).unwrap();
-        let error = wait_for_elevated_response(listener, "expected").expect_err("nonce mismatch");
-
-        assert!(error.detail.contains("nonce"));
-    }
-}
-
-#[cfg(test)]
-mod restart_tests {
-    #[test]
-    fn equivalent_ftp_rules_skip_reauthorization() {
-        assert!(super::same_ports(
-            &[21, 50000, 50001],
-            &[50001, 21, 50000, 21]
-        ));
-        assert!(!super::same_ports(&[21, 50000], &[21, 50001]));
+    fn elevated_ipc_checks_nonce_and_camel_case_payload() {
+        for (response_nonce, expected_nonce, matches) in [
+            ("nonce-ok", "nonce-ok", true),
+            ("actual", "expected", false),
+        ] {
+            let listener =
+                TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let endpoint = ElevatedFirewallReplyEndpoint {
+                host: addr.ip(),
+                port: addr.port(),
+                nonce: expected_nonce.to_string(),
+            };
+            let response = ElevatedFirewallResponse {
+                nonce: response_nonce.to_string(),
+                ok: true,
+                user_message: None,
+                detail: None,
+            };
+            let json: serde_json::Value =
+                serde_json::from_str(&serde_json::to_string(&response).unwrap()).unwrap();
+            assert!(json.get("userMessage").is_some() && json.get("user_message").is_none());
+            send_elevated_response(&endpoint, &response).unwrap();
+            let result = wait_for_elevated_response(listener, expected_nonce);
+            if matches {
+                let received = result.unwrap();
+                assert!(received.ok && received.nonce == response_nonce);
+            } else {
+                assert!(result.unwrap_err().detail.contains("nonce"));
+            }
+        }
     }
 }

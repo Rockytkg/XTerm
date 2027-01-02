@@ -45,23 +45,14 @@ interface ShortcutRegistration {
   id: string;
   shortcut?: string | (() => string);
   run: (event: ShortcutEventLike) => unknown;
-  context?: string;
   when?: (event: ShortcutEventLike) => boolean;
   preventDefault?: boolean;
   stopPropagation?: boolean;
   consume?: boolean;
 }
 
-interface ShortcutEntry {
-  id: string;
-  shortcut?: string | (() => string);
+interface ShortcutEntry extends ShortcutRegistration {
   normalized: string | null;
-  run: (event: ShortcutEventLike) => unknown;
-  context: string;
-  when?: (event: ShortcutEventLike) => boolean;
-  preventDefault?: boolean;
-  stopPropagation?: boolean;
-  consume?: boolean;
 }
 
 export type ShortcutListenerTarget = Pick<EventTarget, "addEventListener" | "removeEventListener">;
@@ -69,22 +60,14 @@ export type ShortcutListenerTarget = Pick<EventTarget, "addEventListener" | "rem
 /**
  * 统一快捷键注册表：一个 target 只挂一个 keydown 监听，按注册顺序分发。
  *
- * - 每条注册包含 id、shortcut（字符串或返回字符串的函数）、可选 context
- *   与 when 条件；context 默认 "global"，未启用的 context 不参与匹配。
+ * - 每条注册包含 id、shortcut（字符串或返回字符串的函数）与可选 when 条件。
  * - handleEvent 返回 false 表示事件已被消费（调用方如 xterm 的
  *   attachCustomKeyEventHandler 借此阻止默认处理），true 表示继续传递。
  * - run 返回 "continue" 可让出本次匹配，继续尝试后续注册项。
  */
-export function createShortcutRegistry({
-  target = null,
-  isModalOpen = defaultIsModalOpen,
-}: {
-  target?: ShortcutListenerTarget | null;
-  isModalOpen?: () => boolean;
-} = {}) {
+export function createShortcutRegistry() {
   const entries = new Map<string, ShortcutEntry>();
-  const enabledContexts = new Set(["global"]);
-  let listening = false;
+  let target: ShortcutListenerTarget | null = null;
 
   function handleEvent(event: ShortcutEventLike): boolean {
     if (event?.type !== "keydown" || event.defaultPrevented || isCompositionKey(event)) return true;
@@ -92,7 +75,6 @@ export function createShortcutRegistry({
     if (event.getModifierState?.("AltGraph")) return true;
     const combo = eventShortcut(event);
     for (const entry of entries.values()) {
-      if (!enabledContexts.has(entry.context)) continue;
       const shortcut = typeof entry.shortcut === "function" ? entry.shortcut() : entry.shortcut;
       if (!shortcut) continue;
       // 字符串快捷键用 register 时缓存的归一化结果；函数 shortcut 按事件动态求值。
@@ -102,71 +84,41 @@ export function createShortcutRegistry({
       if (entry.when && !entry.when(event)) continue;
       if (entry.preventDefault !== false) event.preventDefault?.();
       if (entry.stopPropagation) event.stopPropagation?.();
-      const result = entry.run(event);
-      if (result === "continue") continue;
+      if (entry.run(event) === "continue") continue;
       return entry.consume === false;
     }
     return true;
   }
 
-  const listener = (event: ShortcutEventLike) => {
-    handleEvent(event);
-  };
+  function listener(event: Event) {
+    handleEvent(event as ShortcutEventLike);
+  }
 
-  function register({
-    id,
-    shortcut,
-    run,
-    context = "global",
-    when,
-    ...options
-  }: ShortcutRegistration): () => boolean {
+  function register({ id, shortcut, run, ...options }: ShortcutRegistration): void {
     if (!id || typeof run !== "function") {
       throw new Error("Shortcut registration requires an id and a run handler.");
     }
     // 静态快捷键的归一化结果在注册时缓存，避免每个 keydown 对每条注册项重算。
     const normalized = typeof shortcut === "function" ? null : normalizeShortcut(shortcut);
-    entries.set(id, { ...options, id, shortcut, normalized, run, context, when });
-    return () => entries.delete(id);
+    entries.set(id, { ...options, id, shortcut, normalized, run });
   }
 
-  function enableContext(context: string) {
-    enabledContexts.add(context);
-  }
-
-  function disableContext(context: string) {
-    enabledContexts.delete(context);
-  }
-
-  function attach(nextTarget: ShortcutListenerTarget | null = target) {
-    if (listening || !nextTarget) return;
+  function attach(nextTarget: ShortcutListenerTarget) {
+    if (target === nextTarget) return;
+    detach();
     target = nextTarget;
-    nextTarget.addEventListener("keydown", listener as EventListener);
-    listening = true;
+    nextTarget.addEventListener("keydown", listener);
   }
 
   function detach() {
-    const currentTarget = target;
-    if (!listening || !currentTarget) return;
-    currentTarget.removeEventListener("keydown", listener as EventListener);
-    listening = false;
+    target?.removeEventListener("keydown", listener);
+    target = null;
   }
 
   function dispose() {
     detach();
     entries.clear();
-    enabledContexts.clear();
-    enabledContexts.add("global");
   }
 
-  return {
-    attach,
-    detach,
-    disableContext,
-    dispose,
-    enableContext,
-    handleEvent,
-    register,
-    isModalOpen,
-  };
+  return { attach, detach, dispose, handleEvent, register };
 }

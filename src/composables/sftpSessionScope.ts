@@ -38,8 +38,8 @@ export function createSftpSessionScope(props: { connection?: any; sessionId?: st
     return disposed;
   }
 
-  function setDisposed(value: unknown) {
-    disposed = Boolean(value);
+  function setDisposed(value: boolean) {
+    disposed = value;
   }
 
   return {

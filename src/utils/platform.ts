@@ -4,14 +4,14 @@
  * 所有函数在无 navigator 时按非 mac 处理。
  */
 
-// 抽成可注入 UA 的纯函数便于测试；WKWebView 桌面 UA 含 "Macintosh"。
-export function isMacUserAgent(userAgent: unknown): boolean {
+// WKWebView 桌面 UA 含 "Macintosh"，iOS 设备含 iPhone/iPad。
+function isMacUserAgent(userAgent: unknown): boolean {
   return /Mac|iPhone|iPad/.test(String(userAgent || ""));
 }
 
 // Linux WebKitGTK（wry/Tauri）UA 形如 AppleWebKit/605.1.15 ... Safari，不含 Chrome；
 // macOS WKWebView 含 Macintosh 不含 X11/Linux，Chromium/Electron 含 Chrome。
-export function isLinuxWebKitUserAgent(userAgent: unknown): boolean {
+function isLinuxWebKitUserAgent(userAgent: unknown): boolean {
   const ua = String(userAgent || "");
   return /Linux|X11/.test(ua) && /AppleWebKit/.test(ua) && !/Chrome|Chromium|Edg\//.test(ua);
 }

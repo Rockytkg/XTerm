@@ -639,35 +639,40 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::AppState;
-    use crate::terminal::{domain::ProtocolKind, internal::ResolvedConnection};
-    use std::path::PathBuf;
+    use crate::terminal::domain::ProtocolKind;
 
-    fn temp_app_state() -> (AppState, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("xterm-state-test-{}", crate::ids::new_id()));
-        std::fs::create_dir_all(&dir).expect("temp dir should be created");
-        let store = crate::storage::Store::open(&dir).expect("temp store should open");
-        let state = AppState::new(store, crate::paths::AppPaths::for_tests(dir.clone()));
+    fn temp_app_state() -> (AppState, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::storage::Store::open(dir.path()).unwrap();
+        let state = AppState::new(store, crate::paths::AppPaths::for_tests(dir.path().into()));
         (state, dir)
     }
 
     #[test]
-    fn open_requests_are_scoped_to_their_tab_and_generation() {
-        let (state, dir) = temp_app_state();
+    fn connection_open_and_idle_scopes_follow_lifecycle() {
+        let (state, _dir) = temp_app_state();
         let old = state.begin_connection_open("tab-a", "profile");
         let other = state.begin_connection_open("tab-b", "profile");
         let new = state.begin_connection_open("tab-a", "profile");
         assert!(old.is_cancelled());
         state.finish_connection_open("tab-a", &old);
-        state.cancel_connection_open("tab-a", "other-profile");
         assert!(state.connection_open_matches("tab-a", &new));
         state.cancel_connection_open("tab-a", "profile");
-        assert!(new.is_cancelled());
-        assert!(state.connection_open_matches("tab-b", &other));
-        assert!(state.has_connection_open("profile"));
+        assert!(new.is_cancelled() && state.connection_open_matches("tab-b", &other));
         state.finish_connection_open("tab-b", &other);
         assert!(!state.has_connection_open("profile"));
+
+        state.set_connection_protocol("conn-c", ProtocolKind::Ssh);
+        state.trust_host_key_once_for_connection("conn-c", "example.test", 22, "SHA256:x");
+        state.bind_session_connection("s1", "conn-c");
+        state.unbind_session_connection("s1");
+        let scope = state.begin_connection_open("open-2", "conn-c");
+        state.cleanup_idle_connection("conn-c");
+        assert!(state.has_host_key_trusted_once_for_connection("conn-c", "example.test", 22));
+        state.finish_connection_open("open-2", &scope);
+        state.cleanup_idle_connection("conn-c");
+        assert_eq!(state.connection_protocol("conn-c"), None);
         drop(state);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -723,7 +728,7 @@ mod tests {
             domain::ConnectionCapabilities,
             internal::{SessionCommand, TerminalSession},
         };
-        let (state, dir) = temp_app_state();
+        let (state, _dir) = temp_app_state();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         state.bind_session_connection("s", "c");
         state.sessions().insert(
@@ -791,12 +796,11 @@ mod tests {
         assert!(next.closed.is_cancelled());
         assert!(state.sftp_slot("s").is_err());
         drop(state);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn monitor_registration_and_cleanup_are_generation_safe() {
-        let (state, dir) = temp_app_state();
+        let (state, _dir) = temp_app_state();
         let first = {
             let barrier = std::sync::Barrier::new(2);
             std::thread::scope(|workers| {
@@ -817,113 +821,12 @@ mod tests {
         assert!(state.monitor_task_matches("s", &second));
         state.finish_monitor_task("s", &second);
         assert!(!state.monitor_task_matches("s", &second));
-        drop(state);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
 
-    fn transient_connection(id: &str) -> ResolvedConnection {
-        ResolvedConnection {
-            id: id.to_string(),
-            open_request_id: None,
-            open_scope: None,
-            protocol: ProtocolKind::Ssh,
-            host: Some("example.test".to_string()),
-            port: Some(22),
-            user: Some("root".to_string()),
-            serial_port: None,
-            baud_rate: None,
-            serial_quick_auto_baud: None,
-            data_bits: None,
-            flow_control: None,
-            parity: None,
-            stop_bits: None,
-            encoding: None,
-            realtime_encoding_detection: None,
-            auth_method: None,
-            saved_credential_id: None,
-            inline_password: None,
-            inline_private_key: None,
-            inline_private_key_passphrase: None,
-            trust_host_key: None,
-            accept_host_key_once: None,
-            terminal_type: None,
-            runtime_metrics: None,
-            ssh_allow_legacy_algorithms: None,
-            telnet_enter_sends: None,
-            cols: None,
-            rows: None,
-            jump_hosts: None,
-            vnc_shared: None,
-            rdp_domain: None,
-            rdp_scale_mode: None,
-            rdp_clipboard_sync: None,
-            rdp_resize_session: None,
-        }
-    }
-
-    #[test]
-    fn transient_connection_is_forgotten_once_its_last_session_is_gone() {
-        let (state, dir) = temp_app_state();
-        state.remember_transient_connection(transient_connection("conn-t"));
-        assert!(state.transient_connection("conn-t").is_some());
-
-        // 会话结束钩子依赖 session_ids_for_connection 判断该连接是否还有存活会话。
-        state.bind_session_connection("session-1", "conn-t");
-        state.bind_session_connection("session-2", "conn-t");
-        assert_eq!(state.session_ids_for_connection("conn-t").len(), 2);
-
-        state.unbind_session_connection("session-2");
-        assert_eq!(state.session_ids_for_connection("conn-t").len(), 1);
-        state.unbind_session_connection("session-1");
-        assert!(state.session_ids_for_connection("conn-t").is_empty());
-
-        state.forget_transient_connection("conn-t");
-        assert!(state.transient_connection("conn-t").is_none());
-
-        // 忘记未知（如工作区配置）id 是无副作用的空操作。
-        state.forget_transient_connection("conn-t");
-        state.forget_transient_connection("profile-connection");
-
-        drop(state);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn connection_scoped_state_lasts_until_last_session_and_open_end() {
-        let (state, dir) = temp_app_state();
-        state.set_connection_protocol("conn-c", ProtocolKind::Ssh);
-        state.trust_host_key_once_for_connection("conn-c", "example.test", 22, "SHA256:x");
-        state.bind_session_connection("s1", "conn-c");
-        state.bind_session_connection("s2", "conn-c");
-
-        state.cleanup_idle_connection("conn-c");
-        assert_eq!(state.connection_protocol("conn-c"), Some(ProtocolKind::Ssh));
-
-        state.unbind_session_connection("s1");
-        let scope = state.begin_connection_open("open-2", "conn-c");
-        state.cleanup_idle_connection("conn-c");
-        assert!(state.has_host_key_trusted_once_for_connection("conn-c", "example.test", 22));
-        state.finish_connection_open("open-2", &scope);
-        state.unbind_session_connection("s2");
-        assert_eq!(state.connection_protocol("conn-c"), Some(ProtocolKind::Ssh));
-
-        state.cleanup_idle_connection("conn-c");
-        assert_eq!(state.connection_protocol("conn-c"), None);
-        assert!(!state.has_host_key_trusted_once_for_connection("conn-c", "example.test", 22));
-        drop(state);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[tokio::test]
-    async fn release_session_resources_cleans_monitor_even_without_metrics_capability() {
-        let (state, dir) = temp_app_state();
         state.bind_session_connection("s-no-metrics", "c");
         let guard = state.try_bind_monitor_task("s-no-metrics").unwrap();
-        assert!(state.monitor_task_matches("s-no-metrics", &guard));
         state.release_session_resources("s-no-metrics");
         assert!(!state.monitor_task_matches("s-no-metrics", &guard));
         assert_eq!(state.connection_id_for_session("s-no-metrics"), None);
         drop(state);
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

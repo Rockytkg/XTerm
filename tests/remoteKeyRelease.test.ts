@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import test, { type TestContext } from "node:test";
+import test from "node:test";
+import type { TestContext } from "node:test";
 import { attachRemoteKeyRelease } from "../src/utils/remoteKeyRelease.ts";
 
 interface FakeEvent {
@@ -8,41 +9,24 @@ interface FakeEvent {
   [key: string]: unknown;
 }
 
-interface FakeTarget {
-  addEventListener(
-    type: string,
-    fn: (event: FakeEvent) => void,
-    options?: { signal?: AbortSignal },
-  ): void;
-  dispatchEvent(event: FakeEvent): boolean;
-  ownerDocument?: { defaultView: unknown };
-}
-
-class FakeKeyEvent {
-  constructor(type: string, init?: object) {
+class FakeDomEvent {
+  constructor(type: string, init: object = {}) {
     Object.assign(this, { type }, init);
   }
 }
 
-class FakeMouseEvent {
-  constructor(type: string, init?: object) {
-    Object.assign(this, { type }, init);
-  }
-}
-
-function createFakeTarget(): FakeTarget {
+function createFakeTarget() {
   const listeners = new Map<string, Set<(event: FakeEvent) => void>>();
   return {
-    addEventListener(type, fn, options) {
-      if (!listeners.has(type)) listeners.set(type, new Set());
-      listeners.get(type)!.add(fn);
-      options?.signal?.addEventListener("abort", () => listeners.get(type)?.delete(fn), {
-        once: true,
-      });
+    addEventListener(type: string, fn: (e: FakeEvent) => void, options?: { signal?: AbortSignal }) {
+      const set = listeners.get(type) ?? new Set();
+      set.add(fn);
+      listeners.set(type, set);
+      options?.signal?.addEventListener("abort", () => set.delete(fn), { once: true });
     },
-    dispatchEvent(event) {
+    dispatchEvent(event: FakeEvent) {
       if (event.target === undefined) event.target = this;
-      for (const fn of [...(listeners.get(event.type) || [])]) fn(event);
+      for (const fn of [...(listeners.get(event.type) ?? [])]) fn(event);
       return true;
     },
   };
@@ -50,20 +34,14 @@ function createFakeTarget(): FakeTarget {
 
 function setupHarness(t: TestContext) {
   const view = Object.assign(createFakeTarget(), {
-    KeyboardEvent: FakeKeyEvent,
-    MouseEvent: FakeMouseEvent,
+    KeyboardEvent: FakeDomEvent,
+    MouseEvent: FakeDomEvent,
   });
-  const container: FakeTarget = Object.assign(createFakeTarget(), {
-    ownerDocument: { defaultView: view },
-  });
-  const canvas = createFakeTarget();
-  canvas.ownerDocument = { defaultView: view };
+  const container = Object.assign(createFakeTarget(), { ownerDocument: { defaultView: view } });
+  const canvas = Object.assign(createFakeTarget(), { ownerDocument: { defaultView: view } });
   const sent: FakeEvent[] = [];
-  const origDispatch = canvas.dispatchEvent;
-  canvas.dispatchEvent = (event) => {
-    sent.push(event);
-    return origDispatch(event);
-  };
+  const origDispatch = canvas.dispatchEvent.bind(canvas);
+  canvas.dispatchEvent = (event: FakeEvent) => (sent.push(event), origDispatch(event));
   const handle = attachRemoteKeyRelease(
     container as unknown as EventTarget & { ownerDocument: Document },
     () => canvas as unknown as EventTarget,
@@ -72,73 +50,55 @@ function setupHarness(t: TestContext) {
   return {
     handle,
     view,
-    container,
-    canvas,
-    sent,
     keyDown: (key: string, code: string, target: unknown = canvas) =>
       container.dispatchEvent({ type: "keydown", target, key, code, location: 0 }),
-    keyUp: (key: string, code: string, target: unknown = canvas) =>
-      container.dispatchEvent({ type: "keyup", target, key, code }),
-    mouseDown: (button: number) =>
-      container.dispatchEvent({
-        type: "mousedown",
-        target: canvas,
-        button,
-        clientX: 10,
-        clientY: 20,
-      }),
-    mouseUp: (button: number) =>
-      container.dispatchEvent({ type: "mouseup", target: canvas, button }),
+    keyUp: (key: string, code: string) =>
+      container.dispatchEvent({ type: "keyup", target: canvas, key, code }),
+    mouse: (type: "mousedown" | "mouseup", button: number) =>
+      container.dispatchEvent({ type, target: canvas, button, clientX: 10, clientY: 20 }),
     blurCanvas: () => container.dispatchEvent({ type: "focusout", target: canvas }),
     eventsOf: (type: string) => sent.filter((event) => event.type === type),
   };
 }
 
-test("canvas 失焦补发按住的 keyup，keyup 已释放或非 canvas 目标不补发", (t) => {
+test("canvas 失焦只补发仍按住且属于 canvas 的 keyup，鼠标逐键释放后补发剩余按钮且不重复补发", (t) => {
   const h = setupHarness(t);
   h.keyDown("Control", "ControlLeft");
   h.keyDown("Shift", "ShiftLeft");
   h.keyDown("KeyA", "KeyA");
   h.keyUp("Shift", "ShiftLeft");
   h.keyDown("KeyB", "KeyB", {}); // 非 canvas 目标不记录
-
+  h.mouse("mousedown", 0);
+  h.mouse("mousedown", 2);
+  h.mouse("mouseup", 0);
   h.blurCanvas();
-  const keyUps = h.eventsOf("keyup");
-  assert.deepEqual(keyUps.map((e) => e.code).sort(), ["ControlLeft", "KeyA"]);
-
-  h.blurCanvas();
-  assert.equal(h.eventsOf("keyup").length, 2);
-});
-
-test("鼠标按多键逐键释放，失焦补发剩余按钮 mouseup", (t) => {
-  const h = setupHarness(t);
-  h.mouseDown(0);
-  h.mouseDown(2);
-  h.mouseUp(0);
-  h.blurCanvas();
-
+  assert.deepEqual(
+    h
+      .eventsOf("keyup")
+      .map((e) => e.code)
+      .sort(),
+    ["ControlLeft", "KeyA"],
+  );
   const ups = h.eventsOf("mouseup");
-  assert.equal(ups.length, 1);
-  assert.equal(ups[0].button, 2);
-  assert.equal(ups[0].clientX, 10);
-
+  assert.deepEqual(
+    ups.map((e) => [e.button, e.clientX, e.clientY]),
+    [[2, 10, 20]],
+  );
   h.blurCanvas();
-  assert.equal(h.eventsOf("mouseup").length, 1);
+  assert.deepEqual([h.eventsOf("keyup").length, h.eventsOf("mouseup").length], [2, 1]);
 });
 
-test("窗口失焦只清键表并释放鼠标，stop 后不再监听任何事件", (t) => {
+test("窗口失焦不重复补发 keyup（noVNC 自处理）只释放鼠标，stop 后移除全部监听", (t) => {
   const h = setupHarness(t);
   h.keyDown("Shift", "ShiftLeft");
-  h.mouseDown(0);
+  h.mouse("mousedown", 0);
   h.view.dispatchEvent({ type: "blur" });
-  assert.equal(h.eventsOf("keyup").length, 0);
-  assert.equal(h.eventsOf("mouseup").length, 1);
-
+  assert.deepEqual([h.eventsOf("keyup").length, h.eventsOf("mouseup").length], [0, 1]);
   h.blurCanvas();
   assert.equal(h.eventsOf("keyup").length, 0);
-
   h.handle.stop();
   h.keyDown("Alt", "AltLeft");
   h.blurCanvas();
-  assert.equal(h.eventsOf("keyup").length, 0);
+  h.view.dispatchEvent({ type: "blur" });
+  assert.deepEqual([h.eventsOf("keyup").length, h.eventsOf("mouseup").length], [0, 1]);
 });

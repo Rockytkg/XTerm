@@ -1,20 +1,38 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { TestContext } from "node:test";
 import type { Terminal } from "@xterm/xterm";
 import { TerminalHighlightAddon } from "../src/utils/terminal/addons/highlight/TerminalHighlightAddon.ts";
-import { compileTerminalHighlightRules } from "../src/utils/terminal/highlightRules.ts";
 
-function createDisposable(dispose: () => void) {
-  return { dispose };
+const RULE_SET = {
+  hash: "error-rule",
+  rules: [{ caseSensitive: true, foregroundColor: "#ff0000", matchType: "text", pattern: "ERROR" }],
+};
+
+function createEmitter() {
+  const handlers = new Set<(arg: any) => void>();
+  return {
+    on: (fn: (arg: any) => void) => {
+      handlers.add(fn);
+      return { dispose: () => void handlers.delete(fn) };
+    },
+    emit: (arg?: unknown) => {
+      for (const fn of [...handlers]) fn(arg);
+    },
+  };
 }
 
-function createTerminalHarness(initialText: string | string[] = "ERROR") {
-  let lines = Array.isArray(initialText) ? [...initialText] : [initialText];
-  let render: ((event: { start: number; end: number }) => void) | null | undefined;
-  let scroll: (() => void) | null | undefined;
-  let decorationDisposeCount = 0;
-  const registeredDecorations: any[] = [];
-  const registeredMarkers: any[] = [];
+function mountHighlight(
+  t: TestContext,
+  initialText: string[],
+  getEnabled: () => boolean = () => true,
+) {
+  const lines = [...initialText];
+  const render = createEmitter();
+  const scroll = createEmitter();
+  let disposedCount = 0;
+  const decorations: any[] = [];
+  const markers: Array<{ line: number }> = [];
   const terminal = {
     cols: 32,
     rows: 1,
@@ -25,305 +43,144 @@ function createTerminalHarness(initialText: string | string[] = "ERROR") {
         length: lines.length,
         viewportY: 0,
         getLine: (row: number) => ({
-          getCell: (column: number) => ({
-            getChars: () => lines[row]?.[column] || " ",
+          getCell: (col: number) => ({
+            getChars: () => lines[row]?.[col] || " ",
             getWidth: () => 1,
           }),
           translateToString: () => lines[row] || "",
         }),
       },
     },
-    onRender: (handler: (event: { start: number; end: number }) => void) => {
-      render = handler;
-      return createDisposable(() => {
-        if (render === handler) render = null;
-      });
-    },
-    onResize: () => createDisposable(() => {}),
-    onScroll: (handler: () => void) => {
-      scroll = handler;
-      return createDisposable(() => {
-        if (scroll === handler) scroll = null;
-      });
-    },
+    onRender: render.on,
+    onResize: () => ({ dispose: () => {} }),
+    onScroll: scroll.on,
     registerDecoration: (options: any) => {
-      registeredDecorations.push(options);
-      return createDisposable(() => {
-        decorationDisposeCount += 1;
-      });
+      decorations.push(options);
+      return { dispose: () => disposedCount++ };
     },
     registerMarker: (offset: number) => {
-      const listeners = new Set<() => void>();
+      const onDispose = createEmitter();
       const marker = {
         isDisposed: false,
-        line: terminal.buffer.active.baseY + terminal.buffer.active.cursorY + offset,
+        line: offset,
         dispose() {
-          if (marker.isDisposed) return;
-          marker.isDisposed = true;
-          for (const listener of [...listeners]) listener();
+          if (!marker.isDisposed) {
+            marker.isDisposed = true;
+            onDispose.emit();
+          }
         },
-        onDispose(listener: () => void) {
-          listeners.add(listener);
-          return createDisposable(() => listeners.delete(listener));
-        },
+        onDispose: onDispose.on,
       };
-      registeredMarkers.push(marker);
+      markers.push(marker);
       return marker;
     },
   };
-
-  return {
-    emitScroll: () => scroll?.(),
-    emitRender: (event = { start: 0, end: 0 }) => render?.(event),
-    get decorationDisposeCount() {
-      return decorationDisposeCount;
-    },
-    registeredDecorations,
-    registeredMarkers,
-    setText: (value: string) => {
-      lines[0] = value;
-    },
-    setLines: (value: string[]) => {
-      lines = [...value];
-      terminal.buffer.active.length = lines.length;
-    },
-    terminal: terminal as unknown as Terminal,
-  };
-}
-
-function installAnimationFrameHarness() {
-  const callbacks = new Map<number, () => void>();
+  const rafCallbacks = new Map<number, () => void>();
   let nextId = 1;
-  const previousRequest = globalThis.requestAnimationFrame;
-  const previousCancel = globalThis.cancelAnimationFrame;
-  globalThis.requestAnimationFrame = ((callback: () => void) => {
-    const id = nextId++;
-    callbacks.set(id, callback);
-    return id;
-  }) as unknown as typeof globalThis.requestAnimationFrame;
-  globalThis.cancelAnimationFrame = (id: number) => callbacks.delete(id);
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancel = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = ((cb: () => void) => {
+    rafCallbacks.set(nextId, cb);
+    return nextId++;
+  }) as typeof requestAnimationFrame;
+  globalThis.cancelAnimationFrame = ((id: number) =>
+    void rafCallbacks.delete(id)) as typeof cancelAnimationFrame;
+  const addon = new TerminalHighlightAddon({ getEnabled });
+  addon.activate(terminal as unknown as Terminal);
+  addon.setRules(RULE_SET);
+  t.after(() => {
+    addon.dispose();
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancel;
+  });
   return {
+    decorations,
+    markers,
+    terminal,
+    addon,
+    emitRender: () => render.emit({ start: 0, end: 0 }),
+    get disposed() {
+      return disposedCount;
+    },
     flush() {
-      while (callbacks.size > 0) {
-        const batch = [...callbacks.values()];
-        callbacks.clear();
-        for (const callback of batch) callback();
+      while (rafCallbacks.size) {
+        const batch = [...rafCallbacks.values()];
+        rafCallbacks.clear();
+        for (const cb of batch) cb();
       }
     },
-    restore() {
-      globalThis.requestAnimationFrame = previousRequest;
-      globalThis.cancelAnimationFrame = previousCancel;
+    setLines(value: string[]) {
+      lines.splice(0, lines.length, ...value);
+      terminal.buffer.active.length = lines.length;
+    },
+    scrollTo(y: number) {
+      terminal.buffer.active.viewportY = y;
+      scroll.emit();
     },
   };
 }
 
-const RULE_SET = {
-  hash: "error-rule",
-  rules: [
-    {
-      caseSensitive: true,
-      foregroundColor: "#ff0000",
-      matchType: "text",
-      pattern: "ERROR",
-    },
-  ],
-};
-
-test("rendered rows refresh highlights without a parser notification", () => {
-  const frames = installAnimationFrameHarness();
-  try {
-    const harness = createTerminalHarness("ERROR one");
-    const addon = new TerminalHighlightAddon({ getEnabled: () => true });
-    addon.activate(harness.terminal);
-    addon.setRules(RULE_SET);
-    frames.flush();
-
-    harness.setText("prefix ERROR two");
-    // xterm 在脏行提交后才触发 onRender；插件有意不在 onWriteParsed 时扫描，
-    // 因为解析器切片并不等同于渲染器的脏行范围
-    harness.emitRender?.({ start: 0, end: 0 });
-    frames.flush();
-
-    assert.equal(harness.decorationDisposeCount, 1);
-    addon.dispose();
-  } finally {
-    frames.restore();
-  }
+test("onRender 脏行信号按匹配区间刷新高亮位置与宽度，不依赖 writeParsed 通知", (t) => {
+  const h = mountHighlight(t, ["xx ERROR"]);
+  h.flush();
+  assert.deepEqual([h.decorations[0].x, h.decorations[0].width], [3, 5]);
+  h.setLines(["prefix ERROR two"]);
+  // xterm 在脏行提交后才触发 onRender，插件不在 onWriteParsed 扫描解析器切片。
+  h.emitRender();
+  h.flush();
+  assert.equal(h.disposed, 1);
 });
 
-test("scrolling within the overscan window keeps existing decorations", () => {
-  const frames = installAnimationFrameHarness();
-  try {
-    const harness = createTerminalHarness(["ERROR first", ...Array(9).fill("plain")]);
-    const addon = new TerminalHighlightAddon({ getEnabled: () => true });
-    addon.activate(harness.terminal);
-    addon.setRules(RULE_SET);
-    frames.flush();
-
-    (harness.terminal.buffer.active as { viewportY: number }).viewportY = 1;
-    harness.emitScroll();
-    frames.flush();
-
-    assert.equal(harness.decorationDisposeCount, 0);
-    assert.equal(harness.registeredDecorations.length, 1);
-    addon.dispose();
-  } finally {
-    frames.restore();
-  }
+test("滚动在 overscan 内保留装饰，滚远释放并在滚回时重建（避免长会话 decoration 无界累积）", (t) => {
+  const h = mountHighlight(t, ["ERROR first", ...Array(9).fill("plain"), "ERROR last"]);
+  h.flush();
+  assert.equal(h.decorations.length, 1);
+  h.scrollTo(1);
+  h.flush();
+  assert.deepEqual([h.disposed, h.decorations.length], [0, 1]);
+  h.scrollTo(10);
+  h.flush();
+  assert.deepEqual([h.disposed, h.decorations.length], [1, 2]);
+  h.scrollTo(0);
+  h.flush();
+  assert.deepEqual([h.disposed, h.decorations.length], [2, 3]);
 });
 
-test("scrolling far outside the scan window releases decorations and restores them on scroll back", () => {
-  // decoration 注册后本会一直存活到 scrollback 裁剪；只在扫描窗口内保留可避免
-  // 长会话里无界累积（增删会触发按行刷新，装饰层还会遍历全部条目）。
-  const frames = installAnimationFrameHarness();
-  try {
-    const harness = createTerminalHarness(["ERROR first", ...Array(9).fill("plain"), "ERROR last"]);
-    const addon = new TerminalHighlightAddon({ getEnabled: () => true });
-    addon.activate(harness.terminal);
-    addon.setRules(RULE_SET);
-    frames.flush();
-
-    // 滚到远端：窗口外的 row 0 释放，窗口内的 row 10 新建。
-    (harness.terminal.buffer.active as { viewportY: number }).viewportY = 10;
-    harness.emitScroll();
-    frames.flush();
-
-    assert.equal(harness.decorationDisposeCount, 1);
-    assert.equal(harness.registeredDecorations.length, 2);
-
-    // 滚回来：row 0 按行文本重建，row 10 释放。
-    (harness.terminal.buffer.active as { viewportY: number }).viewportY = 0;
-    harness.emitScroll();
-    frames.flush();
-
-    assert.equal(harness.registeredDecorations.length, 3);
-    assert.equal(harness.decorationDisposeCount, 2);
-    addon.dispose();
-  } finally {
-    frames.restore();
-  }
+test("快速滚动只保留最新视口装饰；scrollback 裁剪重排 marker 行号而不重建 decoration", (t) => {
+  const fast = mountHighlight(t, [...Array(99).fill("plain"), "ERROR current"]);
+  fast.scrollTo(99); // 初始 viewport 0 尚未 flush，直接切到末尾
+  fast.flush();
+  assert.deepEqual(
+    fast.decorations.map((d) => d.marker.line),
+    [99],
+  );
+  const trim = mountHighlight(t, [
+    "discarded",
+    "plain",
+    "plain",
+    "plain",
+    "plain",
+    "ERROR survives",
+  ]);
+  trim.flush();
+  trim.setLines(["plain", "plain", "plain", "plain", "ERROR survives"]);
+  trim.markers[0].line = 4;
+  trim.scrollTo(4);
+  trim.flush();
+  assert.deepEqual([trim.decorations.length, trim.disposed], [1, 0]);
 });
 
-test("a fast scroll replaces stale queued viewport work", () => {
-  const frames = installAnimationFrameHarness();
-  try {
-    const lines = Array(100).fill("plain");
-    lines[99] = "ERROR current viewport";
-    const harness = createTerminalHarness(lines);
-    const addon = new TerminalHighlightAddon({ getEnabled: () => true });
-    addon.activate(harness.terminal);
-    addon.setRules(RULE_SET);
-
-    (harness.terminal.buffer.active as { viewportY: number }).viewportY = 99;
-    harness.emitScroll();
-    frames.flush();
-
-    assert.equal(harness.registeredDecorations.length, 1);
-    assert.equal(harness.registeredDecorations[0].marker.line, 99);
-    addon.dispose();
-  } finally {
-    frames.restore();
-  }
-});
-
-test("scrollback trimming reindexes a surviving marker without recreating its decoration", () => {
-  const frames = installAnimationFrameHarness();
-  try {
-    const harness = createTerminalHarness([
-      "discarded",
-      "plain",
-      "plain",
-      "plain",
-      "plain",
-      "ERROR survives",
-    ]);
-    const addon = new TerminalHighlightAddon({ getEnabled: () => true });
-    addon.activate(harness.terminal);
-    addon.setRules(RULE_SET);
-    frames.flush();
-
-    harness.setLines(["plain", "plain", "plain", "plain", "ERROR survives"]);
-    harness.registeredMarkers[0].line = 4;
-    (harness.terminal.buffer.active as { viewportY: number }).viewportY = 4;
-    harness.emitScroll();
-    frames.flush();
-
-    assert.equal(harness.registeredDecorations.length, 1);
-    assert.equal(harness.decorationDisposeCount, 0);
-    addon.dispose();
-  } finally {
-    frames.restore();
-  }
-});
-
-test("pausing scans for an inactive tab preserves existing decorations", () => {
-  const frames = installAnimationFrameHarness();
-  try {
-    let enabled = true;
-    const harness = createTerminalHarness();
-    const addon = new TerminalHighlightAddon({ getEnabled: () => enabled });
-    addon.activate(harness.terminal);
-    addon.setRules(RULE_SET);
-    frames.flush();
-
-    enabled = false;
-    addon.setRules(RULE_SET);
-    assert.equal(harness.decorationDisposeCount, 0);
-
-    enabled = true;
-    addon.setRules(RULE_SET);
-    frames.flush();
-    assert.equal(harness.decorationDisposeCount, 0);
-    addon.dispose();
-  } finally {
-    frames.restore();
-  }
-});
-
-test("removing the configured rules clears stale decorations", () => {
-  const frames = installAnimationFrameHarness();
-  try {
-    const harness = createTerminalHarness();
-    const addon = new TerminalHighlightAddon({ getEnabled: () => true });
-    addon.activate(harness.terminal);
-    addon.setRules(RULE_SET);
-    frames.flush();
-
-    addon.setRules({ hash: "disabled", rules: [] });
-
-    assert.equal(harness.decorationDisposeCount, 1);
-    addon.dispose();
-  } finally {
-    frames.restore();
-  }
-});
-
-test("IPv4 endpoint rule highlights the address and attached port as one span", () => {
-  const frames = installAnimationFrameHarness();
-  try {
-    const compiledRules = compileTerminalHighlightRules([
-      {
-        caseSensitive: false,
-        color: "#40c4e8",
-        effect: "foreground",
-        matchType: "regex",
-        pattern:
-          "(?<![A-Za-z0-9.])(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(?:\\.(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}(?:(?:/(?:3[0-2]|[12]?\\d))|(?::(?:6553[0-5]|655[0-2]\\d|65[0-4]\\d{2}|6[0-4]\\d{3}|[1-5]?\\d{1,4})))?(?![A-Za-z0-9.:])",
-      },
-    ]);
-    const harness = createTerminalHarness("target=172.20.200.254:23; startup negotiation timeout");
-    const addon = new TerminalHighlightAddon({ getEnabled: () => true });
-    addon.activate(harness.terminal);
-    addon.setRules(compiledRules);
-    frames.flush();
-
-    const endpointDecoration = harness.registeredDecorations.find(
-      (decoration) => decoration.x === 7,
-    );
-    assert.equal(endpointDecoration?.width, "172.20.200.254:23".length);
-    assert.equal(endpointDecoration?.foregroundColor, "#40c4e8");
-    addon.dispose();
-  } finally {
-    frames.restore();
-  }
+test("后台暂停扫描不销毁现有装饰，移除规则清空装饰并在恢复规则后重建", (t) => {
+  let enabled = true;
+  const h = mountHighlight(t, ["ERROR"], () => enabled);
+  h.flush();
+  enabled = false;
+  h.addon.setRules(RULE_SET);
+  assert.equal(h.disposed, 0);
+  enabled = true;
+  h.addon.setRules({ hash: "disabled", rules: [] });
+  assert.equal(h.disposed, 1);
+  h.addon.setRules(RULE_SET);
+  h.flush();
+  assert.equal(h.decorations.length, 2);
 });

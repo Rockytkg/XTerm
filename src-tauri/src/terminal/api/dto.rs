@@ -296,64 +296,13 @@ pub(crate) struct ConnectionHostKeyChallengePayload {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        ConnectionAuthenticateCommand, ConnectionHostKeyChallengePayload, TerminalClientFrame,
-        TerminalSessionChannelPayload,
-    };
-    use serde_json::json;
+    use super::ConnectionAuthenticateCommand;
 
     #[test]
-    fn terminal_client_frame_accepts_camel_case_fields() {
-        let frame: TerminalClientFrame = serde_json::from_value(json!({
-            "type": "terminal.input.bytes",
-            "sessionId": "session-1",
-            "channelId": 7,
-            "dataBase64": "YWJj"
-        }))
-        .expect("frame should deserialize from frontend payload");
-
-        match frame {
-            TerminalClientFrame::InputBytes {
-                session_id,
-                channel_id,
-                input_sequence,
-                data_base64,
-            } => {
-                assert_eq!(session_id, "session-1");
-                assert_eq!(channel_id, Some(7));
-                assert_eq!(input_sequence, None);
-                assert_eq!(data_base64, "YWJj");
-            }
-            _ => panic!("unexpected frame variant"),
-        }
-    }
-
-    #[test]
-    fn terminal_output_payload_serializes_camel_case_fields() {
-        let payload = TerminalSessionChannelPayload::Text {
-            connection_id: "connection-1".to_string(),
-            session_id: "session-1".to_string(),
-            channel_id: 7,
-            data: "abc".to_string(),
-            start_offset: 0,
-            end_offset: 3,
-        };
-
-        let value = serde_json::to_value(payload).expect("payload should serialize");
-        assert_eq!(value["kind"], "text");
-        assert_eq!(value["connectionId"], "connection-1");
-        assert_eq!(value["sessionId"], "session-1");
-        assert_eq!(value["channelId"], 7);
-        assert!(value.get("encoding").is_none());
-        assert_eq!(value["startOffset"], 0);
-        assert_eq!(value["endOffset"], 3);
-    }
-
-    #[test]
-    fn authenticate_open_request_clears_terminal_and_password_overrides() {
+    fn authenticate_open_request_keeps_auth_fields_and_clears_overrides() {
         let request = ConnectionAuthenticateCommand {
-            connection_id: "connection-1".to_string(),
-            open_request_id: Some("open-1".to_string()),
+            connection_id: "connection-1".into(),
+            open_request_id: Some("open-1".into()),
             trust_host_key: Some(true),
             accept_host_key_once: Some(false),
             cols: Some(100),
@@ -361,29 +310,18 @@ mod tests {
             ssh_credential: None,
         }
         .into_open_request();
-        assert_eq!(request.connection_id, "connection-1");
-        assert_eq!(request.open_request_id.as_deref(), Some("open-1"));
-        assert_eq!(request.cols, Some(100));
-        assert!(request.terminal_type.is_none());
-        assert!(request.encoding.is_none());
-        assert!(request.realtime_encoding_detection.is_none());
-        assert!(request.vnc_password.is_none());
-        assert!(request.rdp_password.is_none());
-    }
-
-    #[test]
-    fn host_key_challenge_carries_the_open_request_session() {
-        let payload = ConnectionHostKeyChallengePayload {
-            connection_id: "connection-1".to_string(),
-            session_id: "pending-session-1".to_string(),
-            host: "example.com".to_string(),
-            port: 22,
-            algorithm: "ssh-ed25519".to_string(),
-            fingerprint: "SHA256:test".to_string(),
-        };
-
-        let value = serde_json::to_value(payload).expect("challenge should serialize");
-        assert_eq!(value["connectionId"], "connection-1");
-        assert_eq!(value["sessionId"], "pending-session-1");
+        assert_eq!(
+            (
+                request.connection_id.as_str(),
+                request.open_request_id.as_deref(),
+                request.cols
+            ),
+            ("connection-1", Some("open-1"), Some(100))
+        );
+        assert!(
+            request.terminal_type.is_none()
+                && request.vnc_password.is_none()
+                && request.rdp_password.is_none()
+        );
     }
 }

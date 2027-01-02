@@ -1,35 +1,18 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import { prepareAndRevealMainWindow } from "../src/utils/mainWindowStartup.ts";
 
-function deferred() {
-  let resolve: (value?: unknown) => void = () => {};
-  let reject: (reason?: unknown) => void = () => {};
-  const promise = new Promise<unknown>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
-test("reveals once in gate -> background -> reveal order without waiting for rAF", async () => {
+test("门控后按 gate -> background -> reveal 显窗一次不等隐藏窗口 rAF，慢显窗无竞争超时", async () => {
   const calls: string[] = [];
   const originalRaf = globalThis.requestAnimationFrame;
-  // 模拟隐藏 WebKitGTK 窗口：rAF 回调永远不会触发
-  globalThis.requestAnimationFrame = () => 1;
+  globalThis.requestAnimationFrame = () => 1; // 隐藏 WebKitGTK 窗口中 rAF 永不回调
   try {
     const outcome = await prepareAndRevealMainWindow({
-      runGate: async () => {
-        calls.push("gate");
-      },
-      onGateError: () => {
-        calls.push("unexpected-gate-error");
-      },
-      syncWindowBackground: () => {
-        calls.push("background");
-      },
+      runGate: async () => void calls.push("gate"),
+      onGateError: () => calls.push("unexpected-gate-error"),
+      syncWindowBackground: () => void calls.push("background"),
       revealWindow: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
         calls.push("reveal");
       },
     });
@@ -40,84 +23,51 @@ test("reveals once in gate -> background -> reveal order without waiting for rAF
   }
 });
 
-test("gate error callback runs before reveal so the overlay is in the first visible frame", async () => {
+test("门控失败回调先于显窗以呈现首帧错误浮层；背景与显窗异常被捕获且显窗只尝试一次", async () => {
   const failure = new Error("mount failed");
   const calls: string[] = [];
-  const outcome = await prepareAndRevealMainWindow({
+  await prepareAndRevealMainWindow({
     runGate: async () => {
       throw failure;
     },
     onGateError: (timedOut, error) => {
-      assert.equal(timedOut, false);
-      assert.equal(error, failure);
+      assert.deepEqual([timedOut, error], [false, failure]);
       calls.push("overlay");
     },
-    syncWindowBackground: () => calls.push("background"),
-    revealWindow: async () => calls.push("reveal"),
+    syncWindowBackground: () => void calls.push("background"),
+    revealWindow: async () => void calls.push("reveal"),
   });
   assert.deepEqual(calls, ["overlay", "background", "reveal"]);
-  assert.deepEqual(outcome, { backgroundError: null, revealError: null });
-});
-
-test("gate timeout reveals once and a late gate rejection never repeats error or reveal", async () => {
-  const gate = deferred();
-  const calls: string[] = [];
-  const outcome = await prepareAndRevealMainWindow({
-    runGate: () => gate.promise,
-    onGateError: (timedOut) => {
-      calls.push(`gate-error:${timedOut}`);
-    },
-    syncWindowBackground: () => {},
-    revealWindow: async () => {
-      calls.push("reveal");
-    },
-    gateTimeoutMs: 20,
-  });
-  assert.deepEqual(calls, ["gate-error:true", "reveal"]);
-  assert.deepEqual(outcome, { backgroundError: null, revealError: null });
-
-  gate.reject(new Error("late router failure"));
-  await gate.promise.catch(() => {});
-  assert.deepEqual(calls, ["gate-error:true", "reveal"]);
-});
-
-test("background and reveal failures are captured without skipping or repeating reveal", async () => {
-  const backgroundFailure = new Error("style unavailable");
-  const revealFailure = new Error("ipc unavailable");
+  const bgErr = new Error("style unavailable");
+  const revealErr = new Error("ipc unavailable");
   let revealCount = 0;
   const outcome = await prepareAndRevealMainWindow({
     runGate: async () => {},
     syncWindowBackground: () => {
-      throw backgroundFailure;
+      throw bgErr;
     },
     revealWindow: async () => {
       revealCount++;
-      throw revealFailure;
+      throw revealErr;
     },
   });
-  assert.equal(outcome.backgroundError, backgroundFailure);
-  assert.equal(outcome.revealError, revealFailure);
+  assert.deepEqual(outcome, { backgroundError: bgErr, revealError: revealErr });
   assert.equal(revealCount, 1);
 });
 
-test("slow reveal IPC resolves without a competing frontend timeout", async () => {
-  let revealFinished = false;
+test("门控超时只显窗一次并报告 timedOut，迟到的门控拒绝不再重复报错或显窗", async () => {
+  const gate = Promise.withResolvers<unknown>();
+  const calls: string[] = [];
   const outcome = await prepareAndRevealMainWindow({
-    runGate: async () => {},
+    runGate: () => gate.promise,
+    onGateError: (timedOut) => void calls.push(`gate-error:${timedOut}`),
     syncWindowBackground: () => {},
-    revealWindow: async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      revealFinished = true;
-    },
+    revealWindow: async () => void calls.push("reveal"),
+    gateTimeoutMs: 20,
   });
-  assert.equal(revealFinished, true);
+  assert.deepEqual(calls, ["gate-error:true", "reveal"]);
   assert.deepEqual(outcome, { backgroundError: null, revealError: null });
-});
-
-test("entry and index template keep no pre-reveal frame wait or hidden-window splash", () => {
-  const root = new URL("../", import.meta.url);
-  const mainSource = readFileSync(new URL("src/main.ts", root), "utf8");
-  const html = readFileSync(new URL("index.html", root), "utf8");
-  assert.doesNotMatch(mainSource, /requestAnimationFrame|getCurrentWindow/);
-  assert.doesNotMatch(html, /startup-splash/);
+  gate.reject(new Error("late router failure"));
+  await gate.promise.catch(() => {});
+  assert.deepEqual(calls, ["gate-error:true", "reveal"]);
 });

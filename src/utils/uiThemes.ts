@@ -7,7 +7,7 @@
 
 const UI_THEME_PRESETS = ["default", "solarized", "github"];
 
-export function normalizeUiThemePreset(value: unknown): string {
+function normalizeUiThemePreset(value: unknown): string {
   return typeof value === "string" && UI_THEME_PRESETS.includes(value) ? value : "default";
 }
 

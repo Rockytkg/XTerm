@@ -109,7 +109,7 @@ deep-link 支持 `ssh://` 与 `telnet://`（scheme 大小写不敏感）。
   | `xl` | `1.0714rem` | 15px | 对话框标题、页面大标题 |
 
 - UI 层禁止裸 `em`（如 `0.8214em`）和 `text-[...em]` 任意值。仅允许例外：富文本/Markdown 文档流内部相对正文的比例（`markdownPreview.css` 的标题/表格/正文 `code`、`ReleaseNotes.vue` 与富文本弹窗内 `code`）、CodeMirror 编辑器专属字号、启动兜底 `fatalErrorOverlay.ts` 固定 px、受行高变量约束的 `PreviewGrid` 单元格。
-- 级联顺序：严格使用标准层序 `@layer reset, tokens, base, components, utilities`（声明于 `src/styles/index.css` 首行；`index.html` 首屏内联关键样式也声明同一层序以防 FOUC，两处必须一致，由 `tests/uiConventions.test.ts` 校验）。`components` 承载语义组件类，`utilities` 在最后承载 UnoCSS 原子类与 `text-*` 字号类，模板上的工具类可直接覆盖组件默认值。
+- 级联顺序：严格使用标准层序 `@layer reset, tokens, base, components, utilities`（声明于 `src/styles/index.css` 首行；`index.html` 首屏内联关键样式也声明同一层序以防 FOUC，两处必须保持一致）。`components` 承载语义组件类，`utilities` 在最后承载 UnoCSS 原子类与 `text-*` 字号类，模板上的工具类可直接覆盖组件默认值。
 - 主题：`:root[data-theme="dark"]` / `:root[data-theme="light"]` 属性选择器切换 token，色值用 `oklch()`；主题与外观不依赖 `@media (prefers-color-scheme)` 分支。所有换肤入口（标题栏、设置切换、`auto` 跟随系统）统一经 `useAppPreferences` 调用 `services/themeTransition.ts` 串行过渡执行器应用：换肤期间用 `theme-switching` 类同步禁用元素颜色过渡并在换肤后移除；View Transition 动画在 Linux WebKitGTK 用纯 `opacity` 淡入（`--theme-fade-duration`），其他引擎用径向 `clip-path`（`--theme-transition-duration`）。
 - 最小窗口基准：`tauri.conf.json` 窗口 `minWidth: 960`、`minHeight: 600`（初始 1180×720）；全局最小画布用 `--viewport-min-inline` / `--viewport-min-block`。填充容器宽度用 logical size shortcut（如 `ui-fill-inline`），不用百分比宽度工具类或内联百分比宽度。
 - 适配手段：优先 Flex/Grid、`clamp()`、Container Queries、Anchor Positioning（带回退）与 View Transitions；布局分支用 Container Queries，不新增 `@media` 布局断点。

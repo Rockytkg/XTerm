@@ -6,15 +6,16 @@ import {
 } from "../src/utils/terminal/transport/frameSender.ts";
 import type { SendableFrame } from "../src/utils/terminal/transport/frameSender.ts";
 
-test("slow terminal preserves batch order without blocking another session", async () => {
+test("慢会话保序不阻塞其它会话，失败批次释放额度且不毒化后续发送", async () => {
   const calls: Array<Array<string | undefined>> = [];
-  let release!: () => void;
-  const sender = createFrameSender((frames) => {
+  const gate = Promise.withResolvers<void>();
+  let blockFirst = true;
+  const sender = createFrameSender(async (frames) => {
     calls.push(frames.map((f) => f.data));
-    if (calls.length === 1)
-      return new Promise<void>((resolve) => {
-        release = resolve;
-      });
+    if (blockFirst) {
+      blockFirst = false;
+      await gate.promise;
+    }
   });
   const send = (data: string) => sender.send({ sessionId: "a", data });
   const first = send("a");
@@ -25,26 +26,23 @@ test("slow terminal preserves batch order without blocking another session", asy
   await sender.send({ sessionId: "b", data: "independent" });
   assert.deepEqual(calls, [["a", "b"], ["independent"]]);
   assert.equal(sender.drain("a"), last);
-  release();
+  gate.resolve();
   await Promise.all([first, last]);
   assert.deepEqual(calls[2], ["c", "d"]);
   assert.equal(sender.drain("a"), undefined);
-});
-
-test("failed batch releases capacity and does not poison later sends", async () => {
   let count = 0;
-  const sender = createFrameSender(() => {
+  const failing = createFrameSender(() => {
     if (!count++) throw new Error("closed");
   });
-  const frame = { sessionId: "a", data: "x".repeat(16 * 1024 * 1024) };
-  const failed = assert.rejects(sender.send(frame), /closed/);
-  await assert.rejects(sender.send(frame), /full/);
+  const big = { sessionId: "a", data: "x".repeat(16 * 1024 * 1024) };
+  const failed = assert.rejects(failing.send(big), /closed/);
+  await assert.rejects(failing.send(big), /full/);
   await failed;
-  await sender.send(frame);
-  assert.equal(count, 1 + inputSequenceCount(frame.data.length));
+  await failing.send(big);
+  assert.equal(count, 1 + inputSequenceCount(big.data.length));
 });
 
-test("large paste preserves surrogate pairs, CRLF and ordering across backpressure", async () => {
+test("大粘贴跨背压分片保留代理对/CRLF/序号，base64 二进制在分片边界切分可无损还原", async () => {
   const parts: SendableFrame[] = [];
   const sender = createFrameSender(async ([frame]) => {
     await Promise.resolve();
@@ -62,18 +60,14 @@ test("large paste preserves surrogate pairs, CRLF and ordering across backpressu
     parts.map((f) => f.inputSequence),
     [1, 2, 3, 4],
   );
-  assert.ok(parts[0].data!.endsWith("😀"));
-  assert.ok(parts[1].data!.endsWith("\r\n"));
+  assert.ok(parts[0].data!.endsWith("😀") && parts[1].data!.endsWith("\r\n"));
   assert.equal(parts.map((f) => f.data).join(""), data + "!");
-});
-
-test("oversized binary input is sliced lazily at base64 boundaries", async () => {
   const source = Buffer.alloc(1024 * 1024 + 2, 173);
   const chunks: Buffer[] = [];
-  const sender = createFrameSender(async ([frame]) => {
+  const binSender = createFrameSender(async ([frame]) => {
     chunks.push(Buffer.from(frame.dataBase64!, "base64"));
   });
-  await sender.send({
+  await binSender.send({
     sessionId: "a",
     inputSequence: 1,
     dataBase64: source.toString("base64").replace(/=+$/, ""),
@@ -82,7 +76,7 @@ test("oversized binary input is sliced lazily at base64 boundaries", async () =>
   assert.deepEqual(Buffer.concat(chunks), source);
 });
 
-test("a partial paste failure rejects queued enter and allows fresh input", async () => {
+test("部分粘贴失败时同队列回车等后缀一并拒绝，新输入另起队列可继续发送", async () => {
   const sent: Array<string | undefined> = [];
   const sender = createFrameSender(([frame]) => {
     if (frame.data === "tail") throw new Error("write failed");

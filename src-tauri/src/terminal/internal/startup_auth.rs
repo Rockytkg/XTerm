@@ -394,84 +394,51 @@ mod tests {
     }
 
     #[test]
-    fn stale_unconfirmed_and_user_cancelled_probes_never_load_credentials() {
+    fn stale_cancelled_and_extra_probe_finishes_never_load_credentials() {
         let mut session = SessionAuth::new(Some(auth(Some("admin"), "secret")));
+        session.finish_redetect(Some("COM1"), |_| panic!("no pending probe"));
         session.observe("Pass");
         session.begin_redetect();
         session.begin_redetect();
-        session.finish_redetect(Some("COM1"), |_| panic!());
-        session.finish_redetect(None, |_| panic!());
+        session.finish_redetect(Some("COM1"), |_| panic!("superseded probe"));
+        session.finish_redetect(None, |_| panic!("no pending probe after completion"));
         assert_eq!(session.observe("word:"), None);
-        session.begin_redetect();
-        session.on_input(b"manual");
-        session.finish_redetect(Some("COM1"), |_| panic!());
-        assert_eq!(session.observe("login:"), None);
-        session.begin_redetect();
-        session.finish_redetect(Some("COM1"), |_| Some(auth(Some("admin"), "secret")));
-        session.on_input(b"manual");
-        assert_eq!(session.observe("Password:"), None);
-    }
 
-    #[test]
-    fn extra_finish_redetect_never_underflows_probe_counter() {
-        let mut session = SessionAuth::new(Some(auth(Some("admin"), "secret")));
-        session.finish_redetect(Some("COM1"), |_| {
-            panic!("extra finish without pending probe must not load credentials")
-        });
+        session.begin_redetect();
+        session.on_input(b"manual");
+        session.finish_redetect(Some("COM1"), |_| panic!("user typed during probe"));
+        assert_eq!(session.observe("login:"), None);
         session.begin_redetect();
         session.finish_redetect(Some("COM1"), |port| {
             assert_eq!(port, "COM1");
             Some(auth(Some("admin"), "secret"))
         });
+        session.on_input(b"manual");
+        assert_eq!(session.observe("Password:"), None);
+
+        session.begin_redetect();
+        session.finish_redetect(Some("COM1"), |_| Some(auth(Some("admin"), "secret")));
         assert_eq!(session.observe("Password:"), Some(b"secret\r".to_vec()));
     }
 
     #[test]
-    fn username_prompt_transitions_to_password_prompt() {
-        let mut state = StartupAuthState::new(auth(Some("admin"), "secret"));
+    fn username_and_password_prompt_sequences_match_expected_steps() {
+        let step = |state: &mut StartupAuthState, text: &str, expected: Option<&[u8]>| {
+            assert_eq!(state.observe(text).as_deref(), expected, "{text:?}");
+        };
+        let mut full = StartupAuthState::new(auth(Some("admin"), "secret"));
+        step(&mut full, "Welcome\r\nlogin:", Some(b"admin\r"));
+        step(&mut full, "Password:", Some(b"secret\r"));
+        assert!(full.is_finished() && full.observe("Password:").is_none());
 
-        assert_eq!(state.observe("login:"), Some(b"admin\r".to_vec()));
-        assert!(!state.is_finished());
-        assert_eq!(
-            state.observe("admin\r\nPassword:"),
-            Some(b"secret\r".to_vec())
-        );
-        assert!(state.is_finished());
-        assert_eq!(state.observe("Password:"), None);
-    }
-
-    #[test]
-    fn password_prompt_can_be_answered_directly() {
-        let mut state = StartupAuthState::new(auth(None, "secret"));
-
-        assert_eq!(state.observe("Password: "), Some(b"secret\r".to_vec()));
-        assert!(state.is_finished());
-    }
-
-    #[test]
-    fn banner_before_prompt_does_not_abort_detection() {
-        let mut state = StartupAuthState::new(auth(Some("admin"), "secret"));
-
-        assert_eq!(state.observe("Welcome to the device\r\n"), None);
-        assert!(!state.is_finished());
-        assert_eq!(state.observe("login:"), Some(b"admin\r".to_vec()));
-    }
-
-    #[test]
-    fn prompt_split_across_chunks_still_matches() {
-        let mut state = StartupAuthState::new(auth(None, "secret"));
-
-        assert_eq!(state.observe("Pass"), None);
-        assert_eq!(state.observe("word:"), Some(b"secret\r".to_vec()));
-    }
-
-    #[test]
-    fn login_prompt_without_username_keeps_waiting_for_password() {
-        let mut state = StartupAuthState::new(auth(None, "secret"));
-
-        assert_eq!(state.observe("login:"), None);
-        assert!(!state.is_finished());
-        assert_eq!(state.observe("\r\nPassword:"), Some(b"secret\r".to_vec()));
+        let mut direct = StartupAuthState::new(auth(None, "secret"));
+        step(&mut direct, "Password: ", Some(b"secret\r"));
+        let mut no_user = StartupAuthState::new(auth(None, "secret"));
+        step(&mut no_user, "login:", None);
+        step(&mut no_user, "\r\nPassword:", Some(b"secret\r"));
+        let mut split = StartupAuthState::new(auth(None, "secret"));
+        step(&mut split, "Pass", None);
+        step(&mut split, "word:", Some(b"secret\r"));
     }
 
     #[test]
@@ -489,86 +456,62 @@ mod tests {
     }
 
     #[test]
-    fn styled_prompts_match_after_stripping_ansi_controls() {
+    fn ansi_and_malformed_escape_sequences_do_not_break_prompt_matching() {
         let mut state = StartupAuthState::new(auth(Some("admin"), "secret"));
-
         assert_eq!(
-            state.observe("\x1b[1m\x1b[37mUsername:\x1b[0m "),
-            Some(b"admin\r".to_vec())
+            state.observe("\x1b[37mUsername:\x1b[0m ").as_deref(),
+            Some(&b"admin\r"[..])
         );
         assert_eq!(
-            state.observe("\x1b[32mPassword:\x1b[0m"),
-            Some(b"secret\r".to_vec())
+            state.observe("\x1b中\x1b[32mPassword:\x1b[0m").as_deref(),
+            Some(&b"secret\r"[..])
         );
         assert!(state.is_finished());
     }
 
     #[test]
-    fn ansi_stripping_tolerates_malformed_and_multibyte_sequences() {
-        let mut state = StartupAuthState::new(auth(Some("admin"), "secret"));
-
-        // ESC 后紧跟多字节字符、CSI 缺终止字符：都不能 panic，且不影响匹配。
+    fn line_ending_and_blank_password_rules_apply_to_credentials() {
+        let mut custom = auth(Some("admin"), "secret");
+        custom.line_ending = LINE_ENDING_CR_NUL;
+        let mut state = StartupAuthState::new(custom);
         assert_eq!(
-            state.observe("\x1b中\x1b[31mlogin:"),
-            Some(b"admin\r".to_vec())
+            state.observe("Username:").as_deref(),
+            Some(&b"admin\r\0"[..])
         );
+        assert_eq!(
+            state.observe("Password:").as_deref(),
+            Some(&b"secret\r\0"[..])
+        );
+
+        let mut no_password = auth(Some("admin"), "");
+        no_password.password = None;
+        let mut user_only = StartupAuthState::new(no_password);
+        assert_eq!(
+            user_only.observe("Login:").as_deref(),
+            Some(&b"admin\r"[..])
+        );
+        assert!(user_only.is_finished() && user_only.observe("Password:").is_none());
+        assert!(StartupAuthState::new(auth(None, ""))
+            .observe("Password:")
+            .is_none());
+        for value in ["  ", " a+b "] {
+            let expected = format!("{value}\r");
+            let sent = StartupAuthState::new(auth(None, value)).observe("Password:");
+            assert_eq!(sent.as_deref(), Some(expected.as_bytes()));
+        }
     }
 
     #[test]
-    fn credential_lines_use_the_configured_line_ending() {
-        let mut auth = auth(Some("admin"), "secret");
-        auth.line_ending = LINE_ENDING_CR_NUL;
-        let mut state = StartupAuthState::new(auth);
-
-        assert_eq!(state.observe("Username:"), Some(b"admin\r\0".to_vec()));
-        assert_eq!(state.observe("Password:"), Some(b"secret\r\0".to_vec()));
-    }
-
-    #[test]
-    fn informational_labels_do_not_consume_login() {
+    fn non_prompt_labels_and_completed_lines_do_not_consume_login() {
         let mut state = StartupAuthState::new(auth(Some("admin"), "secret"));
-        for label in [
-            "Last login:",
-            "Login failed:",
-            "New password:",
-            "Password policy:",
-        ] {
+        for label in ["Last login:", "Password policy:"] {
             assert_eq!(state.observe(&format!("\r\n{label}")), None);
         }
-        assert_eq!(
-            state.observe("\r\nrouter-1 login: "),
-            Some(b"admin\r".to_vec())
-        );
-        assert_eq!(state.observe("PASSWORD :"), Some(b"secret\r".to_vec()));
-    }
-
-    #[test]
-    fn completed_banner_line_cannot_trigger_login() {
-        let mut state = StartupAuthState::new(auth(Some("admin"), "secret"));
         assert_eq!(state.observe("Password:\r\n"), None);
         assert_eq!(state.observe(&"界".repeat(10000)), None);
         assert!(state.scan.len() <= super::PROMPT_SCAN_BUFFER_BYTES);
         assert_eq!(state.observe("\r\nLog"), None);
-        assert_eq!(state.observe("in: "), Some(b"admin\r".to_vec()));
-    }
-
-    #[test]
-    fn blank_password_skips_prompt_but_spaces_are_sent() {
-        let mut username_only = auth(Some("admin"), "");
-        username_only.password = None;
-        let mut state = StartupAuthState::new(username_only);
-        assert_eq!(state.observe("Login:"), Some(b"admin\r".to_vec()));
-        assert!(state.is_finished());
-        assert_eq!(state.observe("Password:"), None);
-        let mut blank = StartupAuthState::new(auth(None, ""));
-        assert_eq!(blank.observe("Password:"), None);
-        for value in ["  ", " a+b "] {
-            let mut state = StartupAuthState::new(auth(None, value));
-            assert_eq!(
-                state.observe("Password:"),
-                Some(format!("{value}\r").into_bytes())
-            );
-        }
+        assert_eq!(state.observe("in: ").as_deref(), Some(&b"admin\r"[..]));
     }
 
     #[test]

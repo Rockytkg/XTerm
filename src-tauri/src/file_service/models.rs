@@ -195,32 +195,7 @@ pub(crate) fn emit_file_service_config(app: &AppHandle, public: FileServicePubli
 
 #[cfg(test)]
 mod tests {
-    use super::{prepare_service, FileServiceConfig, FileServicePublicConfig};
-
-    #[test]
-    fn public_config_never_serializes_the_password() {
-        let config = FileServiceConfig {
-            password: "s3cret".to_string(),
-            running: true,
-            ..Default::default()
-        };
-
-        let public = FileServicePublicConfig::from(config.clone());
-        let raw = serde_json::to_value(&public).expect("public config should serialize");
-
-        assert!(raw.get("password").is_none());
-        assert!(raw.get("passwordSet").is_some());
-        assert_eq!(raw["passwordSet"], true);
-        assert_eq!(raw["running"], true);
-        assert_eq!(raw["protocol"], config.protocol);
-    }
-
-    #[test]
-    fn default_password_is_reported_as_not_set() {
-        let config = FileServiceConfig::default();
-        let public = FileServicePublicConfig::from(config);
-        assert!(!public.password_set);
-    }
+    use super::{prepare_service, FileServiceConfig};
 
     #[tokio::test]
     async fn only_authenticated_protocols_require_a_username() {

@@ -9,27 +9,19 @@ const { ipcCoreState, resetIpcCoreState, resolveNext, rejectNext } =
 const { preferences } = await import("../src/composables/useAppPreferences.ts");
 
 let checkerInstanceSeq = 0;
-function freshChecker() {
-  checkerInstanceSeq += 1;
-  return import(`../src/composables/useUpdateChecker.ts?instance=${checkerInstanceSeq}`);
-}
-
-function callsOf(command: string) {
-  return ipcCoreState.calls.filter((call) => call.command === command);
-}
-
-function updateStatus(overrides = {}) {
-  return {
-    latestVersion: "1.0.0",
-    updateAvailable: false,
-    releaseUrl: null,
-    releaseName: null,
-    releaseNotes: null,
-    publishedAt: null,
-    assetUrl: null,
-    ...overrides,
-  };
-}
+const freshChecker = () =>
+  import(`../src/composables/useUpdateChecker.ts?instance=${++checkerInstanceSeq}`);
+const callsOf = (command: string) => ipcCoreState.calls.filter((call) => call.command === command);
+const updateStatus = (overrides = {}) => ({
+  latestVersion: "1.0.0",
+  updateAvailable: false,
+  releaseUrl: null,
+  releaseName: null,
+  releaseNotes: null,
+  publishedAt: null,
+  assetUrl: null,
+  ...overrides,
+});
 
 test.beforeEach(() => {
   resetIpcCoreState();
@@ -38,17 +30,14 @@ test.beforeEach(() => {
   preferences.updateSkippedVersion = "";
 });
 
-test("silent check dedupes requests, caches per channel and ignores stale responses", async (t) => {
+test("silent check dedupes requests, caches per channel and retries after failures", async (t) => {
   t.mock.timers.enable({ apis: ["Date"] });
   const checker = await freshChecker();
   const checkCalls = () => callsOf("check_for_updates");
-
   const first = checker.runSilentUpdateCheck();
-  const second = checker.runSilentUpdateCheck();
-  assert.strictEqual(first, second);
+  assert.strictEqual(checker.runSilentUpdateCheck(), first);
   resolveNext("check_for_updates", updateStatus({ latestVersion: "1.0.1" }));
   await first;
-
   assert.equal((await checker.runSilentUpdateCheck())?.latestVersion, "1.0.1");
   assert.equal(checkCalls().length, 1);
 
@@ -62,7 +51,6 @@ test("silent check dedupes requests, caches per channel and ignores stale respon
   const failing = checker.runSilentUpdateCheck();
   rejectNext("check_for_updates", new Error("rate limited"));
   await assert.rejects(failing, /rate limited/);
-
   const retry = checker.runSilentUpdateCheck();
   assert.equal(checkCalls().length, 4);
   resolveNext("check_for_updates", updateStatus());
@@ -74,7 +62,6 @@ test("channel switch in flight keeps cached status from stale channel", async ()
   const stableCheck = checker.runSilentUpdateCheck();
   preferences.updateChannel = "dev";
   const devCheck = checker.runSilentUpdateCheck();
-
   resolveNext("check_for_updates", updateStatus({ latestVersion: "stable-latest" }));
   resolveNext("check_for_updates", updateStatus({ latestVersion: "dev-latest" }));
   assert.equal((await stableCheck)?.latestVersion, "stable-latest");
@@ -85,9 +72,7 @@ test("channel switch in flight keeps cached status from stale channel", async ()
 test("notification policy distinguishes auto, skipped version and manual checks", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
   const checker = await freshChecker();
-  const { updateState } = checker;
   preferences.updateSkippedVersion = "1.1.0";
-
   const silent = checker.runSilentUpdateCheck();
   resolveNext(
     "check_for_updates",
@@ -98,11 +83,10 @@ test("notification policy distinguishes auto, skipped version and manual checks"
     }),
   );
   await silent;
-
   checker.scheduleAutoUpdateCheck(4000);
   t.mock.timers.tick(4000);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(updateState.dialogOpen, false, "跳过的版本不自动弹窗");
+  assert.equal(checker.updateState.dialogOpen, false, "跳过的版本不自动弹窗");
   assert.equal(callsOf("check_for_updates").length, 1, "近期结果直接复用");
 
   preferences.updateSkippedVersion = "";
@@ -110,7 +94,7 @@ test("notification policy distinguishes auto, skipped version and manual checks"
   assert.equal(callsOf("check_for_updates").length, 2);
   resolveNext("check_for_updates", updateStatus({ latestVersion: "1.1.0", updateAvailable: true }));
   await manual;
-  assert.equal(updateState.dialogOpen, true);
+  assert.equal(checker.updateState.dialogOpen, true);
 });
 
 test("downloadUpdate uses native open, falls back to direct URL or release page", async () => {

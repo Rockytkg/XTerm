@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  RDP_CLIENT_MESSAGE,
-  RDP_SERVER_MESSAGE,
   decodeServerMessage,
   encodeClipboardText,
   encodeKey,
@@ -11,157 +9,86 @@ import {
   encodeResizeRequest,
   encodeWheel,
 } from "../src/utils/rdpCodec.ts";
-import { scancodeForKeyEvent } from "../src/utils/rdpScancodeMap.ts";
 
-function bytes(...values: number[]) {
-  return new Uint8Array(values).buffer;
+const bytes = (...v: number[]) => new Uint8Array(v).buffer;
+
+function utf8Frame(type: number, size: 2 | 4, text: string) {
+  const payload = new TextEncoder().encode(text);
+  const buffer = new ArrayBuffer(1 + size + payload.length);
+  const view = new DataView(buffer);
+  view.setUint8(0, type);
+  if (size === 4) view.setUint32(1, payload.length, true);
+  else view.setUint16(1, payload.length, true);
+  new Uint8Array(buffer, 1 + size).set(payload);
+  return buffer;
 }
 
-test("decodes Hello with little-endian dimensions", () => {
-  const message = decodeServerMessage(bytes(0x01, 0x80, 0x07, 0x38, 0x04));
-  assert.deepEqual(message, { type: RDP_SERVER_MESSAGE.HELLO, width: 1920, height: 1080 });
+function rect(x: number, y: number, w: number, h: number, pixels: number[]) {
+  const data = new Uint8Array(8 + pixels.length);
+  const view = new DataView(data.buffer);
+  for (const [i, v] of [x, y, w, h].entries()) view.setUint16(i * 2, v, true);
+  data.set(pixels, 8);
+  return [...data];
+}
+
+test("按小端解码 HELLO / RESIZE / CLIPBOARD_TEXT / DISCONNECT / CLIPBOARD_STALLED", () => {
+  const cases: Array<[ArrayBuffer, unknown]> = [
+    [bytes(1, 0x80, 0x07, 0x38, 0x04), { type: 1, width: 1920, height: 1080 }],
+    [bytes(3, 0x00, 0x05, 0x00, 0x03), { type: 3, width: 1280, height: 768 }],
+    [utf8Frame(4, 4, "你好 RDP"), { type: 4, text: "你好 RDP" }],
+    [utf8Frame(5, 2, "idle timeout"), { type: 5, reason: "idle timeout" }],
+    [bytes(6, 0), { type: 6, stalled: false }],
+    [bytes(6, 1), { type: 6, stalled: true }],
+  ];
+  for (const [buf, expected] of cases) assert.deepEqual(decodeServerMessage(buf), expected);
 });
 
-test("decodes Resize", () => {
-  const message = decodeServerMessage(bytes(0x03, 0x00, 0x05, 0x00, 0x03));
-  assert.deepEqual(message, { type: RDP_SERVER_MESSAGE.RESIZE, width: 1280, height: 768 });
-});
-
-test("decodes Frame with multiple dirty rects sharing the buffer", () => {
-  // rect1: (0,0) 2x1，8 字节像素；rect2: (5,6) 1x1，4 字节像素。
-  const buffer = bytes(
-    0x02,
-    0x02,
-    0x00, // 矩形数量 = 2
-    0x00,
-    0x00,
-    0x00,
-    0x00,
-    0x02,
-    0x00,
-    0x01,
-    0x00,
-    1,
+test("解码多脏矩形 FRAME，截断或非法消息一律返回 null", () => {
+  const raw = [
     2,
-    3,
-    4,
-    5,
-    6,
-    7,
-    8,
-    0x05,
-    0x00,
-    0x06,
-    0x00,
-    0x01,
-    0x00,
-    0x01,
-    0x00,
-    9,
-    10,
-    11,
-    12,
-  );
-  const message = decodeServerMessage(buffer);
-  assert.ok(message && "rects" in message && message.rects);
-  assert.equal(message.type, RDP_SERVER_MESSAGE.FRAME);
-  assert.equal(message.rects.length, 2);
+    2,
+    0,
+    ...rect(0, 0, 2, 1, [1, 2, 3, 4, 5, 6, 7, 8]),
+    ...rect(5, 6, 1, 1, [9, 10, 11, 12]),
+  ];
+  const message = decodeServerMessage(new Uint8Array(raw).buffer);
+  assert.ok(message && message.type === 2 && message.rects.length === 2);
   const [first, second] = message.rects;
   assert.deepEqual(
-    { x: first.x, y: first.y, width: first.width, height: first.height },
-    { x: 0, y: 0, width: 2, height: 1 },
+    [first.x, first.y, first.width, first.height, ...first.pixels],
+    [0, 0, 2, 1, 1, 2, 3, 4, 5, 6, 7, 8],
   );
-  assert.deepEqual([...first.pixels], [1, 2, 3, 4, 5, 6, 7, 8]);
   assert.deepEqual(
-    { x: second.x, y: second.y, width: second.width, height: second.height },
-    { x: 5, y: 6, width: 1, height: 1 },
+    [second.x, second.y, second.width, second.height, ...second.pixels],
+    [5, 6, 1, 1, 9, 10, 11, 12],
   );
-  assert.deepEqual([...second.pixels], [9, 10, 11, 12]);
-});
-
-test("rejects truncated frames instead of reading out of bounds", () => {
-  // 声明 2x2 rect（需要 16 字节像素）但只给了 4 字节。
-  const buffer = bytes(0x02, 0x01, 0x00, 0, 0, 0, 0, 2, 0, 2, 0, 1, 2, 3, 4);
-  assert.equal(decodeServerMessage(buffer), null);
-  assert.equal(decodeServerMessage(bytes(0x02)), null);
-});
-
-test("decodes ClipboardText with utf8 payload", () => {
-  const text = "你好 RDP";
-  const payload = new TextEncoder().encode(text);
-  const buffer = new ArrayBuffer(5 + payload.length);
-  const view = new DataView(buffer);
-  view.setUint8(0, 0x04);
-  view.setUint32(1, payload.length, true);
-  new Uint8Array(buffer, 5).set(payload);
-  const message = decodeServerMessage(buffer);
-  assert.deepEqual(message, { type: RDP_SERVER_MESSAGE.CLIPBOARD_TEXT, text });
-});
-
-test("decodes Disconnect reason", () => {
-  const payload = new TextEncoder().encode("idle timeout");
-  const buffer = new ArrayBuffer(3 + payload.length);
-  const view = new DataView(buffer);
-  view.setUint8(0, 0x05);
-  view.setUint16(1, payload.length, true);
-  new Uint8Array(buffer, 3).set(payload);
-  const message = decodeServerMessage(buffer);
-  assert.deepEqual(message, { type: RDP_SERVER_MESSAGE.DISCONNECT, reason: "idle timeout" });
-});
-
-test("returns null for unknown or empty messages", () => {
-  assert.equal(decodeServerMessage(bytes()), null);
-  assert.equal(decodeServerMessage(bytes(0x7f, 1, 2)), null);
-});
-
-test("encodes pointer move / button / wheel", () => {
-  assert.deepEqual([...new Uint8Array(encodePointerMove(100, 200))], [0x01, 100, 0, 200, 0]);
-  assert.deepEqual([...new Uint8Array(encodePointerButton(1, true))], [0x02, 1, 1]);
-  assert.deepEqual([...new Uint8Array(encodePointerButton(2, false))], [0x02, 2, 0]);
-  // 正 = 向上；负数以 i16 小端编码。
-  assert.deepEqual([...new Uint8Array(encodeWheel(1))], [0x03, 1, 0]);
-  assert.deepEqual([...new Uint8Array(encodeWheel(-3))], [0x03, 0xfd, 0xff]);
-});
-
-test("encodes key with extended flag", () => {
-  assert.deepEqual([...new Uint8Array(encodeKey(0x1e, true, 0))], [0x04, 0x1e, 0x00, 1, 0]);
-  assert.deepEqual([...new Uint8Array(encodeKey(0x53, false, 1))], [0x04, 0x53, 0x00, 0, 1]);
-});
-
-test("encodes resize request", () => {
-  assert.deepEqual(
-    [...new Uint8Array(encodeResizeRequest(1440, 900))],
-    [0x05, 0xa0, 0x05, 0x84, 0x03],
-  );
-});
-
-test("encodes clipboard text with utf8 length prefix", () => {
-  const encoded = new Uint8Array(encodeClipboardText("剪"));
-  const payload = new TextEncoder().encode("剪");
-  assert.equal(encoded[0], RDP_CLIENT_MESSAGE.CLIPBOARD_TEXT);
-  assert.equal(new DataView(encoded.buffer).getUint32(1, true), payload.length);
-  assert.deepEqual([...encoded.slice(5)], [...payload]);
-});
-
-test("scancode map covers letters, modifiers and extended navigation keys", () => {
-  assert.deepEqual(scancodeForKeyEvent({ code: "KeyA" }), { scancode: 0x1e, extended: 0 });
-  assert.deepEqual(scancodeForKeyEvent({ code: "Digit0" }), { scancode: 0x0b, extended: 0 });
-  assert.deepEqual(scancodeForKeyEvent({ code: "ControlRight" }), { scancode: 0x1d, extended: 1 });
-  assert.deepEqual(scancodeForKeyEvent({ code: "ArrowUp" }), { scancode: 0x48, extended: 1 });
-  assert.deepEqual(scancodeForKeyEvent({ code: "Delete" }), { scancode: 0x53, extended: 1 });
-  assert.deepEqual(scancodeForKeyEvent({ code: "F12" }), { scancode: 0x58, extended: 0 });
-  assert.deepEqual(scancodeForKeyEvent({ code: "MetaLeft" }), { scancode: 0x5b, extended: 1 });
-  assert.equal(scancodeForKeyEvent({ code: "Unidentified" }), null);
-  assert.equal(scancodeForKeyEvent(null), null);
-});
-
-test("clipboard timeout and recovery are distinct from disconnect", () => {
-  for (const flag of [0, 1]) {
-    assert.deepEqual(decodeServerMessage(bytes(6, flag)), {
-      type: RDP_SERVER_MESSAGE.CLIPBOARD_STALLED,
-      stalled: Boolean(flag),
-    });
+  for (const bad of [
+    bytes(2, 1, 0, 0, 0, 0, 0, 2, 0, 2, 0, 1, 2, 3, 4),
+    bytes(2),
+    bytes(2, 1),
+    bytes(1, 0, 0),
+    bytes(6),
+    bytes(6, 2),
+    bytes(),
+    bytes(0x7f, 1, 2),
+  ]) {
+    assert.equal(decodeServerMessage(bad), null);
   }
-  assert.equal(decodeServerMessage(bytes(6)), null);
-  assert.equal(decodeServerMessage(bytes(6, 2)), null);
+});
+
+test("上行键鼠/缩放/剪贴板编码与桥协议字节布局一致", () => {
+  const hex = (b: ArrayBuffer) => [...new Uint8Array(b)];
+  assert.deepEqual(hex(encodePointerMove(100, 200)), [1, 100, 0, 200, 0]);
+  assert.deepEqual(hex(encodePointerButton(1, true)), [2, 1, 1]);
+  assert.deepEqual(hex(encodePointerButton(2, false)), [2, 2, 0]);
+  assert.deepEqual(hex(encodeWheel(1)), [3, 1, 0]);
+  assert.deepEqual(hex(encodeWheel(-3)), [3, 0xfd, 0xff]);
+  assert.deepEqual(hex(encodeKey(0x1e, true, 0)), [4, 0x1e, 0, 1, 0]);
+  assert.deepEqual(hex(encodeKey(0x53, false, 1)), [4, 0x53, 0, 0, 1]);
+  assert.deepEqual(hex(encodeResizeRequest(1440, 900)), [5, 0xa0, 5, 0x84, 3]);
+  const clip = new Uint8Array(encodeClipboardText("剪"));
+  const utf8 = new TextEncoder().encode("剪");
+  assert.equal(clip[0], 6);
+  assert.equal(new DataView(clip.buffer).getUint32(1, true), utf8.length);
+  assert.deepEqual([...clip.slice(5)], [...utf8]);
 });

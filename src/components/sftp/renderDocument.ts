@@ -38,7 +38,7 @@ const MARKDOWN_TAGS =
 
 // 除高亮与对齐外，只放行渲染器自身生成的精确类名组合。
 // 文档里手写的 class（例如伪造 markdown-code-block）会被剥掉，不能套用预览 UI 样式。
-export function isAllowedDocumentClass(localName: string, classes: string): boolean {
+function isAllowedDocumentClass(localName: string, classes: string): boolean {
   if (ALIGN_TAGS.has(localName)) return ALIGN_CLASS_RE.test(classes);
   if (localName === "span") {
     return classes === "task-checkbox" || classes === "task-checkbox task-checked";

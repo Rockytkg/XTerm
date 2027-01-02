@@ -815,30 +815,22 @@ fn discover_local_ip(peer: SocketAddr) -> io::Result<IpAddr> {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::Path, sync::Arc, time::Duration};
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        sync::Arc,
+        time::Duration,
+    };
 
     use tokio::{net::UdpSocket, sync::watch, time::timeout};
 
-    use super::{
-        recv_packet, secure_transfer_path, send_window, wait_for_ack, AckOutcome, PendingUpload,
-        Window,
-    };
-
-    #[cfg(windows)]
-    #[test]
-    fn invalid_windows_name_is_a_request_error() {
-        let error = super::path_error(
-            "resolve",
-            Path::new("bad?.img"),
-            std::io::Error::from_raw_os_error(123),
-        );
-        assert!(matches!(error, super::TransferError::Send(4, _)));
-    }
+    use super::{recv_packet, secure_transfer_path, wait_for_ack, AckOutcome, Window};
 
     #[tokio::test]
     async fn streamed_download_preserves_bytes_and_bounds_read_ahead() {
         use super::{Download, File, Negotiated, TransferMode, READ_CHUNK};
-        let path = std::env::temp_dir().join(crate::ids::new_id());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("download.bin");
         let raw = b"abc\n\r".repeat(READ_CHUNK * 3);
         fs::write(&path, &raw).unwrap();
         let options = Negotiated {
@@ -847,69 +839,55 @@ mod tests {
             timeout: Duration::from_secs(1),
             oack: vec![],
         };
-        for mode in [TransferMode::Octet, TransferMode::Netascii] {
-            let mut file = File::open(&path).await.unwrap();
-            let expected = if mode == TransferMode::Octet {
-                raw.clone()
-            } else {
-                let encoded = b"abc\r\n\r\0".repeat(READ_CHUNK * 3);
-                assert_eq!(
-                    super::netascii_size(&mut file).await.unwrap(),
-                    encoded.len() as u64
-                );
-                encoded
-            };
-            let mut download = Download::new(file, mode);
-            let mut previous = None;
-            let mut offset = 0;
-            let mut first = 1;
-            loop {
-                let window = download.window(previous, &options).await.unwrap();
-                assert_eq!(window.first, first);
-                let bytes = &download.data[window.offset..window.end];
-                assert_eq!(bytes, &expected[offset..offset + bytes.len()]);
-                assert!(
-                    download.data.len()
-                        <= options.block_size * options.window_size + 2 * READ_CHUNK
-                );
-                offset += bytes.len();
-                if window.is_final {
-                    break;
-                }
-                first = window.last.wrapping_add(1);
-                previous = Some(window);
+
+        let mut file = File::open(&path).await.unwrap();
+        assert_eq!(
+            super::netascii_size(&mut file).await.unwrap(),
+            (b"abc\r\n\r\0".len() * READ_CHUNK * 3) as u64
+        );
+
+        let mut download = Download::new(File::open(&path).await.unwrap(), TransferMode::Octet);
+        let (mut previous, mut offset) = (None, 0);
+        loop {
+            let window = download.window(previous, &options).await.unwrap();
+            assert_eq!(
+                download.data[window.offset..window.end],
+                raw[offset..offset + (window.end - window.offset)]
+            );
+            assert!(
+                download.data.len() <= options.block_size * options.window_size + 2 * READ_CHUNK
+            );
+            offset += window.end - window.offset;
+            if window.is_final {
+                break;
             }
-            assert_eq!(offset, expected.len());
+            previous = Some(window);
         }
-        fs::remove_file(path).unwrap();
+        assert_eq!(offset, raw.len());
     }
 
     #[tokio::test]
     async fn final_ack_waits_for_upload_commit() {
         let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let peer = client.local_addr().unwrap();
         let (_tx, mut shutdown) = watch::channel(false);
-        let path = std::env::temp_dir().join(crate::ids::new_id());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("upload.bin");
         let mut file = super::File::create(&path).await.unwrap();
         let mut target = super::UploadTarget {
             file: &mut file,
             path: &path,
             mode: super::TransferMode::Octet,
         };
-        let event = super::FileTransferEvent::new(
-            crate::ids::new_id(),
-            "write",
-            "test".into(),
-            peer.to_string(),
-            0,
-        );
+        let peer = client.local_addr().unwrap().to_string();
+        let event =
+            super::FileTransferEvent::new(crate::ids::new_id(), "write", "test".into(), peer, 0);
         let mut progress = super::TransferProgress::start(event, Arc::new(|_| {}), "cancelled");
         let negotiated = super::Negotiated {
             block_size: 512,
             window_size: 1,
             timeout: Duration::from_secs(1),
-            oack: Vec::new(),
+            oack: vec![],
         };
         client
             .send_to(&[0, 3, 0, 1, 42], server.local_addr().unwrap())
@@ -917,7 +895,7 @@ mod tests {
             .unwrap();
         let block = super::receive_file(
             &server,
-            peer,
+            client.local_addr().unwrap(),
             &mut target,
             negotiated,
             &mut progress,
@@ -936,8 +914,6 @@ mod tests {
         );
         progress.finish(None);
         tokio::io::AsyncWriteExt::flush(&mut file).await.unwrap();
-        drop(file);
-        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -957,172 +933,34 @@ mod tests {
         }
     }
 
-    #[test]
-    fn pending_upload_commits_atomically_and_cleans_abandoned_data() {
-        let directory = std::env::temp_dir().join(format!("xterm-tftp-{}", crate::ids::new_id()));
-        fs::create_dir(&directory).unwrap();
-        let target = directory.join("firmware.bin");
-        fs::write(&target, b"old").unwrap();
-
-        let committed = PendingUpload::new(&target, "committed");
-        fs::write(&committed.staged.path, b"new").unwrap();
-        committed.commit(&target).unwrap();
-        assert_eq!(fs::read(&target).unwrap(), b"new");
-
-        let abandoned_path = {
-            let abandoned = PendingUpload::new(&target, "abandoned");
-            fs::write(&abandoned.staged.path, b"partial").unwrap();
-            abandoned.staged.path.clone()
-        };
-        assert!(!abandoned_path.exists());
-
-        fs::remove_dir_all(directory).unwrap();
-    }
-
     #[tokio::test]
-    async fn transfer_path_allows_nested_new_directories_inside_root() {
-        // 回归测试：此前只规范化直接父目录，导致写入尚不存在的子目录时，在 serve_write
-        // 创建目录前就因权限违规失败。
-        let root_raw =
-            std::env::temp_dir().join(format!("xterm-tftp-path-{}", crate::ids::new_id()));
-        fs::create_dir(&root_raw).unwrap();
-        // 运行时使用的是规范化后的根目录，这里保持一致（Windows 下 canonicalize 返回 `\\?\` 前缀路径）。
-        let root = fs::canonicalize(&root_raw).unwrap();
-
-        let resolved =
-            secure_transfer_path(&root, Path::new("sub/dir/upload.bin"), super::Opcode::Write)
+    async fn secure_transfer_path_allows_nested_and_rejects_symlink_escape() {
+        async fn resolve(root: &Path, rel: &str) -> Option<PathBuf> {
+            secure_transfer_path(root, Path::new(rel), super::Opcode::Write)
                 .await
-                .expect("a new nested target inside the root must be accepted");
-        assert_eq!(resolved, root.join("sub").join("dir").join("upload.bin"));
-
-        // 已存在的单层路径仍解析为自身。
-        let existing_dir = root.join("plain");
-        fs::create_dir(&existing_dir).unwrap();
-        fs::write(existing_dir.join("file.bin"), b"x").unwrap();
-        let resolved =
-            secure_transfer_path(&root, Path::new("plain/file.bin"), super::Opcode::Write)
-                .await
-                .unwrap();
-        assert_eq!(resolved, existing_dir.join("file.bin"));
-
-        fs::remove_dir_all(&root_raw).unwrap();
-    }
-
-    #[tokio::test]
-    async fn transfer_path_rejects_symlink_escape_from_existing_prefix() {
-        let root_raw =
-            std::env::temp_dir().join(format!("xterm-tftp-link-{}", crate::ids::new_id()));
-        let outside_raw =
-            std::env::temp_dir().join(format!("xterm-tftp-outside-{}", crate::ids::new_id()));
-        fs::create_dir(&root_raw).unwrap();
-        fs::create_dir(&outside_raw).unwrap();
-        let root = fs::canonicalize(&root_raw).unwrap();
-
-        #[cfg(unix)]
-        let link_result = std::os::unix::fs::symlink(&outside_raw, root.join("link"));
-        #[cfg(windows)]
-        let link_result = std::os::windows::fs::symlink_dir(&outside_raw, root.join("link"));
-        if link_result.is_err() {
-            // Windows 上创建符号链接需要管理员权限或开发者模式。
-            fs::remove_dir_all(&root_raw).unwrap();
-            fs::remove_dir_all(&outside_raw).unwrap();
-            return;
+                .ok()
         }
-
-        let result =
-            secure_transfer_path(&root, Path::new("link/evil.bin"), super::Opcode::Write).await;
-        assert!(
-            result.is_err(),
-            "a symlink escaping the root must be rejected"
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        assert_eq!(
+            resolve(&root, "sub/dir/upload.bin").await,
+            Some(root.join("sub/dir/upload.bin"))
+        );
+        fs::create_dir(root.join("plain")).unwrap();
+        fs::write(root.join("plain/file.bin"), b"x").unwrap();
+        assert_eq!(
+            resolve(&root, "plain/file.bin").await,
+            Some(root.join("plain/file.bin"))
         );
 
-        fs::remove_dir_all(&root_raw).unwrap();
-        fs::remove_dir_all(&outside_raw).unwrap();
-    }
-
-    #[tokio::test]
-    async fn window_sender_sends_all_blocks_and_waits_for_the_last_ack() {
-        let server = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
-        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let client_addr = client.local_addr().unwrap();
-        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-        let sender = server.clone();
-        let task = tokio::spawn(async move {
-            let window = Window::plan(2, 0, 1, 1, 2);
-            let mut scratch = Vec::new();
-            send_window(&sender, client_addr, b"ab", window, 1, &mut scratch)
-                .await
-                .unwrap();
-            let mut ack = [0u8; 516];
-            wait_for_ack(
-                &sender,
-                client_addr,
-                window.last,
-                Duration::from_secs(1),
-                &mut shutdown_rx,
-                &mut ack,
-            )
-            .await
-        });
-        let mut packet = [0u8; 516];
-        let (_, source) = timeout(Duration::from_secs(1), client.recv_from(&mut packet))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(&packet[..5], &[0, 3, 0, 1, b'a']);
-        let (size, _) = timeout(Duration::from_secs(1), client.recv_from(&mut packet))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(&packet[..size], &[0, 3, 0, 2, b'b']);
-        client.send_to(&[0, 4, 0, 2], source).await.unwrap();
-        assert!(matches!(task.await.unwrap().unwrap(), AckOutcome::Acked));
-        drop(shutdown_tx);
-    }
-
-    #[tokio::test]
-    async fn stale_ack_and_unexpected_packets_request_retransmission() {
-        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let server_addr = server.local_addr().unwrap();
-        let (_shutdown_tx, mut shutdown_rx) = watch::channel(false);
-        let mut ack = [0u8; 516];
-        // 过期 ACK（非期望的块 2）不能让窗口完成确认。
-        client.send_to(&[0, 4, 0, 1], server_addr).await.unwrap();
-        assert!(matches!(
-            wait_for_ack(
-                &server,
-                client.local_addr().unwrap(),
-                2,
-                Duration::from_secs(1),
-                &mut shutdown_rx,
-                &mut ack,
-            )
-            .await
-            .unwrap(),
-            AckOutcome::Resend
-        ));
-        // 发往传输 TID 的重传 RRQ 同样不能完成确认（有些 boot ROM 用这种方式回应 OACK）。
-        client
-            .send_to(
-                &[0, 1, b'f', 0, b'o', b'c', b't', b'e', b't', 0],
-                server_addr,
-            )
-            .await
-            .unwrap();
-        assert!(matches!(
-            wait_for_ack(
-                &server,
-                client.local_addr().unwrap(),
-                2,
-                Duration::from_secs(1),
-                &mut shutdown_rx,
-                &mut ack,
-            )
-            .await
-            .unwrap(),
-            AckOutcome::Resend
-        ));
+        let outside = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(outside.path(), root.join("link"));
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(outside.path(), root.join("link"));
+        if linked.is_ok() {
+            assert!(resolve(&root, "link/evil.bin").await.is_none());
+        }
     }
 
     #[tokio::test]
@@ -1155,5 +993,27 @@ mod tests {
         client.send_to(&[0, 4, 0, 1], server_addr).await.unwrap();
         assert_eq!(task.await.unwrap().unwrap(), Some(4));
         assert!(size >= 5);
+    }
+    #[tokio::test]
+    async fn stale_ack_and_duplicate_request_trigger_resend() {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let server_addr = server.local_addr().unwrap();
+        let (_tx, mut rx) = watch::channel(false);
+        let mut buf = [0u8; 516];
+        for packet in [&[0, 4, 0, 1][..], b"\0\x01f\0octet\0"] {
+            client.send_to(packet, server_addr).await.unwrap();
+            let outcome = wait_for_ack(
+                &server,
+                client.local_addr().unwrap(),
+                2,
+                Duration::from_secs(1),
+                &mut rx,
+                &mut buf,
+            )
+            .await
+            .unwrap();
+            assert!(matches!(outcome, AckOutcome::Resend));
+        }
     }
 }

@@ -602,13 +602,6 @@ impl TerminalSessionResources {
 
 /// 等待串口 fd 释放信号。actor 退出(fd 已随任务 drop)前必然置位;
 /// `wait_for` 先检查当前值,后订阅的等待方在已释放的会话上也会立即完成。
-pub(crate) async fn wait_serial_port_release(mut port_release: tokio::sync::watch::Receiver<bool>) {
-    if *port_release.borrow() {
-        return;
-    }
-    let _ = port_release.wait_for(|released| *released).await;
-}
-
 pub(crate) enum SessionCommand {
     Activate {
         channel_id: u64,
@@ -1156,63 +1149,5 @@ fn prime_serial_control_lines(
 
     if let Err(error) = port.write_request_to_send(true) {
         log::debug!(target: "terminal.core", "failed to assert RTS on serial port '{port_name}': {error}");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{wait_serial_port_release, TerminalSessionResources};
-    use std::{sync::Arc, time::Duration};
-    use tokio::sync::watch;
-
-    const WAIT: Duration = Duration::from_millis(500);
-
-    #[tokio::test]
-    async fn port_release_waits_until_actor_signals() {
-        let (tx, rx) = watch::channel(false);
-        let waiter = tokio::spawn(async move { wait_serial_port_release(rx).await });
-        tokio::task::yield_now().await;
-        assert!(!waiter.is_finished());
-        let _ = tx.send(true);
-        tokio::time::timeout(WAIT, waiter)
-            .await
-            .expect("waiter completes after signal")
-            .expect("waiter join");
-    }
-
-    #[tokio::test]
-    async fn port_release_completes_immediately_once_signalled() {
-        let (tx, rx) = watch::channel(false);
-        let _ = tx.send(true);
-        tokio::time::timeout(WAIT, wait_serial_port_release(rx))
-            .await
-            .expect("already released");
-    }
-
-    #[tokio::test]
-    async fn port_release_completes_when_sender_drops_without_signal() {
-        // 兜底语义:信号源消失(所有发送端已 drop)同样视为可放行。
-        let (tx, rx) = watch::channel(false);
-        drop(tx);
-        tokio::time::timeout(WAIT, wait_serial_port_release(rx))
-            .await
-            .expect("sender dropped");
-    }
-
-    #[tokio::test]
-    async fn serial_resources_retain_release_signal_for_late_waiter() {
-        // actor 可能因传输错误先行退出,当时还没有任何等待方;watch 在无接收者
-        // 时会丢弃 send 的值,资源内的常驻接收端保证置位保留给迟到订阅者。
-        let (tx, _) = watch::channel(false);
-        let resources =
-            TerminalSessionResources::serial("COM1".to_string(), None, Arc::new(tx.clone()));
-        let _ = tx.send(true);
-        drop(tx);
-        let late = resources
-            .subscribe_serial_port_release()
-            .expect("serial resources");
-        tokio::time::timeout(WAIT, wait_serial_port_release(late))
-            .await
-            .expect("signal retained");
     }
 }

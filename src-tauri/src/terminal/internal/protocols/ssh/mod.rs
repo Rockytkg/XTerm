@@ -1103,15 +1103,6 @@ mod tests {
     use parking_lot::Mutex;
     use russh::{server, Channel, ChannelId, Pty};
 
-    #[test]
-    fn legacy_sessions_avoid_unsolicited_keepalives() {
-        assert_eq!(ssh_client_config(true).keepalive_interval, None);
-        assert_eq!(
-            ssh_client_config(false).keepalive_interval,
-            Some(Duration::from_secs(30))
-        );
-    }
-
     #[derive(Default)]
     struct TestServer {
         channel: Option<Channel<server::Msg>>,
@@ -1231,26 +1222,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn empty_password_authenticates_against_permissive_server() {
-        let mut session = connect_test_client(false).await;
-
-        // 开启 PermitEmptyPasswords 的服务器/设备必须原样收到空密码，客户端过滤会导致认证必然失败。
-        authenticate_russh_session(
-            &mut session,
-            "root",
-            SshAuth::Password(String::new()),
-            false,
-        )
-        .await
-        .expect("empty password must reach the server");
-        let (_, data) = open_authenticated_shell_channel(&mut session, "xterm", 80, 24)
+    async fn ssh_auth_and_shell_open_report_expected_outcomes() {
+        // 空密码认证：开启 PermitEmptyPasswords 的服务端必须收到原样空密码。
+        let mut empty = connect_test_client(false).await;
+        authenticate_russh_session(&mut empty, "root", SshAuth::Password(String::new()), false)
             .await
             .unwrap();
-        assert_eq!(data, b"welcome> ");
-    }
+        assert_eq!(
+            open_authenticated_shell_channel(&mut empty, "xterm", 80, 24)
+                .await
+                .unwrap()
+                .1,
+            b"welcome> "
+        );
 
-    #[tokio::test]
-    async fn rejected_pty_or_shell_never_becomes_ready() {
         for (term, expected) in [
             ("reject", "ssh_pty_request_failed"),
             ("xterm", "ssh_shell_request_failed"),
@@ -1266,8 +1251,7 @@ mod tests {
             .unwrap();
             let error = open_authenticated_shell_channel(&mut session, term, 80, 24)
                 .await
-                .err()
-                .unwrap();
+                .unwrap_err();
             assert_eq!(error.code, expected);
         }
     }

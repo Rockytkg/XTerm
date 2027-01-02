@@ -2,287 +2,197 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import test, { mock } from "node:test";
 
-const sftpMockUrl = `data:text/javascript,${encodeURIComponent(`
-  export const mockSftpState = { calls: [] };
-  export function resetMockSftpState() {
-    mockSftpState.calls.length = 0;
-  }
-  export async function listRemoteSftp(...args) {
-    mockSftpState.calls.push({ name: "listRemoteSftp", args });
-    return { entries: [] };
-  }
-  export async function renameRemoteSftp(...args) {
-    mockSftpState.calls.push({ name: "renameRemoteSftp", args });
-  }
-`)}`;
-const resolver = `
-  export async function resolve(specifier, context, nextResolve) {
-    if (specifier.replace(/\\.(js|ts)$/, "").endsWith("/services/sftp")) {
-      return { url: ${JSON.stringify(sftpMockUrl)}, shortCircuit: true };
-    }
-    try {
-      return await nextResolve(specifier, context);
-    } catch (error) {
-      if (error?.code === "ERR_MODULE_NOT_FOUND" && specifier.startsWith(".")) {
-        return nextResolve(specifier + ".ts", context);
-      }
-      throw error;
-    }
-  }
-`;
-register(`data:text/javascript,${encodeURIComponent(resolver)}`, import.meta.url);
+register("./helpers/mockSftpServiceLoader.ts", import.meta.url);
 
-const { createRenderer, ref } = await import("vue");
-const { mockSftpState, resetMockSftpState } = await import(sftpMockUrl);
+const { ref } = await import("vue");
+const { mockSftpState, resetMockSftpState } = await import("./helpers/mockSftpService.ts");
+const { mountHeadless } = await import("./helpers/headlessMount.ts");
 const { useSftpMoveDrag } = await import("../src/composables/useSftpMoveDrag.ts");
-
-const renderer = createRenderer({
-  patchProp() {},
-  insert() {},
-  remove() {},
-  createElement: () => ({}),
-  createText: () => ({}),
-  createComment: () => ({}),
-  setText() {},
-  setElementText() {},
-  parentNode: () => null,
-  nextSibling: () => null,
-  querySelector: () => null,
-  setScopeId() {},
-  insertStaticContent: () => [null, null],
-});
 
 const originalWindow = globalThis.window;
 const originalDocument = globalThis.document;
-const mountedApps: Array<{ unmount(): void }> = [];
-let browser: any;
-let insideBrowserElement: any;
-let pointResolver: (x: number, y: number) => any = () => null;
-let windowStub: any;
+const cleanups: Array<() => void> = [];
+let browser: { contains: () => boolean };
+let pointResolver: (x: number, y: number) => unknown;
+let windowStub: ReturnType<typeof createWindowStub>;
 
-function createClassList(initial: string[] = []) {
+function classListOf(...initial: string[]) {
   const classes = new Set(initial);
   return {
-    add: (...names: string[]) => names.forEach((name) => classes.add(name)),
-    remove: (...names: string[]) => names.forEach((name) => classes.delete(name)),
+    add: (...names: string[]) => names.forEach((n) => classes.add(n)),
+    remove: (...names: string[]) => names.forEach((n) => classes.delete(n)),
     contains: (name: string) => classes.has(name),
   };
 }
 
 function createWindowStub() {
-  let nextTimerId = 1;
-  let nextFrameId = 1;
-  const listeners = new Map<string, Set<(event: any) => void>>();
+  let nextId = 1;
+  const listeners = new Map<string, Set<(event: unknown) => void>>();
   const timers = new Map<number, () => void>();
   const frames = new Map<number, () => void>();
+  const mapDelete = (map: Map<number, unknown>) => (id: number) => void map.delete(id);
   return {
     timers,
     frames,
     listeners,
-    setTimeout(callback: () => void) {
-      const id = nextTimerId++;
-      timers.set(id, callback);
+    setTimeout(cb: () => void) {
+      const id = nextId++;
+      timers.set(id, cb);
       return id;
     },
-    clearTimeout(id: number) {
-      timers.delete(id);
-    },
-    requestAnimationFrame(callback: () => void) {
-      const id = nextFrameId++;
-      frames.set(id, callback);
+    requestAnimationFrame(cb: () => void) {
+      const id = nextId++;
+      frames.set(id, cb);
       return id;
     },
-    cancelAnimationFrame(id: number) {
-      frames.delete(id);
-    },
-    addEventListener(type: string, callback: (event: any) => void) {
+    clearTimeout: mapDelete(timers),
+    cancelAnimationFrame: mapDelete(frames),
+    addEventListener(type: string, cb: (event: unknown) => void) {
       if (!listeners.has(type)) listeners.set(type, new Set());
-      listeners.get(type)!.add(callback);
+      listeners.get(type)!.add(cb);
     },
-    removeEventListener(type: string, callback: (event: any) => void) {
-      listeners.get(type)?.delete(callback);
+    removeEventListener: (type: string, cb: (event: unknown) => void) =>
+      listeners.get(type)?.delete(cb),
+    dispatch: (type: string, event: unknown) => {
+      for (const cb of [...(listeners.get(type) || [])]) cb(event);
     },
-    dispatch(type: string, event: any) {
-      for (const callback of [...(listeners.get(type) || [])]) callback(event);
-    },
-    runTimer(id: number) {
-      const callback = timers.get(id);
-      assert.ok(callback, `missing timer ${id}`);
-      timers.delete(id);
-      callback();
-    },
-  };
-}
-
-function createDocumentStub() {
-  return {
-    body: {
-      classList: createClassList(),
-      appendChild(element: { parentNode?: unknown }) {
-        element.parentNode = this;
-      },
-    },
-    elementFromPoint: (x: number, y: number) => pointResolver(x, y),
-    createElement(tagName: string) {
-      const el: Record<string, any> = {
-        tagName,
-        className: "",
-        textContent: "",
-        style: {},
-        children: [],
-        append(...children: any[]) {
-          this.children.push(...children);
-        },
-        remove() {
-          this.removed = true;
-        },
-      };
-      return el;
+    runNextTimer() {
+      const entry = timers.entries().next().value as [number, () => void] | undefined;
+      assert.ok(entry, "expected a pending timer");
+      timers.delete(entry[0]);
+      entry[1]();
     },
   };
 }
 
-function directoryRow(path: string) {
-  const row = {
-    dataset: { path },
-    classList: createClassList(["is-dir"]),
-    closest(selector: string) {
-      if (selector === ".sftp-browser") return browser;
-      if (selector === ".sftp-row.is-dir[data-path]") return row;
-      return null;
-    },
-  };
+function stubRow(map: Record<string, unknown>, init: Record<string, unknown>) {
+  const row: Record<string, any> = { ...init };
+  row.closest = (s: string) => (map[s] === "self" ? row : (map[s] ?? null));
   return row;
 }
 
-function sourceRow(entry: { path: string }) {
-  const row = {
-    dataset: { path: entry.path },
-    classList: createClassList(["sftp-move-draggable"]),
-    focus: mock.fn(),
-    getBoundingClientRect: () => ({ width: 320 }),
-    closest(selector: string) {
-      if (selector === ".sftp-move-draggable") return row;
-      if (selector === ".sftp-browser") return browser;
-      return null;
-    },
-  };
-  return row;
-}
+const directoryRow = (path: string) =>
+  stubRow(
+    { ".sftp-browser": browser, ".sftp-row.is-dir[data-path]": "self" },
+    { dataset: { path }, classList: classListOf("is-dir") },
+  );
 
 function mouseEvent({
   target = null,
   button = 0,
   clientX = 0,
   clientY = 0,
-}: { target?: unknown; button?: number; clientX?: number; clientY?: number } = {}): MouseEvent & {
-  propagationStopped: boolean;
-} {
-  return {
+}: { target?: unknown; button?: number; clientX?: number; clientY?: number } = {}) {
+  const state = {
     target,
     button,
     clientX,
     clientY,
     defaultPrevented: false,
     propagationStopped: false,
-    preventDefault(this: { defaultPrevented: boolean }) {
-      this.defaultPrevented = true;
+  };
+  const event = Object.assign(state, {
+    preventDefault() {
+      event.defaultPrevented = true;
     },
-    stopPropagation(this: { propagationStopped: boolean }) {
-      this.propagationStopped = true;
-    },
-  } as unknown as MouseEvent & { propagationStopped: boolean };
-}
-
-function mountMoveDrag(options: Parameters<typeof useSftpMoveDrag>[0]) {
-  let api!: ReturnType<typeof useSftpMoveDrag>;
-  const app = renderer.createApp({
-    setup() {
-      api = useSftpMoveDrag(options);
-      return () => null;
+    stopPropagation() {
+      event.propagationStopped = true;
     },
   });
-  app.mount({});
-  mountedApps.push(app);
-  return api;
+  return event as unknown as MouseEvent & { propagationStopped: boolean };
 }
 
 function createHarness() {
   const entry = { name: "file.txt", path: "/a/file.txt", kind: "file", size: 1 };
-  const row = sourceRow(entry);
+  const row = stubRow(
+    { ".sftp-move-draggable": "self", ".sftp-browser": browser },
+    {
+      dataset: { path: entry.path },
+      classList: classListOf("sftp-move-draggable"),
+      focus: mock.fn(),
+      getBoundingClientRect: () => ({ width: 320 }),
+    },
+  );
   const props = {
     visible: true,
     connection: { id: "c1", capabilities: { sftp: true } },
     sessionId: "s1",
   };
-  const options = {
-    props,
-    remotePath: ref("/a"),
-    remoteParent: ref("/"),
-    remoteFiles: ref([entry]),
-    remoteFileByName: ref(new Map()),
-    refreshCurrentDirectoryIncremental: mock.fn(async () => undefined),
-    selectedNames: ref(new Set()),
-    inlineEdit: ref({ active: false }),
-    loading: ref(false),
-    errorMessage: ref(""),
-    refreshRemote: mock.fn(async () => true),
-    closeContextMenu: mock.fn(),
-    t: (key: string) => key,
-  };
-  const api = mountMoveDrag(options as unknown as Parameters<typeof useSftpMoveDrag>[0]);
-  api.tableBodyRef.value = {
-    contains: (candidate: any) => candidate === row,
-  } as unknown as HTMLElement;
-  return { api, entry, props, row };
+  const { result: api, unmount } = mountHeadless(() =>
+    useSftpMoveDrag({
+      props,
+      remotePath: ref("/a"),
+      remoteParent: ref("/"),
+      remoteFiles: ref([entry]),
+      remoteFileByName: ref(new Map()),
+      selectedNames: ref(new Set()),
+      refreshCurrentDirectoryIncremental: mock.fn(async () => undefined),
+      inlineEdit: ref({ active: false }),
+      loading: ref(false),
+      errorMessage: ref(""),
+      refreshRemote: mock.fn(async () => true),
+      closeContextMenu: mock.fn(),
+      t: (key: string) => key,
+    } as unknown as Parameters<typeof useSftpMoveDrag>[0]),
+  );
+  cleanups.push(unmount);
+  api.tableBodyRef.value = { contains: (c: unknown) => c === row } as unknown as HTMLElement;
+  return { api, props, row };
 }
 
 function beginDrag(api: ReturnType<typeof useSftpMoveDrag>, row: unknown) {
   const down = mouseEvent({ target: row, clientX: 1, clientY: 1 });
   api.onMoveMouseDown(down);
   assert.equal(windowStub.timers.size, 1);
-  windowStub.runTimer(windowStub.timers.keys().next().value);
+  windowStub.runNextTimer();
   assert.equal(api.moveDragActive.value, true);
   return down;
 }
 
-async function settle() {
-  await new Promise((resolve) => setImmediate(resolve));
-}
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+const renameCalls = () => mockSftpState.calls.filter((c) => c.name === "renameRemoteSftp");
+const listRemoteCalls = () => mockSftpState.calls.filter((c) => c.name === "listRemoteSftp");
 
 test.beforeEach(() => {
   resetMockSftpState();
   windowStub = createWindowStub();
   browser = { contains: () => true };
-  insideBrowserElement = {
-    closest: (selector: string) => (selector === ".sftp-browser" ? browser : null),
-  };
-  pointResolver = () => insideBrowserElement;
-  globalThis.window = windowStub;
-  globalThis.document = createDocumentStub() as unknown as Document;
+  const inside = { closest: (s: string) => (s === ".sftp-browser" ? browser : null) };
+  pointResolver = () => inside;
+  globalThis.window = windowStub as unknown as Window & typeof globalThis;
+  globalThis.document = {
+    body: {
+      classList: classListOf(),
+      appendChild(el: { parentNode?: unknown }) {
+        el.parentNode = this;
+      },
+    },
+    elementFromPoint: (x: number, y: number) => pointResolver(x, y),
+    createElement: (tagName: string) => ({
+      tagName,
+      className: "",
+      textContent: "",
+      style: {},
+      append() {},
+      remove() {},
+    }),
+  } as unknown as Document;
 });
 
 test.afterEach(() => {
-  for (const app of mountedApps.splice(0)) app.unmount();
+  for (const unmount of cleanups.splice(0)) unmount();
 });
 
 test.after(() => {
-  if (originalWindow === undefined)
-    delete (globalThis as { window?: Window & typeof globalThis }).window;
+  if (originalWindow === undefined) delete (globalThis as { window?: unknown }).window;
   else globalThis.window = originalWindow;
-  if (originalDocument === undefined) delete (globalThis as { document?: Document }).document;
+  if (originalDocument === undefined) delete (globalThis as { document?: unknown }).document;
   else globalThis.document = originalDocument;
 });
 
-function listRemoteCalls() {
-  return mockSftpState.calls.filter((call: any) => call.name === "listRemoteSftp");
-}
-
 test("mouseup 在 flush 前采用最终坐标提交并抑制同次合成 click", async () => {
   const { api, row } = createHarness();
-  const staleTarget = directoryRow("/stale");
-  const finalTarget = directoryRow("/final");
-  pointResolver = (x) => (x === 10 ? staleTarget : finalTarget);
+  pointResolver = (x) => (x === 10 ? directoryRow("/stale") : directoryRow("/final"));
   beginDrag(api, row);
 
   windowStub.dispatch("mousemove", mouseEvent({ clientX: 10, clientY: 10 }));
@@ -291,101 +201,77 @@ test("mouseup 在 flush 前采用最终坐标提交并抑制同次合成 click",
   await settle();
 
   assert.equal(windowStub.frames.size, 0);
-  assert.equal(listRemoteCalls().length, 1);
   assert.deepEqual(listRemoteCalls()[0].args, ["c1", "s1", "/final"]);
-  const rename = mockSftpState.calls.find((call: any) => call.name === "renameRemoteSftp");
-  assert.deepEqual(rename?.args, ["c1", "s1", "/a/file.txt", "/final", "file.txt", "create"]);
+  assert.deepEqual(renameCalls()[0]?.args, [
+    "c1",
+    "s1",
+    "/a/file.txt",
+    "/final",
+    "file.txt",
+    "create",
+  ]);
 
   const click = mouseEvent();
   api.suppressMoveClick(click);
-  assert.equal(click.defaultPrevented, true);
-  assert.equal(click.propagationStopped, true);
-  const followingClick = mouseEvent();
-  api.suppressMoveClick(followingClick);
-  assert.equal(followingClick.defaultPrevented, false);
+  assert.deepEqual([click.defaultPrevented, click.propagationStopped], [true, true]);
+  const nextClick = mouseEvent();
+  api.suppressMoveClick(nextClick);
+  assert.equal(nextClick.defaultPrevented, false);
 });
 
-test("长按等待期间重连不会激活旧条目的拖动", () => {
-  const { api, props, row } = createHarness();
-  api.onMoveMouseDown(mouseEvent({ target: row, clientX: 1, clientY: 1 }));
-  assert.equal(windowStub.timers.size, 1);
-
-  props.sessionId = "s2";
-  windowStub.runTimer(windowStub.timers.keys().next().value);
-
-  assert.equal(api.moveDragActive.value, false);
-  assert.equal(windowStub.timers.size, 0);
-  assert.equal(
-    mockSftpState.calls.some((call: any) => call.name === "renameRemoteSftp"),
-    false,
-  );
+test("长按等待或拖拽中重连均不把旧移动提交到新 session", async () => {
+  for (const beforeStart of [true, false]) {
+    const { api, props, row } = createHarness();
+    pointResolver = () => directoryRow("/final");
+    if (beforeStart) {
+      api.onMoveMouseDown(mouseEvent({ target: row, clientX: 1, clientY: 1 }));
+      props.sessionId = "s2";
+      windowStub.runNextTimer();
+      assert.equal(api.moveDragActive.value, false);
+    } else {
+      beginDrag(api, row);
+      props.sessionId = "s2";
+      windowStub.dispatch("mouseup", mouseEvent({ clientX: 20, clientY: 20 }));
+      await settle();
+      assert.equal(listRemoteCalls().length, 0);
+    }
+    assert.deepEqual([renameCalls().length, windowStub.timers.size], [0, 0]);
+  }
 });
 
-test("拖放开始后的重连不会把旧移动提交到新 session", async () => {
-  const { api, props, row } = createHarness();
-  pointResolver = () => directoryRow("/final");
-  beginDrag(api, row);
-
-  props.sessionId = "s2";
-  windowStub.dispatch("mouseup", mouseEvent({ clientX: 20, clientY: 20 }));
-  await settle();
-
-  assert.equal(listRemoteCalls().length, 0);
-  assert.equal(
-    mockSftpState.calls.some((call: any) => call.name === "renameRemoteSftp"),
-    false,
-  );
-});
-
-test("cancelDrag 清理残留 suppressClick", () => {
+test("blur、Escape 取消与新左键按下清理残留状态且不移动文件", async () => {
   const { api, row } = createHarness();
   beginDrag(api, row);
   windowStub.dispatch("blur", {});
-
   assert.equal(api.moveDragActive.value, false);
-  const click = mouseEvent();
-  api.suppressMoveClick(click);
-  assert.equal(click.defaultPrevented, false);
-  assert.equal(click.propagationStopped, false);
-});
 
-test("新左键按下保留 preventDefault、聚焦行并清除残留 suppressClick", async () => {
-  const { api, row } = createHarness();
   const firstDown = beginDrag(api, row);
   assert.equal(firstDown.defaultPrevented, true);
-  windowStub.dispatch("mouseup", mouseEvent({ clientX: 2, clientY: 2 }));
-  await settle();
-
-  const secondDown = mouseEvent({ target: row, clientX: 3, clientY: 3 });
-  api.onMoveMouseDown(secondDown);
-  assert.equal(secondDown.defaultPrevented, true);
-  assert.deepEqual(row.focus.mock.calls.at(-1)?.arguments, [{ preventScroll: true }]);
-
-  const click = mouseEvent();
-  api.suppressMoveClick(click);
-  assert.equal(click.defaultPrevented, false);
-  assert.equal(click.propagationStopped, false);
-});
-
-test("快速移动立即起拖，Escape 取消后松手不会移动文件", async () => {
-  const { api, row } = createHarness();
-  api.onMoveMouseDown(mouseEvent({ target: row, clientX: 1, clientY: 1 }));
   windowStub.dispatch("mousemove", mouseEvent({ clientX: 12, clientY: 1 }));
-  assert.equal(api.moveDragActive.value, true);
   windowStub.dispatch("keydown", { ...mouseEvent(), key: "Escape" });
   assert.equal(api.moveDragActive.value, false);
   windowStub.dispatch("mouseup", mouseEvent());
   await settle();
   assert.equal(mockSftpState.calls.length, 0);
+
+  // 取消后残留 suppressClick 不拦截后续点击；新按下保留 preventDefault 与聚焦。
+  const secondDown = mouseEvent({ target: row, clientX: 3, clientY: 3 });
+  api.onMoveMouseDown(secondDown);
+  assert.equal(secondDown.defaultPrevented, true);
+  assert.deepEqual(row.focus.mock.calls.at(-1)?.arguments, [{ preventScroll: true }]);
+  const click = mouseEvent();
+  api.suppressMoveClick(click);
+  assert.deepEqual([click.defaultPrevented, click.propagationStopped], [false, false]);
+  windowStub.dispatch("mouseup", mouseEvent());
 });
 
 test("长按起拖复用按下时的监听，松手后全部释放", () => {
   const { api, row } = createHarness();
   api.onMoveMouseDown(mouseEvent({ target: row }));
-  const handlers = () => [...windowStub.listeners.values()].flatMap((set) => [...set]);
+  const handlers = () => [...windowStub.listeners.values()].flatMap((s) => [...s]);
   const pending = handlers();
   assert.equal(pending.length, 4);
-  windowStub.runTimer(windowStub.timers.keys().next().value);
+  windowStub.runNextTimer();
   assert.equal(api.moveDragActive.value, true);
   assert.deepEqual(handlers(), pending);
   windowStub.dispatch("mouseup", mouseEvent());

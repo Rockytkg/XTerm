@@ -24,6 +24,15 @@ export function createServiceRunner() {
   };
 }
 
+export async function findPendingCommand(command: string) {
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    const entry = serviceRunnerState.pending.find((item) => item.command === command);
+    if (entry) return entry;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  throw new Error(`service ${command} was not requested`);
+}
+
 export function resolveNext(command: string, value?: unknown) {
   const index = serviceRunnerState.pending.findIndex((entry) => entry.command === command);
   if (index < 0) throw new Error(`no pending request for ${command}`);

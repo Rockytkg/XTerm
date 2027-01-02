@@ -122,29 +122,20 @@ mod tests {
     #[test]
     fn noisy_crate_clamp_follows_active_level() {
         use log::{Level, MetadataBuilder};
-
-        let russh_info = MetadataBuilder::new()
-            .target("russh::connection")
-            .level(Level::Info)
-            .build();
-        let app_info = MetadataBuilder::new()
-            .target("terminal.session_service")
-            .level(Level::Info)
-            .build();
-        let tao_debug = MetadataBuilder::new()
-            .target("tao::platform")
-            .level(Level::Debug)
-            .build();
-
+        let build = |target, level| MetadataBuilder::new().target(target).level(level).build();
+        let cases = [
+            (build("russh::connection", Level::Info), false, true),
+            (build("terminal.session_service", Level::Info), true, true),
+            (build("tao::platform", Level::Debug), false, true),
+        ];
         crate::logging::set_active_level(LevelFilter::Info);
-        assert!(!noisy_crate_allowed(&russh_info));
-        assert!(noisy_crate_allowed(&app_info));
-        assert!(!noisy_crate_allowed(&tao_debug));
-
+        for (meta, at_info, _) in &cases {
+            assert_eq!(noisy_crate_allowed(meta), *at_info);
+        }
         crate::logging::set_active_level(LevelFilter::Debug);
-        assert!(noisy_crate_allowed(&russh_info));
-        assert!(noisy_crate_allowed(&tao_debug));
-
+        for (meta, _, at_debug) in &cases {
+            assert_eq!(noisy_crate_allowed(meta), *at_debug);
+        }
         crate::logging::set_active_level(LevelFilter::Info);
     }
 }

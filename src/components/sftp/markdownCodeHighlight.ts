@@ -8,10 +8,7 @@ function escapeCode(text: string): string {
 }
 
 // 输出内容先整体转义，标签仅由固定 classHighlighter 生成，可在 DOMPurify 之后安全写入。
-export async function highlightMarkdownCode(
-  code: string,
-  languageName: string,
-): Promise<string | null> {
+async function highlightMarkdownCode(code: string, languageName: string): Promise<string | null> {
   const description = matchEditorLanguage(languageName);
   if (!description || !code) return null;
   const [{ language }, { classHighlighter, highlightTree }] = await Promise.all([

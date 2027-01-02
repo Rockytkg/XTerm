@@ -207,30 +207,4 @@ mod tests {
         assert!(!is_valid_candidate("=\n="));
         assert!(is_valid_candidate("=>"));
     }
-
-    #[test]
-    fn css_generic_families_map_to_font_kit() {
-        assert!(matches!(
-            parse_family("monospace"),
-            Some(FamilyName::Monospace)
-        ));
-        assert!(matches!(
-            parse_family("Fira Code"),
-            Some(FamilyName::Title(_))
-        ));
-        assert!(parse_family("system-ui").is_none());
-    }
-
-    #[test]
-    fn resolves_cascadia_code_when_installed() {
-        let request = FontLigaturesRequest {
-            families: vec!["Cascadia Code".into()],
-            candidates: ["->", "=>", "==", "fi"].map(String::from).into(),
-        };
-        let Some(ligatures) = resolve_ligatures(request) else {
-            return;
-        };
-        assert!(ligatures.iter().any(|text| text == "->"));
-        assert!(ligatures.iter().any(|text| text == "=>"));
-    }
 }

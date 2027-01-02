@@ -70,7 +70,9 @@ export class TerminalOutputAddon implements ITerminalAddon {
     if (!data) return;
     if (!this._terminal) return;
     if (this._isDisposed()) return;
-    if (recordable && this._isRecordingEnabled()) this._onRecordChunk?.(data);
+    if (recordable && this._hasRecording && this._isRecordingActive?.() === true) {
+      this._onRecordChunk?.(data);
+    }
     const terminal = this._terminal;
     if (this._isSerial?.()) {
       // xterm 按 FIFO 解析。仅显式等待 flush 时需要等解析完成。
@@ -159,9 +161,5 @@ export class TerminalOutputAddon implements ITerminalAddon {
     } finally {
       this._pendingWriteResolve = null;
     }
-  }
-
-  _isRecordingEnabled() {
-    return this._hasRecording && this._isRecordingActive?.() === true;
   }
 }

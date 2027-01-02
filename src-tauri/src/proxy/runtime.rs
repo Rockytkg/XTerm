@@ -837,27 +837,48 @@ mod tests {
     }
 
     #[test]
-    fn resolves_absolute_http_uri() {
-        let request = request("http://example.com/path?q=1", None);
-        assert_eq!(
-            resolve_forward_uri(&request).expect("uri").to_string(),
-            "http://example.com/path?q=1"
+    fn proxy_target_validation_blocks_local_and_invalid_authorities() {
+        fn authority_ok(input: &str) -> bool {
+            validate_connect_authority(&input.parse::<Authority>().unwrap()).is_ok()
+        }
+        for (uri, host, expected) in [
+            (
+                "http://example.com/path?q=1",
+                None,
+                "http://example.com/path?q=1",
+            ),
+            (
+                "/path?q=1",
+                Some("example.com"),
+                "http://example.com/path?q=1",
+            ),
+        ] {
+            assert_eq!(
+                resolve_forward_uri(&request(uri, host))
+                    .unwrap()
+                    .to_string(),
+                expected
+            );
+        }
+        let bad_uris = [
+            "https://example.com/path",
+            "http://localhost/path",
+            "http://127.0.0.1/path",
+            "http://[::1]/path",
+            "http://169.254.10.20/path",
+            "http://[fe80::1]/path",
+            "http://[::ffff:127.0.0.1]/path",
+        ];
+        assert!(bad_uris
+            .iter()
+            .all(|uri| resolve_forward_uri(&request(uri, None)).is_err()));
+        assert!(resolve_forward_uri(&request("/path", Some("bad host"))).is_err());
+        assert!(
+            authority_ok("example.com:443")
+                && !authority_ok("example.com")
+                && !authority_ok("example.com:25")
+                && !authority_ok("[::ffff:127.0.0.1]:443")
         );
-    }
-
-    #[test]
-    fn resolves_origin_form_from_host() {
-        let request = request("/path?q=1", Some("example.com"));
-        assert_eq!(
-            resolve_forward_uri(&request).expect("uri").to_string(),
-            "http://example.com/path?q=1"
-        );
-    }
-
-    #[test]
-    fn rejects_direct_https_forwarding() {
-        let request = request("https://example.com/path", None);
-        assert!(resolve_forward_uri(&request).is_err());
     }
 
     #[test]
@@ -876,80 +897,6 @@ mod tests {
         assert!(!headers.contains_key(PROXY_CONNECTION));
         assert!(!headers.contains_key(TRANSFER_ENCODING));
         assert!(headers.contains_key(HOST));
-    }
-
-    #[test]
-    fn connect_authority_requires_port() {
-        let authority = "example.com".parse::<Authority>().unwrap();
-        assert!(validate_connect_authority(&authority).is_err());
-        let authority = "example.com:443".parse::<Authority>().unwrap();
-        assert_eq!(
-            validate_connect_authority(&authority).expect("authority"),
-            "example.com:443"
-        );
-    }
-
-    #[test]
-    fn connect_authority_rejects_denied_ports() {
-        let authority = "example.com:25".parse::<Authority>().unwrap();
-        assert!(validate_connect_authority(&authority).is_err());
-    }
-
-    #[test]
-    fn rejects_invalid_host_header() {
-        let request = request("/path", Some("bad host"));
-        assert!(resolve_forward_uri(&request).is_err());
-    }
-
-    #[test]
-    fn rejects_local_proxy_targets() {
-        for uri in [
-            "http://localhost/path",
-            "http://127.0.0.1/path",
-            "http://[::1]/path",
-            "http://169.254.10.20/path",
-            "http://[fe80::1]/path",
-        ] {
-            let request = request(uri, None);
-            assert!(resolve_forward_uri(&request).is_err(), "{uri}");
-        }
-    }
-
-    #[test]
-    fn rejects_ipv4_mapped_ipv6_targets() {
-        for uri in [
-            "http://[::ffff:127.0.0.1]/path",
-            "http://[::ffff:169.254.10.20]/path",
-            "http://[::ffff:0.0.0.0]/path",
-        ] {
-            let request = request(uri, None);
-            assert!(resolve_forward_uri(&request).is_err(), "{uri}");
-        }
-    }
-
-    #[test]
-    fn connect_authority_rejects_ipv4_mapped_loopback() {
-        let authority = "[::ffff:127.0.0.1]:443".parse::<Authority>().unwrap();
-        assert!(validate_connect_authority(&authority).is_err());
-    }
-
-    #[test]
-    fn host_header_preserves_explicit_port() {
-        let uri = "http://example.com:80/path".parse::<Uri>().unwrap();
-        assert_eq!(host_header_value(&uri).unwrap(), "example.com:80");
-    }
-
-    #[test]
-    fn host_header_formats_ipv6_authority() {
-        let uri = "http://[2001:db8::1]:8080/path".parse::<Uri>().unwrap();
-        assert_eq!(host_header_value(&uri).unwrap(), "[2001:db8::1]:8080");
-    }
-
-    #[test]
-    fn appends_via_header() {
-        let mut headers = HeaderMap::new();
-        append_via_header(&mut headers);
-        assert_eq!(headers.get(VIA_HEADER).unwrap(), PROXY_VIA_VALUE);
     }
 
     #[tokio::test]

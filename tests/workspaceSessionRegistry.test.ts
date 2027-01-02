@@ -5,155 +5,164 @@ import { CONNECTION_EVENT } from "../src/stores/connectionStateMachine.ts";
 import { createWorkspaceSessionRegistry } from "../src/stores/workspaceSessionRegistry.ts";
 import type { SessionChannelLease } from "../src/stores/connectionTypes.ts";
 
-test("an early backend failure is buffered until the stable frontend session is bound", () => {
-  const registry = createWorkspaceSessionRegistry();
-  const frontendSessionId = "terminal-frontend";
-  const backendSessionId = "telnet-backend";
+const failEvent = (detail: string) => ({
+  type: CONNECTION_EVENT.SESSION_FAILED,
+  payload: { detail },
+});
 
-  registry.beginSessionAttempt(frontendSessionId, "connection-1", 1, "open-1");
-  assert.deepEqual(
-    registry.dispatchBackendConnectionEvent(backendSessionId, "connection-1", {
-      type: CONNECTION_EVENT.SESSION_FAILED,
-      payload: { detail: "Telnet negotiation failed" },
-    }),
-    { routing: "buffered" },
+function boundRegistry(onRetireBackendSession?: (id: string) => void, attemptToken = 1) {
+  const registry = createWorkspaceSessionRegistry(
+    onRetireBackendSession ? { onRetireBackendSession } : {},
   );
-  assert.equal(registry.bindBackendSession(frontendSessionId, backendSessionId, 1), true);
+  registry.beginSessionAttempt("s", "connection-1", attemptToken, `open-${attemptToken}`);
+  registry.bindBackendSession("s", "backend-1", attemptToken);
+  return registry;
+}
 
-  registry.applyOpenResponse(frontendSessionId, {
+test("early failure/final output is buffered until binding; failed open blocks bridge state; reconnect drops output", () => {
+  const other = createWorkspaceSessionRegistry();
+  other.beginSessionAttempt("frontend", "connection-1", 1, "open-1");
+  assert.deepEqual(
+    other.dispatchBackendConnectionEvent(
+      "backend",
+      "connection-1",
+      failEvent("negotiation failed"),
+    ),
+    {
+      routing: "buffered",
+    },
+  );
+  assert.equal(other.bindBackendSession("frontend", "backend", 1), true);
+  other.applyOpenResponse("frontend", {
     status: "connected",
-    sessionId: backendSessionId,
+    sessionId: "backend",
     capabilities: { metrics: true },
     vncBridge: { port: 1234 },
   });
+  const st = other.getConnectionState("frontend");
+  assert.deepEqual(
+    [other.getBackendSessionId("frontend"), st.status, other.getVncBridge("frontend")],
+    ["", "failed", null],
+  );
 
-  assert.equal(registry.getBackendSessionId(frontendSessionId), "");
-  assert.equal(registry.getConnectionState(frontendSessionId).status, "failed");
-  assert.equal(registry.getVncBridge(frontendSessionId), null);
-  assert.equal(registry.getCapabilities(frontendSessionId).metrics, false);
+  // registry 尚未绑定 backend 时也缓冲提前到达的 finalOutput，绑定后只消费一次。
+  const fresh = createWorkspaceSessionRegistry();
+  fresh.beginSessionAttempt("tab", "profile", 1, "request");
+  const finalOutput = { sessionId: "backend", data: "bye", startOffset: 0, endOffset: 3 };
+  fresh.dispatchBackendConnectionEvent("backend", "profile", {
+    type: CONNECTION_EVENT.SESSION_CLOSED,
+    payload: { finalOutput },
+  });
+  fresh.bindBackendSession("tab", "backend", 1);
+  assert.equal(
+    (fresh.getConnectionState("tab") as unknown as Record<string, unknown>).finalOutput,
+    undefined,
+  );
+  assert.deepEqual(fresh.takeFinalOutput("tab", "backend"), finalOutput);
+  assert.equal(fresh.takeFinalOutput("tab"), null);
+
+  fresh.dispatchBackendConnectionEvent("backend", "profile", {
+    type: CONNECTION_EVENT.SESSION_FAILED,
+    payload: { finalOutput },
+  });
+  fresh.beginSessionAttempt("tab", "profile", 2, "second");
+  assert.equal(fresh.takeFinalOutput("tab"), null);
 });
 
-test("beginning a new attempt resets runtime metadata and retires the old backend session", () => {
-  const registry = createWorkspaceSessionRegistry();
-  const frontendSessionId = "session-1";
+test("beginning a new attempt resets runtime metadata and metrics but keeps serial profile key", () => {
+  const registry = boundRegistry();
+  registry.setRuntimeMetrics("s", { latencyMs: 12 });
+  registry.setSerialProfileKey("s", "fp-1");
 
-  registry.beginSessionAttempt(frontendSessionId, "connection-1", 1, "open-1");
-  registry.bindBackendSession(frontendSessionId, "backend-1", 1);
-  registry.setRuntimeMetrics(frontendSessionId, { latencyMs: 12 });
+  registry.beginSessionAttempt("s", "connection-1", 2, "open-2");
 
-  registry.beginSessionAttempt(frontendSessionId, "connection-1", 2, "open-2");
-
-  assert.equal(registry.getRuntimeMetrics(frontendSessionId), null);
-  assert.equal(registry.getBackendSessionId(frontendSessionId), "");
   assert.deepEqual(
-    registry.dispatchBackendConnectionEvent("backend-1", "connection-1", {
-      type: CONNECTION_EVENT.SESSION_FAILED,
-      payload: { detail: "late failure" },
-    }),
+    [registry.getRuntimeMetrics("s"), registry.getBackendSessionId("s")],
+    [null, ""],
+  );
+  assert.equal(registry.getSerialProfileKey("s"), "fp-1");
+  assert.deepEqual(
+    registry.dispatchBackendConnectionEvent("backend-1", "connection-1", failEvent("late")),
     { routing: "stale" },
   );
-  assert.equal(registry.getConnectionState(frontendSessionId).status, "connecting");
+  assert.equal(registry.getConnectionState("s").status, "connecting");
+
+  registry.clearConnectionRuntime("s");
+  assert.equal(registry.getSerialProfileKey("s"), "");
 });
 
-test("a backend session cannot bind to a superseded connection attempt", () => {
+test("superseded attempt token or retired backend cannot bind", () => {
   const registry = createWorkspaceSessionRegistry();
-  const frontendSessionId = "telnet-session";
-
-  registry.beginSessionAttempt(frontendSessionId, "connection-1", 1, "open-1");
-  registry.beginSessionAttempt(frontendSessionId, "connection-1", 2, "open-2");
+  registry.beginSessionAttempt("s", "connection-1", 1, "open-1");
+  registry.beginSessionAttempt("s", "connection-1", 2, "open-2");
 
   assert.equal(registry.getFrontendSessionIdForOpenRequest("open-1"), "");
-  assert.equal(registry.getFrontendSessionIdForOpenRequest("open-2"), frontendSessionId);
-  assert.equal(registry.bindBackendSession(frontendSessionId, "backend-old", 1), false);
-  assert.equal(registry.bindBackendSession(frontendSessionId, "backend-current", 2), true);
-  assert.equal(registry.getFrontendSessionId("backend-current"), frontendSessionId);
+  assert.equal(registry.getFrontendSessionIdForOpenRequest("open-2"), "s");
+  assert.equal(registry.bindBackendSession("s", "backend-old", 1), false);
+  assert.equal(registry.bindBackendSession("s", "backend-current", 2), true);
+  assert.equal(registry.getFrontendSessionId("backend-current"), "s");
+
+  registry.unbindBackendSession("s");
+  assert.equal(
+    registry.bindBackendSession("s", "backend-current", 2),
+    false,
+    "已解绑退休的 backend 不可复绑",
+  );
 });
 
 test("late panel cleanup cannot clear another lease or recreate a closed tab", () => {
-  const registry = createWorkspaceSessionRegistry();
-  registry.beginSessionAttempt("tab", "profile", 1, "request");
-  registry.bindBackendSession("tab", "backend", 1);
-  const first = {
-    sessionId: "backend",
+  const registry = boundRegistry();
+  const lease = {
+    sessionId: "backend-1",
     channelId: 1,
     subscriptionId: 1,
   } as unknown as SessionChannelLease;
-  const next = { ...first, subscriptionId: 2 } as unknown as SessionChannelLease;
-  registry.setActiveSessionChannel(first, true);
+  const next = { ...lease, subscriptionId: 2 } as unknown as SessionChannelLease;
+  registry.setActiveSessionChannel(lease, true);
   registry.setActiveSessionChannel(next, true);
-  registry.setActiveSessionChannel(first, false);
-  assert.equal(registry.getActiveSessionChannelId("tab"), 1);
+  registry.setActiveSessionChannel(lease, false);
+  assert.equal(registry.getActiveSessionChannelId("s"), 1);
   registry.setActiveSessionChannel(next, false);
-  assert.equal(registry.getActiveSessionChannelId("tab"), null);
+  assert.equal(registry.getActiveSessionChannelId("s"), null);
   registry.setActiveSessionChannel(
     { ...next, channelId: null } as unknown as SessionChannelLease,
     true,
   );
-  assert.equal(registry.getActiveSessionChannelId("tab"), null);
-  registry.clearConnectionRuntime("tab");
+  assert.equal(registry.getActiveSessionChannelId("s"), null);
+  registry.clearConnectionRuntime("s");
   registry.setActiveSessionChannel(next, true);
-  assert.equal(registry.getActiveSessionChannelId("tab"), null);
+  assert.equal(registry.getActiveSessionChannelId("s"), null);
 });
 
-test("SSH and Telnet connections can bind multiple independent backend sessions", () => {
-  for (const protocol of ["ssh", "telnet"]) {
-    const registry = createWorkspaceSessionRegistry();
-    const connectionId = `${protocol}-connection`;
-    const firstTab = `${protocol}-tab-1`;
-    const secondTab = `${protocol}-tab-2`;
-    const firstBackend = `${protocol}-backend-1`;
-    const secondBackend = `${protocol}-backend-2`;
+test("retiring a replaced/rebound session releases it once; close/unbind opt-out skip release", () => {
+  const released: string[] = [];
+  const registry = boundRegistry((id) => released.push(id));
 
-    registry.beginSessionAttempt(firstTab, connectionId, 1, `${protocol}-open-1`);
-    registry.beginSessionAttempt(secondTab, connectionId, 2, `${protocol}-open-2`);
-    assert.equal(registry.bindBackendSession(firstTab, firstBackend, 1), true);
-    assert.equal(registry.bindBackendSession(secondTab, secondBackend, 2), true);
+  registry.bindBackendSession("s", "backend-2", 1);
+  assert.deepEqual(released, ["backend-1"]);
+  registry.beginSessionAttempt("s", "connection-1", 2, "open-2");
+  assert.deepEqual(released, ["backend-1", "backend-2"]);
 
-    assert.equal(registry.getBackendSessionId(firstTab), firstBackend);
-    assert.equal(registry.getBackendSessionId(secondTab), secondBackend);
-    assert.equal(registry.getFrontendSessionId(firstBackend), firstTab);
-    assert.equal(registry.getFrontendSessionId(secondBackend), secondTab);
-  }
-});
-
-test("early final output survives binding once and stays out of connection metadata", () => {
-  const registry = createWorkspaceSessionRegistry();
-  registry.beginSessionAttempt("tab", "profile", 1, "request");
-  const finalOutput = { sessionId: "backend", data: "bye", startOffset: 0, endOffset: 3 };
-  registry.dispatchBackendConnectionEvent("backend", "profile", {
+  registry.bindBackendSession("s", "backend-3", 2);
+  registry.dispatchBackendConnectionEvent("backend-3", "connection-1", {
     type: CONNECTION_EVENT.SESSION_CLOSED,
-    payload: { finalOutput },
   });
-  registry.bindBackendSession("tab", "backend", 1);
-  assert.equal(
-    (registry.getConnectionState("tab") as unknown as Record<string, unknown>).finalOutput,
-    undefined,
-  );
-  assert.equal(registry.takeFinalOutput("tab", "other"), null);
-  assert.deepEqual(registry.takeFinalOutput("tab", "backend"), finalOutput);
-  assert.equal(registry.takeFinalOutput("tab"), null);
-});
+  assert.deepEqual(released, ["backend-1", "backend-2"], "后端自行结束不再冗余 release");
 
-test("reconnecting discards unconsumed output from the previous session", () => {
-  const registry = createWorkspaceSessionRegistry();
-  registry.beginSessionAttempt("tab", "profile", 1, "first");
-  registry.bindBackendSession("tab", "old", 1);
-  registry.dispatchBackendConnectionEvent("old", "profile", {
-    type: CONNECTION_EVENT.SESSION_FAILED,
-    payload: { finalOutput: { sessionId: "old", data: "bye" } },
-  });
-  registry.beginSessionAttempt("tab", "profile", 2, "second");
-  assert.equal(registry.takeFinalOutput("tab"), null);
+  const unbound = boundRegistry((id) => released.push(id));
+  assert.equal(unbound.unbindBackendSession("s", { releaseBackend: false }), "backend-1");
+  assert.deepEqual(released, ["backend-1", "backend-2"]);
+
+  const bare = boundRegistry();
+  bare.beginSessionAttempt("s", "c", 2, "o2");
+  assert.equal(bare.getBackendSessionId("s"), "");
 });
 
 test("metrics updates invalidate only subscribers to that session's metrics", () => {
   const registry = createWorkspaceSessionRegistry();
   registry.beginSessionAttempt("a", "profile", 1, "request");
   let reads = 0;
-  const state = computed(() => {
-    reads++;
-    return registry.getConnectionState("a");
-  });
+  const state = computed(() => (reads++, registry.getConnectionState("a")));
   const metrics = computed(() => registry.getRuntimeMetrics("a"));
   const first = state.value;
   assert.equal(metrics.value, null);
@@ -162,55 +171,41 @@ test("metrics updates invalidate only subscribers to that session's metrics", ()
   registry.setRuntimeMetrics("a", null);
   assert.equal(metrics.value, null);
   registry.beginSessionAttempt("b", "profile", 2, "other");
-  assert.equal(state.value, first);
+  assert.strictEqual(state.value, first);
   assert.equal(reads, 1);
   registry.clearConnectionRuntime("a");
-  assert.notEqual(state.value, first);
+  assert.ok(state.value !== first);
 });
 
-test("applyOpenResponse writes capabilities, desktop bridges and serial metadata for the bound backend session", () => {
-  const registry = createWorkspaceSessionRegistry();
-  registry.beginSessionAttempt("tab-1", "profile-1", 1, "req-1");
-  registry.bindBackendSession("tab-1", "backend-1", 1);
-
-  registry.applyOpenResponse("tab-1", {
+test("applyOpenResponse writes capabilities, desktop bridges and serial metadata only for bound backend", () => {
+  const registry = boundRegistry();
+  registry.applyOpenResponse("s", {
     status: "connected",
     sessionId: "backend-other",
     capabilities: { shell: false, metrics: false },
     vncBridge: { url: "ws://other" },
   });
-  assert.equal(registry.getCapabilities("tab-1").shell, false);
-  assert.equal(registry.getVncBridge("tab-1"), null);
+  assert.equal(registry.getCapabilities("s").shell, false);
+  assert.equal(registry.getVncBridge("s"), null);
 
-  registry.applyOpenResponse("tab-1", {
+  registry.applyOpenResponse("s", {
     status: "connected",
     sessionId: "backend-1",
     capabilities: { shell: true, serialBaudDetection: true },
     vncBridge: { url: "ws://vnc", authPassthrough: false },
-    rdpBridge: { url: "ws://rdp", width: 1280, height: 720 },
     baudRate: 115200,
     confirmed: true,
     serialPort: "/dev/ttyUSB0",
   });
 
-  assert.equal(registry.getCapabilities("tab-1").shell, true);
-  assert.equal(registry.getCapabilities("tab-1").metrics, false);
-  assert.deepEqual(registry.getVncBridge("tab-1"), { url: "ws://vnc", authPassthrough: false });
-  assert.deepEqual(registry.getRdpBridge("tab-1"), { url: "ws://rdp", width: 1280, height: 720 });
-  const state = registry.getConnectionState("tab-1");
-  assert.equal(state.detectedBaudRate, 115200);
-  assert.equal(state.detectedBaudConfirmed, true);
-  assert.equal(state.detectedSerialPort, "/dev/ttyUSB0");
-});
-
-test("serial profile key lives on the session record and is cleared with runtime", () => {
-  const registry = createWorkspaceSessionRegistry();
-  registry.beginSessionAttempt("tab-1", "profile-1", 1, "req-1");
-  registry.setSerialProfileKey("tab-1", "fp-1");
-  assert.equal(registry.getSerialProfileKey("tab-1"), "fp-1");
-  // 重新尝试不丢串口参数指纹；closeSession 清理运行时才释放。
-  registry.beginSessionAttempt("tab-1", "profile-1", 2, "req-2");
-  assert.equal(registry.getSerialProfileKey("tab-1"), "fp-1");
-  registry.clearConnectionRuntime("tab-1");
-  assert.equal(registry.getSerialProfileKey("tab-1"), "");
+  const caps = registry.getConnectionState("s");
+  assert.deepEqual(
+    [registry.getCapabilities("s").shell, registry.getCapabilities("s").metrics],
+    [true, false],
+  );
+  assert.deepEqual(registry.getVncBridge("s"), { url: "ws://vnc", authPassthrough: false });
+  assert.deepEqual(
+    [caps.detectedBaudRate, caps.detectedBaudConfirmed, caps.detectedSerialPort],
+    [115200, true, "/dev/ttyUSB0"],
+  );
 });

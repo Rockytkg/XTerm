@@ -4,85 +4,46 @@ import test from "node:test";
 
 register("./helpers/mockSftpServiceLoader.ts", import.meta.url);
 
-const { createRenderer, nextTick } = await import("vue");
+const { nextTick } = await import("vue");
 const { mockSftpState, resetMockSftpState } = await import("./helpers/mockSftpService.ts");
+const { mountHeadless } = await import("./helpers/headlessMount.ts");
 const { useSftpBrowser } = await import("../src/composables/useSftpBrowser.ts");
+const { createSftpSessionScope } = await import("../src/composables/sftpSessionScope.ts");
+const { loadRemoteEntriesByName, remoteNameFromPath, resolveNameConflict } =
+  await import("../src/composables/sftpRemoteOperations.ts");
 
 const t = (key: string) => key;
-const apps: Array<{ unmount(): void }> = [];
+const cleanups: Array<() => void> = [];
 let previousWindow: (Window & typeof globalThis) | undefined;
 
-const renderer = createRenderer({
-  patchProp() {},
-  insert() {},
-  remove() {},
-  createElement: (type) => ({ type }),
-  createText: (text) => ({ text }),
-  createComment: (text) => ({ text }),
-  setText() {},
-  setElementText() {},
-  parentNode: () => null,
-  nextSibling: () => null,
-  querySelector: () => null,
-  setScopeId() {},
-  cloneNode: (node: any) => ({ ...node }),
-  insertStaticContent: () => [null, null],
-});
-
-function createProps(
-  overrides: Partial<{
-    connection: { id: string; capabilities: { sftp: boolean } };
-    sessionId: string;
-    workingDirectory: string;
-    visible: boolean;
-  }> = {},
-) {
-  return {
-    connection: { id: "c1", capabilities: { sftp: true } },
-    sessionId: "s1",
-    workingDirectory: "/initial",
-    visible: true,
-    ...overrides,
-  };
-}
-
-function deferred<T = any>() {
-  let resolve: (value: T | PromiseLike<T>) => void = () => {};
-  let reject: (reason?: unknown) => void = () => {};
-  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
-    resolve = resolvePromise;
-    reject = rejectPromise;
-  });
-  return { promise, resolve, reject };
-}
-
-async function settle() {
+const settle = async () => {
   await nextTick();
   await new Promise((resolve) => setImmediate(resolve));
-}
+};
 
-async function mountBrowser(
-  props = createProps(),
-  { waitForMount = true }: { waitForMount?: boolean } = {},
-) {
-  let api: ReturnType<typeof useSftpBrowser> | undefined;
-  const app = renderer.createApp({
-    setup() {
-      api = useSftpBrowser({ props, t });
-      return () => null;
-    },
-  });
-  app.mount({ type: "div" });
-  apps.push(app);
+async function mountBrowser(workingDirectory = "/initial", waitForMount = true) {
+  const props = {
+    connection: { id: "c1", capabilities: { sftp: true } },
+    sessionId: "s1",
+    workingDirectory,
+    visible: true,
+  };
+  const { result, unmount } = mountHeadless(() => useSftpBrowser({ props, t }));
+  cleanups.push(unmount);
   if (waitForMount) await settle();
-  return api as ReturnType<typeof useSftpBrowser>;
+  return result;
 }
 
-function listPaths() {
-  return mockSftpState.calls
-    .filter((call) => call.name === "listRemoteSftp")
-    .map((call) => call.args[2]);
-}
+const fileEntry = (name: string) => ({
+  name,
+  path: `/initial/${name}`,
+  kind: "file",
+  size: 1,
+  modified: 1,
+});
+const listResult = (entries: unknown[], path = "/initial") => ({ entries, parent: "/", path });
+const listPaths = () =>
+  mockSftpState.calls.filter((call) => call.name === "listRemoteSftp").map((call) => call.args[2]);
 
 test.beforeEach(() => {
   resetMockSftpState();
@@ -91,121 +52,94 @@ test.beforeEach(() => {
     setTimeout: globalThis.setTimeout,
     clearTimeout: globalThis.clearTimeout,
   } as unknown as Window & typeof globalThis;
-  mockSftpState.handlers.listRemoteSftp = async (_connectionId, _sessionId, path) => ({
-    entries: [],
-    parent: null,
-    path,
-  });
+  mockSftpState.handlers.listRemoteSftp = async (_c, _s, path) => listResult([], path);
 });
 
 test.afterEach(() => {
-  while (apps.length) apps.pop()!.unmount();
-  if (previousWindow === undefined) {
-    delete (globalThis as { window?: Window }).window;
-  } else {
-    globalThis.window = previousWindow;
-  }
+  while (cleanups.length) cleanups.pop()!();
+  if (previousWindow === undefined) delete (globalThis as { window?: Window }).window;
+  else globalThis.window = previousWindow;
 });
 
-test("最新增量请求与过期普通请求结束后都清理加载状态", async () => {
-  const first = deferred();
-  const second = deferred();
-  mockSftpState.handlers.listRemoteSftp = (_connectionId, _sessionId, path) => {
+test("最新增量请求与过期普通请求结束后都清理加载状态且不回退路径", async () => {
+  const first = Promise.withResolvers<unknown>();
+  const second = Promise.withResolvers<unknown>();
+  mockSftpState.handlers.listRemoteSftp = (_c, _s, path) => {
     if (path === "/first") return first.promise;
     if (path === "/second") return second.promise;
-    return { entries: [], parent: null, path };
+    return listResult([], path);
   };
   const api = await mountBrowser();
 
-  const firstRequest = api.refreshRemote("/first", { pathLoading: true });
-  const secondRequest = api.refreshRemote("/second", {
-    incremental: true,
-    preserveEntries: true,
-  });
-  assert.equal(api.loading.value, false);
-  assert.equal(api.pathLoading.value, false);
+  const r1 = api.refreshRemote("/first", { pathLoading: true });
+  const r2 = api.refreshRemote("/second", { incremental: true, preserveEntries: true });
+  assert.deepEqual([api.loading.value, api.pathLoading.value], [false, false]);
 
-  second.resolve({ entries: [], parent: null, path: "/second" });
-  assert.equal(await secondRequest, true);
-  assert.equal(api.loading.value, false);
-  assert.equal(api.pathLoading.value, false);
-
-  first.resolve({ entries: [], parent: null, path: "/first" });
-  assert.equal(await firstRequest, null);
-  assert.equal(api.remotePath.value, "/second");
-  assert.equal(api.loading.value, false);
-  assert.equal(api.pathLoading.value, false);
+  second.resolve(listResult([], "/second"));
+  assert.equal(await r2, true);
+  first.resolve(listResult([], "/first"));
+  assert.equal(await r1, null);
+  assert.deepEqual(
+    [api.remotePath.value, api.loading.value, api.pathLoading.value],
+    ["/second", false, false],
+  );
 });
 
-test("初始化请求被新导航取代后不再回退到点目录", async () => {
-  const initial = deferred();
-  const next = deferred();
-  mockSftpState.handlers.listRemoteSftp = (_connectionId, _sessionId, path) => {
+test("初始化请求被新导航取代后不回退点目录，真实失败才回退", async () => {
+  const initial = Promise.withResolvers<unknown>();
+  const next = Promise.withResolvers<unknown>();
+  mockSftpState.handlers.listRemoteSftp = (_c, _s, path) => {
     if (path === "/start") return initial.promise;
     if (path === "/next") return next.promise;
-    return { entries: [], parent: null, path };
+    return listResult([], path);
   };
-  const api = await mountBrowser(createProps({ workingDirectory: "/start" }), {
-    waitForMount: false,
-  });
+  const api = await mountBrowser("/start", false);
 
   const navigation = api.refreshRemote("/next");
-  next.resolve({ entries: [], parent: null, path: "/next" });
+  next.resolve(listResult([], "/next"));
   assert.equal(await navigation, true);
-  initial.resolve({ entries: [], parent: null, path: "/start" });
+  initial.resolve(listResult([], "/start"));
   await settle();
-
   assert.deepEqual(listPaths(), ["/start", "/next"]);
   assert.equal(api.remotePath.value, "/next");
-});
 
-test("初始化真实失败仍会回退到点目录", async () => {
-  mockSftpState.handlers.listRemoteSftp = async (_connectionId, _sessionId, path) => {
+  resetMockSftpState();
+  mockSftpState.handlers.listRemoteSftp = async (_c, _s, path) => {
     if (path === "/missing") throw new Error("missing");
-    return { entries: [], parent: null, path: "/" };
+    return listResult([], "/");
   };
-  const api = await mountBrowser(createProps({ workingDirectory: "/missing" }));
-
+  const fallback = await mountBrowser("/missing");
   assert.deepEqual(listPaths(), ["/missing", "."]);
-  assert.equal(api.remotePath.value, "/");
-  assert.equal(api.loading.value, false);
-  assert.equal(api.pathLoading.value, false);
+  assert.deepEqual(
+    [fallback.remotePath.value, fallback.loading.value, fallback.pathLoading.value],
+    ["/", false, false],
+  );
 });
 
 test("批量删除部分失败后关闭旧确认并刷新真实剩余项", async () => {
-  const entries = [
-    { name: "a.txt", path: "/initial/a.txt", kind: "file", size: 1, modified: 1 },
-    { name: "b.txt", path: "/initial/b.txt", kind: "file", size: 1, modified: 1 },
-  ];
-  mockSftpState.handlers.listRemoteSftp = async () => ({
-    entries,
-    parent: "/",
-    path: "/initial",
-  });
+  const entries = [fileEntry("a.txt"), fileEntry("b.txt")];
+  mockSftpState.handlers.listRemoteSftp = async () => listResult(entries);
   const api = await mountBrowser();
   mockSftpState.handlers.deleteRemoteSftp = async () => {
     throw new Error("b.txt: permission denied");
   };
-  mockSftpState.handlers.listRemoteSftp = async () => ({
-    entries: [entries[1]],
-    parent: "/",
-    path: "/initial",
-  });
+  mockSftpState.handlers.listRemoteSftp = async () => listResult([entries[1]]);
 
   api.requestDeleteEntries(api.remoteFiles.value);
   await api.confirmDeleteEntries();
 
   assert.equal(listPaths().length, 2);
-  assert.equal(api.deleteDialog.value.open, false);
-  assert.equal(api.deleteDialog.value.deleting, false);
-  assert.equal(api.errorMessage.value, "b.txt: permission denied");
+  assert.deepEqual(
+    [api.deleteDialog.value.open, api.deleteDialog.value.deleting, api.errorMessage.value],
+    [false, false, "b.txt: permission denied"],
+  );
   assert.deepEqual(
     api.remoteFiles.value.map((entry) => entry.name),
     ["b.txt"],
   );
 });
 
-test("用户新建成功后的目录刷新失败会显示错误", async () => {
+test("新建后目录刷新失败显示错误，连续提交路径编辑只导航一次", async () => {
   const api = await mountBrowser();
   mockSftpState.handlers.listRemoteSftp = async () => {
     throw new Error("list failed");
@@ -213,65 +147,43 @@ test("用户新建成功后的目录刷新失败会显示错误", async () => {
   api.startCreateFile();
   api.inlineEdit.value = { ...api.inlineEdit.value, value: "new.txt" };
   await api.commitInlineEdit();
-
   assert.equal(
-    mockSftpState.calls.some((call) => call.name === "createRemoteSftpFile"),
+    mockSftpState.calls.some((c) => c.name === "createRemoteSftpFile"),
     true,
   );
   assert.equal(api.errorMessage.value, "list failed");
-});
 
-test("路径编辑提交与随后的失焦不会重复导航", async () => {
-  const api = await mountBrowser();
-  mockSftpState.calls.length = 0;
+  resetMockSftpState();
+  mockSftpState.handlers.listRemoteSftp = async (_c, _s, path) => listResult([], path);
   api.startPathEdit();
   api.editablePath.value = "/next";
-
   api.submitPathEdit();
   api.submitPathEdit();
   await settle();
-
-  assert.deepEqual(listPaths(), ["/next"]);
-  assert.equal(api.editingPath.value, false);
+  assert.deepEqual([listPaths(), api.editingPath.value], [["/next"], false]);
 });
 
-test("原名带首尾空格时未修改的重命名不会发 IPC", async () => {
-  const entry = {
-    name: "report ",
-    path: "/initial/report ",
-    kind: "file",
-    size: 1,
-    modified: 1,
-  };
-  mockSftpState.handlers.listRemoteSftp = async () => ({
-    entries: [entry],
-    parent: "/",
-    path: "/initial",
-  });
+test("内联重命名未改不发 IPC；字面 tilde 面包屑保留相对前缀", async () => {
+  const entry = fileEntry("report ");
+  mockSftpState.handlers.listRemoteSftp = async () => listResult([entry]);
   const api = await mountBrowser();
   mockSftpState.calls.length = 0;
-
   api.startRenameEntry(entry);
   await api.commitInlineEdit();
+  assert.deepEqual([mockSftpState.calls.length, api.inlineEdit.value.active], [0, false]);
 
-  assert.equal(mockSftpState.calls.length, 0);
-  assert.equal(api.inlineEdit.value.active, false);
-});
-
-test("字面 tilde 目录的面包屑持续保留相对前缀", async () => {
   mockSftpState.handlers.listRemoteSftp = async () => ({
     entries: [],
     parent: "./~",
     path: "./~/child",
   });
-  const api = await mountBrowser();
-
-  assert.deepEqual(api.pathCrumbs.value, [
+  const tilde = await mountBrowser();
+  assert.deepEqual(tilde.pathCrumbs.value, [
     { label: ".", path: "." },
     { label: "~", path: "./~" },
     { label: "child", path: "./~/child" },
   ]);
-  assert.equal(api.remoteParent.value, "./~");
+  assert.equal(tilde.remoteParent.value, "./~");
 });
 
 test("增量刷新应用服务器顺序，保留有效选择并清除已移除的文件", async () => {
@@ -287,13 +199,78 @@ test("增量刷新应用服务器顺序，保留有效选择并清除已移除�
   assert.equal(api.remoteFiles.value, initial);
   entries = [b, a];
   await api.refreshCurrentDirectoryIncremental();
-  assert.deepEqual(api.remoteFiles.value, entries);
-  assert.deepEqual(api.selectedEntries.value, [a, b]);
+  assert.deepEqual([api.remoteFiles.value, api.selectedEntries.value], [entries, [a, b]]);
   entries = [{ ...a, modified: 0 }];
   await api.refreshCurrentDirectoryIncremental();
-  assert.deepEqual([...api.selectedNames.value], ["a"]);
-  assert.deepEqual(api.selectedEntries.value, entries);
+  assert.deepEqual([[...api.selectedNames.value], api.selectedEntries.value], [["a"], entries]);
   entries = [{ ...a, modified: null }];
   await api.refreshCurrentDirectoryIncremental();
   assert.equal(api.selectedEntry.value.modified, null);
+});
+
+test("remoteNameFromPath 规范化名称；loadRemoteEntriesByName 无会话不发 IPC、有会话建索引", async () => {
+  for (const [input, expected] of [
+    ["/", "/"],
+    ["/home/user/", "user"],
+    ["a/../b.txt", "b.txt"],
+  ] as const) {
+    assert.equal(remoteNameFromPath(input), expected);
+  }
+  assert.equal((await loadRemoteEntriesByName({ path: "/" })).size, 0);
+  assert.equal(mockSftpState.calls.length, 0);
+
+  const entries = [
+    { name: "a.txt", path: "/a.txt" },
+    { name: "b.txt", path: "/b.txt" },
+  ];
+  mockSftpState.handlers.listRemoteSftp = async () => ({ entries });
+  const result = await loadRemoteEntriesByName({ connectionId: "c1", sessionId: "s1", path: "/" });
+  assert.deepEqual([...result.keys()], ["a.txt", "b.txt"]);
+  assert.equal(result.get("b.txt"), entries[1]);
+});
+
+test("resolveNameConflict 跳过自身与不存在目标，并对冲突透传动作与标志", async () => {
+  const existing = { name: "a.txt", path: "/target/a.txt" };
+  const sourceEntry = { name: "a.txt", path: "/source/a.txt" };
+  const targetFileByName = new Map([["a.txt", existing]]);
+  let prompts = 0;
+  type Respond = (request: {
+    entry: unknown;
+    name: string;
+    sourceEntry: unknown;
+  }) => Promise<string>;
+  const run = (extra: Record<string, unknown>, respond?: Respond) =>
+    resolveNameConflict({
+      targetFileByName,
+      targetName: "a.txt",
+      ...extra,
+      requestConflictAction: respond ?? (async () => (++prompts, "overwrite")),
+    });
+
+  const same = await run({ sourcePath: existing.path });
+  const missing = await run({ targetName: "b.txt", defaultAction: "resume" });
+  assert.equal(prompts, 0);
+  assert.deepEqual([same.action, same.existing, missing.action], ["create", null, "resume"]);
+
+  for (const action of ["overwrite", "cancel", "skip"]) {
+    let seen: unknown;
+    const result = await run({ sourceEntry }, async (req) => ((seen = req), action));
+    assert.deepEqual(
+      [result.action, result.cancelled, result.skipped],
+      [action, action === "cancel", action === "skip"],
+    );
+    assert.equal(result.existing, existing);
+    assert.deepEqual(seen, { entry: existing, name: "a.txt", sourceEntry });
+  }
+});
+
+test("SFTP 会话作用域：快照内容、销毁失效与空会话守卫", () => {
+  const props = { connection: { id: "c1", capabilities: { sftp: true } }, sessionId: "s1" };
+  const scope = createSftpSessionScope(props);
+  const session = scope.currentSession("/home");
+  assert.deepEqual(session, { connectionId: "c1", sessionId: "s1", path: "/home" });
+  scope.setDisposed(true);
+  assert.equal(scope.isDisposed(), true);
+  assert.equal(scope.isStaleSession(session), true);
+  assert.equal(createSftpSessionScope({ ...props, sessionId: "" }).currentSession(), null);
 });

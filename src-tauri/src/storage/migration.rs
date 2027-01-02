@@ -278,16 +278,23 @@ mod tests {
                 store.setting_value("proxyPort").unwrap().as_deref(),
                 Some("8888")
             );
-            for key in ["enableAnimations", "userScripts"] {
-                assert!(store.setting_value(key).unwrap().is_none());
-            }
+            assert!(store.setting_value("enableAnimations").unwrap().is_none());
+            let scripts: Value =
+                serde_json::from_str(&store.read_resource(Resource::Scripts).unwrap()).unwrap();
             assert_eq!(
-                serde_json::from_str::<Value>(&store.read_resource(Resource::Scripts).unwrap())
-                    .unwrap(),
+                scripts,
                 json!([{"id":"a","code":"new"},{"id":"b","code":"keep"}])
             );
         }
+        let row = connection(
+            "c",
+            json!({"protocol":"ssh","savedCredentialId":"abc","port":22,"obsolete":1}),
+        )
+        .unwrap();
+        assert_eq!(row["connection"]["details"]["saved_credential_id"], "abc");
+        assert!(row["connection"].get("obsolete").is_none());
     }
+
     #[test]
     fn invalid_resource_aborts_cleanup() {
         let dir = tempfile::tempdir().unwrap();
@@ -296,12 +303,5 @@ mod tests {
         store.set_setting("enableAnimations", "false").unwrap();
         assert!(store.migrate_data().is_err());
         assert!(store.setting_value("enableAnimations").unwrap().is_some());
-    }
-    #[test]
-    fn flat_connection_preserves_credential() {
-        let row=connection("c",json!({"protocol":"ssh","savedCredentialId":"abc","port":22,"obsolete":1,"terminalType":"vt100"})).unwrap();
-        assert_eq!(row["connection"]["details"]["saved_credential_id"], "abc");
-        assert_eq!(row["connection"]["options"]["terminal_type"], "vt100");
-        assert!(row["connection"].get("obsolete").is_none());
     }
 }

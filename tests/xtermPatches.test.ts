@@ -14,7 +14,6 @@ for (const patch of readdirSync("patches").filter(
     const dir = join("node_modules", spec.slice(0, spec.lastIndexOf("@")));
     const { name, version } = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
     assert.equal(spec, `${name}@${version}`);
-
     const diff = readFileSync(join("patches", patch), "utf8");
     const expected = new Set(["js", "mjs", "ts"]);
     for (const [, path, hash] of diff.matchAll(

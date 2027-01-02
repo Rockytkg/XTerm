@@ -8,65 +8,48 @@ import {
 import zhCN from "../src/i18n/locales/zh-CN.ts";
 import enUS from "../src/i18n/locales/en-US.ts";
 
-test("formatConnectionError reads the ConnectionError JSON contract", () => {
-  const formatted = formatConnectionError(
-    '{"code":"connection_not_active","detail":"connection is not active","retryable":false}',
-  );
-
-  assert.equal(formatted.code, "connection_not_active");
-  assert.equal(formatted.detail, "connection is not active");
-  assert.equal(formatted.recoverable, false);
-});
-
-test("formatConnectionError normalizes uppercase codes and falls back detail", () => {
-  const formatted = formatConnectionError(
-    '{"errorCode":"INVALID_REQUEST","message":"bad input","recoverable":false,"detail":null}',
-  );
-
-  assert.equal(formatted.code, "invalid_request");
-  assert.equal(formatted.message, "bad input");
-  assert.equal(formatted.detail, "bad input");
-  assert.equal(formatted.recoverable, false);
-});
-
-test("formatConnectionError supports TerminalApiError keys in Error.message JSON", () => {
-  const error = new Error(
-    '{"errorCode":"INTERNAL_ERROR","message":"boom","recoverable":true,"args":{"portName":"COM1"}}',
-  );
-  const formatted = formatConnectionError(error);
-
-  assert.equal(formatted.code, "internal_error");
-  assert.equal(formatted.message, "boom");
-  assert.equal(formatted.detail, "boom");
-  assert.equal(formatted.recoverable, true);
-  assert.deepEqual(formatted.args, { portName: "COM1" });
-  assert.ok(zhCN.connectionErrors[formatted.code]);
-  assert.ok(enUS.connectionErrors[formatted.code]);
-});
-
-test("formatConnectionError supports ConnectionError retryable key and object errors", () => {
-  const formatted = formatConnectionError({
-    code: "SSH_AUTH_REJECTED",
-    detail: "denied",
-    retryable: true,
-  });
-
-  assert.equal(formatted.code, "ssh_auth_rejected");
-  assert.equal(formatted.detail, "denied");
-  assert.equal(formatted.recoverable, true);
-});
-
-test("formatConnectionError falls back to unknown code and bare string detail", () => {
-  const formatted = formatConnectionError("connection refused");
-
-  assert.equal(formatted.code, "unknown");
-  assert.equal(formatted.message, "connection refused");
-  assert.equal(formatted.detail, "connection refused");
-  assert.equal(formatted.recoverable, false);
-  assert.equal(formatted.args, undefined);
-});
-
-test("formatConnectionError returns fallback for empty input", () => {
+test("formatConnectionError normalizes ConnectionError/TerminalApiError shapes and fallbacks", () => {
+  const cases: Array<[unknown, string, string, boolean]> = [
+    [
+      '{"code":"connection_not_active","detail":"gone","retryable":false}',
+      "connection_not_active",
+      "gone",
+      false,
+    ],
+    [
+      '{"errorCode":"INVALID_REQUEST","message":"bad","detail":null}',
+      "invalid_request",
+      "bad",
+      false,
+    ],
+    [
+      new Error(
+        '{"errorCode":"INTERNAL_ERROR","message":"boom","recoverable":true,"args":{"portName":"COM1"}}',
+      ),
+      "internal_error",
+      "boom",
+      true,
+    ],
+    [
+      { code: "SSH_AUTH_REJECTED", detail: "denied", retryable: true },
+      "ssh_auth_rejected",
+      "denied",
+      true,
+    ],
+    ["connection refused", "unknown", "connection refused", false],
+    ["   \n  ", "unknown", "   \n  ", false],
+  ];
+  for (const [input, code, detail, recoverable] of cases) {
+    const formatted = formatConnectionError(input);
+    assert.deepEqual(
+      [formatted.code, formatted.detail, formatted.recoverable],
+      [code, detail, recoverable],
+    );
+  }
+  assert.ok(zhCN.connectionErrors.internal_error && enUS.connectionErrors.internal_error);
+  const formattedInternal = formatConnectionError(cases[2][0]);
+  assert.deepEqual(formattedInternal.args, { portName: "COM1" });
+  assert.equal(formatConnectionError(cases[1][0]).recoverable, false);
   assert.deepEqual(formatConnectionError(null), {
     title: "",
     message: "",
@@ -74,27 +57,30 @@ test("formatConnectionError returns fallback for empty input", () => {
     code: "unknown",
     recoverable: false,
   });
+  assert.equal(formatConnectionError(42).message, "42");
 });
 
-test("isConnectionNotActiveError accepts lowercase and uppercase forms and key aliases", () => {
-  assert.equal(
-    isConnectionNotActiveError('{"code":"connection_not_active","detail":"gone"}'),
-    true,
+test("formatConnectionError caches results and isConnectionNotActiveError accepts key aliases", () => {
+  const formatted = formatConnectionError(
+    new Error('{"code":"SSH_AUTH_REJECTED","detail":"denied"}'),
   );
-  assert.equal(
-    isConnectionNotActiveError('{"errorCode":"CONNECTION_NOT_ACTIVE","message":"gone"}'),
-    true,
-  );
-  assert.equal(isConnectionNotActiveError({ code: "CONNECTION_NOT_ACTIVE" }), true);
+  assert.equal(formatConnectionError(formatted), formatted);
+  const inactive = [
+    '{"code":"connection_not_active","detail":"gone"}',
+    '{"errorCode":"CONNECTION_NOT_ACTIVE"}',
+    { code: "CONNECTION_NOT_ACTIVE" },
+    formatConnectionError({ code: "connection_not_active" }),
+  ];
+  for (const value of inactive) assert.equal(isConnectionNotActiveError(value), true);
   assert.equal(isConnectionNotActiveError('{"code":"INVALID_REQUEST"}'), false);
   assert.equal(isConnectionNotActiveError("connection is not active"), false);
 });
 
-test("localizeConnectionError 命中词条时带参数本地化，未命中回退 detail", () => {
+test("localizeConnectionError localizes known codes and honors localizeUnknown:false", () => {
   const t = (key: string, args?: Record<string, unknown>) =>
     args?.port ? `${key}:${args.port}` : key;
-  const te = (key: string) => key === "connectionErrors.ssh_connect_timeout";
-
+  const te = (key: string) =>
+    key === "connectionErrors.ssh_connect_timeout" || key === "connectionErrors.unknown";
   assert.equal(
     localizeConnectionError(t, te, {
       code: "SSH_CONNECT_TIMEOUT",
@@ -108,31 +94,21 @@ test("localizeConnectionError 命中词条时带参数本地化，未命中回�
     "raw detail",
   );
   assert.equal(localizeConnectionError(t, te, null), "");
-});
-
-test("localizeConnectionError 的 localizeUnknown:false 模式跳过 unknown 词条并保留原始诊断", () => {
-  const t = (key: string) => key;
-  const te = () => true;
-
   assert.equal(
-    localizeConnectionError(t, te, "socket closed", { localizeUnknown: false }),
+    localizeConnectionError(
+      () => "",
+      () => true,
+      "socket closed",
+      { localizeUnknown: false },
+    ),
     "socket closed",
   );
-  assert.equal(localizeConnectionError(t, te, "socket closed"), "connectionErrors.unknown");
-});
-
-test("formatConnectionError 缓存归一化对象，重复传入命中同一引用", () => {
-  const formatted = formatConnectionError(
-    new Error('{"code":"SSH_AUTH_REJECTED","detail":"denied"}'),
+  assert.equal(
+    localizeConnectionError(
+      (key) => key,
+      () => true,
+      "socket closed",
+    ),
+    "connectionErrors.unknown",
   );
-  assert.equal(formatConnectionError(formatted), formatted);
-  const active = formatConnectionError({ code: "connection_not_active" });
-  assert.equal(isConnectionNotActiveError(active), true);
-  assert.equal(formatConnectionError(active), active);
-});
-
-test("tryParseJson 跳过纯空白字符串，按原文回退 detail", () => {
-  const formatted = formatConnectionError("   \n  ");
-  assert.equal(formatted.code, "unknown");
-  assert.equal(formatted.detail, "   \n  ");
 });

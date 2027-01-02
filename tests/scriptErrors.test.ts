@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   deserializeScriptError,
-  SCRIPT_ERROR_CODES,
   ScriptCapabilityError,
   ScriptCommandError,
   ScriptStoppedError,
@@ -10,30 +9,28 @@ import {
   serializeScriptError,
 } from "../src/services/scripting/scriptErrors.ts";
 
-test("script errors expose stable codes", () => {
-  assert.equal(new ScriptStoppedError().code, SCRIPT_ERROR_CODES.STOPPED);
-  assert.equal(new ScriptWaitTimeoutError("timeout").code, SCRIPT_ERROR_CODES.WAIT_TIMEOUT);
-  assert.equal(new ScriptCommandError("failed", "dir").code, SCRIPT_ERROR_CODES.COMMAND);
+test("script error codes and RPC round-trip preserve stable codes and capabilities", () => {
+  assert.equal(new ScriptStoppedError().code, "SCRIPT_STOPPED");
+  assert.equal(new ScriptWaitTimeoutError("t").code, "SCRIPT_WAIT_TIMEOUT");
+  assert.equal(new ScriptCommandError("f", "dir").code, "SCRIPT_COMMAND_ERROR");
   assert.equal(
     new ScriptCapabilityError("serialBaudDetection").code,
-    SCRIPT_ERROR_CODES.CAPABILITY,
+    "SCRIPT_CAPABILITY_UNAVAILABLE",
   );
-});
 
-test("capability errors preserve the requested capability across RPC serialization", () => {
-  const source = new ScriptCapabilityError("serialBaudDetection", "unsupported");
-  const restored = deserializeScriptError(serializeScriptError(source));
-  assert.equal(restored.code, SCRIPT_ERROR_CODES.CAPABILITY);
+  const restored = deserializeScriptError(
+    serializeScriptError(new ScriptCapabilityError("serialBaudDetection", "unsupported")),
+  );
+  assert.equal(restored.code, "SCRIPT_CAPABILITY_UNAVAILABLE");
   assert.equal(restored.capability, "serialBaudDetection");
   assert.equal(restored.message, "unsupported");
-});
 
-test("script error serialization preserves name, message and code", () => {
-  const source = new ScriptWaitTimeoutError("timed out", { pattern: "#", timeout: 50 });
-  const restored = deserializeScriptError(serializeScriptError(source));
-  assert.equal(restored.name, "ScriptWaitTimeoutError");
-  assert.equal(restored.message, "timed out");
-  assert.equal(restored.code, SCRIPT_ERROR_CODES.WAIT_TIMEOUT);
+  const timeout = deserializeScriptError(
+    serializeScriptError(new ScriptWaitTimeoutError("timed out", { pattern: "#", timeout: 50 })),
+  );
+  assert.equal(timeout.name, "ScriptWaitTimeoutError");
+  assert.equal(timeout.message, "timed out");
+  assert.equal(timeout.code, "SCRIPT_WAIT_TIMEOUT");
 });
 
 test("script error serialization tolerates non-Error values", () => {

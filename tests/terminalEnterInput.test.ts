@@ -8,103 +8,63 @@ import { mergeConnectionProfileOptions } from "../src/utils/connectionProfileOpt
 import { resolveTerminalEnterInput } from "../src/utils/terminal/inputRouting.ts";
 import { TELNET_ENTER_SENDS } from "../src/utils/terminalSessionOptions.ts";
 
-function telnetProfileBase() {
-  return {
+test("telnetEnterSends 草稿默认 CR、profile 省略 CR 存 CRLF，白名单补丁可写入与清除", () => {
+  assert.equal(createProtocolDraft("telnet").telnetEnterSends, TELNET_ENTER_SENDS.CR);
+  assert.equal(createProtocolDraft("ssh").telnetEnterSends, TELNET_ENTER_SENDS.CR);
+  const base = {
     id: "conn-1",
     protocol: "telnet" as const,
     savedCredentialId: "",
-    form: {
-      name: "switch",
-      host: "192.0.2.1",
-      port: 23,
-      user: "admin",
-      terminalType: "xterm-256color",
-      encoding: "auto",
-      backspaceSends: "BS",
-    },
+    form: { name: "switch", host: "192.0.2.1", port: 23 },
   };
-}
-
-test("telnet drafts default to CR enter", () => {
-  assert.equal(createProtocolDraft("telnet").telnetEnterSends, TELNET_ENTER_SENDS.CR);
-  assert.equal(createProtocolDraft("ssh").telnetEnterSends, TELNET_ENTER_SENDS.CR);
-});
-
-test("profiles omit the CR default and persist explicit CR LF", () => {
-  const base = telnetProfileBase();
-  const defaultProfile = buildConnectionProfile({
+  const cr = buildConnectionProfile({
     ...base,
     form: { ...base.form, telnetEnterSends: TELNET_ENTER_SENDS.CR },
   });
-  assert.equal(defaultProfile.options.telnetEnterSends, undefined);
-
-  const crlfProfile = buildConnectionProfile({
+  assert.equal(cr.options.telnetEnterSends, undefined);
+  const crlf = buildConnectionProfile({
     ...base,
     form: { ...base.form, telnetEnterSends: TELNET_ENTER_SENDS.CRLF },
   });
-  assert.equal(crlfProfile.options.telnetEnterSends, TELNET_ENTER_SENDS.CRLF);
-});
-
-test("option patches round-trip telnetEnterSends through the whitelist", () => {
-  const profile = { options: { backspaceSends: "DEL" } };
-  const updated = mergeConnectionProfileOptions(profile, {
-    telnetEnterSends: TELNET_ENTER_SENDS.CRLF,
-  });
+  assert.equal(crlf.options.telnetEnterSends, TELNET_ENTER_SENDS.CRLF);
+  const updated = mergeConnectionProfileOptions(
+    { options: { backspaceSends: "DEL" } },
+    { telnetEnterSends: TELNET_ENTER_SENDS.CRLF },
+  );
   assert.deepEqual(updated.options, {
     backspaceSends: "DEL",
     telnetEnterSends: TELNET_ENTER_SENDS.CRLF,
   });
-
-  const cleared = mergeConnectionProfileOptions(updated, { telnetEnterSends: undefined });
-  assert.deepEqual(cleared.options, { backspaceSends: "DEL" });
-});
-
-test("telnet enter input defaults to CR NUL and honors explicit CR LF", () => {
-  // 默认（未配置）与显式 CR 均改写为 CR NUL；未知历史值归一到默认。
-  assert.equal(resolveTerminalEnterInput("\r", { protocol: "telnet" }), "\r\0");
-  assert.equal(
-    resolveTerminalEnterInput("\r", {
-      protocol: "telnet",
-      telnetEnterSends: TELNET_ENTER_SENDS.CR,
-    }),
-    "\r\0",
-  );
-  assert.equal(
-    resolveTerminalEnterInput("\r", { protocol: "telnet", telnetEnterSends: "AUTO" }),
-    "\r\0",
-  );
-  // 显式 CR LF 保留 NVT 标准行为（引擎再把 \r 编成 CR LF）。
-  assert.equal(
-    resolveTerminalEnterInput("\r", {
-      protocol: "telnet",
-      telnetEnterSends: TELNET_ENTER_SENDS.CRLF,
-    }),
-    "\r",
-  );
-  // 非 telnet/serial 协议（SSH 等）即使误配该选项也不改写。
-  assert.equal(
-    resolveTerminalEnterInput("\r", { protocol: "ssh", telnetEnterSends: TELNET_ENTER_SENDS.CR }),
-    "\r",
+  assert.deepEqual(
+    mergeConnectionProfileOptions(updated, { telnetEnterSends: undefined }).options,
+    { backspaceSends: "DEL" },
   );
 });
 
-test("default CR mode collapses every newline spelling to a single CR NUL", () => {
-  const connection = { protocol: "telnet" };
-  // 粘贴/快捷按钮/脚本输入与按键走同一条 onData 链路，同样只能有一个终止符。
-  assert.equal(resolveTerminalEnterInput("display version\r\n", connection), "display version\r\0");
-  assert.equal(resolveTerminalEnterInput("a\rb\nc", connection), "a\r\0b\r\0c");
-  // 已是 CR NUL 的输入不再叠加 NUL（折叠幂等）。
-  assert.equal(resolveTerminalEnterInput("x\r\0", connection), "x\r\0");
-  assert.equal(resolveTerminalEnterInput("plain", connection), "plain");
-});
-
-test("serial enter input collapses newline spellings to a single CR", () => {
-  const connection = { protocol: "serial" };
-  // 串口没有 NVT 层：Enter 本就是单个 CR，粘贴的 CRLF/LF 折叠后一行只提交一次。
-  assert.equal(resolveTerminalEnterInput("\r", connection), "\r");
-  assert.equal(resolveTerminalEnterInput("display version\r\n", connection), "display version\r");
-  assert.equal(resolveTerminalEnterInput("a\rb\nc", connection), "a\rb\rc");
-  // 串口不使用 CR NUL 编码：已有的 NUL 一并去掉。
-  assert.equal(resolveTerminalEnterInput("x\r\0", connection), "x\r");
-  assert.equal(resolveTerminalEnterInput("plain", connection), "plain");
+test("resolveTerminalEnterInput 将 telnet/serial 换行折叠为单一链路终止符，其余协议不改写", () => {
+  const crlf = { telnetEnterSends: TELNET_ENTER_SENDS.CRLF };
+  const cases: Array<[string, { protocol: string; telnetEnterSends?: string }, string]> = [
+    ["\r", { protocol: "telnet" }, "\r\0"],
+    ["\r", { protocol: "telnet", telnetEnterSends: TELNET_ENTER_SENDS.CR }, "\r\0"],
+    ["\r", { protocol: "telnet", telnetEnterSends: "AUTO" }, "\r\0"],
+    ["\r", { protocol: "telnet", ...crlf }, "\r"],
+    ["\r", { protocol: "ssh", telnetEnterSends: TELNET_ENTER_SENDS.CR }, "\r"],
+    // 粘贴/快捷按钮混入的 CRLF/LF 同样只留一个终止符；已折叠结果幂等。
+    ["display version\r\n", { protocol: "telnet" }, "display version\r\0"],
+    ["a\rb\nc", { protocol: "telnet" }, "a\r\0b\r\0c"],
+    ["x\r\0", { protocol: "telnet" }, "x\r\0"],
+    ["plain", { protocol: "telnet" }, "plain"],
+    // 串口无 NVT 层，统一折叠为单 CR 并剥掉已有 NUL。
+    ["display version\r\n", { protocol: "serial" }, "display version\r"],
+    ["a\rb\nc", { protocol: "serial" }, "a\rb\rc"],
+    ["x\r\0", { protocol: "serial" }, "x\r"],
+    ["\r", { protocol: "serial" }, "\r"],
+  ];
+  for (const [input, connection, expected] of cases) {
+    assert.equal(
+      resolveTerminalEnterInput(input, connection),
+      expected,
+      `${input} ${JSON.stringify(connection)}`,
+    );
+  }
 });

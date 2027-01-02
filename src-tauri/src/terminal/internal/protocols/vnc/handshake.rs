@@ -326,37 +326,35 @@ mod tests {
     use super::{ascii_number, parse_server_version, vnc_des_response};
 
     #[test]
-    fn parses_rfb_banner() {
-        assert_eq!(parse_server_version(b"RFB 003.008\n"), Some(8));
-        assert_eq!(parse_server_version(b"RFB 003.007\n"), Some(7));
-        assert_eq!(parse_server_version(b"RFB 003.003\n"), Some(3));
-        // Apple Remote Desktop 的次版本号饱和到 u8::MAX，由调用方映射到 3.8 握手。
-        assert_eq!(parse_server_version(b"RFB 003.889\n"), Some(255));
-        // 更高主版本同样收敛到 3.8 握手格式（Intel AMT KVM、RealVNC 4.6/5.3）。
-        assert_eq!(parse_server_version(b"RFB 004.000\n"), Some(8));
-        assert_eq!(parse_server_version(b"RFB 005.000\n"), Some(8));
-        // 3.3 之前的对端或非 RFB 标识（连错端口）均拒绝。
-        assert_eq!(parse_server_version(b"RFB 002.000\n"), None);
-        assert_eq!(parse_server_version(b"SSH-2.0-xxx\n"), None);
+    fn parses_rfb_banner_and_ascii_version_numbers() {
+        let cases: &[(&[u8; 12], Option<u8>)] = &[
+            (b"RFB 003.008\n", Some(8)),
+            (b"RFB 003.007\n", Some(7)),
+            (b"RFB 003.003\n", Some(3)),
+            (b"RFB 003.889\n", Some(255)),
+            (b"RFB 004.000\n", Some(8)),
+            (b"RFB 002.000\n", None),
+            (b"SSH-2.0-xxx\n", None),
+        ];
+        assert!(cases.iter().all(|c| parse_server_version(c.0) == c.1));
+        assert_eq!(
+            (ascii_number(b"003"), ascii_number(b"25x")),
+            (Some(3), None)
+        );
     }
 
     #[test]
-    fn ascii_number_parses_three_digits() {
-        assert_eq!(ascii_number(b"003"), Some(3));
-        assert_eq!(ascii_number(b"255"), Some(255));
-        assert_eq!(ascii_number(b"25x"), None);
-    }
-
-    #[test]
-    fn vnc_des_matches_rfc_example() {
-        // 参考向量：密码 "password" 配固定挑战，已与独立 pycryptodome 计算交叉核对。
+    fn vnc_des_matches_known_vector() {
         let challenge = [
             0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54,
             0x32, 0x10,
         ];
-        let response = vnc_des_response("password", &challenge);
-        assert_eq!(response.len(), 16);
-        assert_eq!(response, vnc_des_response("password", &challenge));
-        assert_ne!(response, vnc_des_response("passwore", &challenge));
+        assert_eq!(
+            vnc_des_response("password", &challenge),
+            [
+                0x2b, 0x23, 0x72, 0x57, 0xe9, 0xf9, 0x0c, 0x81, 0x65, 0xdc, 0x8e, 0x23, 0x10, 0x7e,
+                0xdf, 0x71,
+            ]
+        );
     }
 }

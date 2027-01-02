@@ -92,19 +92,22 @@ export function extensionOfFileName(name: unknown): string {
 }
 
 // 是否可转入文本编辑：语言匹配优先于视频扩展名（.ts 是 TypeScript 而非 MPEG-TS）
-export function isEditableTextFile(name?: unknown): boolean {
+function isEditableTextFile(name?: unknown): boolean {
   const fileName = String(name || "");
   if (!fileName) return false;
   if (LanguageDescription.matchFilename(languages, fileName)) return true;
   return EDITABLE_TEXT_FALLBACK_EXTENSIONS.has(extensionOfFileName(fileName));
 }
 
+function isOverLimit(size: unknown, limit: number): boolean {
+  const bytes = Number(size);
+  return Number.isFinite(bytes) && bytes > limit;
+}
+
 // 预览标签分类：editable 供"转编辑"入口与图标，tooLarge 为预览读取上限预判
 export function classifySftpPreview({ name, size }: { name?: unknown; size?: unknown } = {}) {
-  const bytes = Number(size);
-  const tooLarge = Number.isFinite(bytes) && bytes > PREVIEW_BINARY_MAX_BYTES;
-  const editable =
-    isEditableTextFile(name) && !(Number.isFinite(bytes) && bytes > PREVIEW_TEXT_MAX_BYTES);
+  const editable = isEditableTextFile(name) && !isOverLimit(size, PREVIEW_TEXT_MAX_BYTES);
+  const tooLarge = isOverLimit(size, PREVIEW_BINARY_MAX_BYTES);
   return {
     editable,
     mime: PREVIEW_MIME_BY_EXTENSION[extensionOfFileName(name)] || "",
@@ -119,8 +122,7 @@ export function classifySftpPreview({ name, size }: { name?: unknown; size?: unk
 //   （避免 .md 被嗅探成 text/plain 后失去按扩展名的渲染）；
 // - 无扩展名文件采用嗅探 mime，文本可转编辑。
 export function resolveSniffedPreview(name: unknown, size: unknown, sniffedMime: unknown) {
-  const bytes = Number(size);
-  const withinEditLimit = !(Number.isFinite(bytes) && bytes > PREVIEW_TEXT_MAX_BYTES);
+  const withinEditLimit = !isOverLimit(size, PREVIEW_TEXT_MAX_BYTES);
   const mime = typeof sniffedMime === "string" && sniffedMime ? sniffedMime : null;
   if (mime && mime !== "text/plain") {
     return { mime, editable: withinEditLimit && mime.startsWith("text/") };

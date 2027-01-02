@@ -5,147 +5,109 @@ import { setGlobalLogLevel } from "../src/utils/logger.ts";
 
 const { invokeIpc } = await import("../src/services/ipc/core.ts");
 
-function setupWindowInvoke(handler: (cmd: string, args?: unknown) => unknown) {
-  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
-  const calls: Array<{ cmd: string; args: unknown }> = [];
-  globalThis.window = {
-    __TAURI_INTERNALS__: {
-      invoke: (cmd: string, args?: unknown) => {
-        if (!cmd.startsWith("plugin:")) calls.push({ cmd, args });
-        return Promise.resolve(handler(cmd, args));
-      },
-    },
-  } as unknown as Window & typeof globalThis;
-  return () => {
-    if (previous) Object.defineProperty(globalThis, "window", previous);
-    else delete (globalThis as { window?: Window }).window;
-  };
-}
-
 function recordingLogger() {
   const contexts: Array<Record<string, unknown> | undefined> = [];
   const entries: Array<{ level: string; args: unknown[] }> = [];
-  const logger: IpcLogger = {
-    withContext(context) {
-      contexts.push(context);
-      return logger;
-    },
-    error(...args) {
-      entries.push({ level: "error", args });
-    },
-    warn(...args) {
-      entries.push({ level: "warn", args });
-    },
-    info(...args) {
-      entries.push({ level: "info", args });
-    },
-    debug(...args) {
-      entries.push({ level: "debug", args });
-    },
-    trace(...args) {
-      entries.push({ level: "trace", args });
-    },
-  };
+  const logger = Object.fromEntries(
+    ["error", "warn", "info", "debug", "trace"].map((level) => [
+      level,
+      (...args: unknown[]) => entries.push({ level, args }),
+    ]),
+  ) as unknown as IpcLogger;
+  logger.withContext = (context) => (contexts.push(context), logger);
   return { logger, contexts, entries };
 }
 
-test("invokeIpc skips logger and context allocation when start/success/failure are disabled", async () => {
-  setGlobalLogLevel("error");
-  const restore = setupWindowInvoke(() => {
-    throw new Error("boom");
-  });
-  const { logger, contexts, entries } = recordingLogger();
+async function withWindowInvoke<T>(handler: () => unknown, fn: () => Promise<T>): Promise<T> {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  globalThis.window = {
+    __TAURI_INTERNALS__: { invoke: () => Promise.resolve().then(handler) },
+  } as unknown as Window & typeof globalThis;
   try {
-    await assert.rejects(
-      invokeIpc(
-        "test_command",
-        { id: 1 },
-        {
-          scope: logger,
-          level: "info",
-          successLevel: "info",
-          failureLevel: "info",
-        },
-      ),
-      /boom/,
-    );
-    assert.equal(contexts.length, 0);
-    assert.equal(entries.length, 0);
+    return await fn();
   } finally {
-    restore();
-  }
-});
-
-test("invokeIpc fast path still reports failure with action/durationMs/error/payload", async () => {
-  setGlobalLogLevel("error");
-  const failure = new Error("denied");
-  const restore = setupWindowInvoke((cmd) => {
-    if (cmd === "test_fail") throw failure;
-    return {};
-  });
-  const { logger, contexts, entries } = recordingLogger();
-  try {
-    await assert.rejects(
-      invokeIpc(
-        "test_fail",
-        { id: 7 },
-        {
-          scope: logger,
-          action: "test.fail",
-          level: "info",
-          successLevel: "info",
-          requestId: "req-fixed",
-          context: { extra: true },
-          summarizePayload: (payload) => ({ id: payload?.id }),
-        },
-      ),
-      (error) => error === failure,
-    );
-    assert.equal(contexts.length, 1);
-    assert.deepEqual(contexts[0], {
-      requestId: "req-fixed",
-      command: "test_fail",
-      extra: true,
-    });
-    assert.equal(entries.length, 1);
-    const [event, details] = entries[0]!.args as [
-      string,
-      { action: string; durationMs: number; error: unknown; payload: unknown },
-    ];
-    assert.equal(event, "request.failed");
-    assert.equal(entries[0]!.level, "error");
-    assert.equal(details.action, "test.fail");
-    assert.equal(typeof details.durationMs, "number");
-    assert.equal(details.error, failure);
-    assert.deepEqual(details.payload, { id: 7 });
-  } finally {
-    restore();
-  }
-});
-
-test("invokeIpc reuses one contextual logger for start and success when enabled", async () => {
-  setGlobalLogLevel("warn");
-  const restore = setupWindowInvoke(() => ({ ok: true }));
-  const { logger, contexts, entries } = recordingLogger();
-  try {
-    const result = await invokeIpc<{ ok: boolean }>("test_run", undefined, {
-      scope: logger,
-      level: "error",
-      successLevel: "warn",
-      failureLevel: "info",
-    });
-    assert.deepEqual(result, { ok: true });
-    assert.equal(contexts.length, 1);
-    assert.equal(typeof contexts[0]?.requestId, "string");
-    assert.deepEqual(
-      entries.map((entry) => [entry.level, entry.args[0]]),
-      [
-        ["error", "request.start"],
-        ["warn", "request.success"],
-      ],
-    );
-  } finally {
+    if (previous) Object.defineProperty(globalThis, "window", previous);
+    else delete (globalThis as { window?: Window }).window;
     setGlobalLogLevel("error");
-    restore();
   }
+}
+
+test("invokeIpc skips logger allocation when disabled, logs failure context and reuses logger on success", async () => {
+  await withWindowInvoke(
+    () => {
+      throw new Error("boom");
+    },
+    async () => {
+      setGlobalLogLevel("error");
+      const disabled = recordingLogger();
+      await assert.rejects(
+        invokeIpc(
+          "test_command",
+          { id: 1 },
+          { scope: disabled.logger, level: "info", failureLevel: "info" },
+        ),
+        /boom/,
+      );
+      assert.deepEqual([disabled.contexts.length, disabled.entries.length], [0, 0]);
+    },
+  );
+
+  const original = new Error("denied");
+  await withWindowInvoke(
+    () => {
+      throw original;
+    },
+    async () => {
+      setGlobalLogLevel("info");
+      const { logger, contexts, entries } = recordingLogger();
+      await assert.rejects(
+        invokeIpc(
+          "test_fail",
+          { id: 7 },
+          {
+            scope: logger,
+            action: "test.fail",
+            level: "info",
+            requestId: "req-fixed",
+            context: { extra: true },
+            summarizePayload: (p) => ({ id: (p as { id: number })?.id }),
+          },
+        ),
+        (error) => error === original,
+      );
+      assert.deepEqual(contexts, [{ requestId: "req-fixed", command: "test_fail", extra: true }]);
+      assert.deepEqual(
+        entries.map((e) => [e.level, e.args[0]]),
+        [["error", "request.failed"]],
+      );
+      const details = entries[0]!.args[1] as Record<string, unknown>;
+      assert.deepEqual(
+        [details.action, typeof details.durationMs, details.error, details.payload],
+        ["test.fail", "number", original, { id: 7 }],
+      );
+    },
+  );
+
+  await withWindowInvoke(
+    () => ({ ok: true }),
+    async () => {
+      setGlobalLogLevel("warn");
+      const { logger, contexts, entries } = recordingLogger();
+      const result = await invokeIpc<{ ok: boolean }>("test_run", undefined, {
+        scope: logger,
+        level: "error",
+        successLevel: "warn",
+      });
+      assert.deepEqual(result, { ok: true });
+      assert.equal(contexts.length, 1);
+      assert.equal(typeof contexts[0]?.requestId, "string");
+      assert.deepEqual(
+        entries.map((e) => [e.level, e.args[0]]),
+        [
+          ["error", "request.start"],
+          ["warn", "request.success"],
+        ],
+      );
+    },
+  );
 });

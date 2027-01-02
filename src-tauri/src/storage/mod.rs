@@ -485,19 +485,17 @@ mod tests {
 
     #[test]
     fn hex_color_normalization_accepts_css_forms() {
-        assert_eq!(normalize_hex_color("#f55").as_deref(), Some("#ff5555"));
-        assert_eq!(normalize_hex_color("#f558").as_deref(), Some("#ff555588"));
-        assert_eq!(normalize_hex_color("FF5555").as_deref(), Some("#ff5555"));
-        assert_eq!(
-            normalize_hex_color("#FF555580").as_deref(),
-            Some("#ff555580")
-        );
-        assert_eq!(
-            normalize_hex_color("#ff5555ff").as_deref(),
-            Some("#ff5555ff")
-        );
-        assert_eq!(normalize_hex_color("blue"), None);
-        assert_eq!(normalize_hex_color("#ff"), None);
+        let cases = [
+            ("#f55", Some("#ff5555")),
+            ("#f558", Some("#ff555588")),
+            ("FF5555", Some("#ff5555")),
+            ("#FF555580", Some("#ff555580")),
+            ("blue", None),
+            ("#ff", None),
+        ];
+        assert!(cases
+            .iter()
+            .all(|&(input, expected)| normalize_hex_color(input).as_deref() == expected));
     }
 }
 

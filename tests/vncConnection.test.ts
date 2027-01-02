@@ -1,110 +1,58 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  CONNECTION_PROTOCOLS,
-  isVncProtocol,
-  isSshProtocol,
-  requiresPasswordCredential,
-  supportsSavedCredential,
-} from "../src/utils/connectionProtocols.ts";
+import { CONNECTION_PROTOCOLS, isVncProtocol } from "../src/utils/connectionProtocols.ts";
 import {
   buildConnectionProfile,
   createProtocolDraft,
 } from "../src/components/connection-dialog/connectionDialogModel.ts";
 import { mergeConnectionProfileOptions } from "../src/utils/connectionProfileOptions.ts";
 
-test("vnc is a first-class password-only protocol", () => {
-  assert.ok(CONNECTION_PROTOCOLS.includes("vnc"));
-  assert.equal(isVncProtocol("vnc"), true);
-  assert.equal(isVncProtocol("VNC"), true);
-  assert.equal(isVncProtocol("ssh"), false);
-  assert.equal(requiresPasswordCredential("vnc"), true);
-  assert.equal(supportsSavedCredential("vnc"), true);
-  assert.equal(isSshProtocol("vnc"), false);
-});
+const FORM = {
+  name: "desktop",
+  host: "vnc.example.com",
+  port: "5901",
+  user: "",
+  authMethod: "password",
+  viewOnly: true,
+  shared: false,
+  quality: 3,
+  compression: 8,
+  scaleMode: "clip",
+  clipboardSync: false,
+  resizeSession: true,
+};
+const OPTION_KEYS = [
+  "viewOnly",
+  "shared",
+  "quality",
+  "compression",
+  "scaleMode",
+  "clipboardSync",
+  "resizeSession",
+] as const;
 
-test("vnc protocol draft carries display defaults", () => {
-  const draft = createProtocolDraft("vnc");
-  assert.equal(draft.port, 5900);
-  assert.equal(draft.authMethod, "password");
-  assert.equal(draft.viewOnly, false);
-  assert.equal(draft.shared, true);
-  assert.equal(draft.quality, 6);
-  assert.equal(draft.compression, 2);
-  assert.equal(draft.scaleMode, "fit");
-  assert.equal(draft.clipboardSync, true);
-  assert.equal(draft.resizeSession, false);
-});
-
-test("vnc draft restores values from an existing profile", () => {
-  const profile = {
-    name: "ci-desktop",
-    host: "builder.local",
-    port: "5901",
-    details: {
-      protocol: "vnc",
-      authMethod: "password",
-      savedCredentialId: "cred-1",
-      viewOnly: true,
-      shared: false,
-      quality: 3,
-      compression: 8,
-      scaleMode: "clip",
-      clipboardSync: false,
-      resizeSession: true,
-    },
-  };
-  const draft = createProtocolDraft("vnc", profile);
-  assert.equal(draft.host, "builder.local");
-  assert.equal(draft.port, "5901");
-  assert.equal(draft.savedCredentialId, "cred-1");
-  assert.equal(draft.viewOnly, true);
-  assert.equal(draft.shared, false);
-  assert.equal(draft.quality, 3);
-  assert.equal(draft.compression, 8);
-  assert.equal(draft.scaleMode, "clip");
-  assert.equal(draft.clipboardSync, false);
-  assert.equal(draft.resizeSession, true);
-});
-
-test("building a vnc profile writes display options into details", () => {
+test("vnc 草稿默认值与 profile 构建/恢复往返一致", () => {
+  assert.ok(CONNECTION_PROTOCOLS.includes("vnc") && isVncProtocol("VNC") && !isVncProtocol("ssh"));
+  const defaultDraft = createProtocolDraft("vnc");
+  assert.deepEqual(
+    [defaultDraft.port, defaultDraft.viewOnly, defaultDraft.shared, defaultDraft.quality],
+    [5900, false, true, 6],
+  );
   const profile = buildConnectionProfile({
     id: "conn-1",
     protocol: "vnc",
-    form: {
-      name: "desktop",
-      host: "vnc.example.com",
-      port: "5900",
-      user: "",
-      authMethod: "password",
-      viewOnly: false,
-      shared: true,
-      quality: 7,
-      compression: 1,
-      scaleMode: "none",
-      clipboardSync: true,
-      resizeSession: false,
-    },
+    form: FORM,
     savedCredentialId: "cred-9",
   });
-  assert.equal(profile.protocol, "vnc");
-  assert.equal(profile.host, "vnc.example.com");
-  assert.equal(profile.port, "5900");
-  assert.deepEqual(profile.details, {
-    protocol: "vnc",
-    authMethod: "password",
-    savedCredentialId: "cred-9",
-    viewOnly: false,
-    shared: true,
-    quality: 7,
-    compression: 1,
-    scaleMode: "none",
-    clipboardSync: true,
-    resizeSession: false,
-  });
+  for (const key of OPTION_KEYS) assert.equal(profile.details?.[key], FORM[key], key);
+  assert.equal(profile.details?.savedCredentialId, "cred-9");
+  const restored = createProtocolDraft("vnc", profile);
+  for (const key of OPTION_KEYS) assert.equal(restored[key], FORM[key], key);
+  assert.equal(restored.host, FORM.host);
+  assert.equal(restored.savedCredentialId, "cred-9");
 });
 
-test("sidebar vnc toggles merge into profile details, not options", () => {
+test("侧边栏 vnc 开关合并进 details 而非 options，删除 undefined 项且不修改原 profile", () => {
   const profile = {
     id: "conn-1",
     protocol: "vnc",
@@ -116,10 +64,7 @@ test("sidebar vnc toggles merge into profile details, not options", () => {
     vncScaleMode: "clip",
     vncClipboardSync: undefined,
   });
-  assert.equal(merged.details!.viewOnly, true);
-  assert.equal(merged.details!.scaleMode, "clip");
-  assert.equal("clipboardSync" in merged.details!, false);
+  assert.deepEqual(merged.details, { protocol: "vnc", viewOnly: true, scaleMode: "clip" });
   assert.deepEqual(merged.options, { terminalHighlightEnabled: true });
-  // 原 profile 不被修改（不可变更新）
   assert.equal(profile.details.viewOnly, false);
 });

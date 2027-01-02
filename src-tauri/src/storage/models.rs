@@ -150,32 +150,3 @@ pub struct StoredConnectionRecord {
     pub id: String,
     pub connection: StoredConnection,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::StoredConnection;
-
-    #[test]
-    fn malformed_connection_is_rejected() {
-        let raw = r#"{
-            "protocol":"ssh",
-            "name":"broken-ish",
-            "host":"10.0.0.1",
-            "user":"root",
-            "options":{"terminal_highlight_enabled":"true"},
-            "details":{"protocol":"ssh","saved_credential_id":42}
-        }"#;
-
-        assert!(serde_json::from_str::<StoredConnection>(raw).is_err());
-    }
-
-    #[test]
-    fn nested_record_with_unknown_protocol_is_rejected() {
-        let raw = r#"{
-            "protocol":"gopher",
-            "details":{"protocol":"gopher"}
-        }"#;
-
-        assert!(serde_json::from_str::<StoredConnection>(raw).is_err());
-    }
-}

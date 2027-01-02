@@ -137,43 +137,27 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn remote_eof_before_negotiation_is_failed() {
-        let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
-
-        send_telnet_transport_failure(&event_tx, TelnetReadError::RemoteClosed, false).await;
-
-        match event_rx.try_recv().unwrap() {
-            SessionWorkerEvent::Failed(detail) => {
-                assert!(detail.starts_with("Telnet negotiation failed:"));
+    async fn telnet_transport_failures_map_by_negotiation_state_and_error_kind() {
+        for (err, negotiated, failed_prefix) in [
+            (
+                TelnetReadError::RemoteClosed,
+                false,
+                Some("Telnet negotiation failed:"),
+            ),
+            (TelnetReadError::RemoteClosed, true, None),
+            (TelnetReadError::Failed("boom".into()), true, Some("boom")),
+        ] {
+            let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+            send_telnet_transport_failure(&tx, err, negotiated).await;
+            match (rx.recv().await.unwrap(), failed_prefix) {
+                (SessionWorkerEvent::Failed(detail), Some(prefix)) => {
+                    assert!(detail.starts_with(prefix))
+                }
+                (SessionWorkerEvent::Closed(Some(detail)), None) => {
+                    assert_eq!(detail, REMOTE_CLOSED_DETAIL)
+                }
+                (_, _) => panic!("unexpected event variant"),
             }
-            _ => panic!("expected failed event"),
-        }
-    }
-
-    #[tokio::test]
-    async fn remote_eof_after_negotiation_is_closed() {
-        let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
-
-        send_telnet_transport_failure(&event_tx, TelnetReadError::RemoteClosed, true).await;
-
-        match event_rx.try_recv().unwrap() {
-            SessionWorkerEvent::Closed(Some(detail)) => {
-                assert_eq!(detail, REMOTE_CLOSED_DETAIL);
-            }
-            _ => panic!("expected closed event"),
-        }
-    }
-
-    #[tokio::test]
-    async fn io_errors_are_always_failed() {
-        let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
-
-        send_telnet_transport_failure(&event_tx, TelnetReadError::Failed("boom".to_string()), true)
-            .await;
-
-        match event_rx.try_recv().unwrap() {
-            SessionWorkerEvent::Failed(detail) => assert_eq!(detail, "boom"),
-            _ => panic!("expected failed event"),
         }
     }
 }

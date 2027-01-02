@@ -54,14 +54,6 @@ function isAutoValue(value: unknown): boolean {
   );
 }
 
-const STATUS_DESCRIPTOR_KEYS = Object.freeze({
-  connected: "connected",
-  connecting: "connecting",
-  secureSession: "secureSession",
-  hostKeyConfirmation: "hostKeyConfirmation",
-  failed: "failed",
-  closed: "closed",
-});
 const CLEAR_TERMINAL = "\x1b[2J\x1b[3J\x1b[H";
 const STATUS_PRESENTATION = Object.freeze({
   PROGRESS: "progress",
@@ -152,13 +144,7 @@ export class TerminalStatusAddon implements ITerminalAddon {
   clear() {
     this._fingerprint = "";
     this._releasedLifecycleStatus = null;
-    this._overlayLineCount = 0;
-    this._overlayAttached = false;
-    this._overlayPresentation = null;
-    this._overlayStatus = null;
-    this._overlayTitle = "";
-    this._overlayLines = [];
-    this._overlayFirstColumn = 0;
+    this._resetOverlay();
   }
 
   reset() {
@@ -169,14 +155,18 @@ export class TerminalStatusAddon implements ITerminalAddon {
     const releasedProgress = this._hasProgressBlock();
     if (releasedProgress) {
       this._queueWrite(erasePreviousBlock(this._overlayLineCount));
+      this._fingerprint = "";
     }
-    if (releasedProgress) this._fingerprint = "";
     // lifecycle 横幅被终端输出"消费"后记住它的状态：同状态的本地化重放
     // （locale 切换）不再写回光标处，但后续不同状态（如 closed）仍要呈现。
     // 没有附着横幅的重复 release 不改写这个标记。
     if (this._overlayAttached) {
       this._releasedLifecycleStatus = releasedProgress ? null : this._overlayStatus;
     }
+    this._resetOverlay();
+  }
+
+  _resetOverlay() {
     this._overlayLineCount = 0;
     this._overlayAttached = false;
     this._overlayPresentation = null;
@@ -229,7 +219,7 @@ export class TerminalStatusAddon implements ITerminalAddon {
     detail: string,
     connection: Record<string, any>,
   ): StatusDescriptor | null {
-    if (status === STATUS_DESCRIPTOR_KEYS.connected) {
+    if (status === "connected") {
       const palette = this._getPalette();
       return {
         title: isSerialProtocol(connection.protocol)
@@ -251,7 +241,7 @@ export class TerminalStatusAddon implements ITerminalAddon {
       };
     }
 
-    if (status === STATUS_DESCRIPTOR_KEYS.connecting) {
+    if (status === "connecting") {
       const palette = this._getPalette();
       return {
         title: this._connectingTitle(connection),
@@ -263,14 +253,11 @@ export class TerminalStatusAddon implements ITerminalAddon {
       };
     }
 
-    if (
-      status === STATUS_DESCRIPTOR_KEYS.secureSession ||
-      status === STATUS_DESCRIPTOR_KEYS.hostKeyConfirmation
-    ) {
+    if (status === "secureSession" || status === "hostKeyConfirmation") {
       const palette = this._getPalette();
       return {
         title:
-          status === STATUS_DESCRIPTOR_KEYS.secureSession
+          status === "secureSession"
             ? this._t("terminal.connectionEstablishingSecureSession")
             : this._t("terminal.connectionWaitingForHostKeyConfirmation"),
         lines: detail ? [detail] : [],
@@ -281,15 +268,15 @@ export class TerminalStatusAddon implements ITerminalAddon {
       };
     }
 
-    if (status === STATUS_DESCRIPTOR_KEYS.failed || status === STATUS_DESCRIPTOR_KEYS.closed) {
+    if (status === "failed" || status === "closed") {
       const palette = this._getPalette();
       return {
         title:
-          status === STATUS_DESCRIPTOR_KEYS.failed
+          status === "failed"
             ? this._t("terminal.connectionFailed")
             : this._t("terminal.connectionClosed"),
         lines:
-          status === STATUS_DESCRIPTOR_KEYS.failed
+          status === "failed"
             ? [this._getFailureLabel(), detail || this._getFailureDetail()]
             : [detail || this._getStatusDetail()],
         titleColor: palette.error,
