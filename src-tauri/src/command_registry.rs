@@ -3,9 +3,9 @@ macro_rules! app_invoke_handler {
         tauri::generate_handler![
             crate::app_info::app_metadata,
             crate::app_info::app_restart,
-            crate::app_info::check_for_updates,
-            crate::app_info::resolve_update_download,
-            crate::app_info::update_release_notes,
+            crate::update::check_for_updates,
+            crate::update::open_update_download,
+            crate::update::update_release_notes,
             crate::window_state::reveal_main_window,
             crate::terminal::internal::commands::serial_ports::serial_list_ports,
             crate::terminal::internal::commands::sftp::sftp_close_session,

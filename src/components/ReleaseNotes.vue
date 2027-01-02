@@ -2,7 +2,7 @@
 import { computed } from "vue";
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
-import { openExternalUrl } from "../services/appInfo.ts";
+import { openExternalUrl } from "../services/system.ts";
 
 const props = defineProps<{ source: string }>();
 

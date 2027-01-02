@@ -7,7 +7,7 @@
 XTerm 是 Tauri 2 桌面终端工作区：集成 SSH / Telnet / 串口 / VNC / RDP 连接、XTerm.js 终端、noVNC 桌面、SFTP 管理、内置 TFTP/FTP/SFTP 服务端、凭证库、会话录制与设置。
 
 - 前端：Vue 3（TypeScript、`<script setup lang="ts">`）+ Vite + Pinia + vue-router + vue-i18n（中/英）+ UnoCSS + 原生 CSS（无 Sass）+ XTerm.js 6 + CodeMirror 6。包管理用 `pnpm`。
-- 后端：Rust + Tauri 2（tokio）。SSH/SFTP 用 `russh` / `russh-sftp`，FTP 服务端用 `libunftp`，本地 KV 存储用 `redb`，敏感凭证存 OS keyring。SFTP 预览内容嗅探用 `infer`（魔数）+ `content_inspector`（文本/二进制），结果随 `sftp_stat_file` 下发：魔数命中的具体类型覆盖扩展名映射（`text/plain` 弱信号除外），无扩展名文件用嗅探 mime。
+- 后端：Rust + Tauri 2（tokio）。SSH/SFTP 用 `russh` / `russh-sftp`，FTP 服务端用 `libunftp`，本地 KV 存储用 `redb`，敏感凭证存 OS keyring。SFTP 预览内容嗅探用 `infer`（魔数）+ `content_inspector`（文本/二进制），结果随 `sftp_stat_file` 下发：魔数命中的具体类型覆盖扩展名映射（`text/plain` 弱信号除外），无扩展名文件用嗅探 mime。应用元数据与重启在 `app_info.rs`，更新检测/下载在 `update/`。
 - 应用标识：`com.liushicong.xterm`。
 
 ## 目录与分层
@@ -17,7 +17,7 @@ XTerm 是 Tauri 2 桌面终端工作区：集成 SSH / Telnet / 串口 / VNC / R
 - `src/composables/`：`use*` 复用逻辑；`src/stores/`：Pinia store；`src/utils/`：通用工具（`logger.ts`、`editorDiagnostics.ts` 等）。
 - `src/services/`：前端到 Rust 命令的封装。组件里不直接散落 `invoke`，一律在 service 封装（底层调用在 `ipc/` 子目录）。`scripting/` 子目录为脚本引擎（桥接、运行器、弹窗交互）。
 - `src/i18n/`：中英文案，新增界面文案同步两种语言。
-- `src-tauri/src/`：Rust 后端。`lib.rs` 初始化状态与插件；命令统一在 `command_registry.rs` 的 `app_invoke_handler!` 宏（`tauri::generate_handler!`）注册。主要模块：`terminal/`（api/app/domain/internal 分层）、`credentials/`、`file_service/`、`tftp/`、`storage/`、`session_recording/`、`logging/`、`proxy/`、`fonts/`、`app_info/`、`firewall.rs`、`deep_link.rs`、`workspace/`、`window_state.rs`、`single_instance.rs`。
+- `src-tauri/src/`：Rust 后端。`lib.rs` 初始化状态与插件；命令统一在 `command_registry.rs` 的 `app_invoke_handler!` 宏（`tauri::generate_handler!`）注册。主要模块：`terminal/`（api/app/domain/internal 分层）、`credentials/`、`file_service/`、`tftp/`、`storage/`、`session_recording/`、`logging/`、`proxy/`、`fonts/`、`app_info.rs`、`update/`、`firewall.rs`、`deep_link.rs`、`workspace/`、`window_state.rs`、`single_instance.rs`。
 - `src-tauri/capabilities/default.json`：权限能力配置；`src-tauri/tauri.conf.json`：窗口、CSP、devUrl（`http://127.0.0.1:1420`）、deep-link、打包配置。
 - `src-tauri/vendor/`：经 `Cargo.toml` `[patch.crates-io]` 加载的源码补丁包（`russh`、`libunftp`、`ironrdp-async`），升级注意事项见各自 `UPSTREAM.md`。
 - `tests/`：Node 内置测试运行器（`node --test`，依赖 Node 24 原生类型剥离直接执行 `.ts`）的 `.test.ts` 前端单元测试，含 `tests/helpers/` 测试桩与 `.ts` loader 钩子（源码与工具配置全部使用 `.ts`，仅 `examples/scripts/` 用户脚本保持 `.js`）。`tsconfig.json` 检查 `src/` 下 `.ts`/`.vue`，`tsconfig.node.json` 检查根工具配置、`vite.config.ts`、`uno.config.ts` 与 `tooling/`，`tsconfig.test.json` 检查 `tests/`。
@@ -51,7 +51,7 @@ XTerm 是 Tauri 2 桌面终端工作区：集成 SSH / Telnet / 串口 / VNC / R
 
 - `bundle.targets`：`["nsis", "deb", "rpm", "appimage", "app", "dmg"]`（Windows 仅 NSIS）。Linux deb/rpm 用 zstd level 19 压缩并共用 `linux/main.desktop`（AppImage 复用 deb 模板，保留 `{{exec}}{{exec_arg}}` 与 `MimeType` 深链声明）。图标含 32/64/128/128@2x PNG 及 `icon.png`/`icon.icns`/`icon.ico`。`[profile.release]` 启用 `opt-level = "z"`、`lto = true`、`codegen-units = 1`、`strip = true`。
 - GNOME Wayland dock 图标要求 `app_id` 匹配 `.desktop` 文件名：GDK Wayland 取 `g_get_prgname()`，`app.rs` 在窗口创建前用 `glib::set_prgname` 按可执行文件名设为 `XTerm`（对应 bundler 的 `XTerm.desktop`）或 `xterm-workspace`（Arch 包二进制与 `xterm-workspace.desktop`，`StartupWMClass` 同步）。`enableGTKAppId` 保持关闭，避免 GTK 在会话 D-Bus 注册应用名干扰单实例与第二实例转发。
-- 发版走 `.github/workflows/build-release.yml`（正式版与 main 的 RC 快照发生产包，含 Arch 双架构）。更新通道偏好键 `updateChannel`（`stable`/`dev`，默认 `stable`）在 `app_info/mod.rs` 过滤：stable 只比正式版 semver；dev 额外收 `X-rc.N`（兼容 `X-dev.N`）prerelease，同基版本快照视为比该正式版新。仓库存在 `v*-rc.*` / `v*-dev.*` 标签，查正式基线必须执行 `git describe --tags --exclude='v*-rc.*' --exclude='v*-dev.*'`。
+- 发版走 `.github/workflows/build-release.yml`（正式版与 main 的 RC 快照发生产包，含 Arch 双架构）。更新逻辑集中在 `src-tauri/src/update/`（前端封装 `src/services/update.ts`、状态 `src/composables/useUpdateChecker.ts`），后端按平台条件编译选定包格式（Windows `nsis`、macOS `dmg`、Linux 读 `/etc/os-release` 的 `ID`/`ID_LIKE` 判定 `pacman`/`deb`/`rpm`，未识别发行版为 `None`，不选 AppImage 通用包）与 `arch`，在 `UpdateStatus` 里直接下发匹配资产的 `assetUrl`（无匹配为 `None`）；下载由 `open_update_download` 命令校验本仓库资产 URL、探测镜像可达性后经 `tauri-plugin-opener` 直接打开，匹配不到资产时前端回退打开发布页。更新通道偏好键 `updateChannel`（`stable`/`dev`，默认 `stable`）在 `update/mod.rs` 过滤：stable 只比正式版 semver；dev 额外收 `X-rc.N`（兼容 `X-dev.N`）prerelease，同基版本快照视为比该正式版新。仓库存在 `v*-rc.*` / `v*-dev.*` 标签，查正式基线必须执行 `git describe --tags --exclude='v*-rc.*' --exclude='v*-dev.*'`。
 - 单实例与 deep-link：第二实例参数经自有回调进入 pending 队列统一派发；`tauri-plugin-single-instance` 不开 deep-link feature，避免 deep-link 插件事件重复投递同一 URL。deep-link scheme 为 `ssh`、`telnet`，解析在 `src-tauri/src/deep_link.rs`。
 - 窗口无边框（`decorations: false`）。Windows GPU 参数经窗口 `additionalBrowserArgs` 注入 WebView2（该字段整体替换 wry 默认参数）：当前值已含 wry 默认项（`--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`、`--autoplay-policy=no-user-gesture-required`）及 `--ignore-gpu-blocklist --force_high_performance_gpu --disable-software-rasterizer`。修改时必须保留全部默认项（含配置 `proxyUrl` 时的 `--proxy-server=...`），升级 tauri/wry 后核对 wry `create_environment` 默认列表。
 

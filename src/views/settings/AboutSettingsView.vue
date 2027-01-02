@@ -4,13 +4,14 @@ import { useI18n } from "vue-i18n";
 import { Bug, ExternalLink, GitBranch as Github, Info, RefreshCw } from "@lucide/vue";
 import { storeToRefs } from "pinia";
 import { ToggleGroupItem, ToggleGroupRoot } from "reka-ui";
-import { getAppMetadata, openExternalUrl } from "../../services/appInfo.ts";
+import { getAppMetadata } from "../../services/appInfo.ts";
 import type { AppMetadata } from "../../services/appInfo.ts";
+import { openExternalUrl } from "../../services/system.ts";
 import type { Component } from "vue";
 import {
   runManualUpdateCheck,
   runSilentUpdateCheck,
-  useUpdateChecker,
+  updateState,
 } from "../../composables/useUpdateChecker.ts";
 import { showToast } from "../../composables/useToasts.ts";
 import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
@@ -21,7 +22,7 @@ const logger = createLogger("frontend.settings.about");
 
 const { t } = useI18n();
 const { preferences } = storeToRefs(useWorkspaceStore());
-const { status: updateStatus } = useUpdateChecker();
+const updateStatus = computed(() => updateState.status);
 
 const metadata = ref<AppMetadata | null>(null);
 const updateError = ref(false);

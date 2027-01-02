@@ -21,6 +21,7 @@ mod ssh_algorithms;
 mod state;
 mod storage;
 mod terminal;
+mod update;
 mod window_state;
 mod workspace;
 

@@ -13,7 +13,7 @@ import ConfirmDialog from "../components/ConfirmDialog.vue";
 import MarqueeText from "../components/MarqueeText.vue";
 import ScriptCreateDialog from "../components/ScriptCreateDialog.vue";
 import { useToasts } from "../composables/useToasts.ts";
-import { openExternalUrl } from "../services/appInfo.ts";
+import { openExternalUrl } from "../services/system.ts";
 import { exportScriptFile, pickScriptFile } from "../services/scripting/scriptFileLoader.ts";
 import { useScriptsStore } from "../stores/scriptsStore.ts";
 import type { ScriptItem } from "../stores/scriptsStore.ts";

@@ -48,14 +48,3 @@ test("a failed metadata read clears the cache so a later read retries", async ()
   resolveNext("app_metadata", { version: "1.0.7" });
   assert.deepEqual(await retry, { version: "1.0.7" });
 });
-
-test("checkForUpdates forwards the channel to the backend", async () => {
-  const service = await freshAppInfoService();
-  const request = service.checkForUpdates("dev");
-  assert.deepEqual(ipcCoreState.calls.at(-1), {
-    command: "check_for_updates",
-    payload: { channel: "dev" },
-  });
-  resolveNext("check_for_updates", { updateAvailable: false });
-  await request;
-});

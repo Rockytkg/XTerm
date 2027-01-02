@@ -11,7 +11,7 @@ import { computed, nextTick, onBeforeUnmount, onDeactivated, onMounted, ref, wat
 import { useI18n } from "vue-i18n";
 import { useWorkspaceUiStore } from "../stores/workspaceUiStore.ts";
 import { useWorkspaceStore } from "../stores/workspaceStore.ts";
-import { openExternalUrl } from "../services/appInfo.ts";
+import { openExternalUrl } from "../services/system.ts";
 import { openContextMenu } from "../services/contextMenu.ts";
 import TerminalSearchPopover from "./TerminalSearchPopover.vue";
 import { showToast } from "../composables/useToasts.ts";

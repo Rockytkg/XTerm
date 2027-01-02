@@ -8,16 +8,14 @@ const { ipcCoreState, resetIpcCoreState, resolveNext, rejectNext } =
   await import("./helpers/mockIpcCore.ts");
 const { preferences } = await import("../src/composables/useAppPreferences.ts");
 
-// 每个用例一份独立的 checker 模块实例：模块级缓存（新鲜度、in-flight）互不影响；
-// preferences 来自共享的 useAppPreferences，在用例间手动复位。
 let checkerInstanceSeq = 0;
 function freshChecker() {
   checkerInstanceSeq += 1;
   return import(`../src/composables/useUpdateChecker.ts?instance=${checkerInstanceSeq}`);
 }
 
-function checkCalls() {
-  return ipcCoreState.calls.filter((call) => call.command === "check_for_updates");
+function callsOf(command: string) {
+  return ipcCoreState.calls.filter((call) => call.command === command);
 }
 
 function updateStatus(overrides = {}) {
@@ -26,6 +24,9 @@ function updateStatus(overrides = {}) {
     updateAvailable: false,
     releaseUrl: null,
     releaseName: null,
+    releaseNotes: null,
+    publishedAt: null,
+    assetUrl: null,
     ...overrides,
   };
 }
@@ -37,109 +38,56 @@ test.beforeEach(() => {
   preferences.updateSkippedVersion = "";
 });
 
-test("concurrent silent checks share one request", async () => {
+test("silent check dedupes requests, caches per channel and ignores stale responses", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
   const checker = await freshChecker();
+  const checkCalls = () => callsOf("check_for_updates");
+
   const first = checker.runSilentUpdateCheck();
   const second = checker.runSilentUpdateCheck();
   assert.strictEqual(first, second);
-  assert.deepEqual(
-    checkCalls().map((call) => call.payload),
-    [{ channel: "stable" }],
-  );
-  resolveNext("check_for_updates", updateStatus());
-  assert.deepEqual(await Promise.all([first, second]), [updateStatus(), updateStatus()]);
-});
-
-test("a fresh silent result is reused without a new request", async () => {
-  const checker = await freshChecker();
-  const first = checker.runSilentUpdateCheck();
-  resolveNext("check_for_updates", updateStatus());
+  resolveNext("check_for_updates", updateStatus({ latestVersion: "1.0.1" }));
   await first;
 
-  const status = await checker.runSilentUpdateCheck();
+  assert.equal((await checker.runSilentUpdateCheck())?.latestVersion, "1.0.1");
   assert.equal(checkCalls().length, 1);
-  assert.equal(status.updateAvailable, false);
-});
 
-test("a stale result triggers a new silent request", async (t) => {
-  t.mock.timers.enable({ apis: ["Date"] });
-  const checker = await freshChecker();
-  const first = checker.runSilentUpdateCheck();
-  resolveNext("check_for_updates", updateStatus());
-  await first;
+  preferences.updateChannel = "dev";
+  const devCheck = checker.runSilentUpdateCheck();
+  assert.deepEqual(checkCalls().at(-1)?.payload, { channel: "dev" });
+  resolveNext("check_for_updates", updateStatus({ latestVersion: "1.1.0-dev" }));
+  await devCheck;
 
   t.mock.timers.tick(5 * 60 * 1000 + 1);
-
-  const second = checker.runSilentUpdateCheck();
-  assert.equal(checkCalls().length, 2);
-  resolveNext("check_for_updates", updateStatus({ latestVersion: "1.0.1", updateAvailable: true }));
-  assert.equal((await second).latestVersion, "1.0.1");
-});
-
-test("manual check always requests and opens the dialog on update", async () => {
-  const checker = await freshChecker();
-  const { dialogOpen } = checker.useUpdateChecker();
-  const silent = checker.runSilentUpdateCheck();
-  resolveNext("check_for_updates", updateStatus());
-  await silent;
-  assert.equal(dialogOpen.value, false);
-
-  const manual = checker.runManualUpdateCheck();
-  assert.equal(checkCalls().length, 2);
-  resolveNext("check_for_updates", updateStatus({ latestVersion: "1.1.0", updateAvailable: true }));
-  const status = await manual;
-  assert.equal(status.updateAvailable, true);
-  assert.equal(dialogOpen.value, true);
-});
-
-test("switching channel bypasses the cached result", async () => {
-  const checker = await freshChecker();
-  const stableCheck = checker.runSilentUpdateCheck();
-  resolveNext("check_for_updates", updateStatus());
-  await stableCheck;
-
-  preferences.updateChannel = "dev";
-  const devCheck = checker.runSilentUpdateCheck();
-  assert.deepEqual(
-    checkCalls().map((call) => (call.payload as { channel: string }).channel),
-    ["stable", "dev"],
-  );
-  resolveNext("check_for_updates", updateStatus());
-  await devCheck;
-});
-
-test("checks for different channels in flight do not share a request", async () => {
-  const checker = await freshChecker();
-  const stableCheck = checker.runSilentUpdateCheck();
-  preferences.updateChannel = "dev";
-  const devCheck = checker.runSilentUpdateCheck();
-  assert.notStrictEqual(stableCheck, devCheck);
-  assert.deepEqual(
-    checkCalls().map((call) => (call.payload as { channel: string }).channel),
-    ["stable", "dev"],
-  );
-  resolveNext("check_for_updates", updateStatus({ latestVersion: "stable-latest" }));
-  resolveNext("check_for_updates", updateStatus({ latestVersion: "dev-latest" }));
-  assert.equal((await stableCheck).latestVersion, "stable-latest");
-  assert.equal((await devCheck).latestVersion, "dev-latest");
-});
-
-test("a failed check is not cached and a later silent check retries", async () => {
-  const checker = await freshChecker();
   const failing = checker.runSilentUpdateCheck();
   rejectNext("check_for_updates", new Error("rate limited"));
   await assert.rejects(failing, /rate limited/);
 
   const retry = checker.runSilentUpdateCheck();
-  assert.equal(checkCalls().length, 2);
+  assert.equal(checkCalls().length, 4);
   resolveNext("check_for_updates", updateStatus());
   await retry;
 });
 
-test("the startup auto check reuses a fresh silent result but still notifies", async (t) => {
+test("channel switch in flight keeps cached status from stale channel", async () => {
+  const checker = await freshChecker();
+  const stableCheck = checker.runSilentUpdateCheck();
+  preferences.updateChannel = "dev";
+  const devCheck = checker.runSilentUpdateCheck();
+
+  resolveNext("check_for_updates", updateStatus({ latestVersion: "stable-latest" }));
+  resolveNext("check_for_updates", updateStatus({ latestVersion: "dev-latest" }));
+  assert.equal((await stableCheck)?.latestVersion, "stable-latest");
+  assert.equal((await devCheck)?.latestVersion, "dev-latest");
+  assert.equal(checker.updateState.status?.latestVersion, "dev-latest");
+});
+
+test("notification policy distinguishes auto, skipped version and manual checks", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
   const checker = await freshChecker();
-  const { dialogOpen } = checker.useUpdateChecker();
+  const { updateState } = checker;
+  preferences.updateSkippedVersion = "1.1.0";
+
   const silent = checker.runSilentUpdateCheck();
   resolveNext(
     "check_for_updates",
@@ -154,7 +102,43 @@ test("the startup auto check reuses a fresh silent result but still notifies", a
   checker.scheduleAutoUpdateCheck(4000);
   t.mock.timers.tick(4000);
   await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(updateState.dialogOpen, false, "跳过的版本不自动弹窗");
+  assert.equal(callsOf("check_for_updates").length, 1, "近期结果直接复用");
 
-  assert.equal(checkCalls().length, 1);
-  assert.equal(dialogOpen.value, true);
+  preferences.updateSkippedVersion = "";
+  const manual = checker.runManualUpdateCheck();
+  assert.equal(callsOf("check_for_updates").length, 2);
+  resolveNext("check_for_updates", updateStatus({ latestVersion: "1.1.0", updateAvailable: true }));
+  await manual;
+  assert.equal(updateState.dialogOpen, true);
+});
+
+test("downloadUpdate uses native open, falls back to direct URL or release page", async () => {
+  const checker = await freshChecker();
+  const assetUrl = "https://github.com/Rockytkg/xterm/releases/download/v1.1.0/a-x64-setup.exe";
+  const releaseUrl = "https://github.com/Rockytkg/xterm/releases/tag/v1.1.0";
+  const openedUrls = () =>
+    callsOf("plugin:opener|open_url").map((call) => (call.payload as { url: string }).url);
+  const finish = async (task: Promise<unknown>) => {
+    await new Promise((resolve) => setImmediate(resolve));
+    for (const entry of [...ipcCoreState.pending]) resolveNext(entry.command, undefined);
+    await task;
+  };
+
+  checker.updateState.status = updateStatus({ releaseUrl, assetUrl });
+  const nativeDownload = checker.downloadUpdate();
+  assert.deepEqual(callsOf("open_update_download")[0]?.payload, { url: assetUrl });
+  resolveNext("open_update_download", undefined);
+  await nativeDownload;
+  assert.deepEqual(openedUrls(), []);
+
+  const failedNative = checker.downloadUpdate();
+  rejectNext("open_update_download", new Error("no opener"));
+  await finish(failedNative);
+  assert.deepEqual(openedUrls(), [assetUrl]);
+
+  checker.updateState.status = updateStatus({ releaseUrl, assetUrl: null });
+  await finish(checker.downloadUpdate());
+  assert.deepEqual(openedUrls(), [assetUrl, releaseUrl]);
+  assert.equal(callsOf("open_update_download").length, 2);
 });

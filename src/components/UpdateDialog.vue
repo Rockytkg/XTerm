@@ -2,7 +2,7 @@
 import { DialogContent } from "./ModalContent.ts";
 import ModalPortal from "./ModalPortal.vue";
 import { computed, defineAsyncComponent, ref, watch } from "vue";
-import { getUpdateReleaseNotes } from "../services/appInfo.ts";
+import { getUpdateReleaseNotes } from "../services/update.ts";
 import { useI18n } from "vue-i18n";
 import {
   DialogDescription,
@@ -16,13 +16,14 @@ import {
   downloadUpdate,
   openUpdateReleasePage,
   skipUpdateVersion,
-  useUpdateChecker,
+  updateState,
 } from "../composables/useUpdateChecker.ts";
 
 const ReleaseNotes = defineAsyncComponent(() => import("./ReleaseNotes.vue"));
 
 const { t, locale } = useI18n();
-const { status, dialogOpen } = useUpdateChecker();
+const status = computed(() => updateState.status);
+const dialogOpen = computed(() => updateState.dialogOpen);
 
 const releaseTitle = computed(
   () => status.value?.releaseName || `v${status.value?.latestVersion || ""}`,

@@ -21,6 +21,10 @@ export function setWindowBackgroundColor({
   return invokeIpc("window_background_color_set", { r, g, b });
 }
 
+export function openExternalUrl(url: string): Promise<unknown> {
+  return invokeIpc("plugin:opener|open_url", { url });
+}
+
 export function revealMainWindow(): Promise<unknown> {
   return invokeIpc("reveal_main_window");
 }

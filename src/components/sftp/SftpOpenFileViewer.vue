@@ -8,7 +8,7 @@ import PreviewGrid from "./PreviewGrid.vue";
 import PreviewPlayer from "./PreviewPlayer.vue";
 import { openWord } from "./wordPreview.ts";
 import { findPreviewPage, readPreviewPage, previewSheets } from "../../services/sftp.ts";
-import { openExternalUrl } from "../../services/appInfo.ts";
+import { openExternalUrl } from "../../services/system.ts";
 import { renderDocument } from "./renderDocument.ts";
 import { documentSearch } from "./documentSearch.ts";
 import { enhanceMarkdownContent } from "./markdownEnhancements.ts";
