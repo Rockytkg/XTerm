@@ -6,8 +6,6 @@ import FileEditorHeader from "../FileEditorHeader.vue";
 import { formatBytes } from "../../utils/formatBytes.ts";
 import type { SftpRemoteEntry } from "../../services/sftp.ts";
 import type { MarkdownSftpResourceOptions } from "./markdownSftpLoader.ts";
-// 编辑器/预览外框（sftp-editor* 类）的样式定义在 sftp.scss，组件自行引入以保证脱离 SFTP 面板时可用。
-import "../../styles/sftp.scss";
 const CodeEditor = defineAsyncComponent(() => import("../CodeEditor.vue"));
 const OpenFileViewer = defineAsyncComponent(() => import("./SftpOpenFileViewer.vue"));
 

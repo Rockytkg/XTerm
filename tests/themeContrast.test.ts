@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import scss from "postcss-scss";
+import postcss from "postcss";
 import { cssColorToRgb } from "../src/utils/color.ts";
 
 const palettes = new Map<string, Record<string, string>>();
-const sheet = scss.parse(
-  readFileSync(new URL("../src/styles/tokens.scss", import.meta.url), "utf8"),
+const sheet = postcss.parse(
+  readFileSync(new URL("../src/styles/tokens.css", import.meta.url), "utf8"),
 );
 sheet.walkRules((rule) => {
   const tokens: Record<string, string> = {};

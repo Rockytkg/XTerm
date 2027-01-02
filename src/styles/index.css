@@ -1,0 +1,31 @@
+/* 层序固定：components 承载语义组件样式，utilities 在 components 之后承载原子工具与字号类，用于按需覆盖组件默认值。 */
+@layer reset, tokens, base, components, utilities;
+
+@import url("@unocss/reset/tailwind.css") layer(reset);
+@import url("./tokens.css");
+@import url("./base.css");
+@import url("./ui-primitives.css");
+@import url("./remote-desktop.css");
+@import url("./global.css");
+@import url("./confirm-dialog.css");
+@import url("./connection-dialog.css");
+@import url("./context-menu.css");
+@import url("./dialogs-connect.css");
+@import url("./font-picker.css");
+@import url("./marquee-text.css");
+@import url("./scripts-view.css");
+@import url("./sessions.css");
+@import url("./settings-fields.css");
+@import url("./settings-layout.css");
+@import url("./settings-tab-switcher.css");
+@import url("./sftp.css");
+@import url("./shell-layout.css");
+@import url("./tabbar.css");
+@import url("./terminal.css");
+@import url("./toast.css");
+@import url("./toggle.css");
+@import url("./tooltip.css");
+@import url("./ui-select.css");
+@import url("./views-dashboard.css");
+@import url("./views-relationship.css");
+@import url("./workspace-sidebar.css");

@@ -10,6 +10,7 @@ export default defineConfig({
     __VUE_I18N_FULL_INSTALL__: false,
   },
   plugins: [pdfjsAssets, UnoCSS({ inspector: false }), vue()],
+  // 样式统一为原生 CSS（嵌套、Cascade Layers、color-mix），不再使用 Sass。
   // 静态文件由模块导入或插件输出，不再打包旧版生成的 public/pdfjs。
   publicDir: false,
   clearScreen: false,
@@ -19,6 +20,8 @@ export default defineConfig({
     exclude: ["@napi-rs/canvas"],
   },
   build: {
+    // 由 Vite 默认 PostCSS 管线解析 @import 与第三方 CSS 相对资源 URL，再用 Lightning CSS 压缩与降级嵌套。
+    cssMinify: "lightningcss",
     reportCompressedSize: false,
     chunkSizeWarningLimit: 650,
     rolldownOptions: {

@@ -35,9 +35,9 @@ test("VNC 与 RDP 复用共享工具栏，协议专属按钮只经 slot 注入",
 });
 
 test("工具栏与浮层共享样式统一走全局 partial，不再残留前缀重复样式", () => {
-  const styles = source("src/styles/remote-desktop.scss");
-  const entry = source("src/styles.scss");
-  assert.match(entry, /@use "\.\/styles\/remote-desktop";/);
+  const styles = source("src/styles/remote-desktop.css");
+  const entry = source("src/styles/index.css");
+  assert.match(entry, /import url\("\.\/remote-desktop\.css"\);/);
   assert.match(styles, /@layer components/);
   for (const className of [
     "remote-desktop-toolbar",

@@ -3,7 +3,6 @@
     container: settings-layout / inline-size;
     display: grid;
     grid-template-columns: 200px minmax(0, 1fr);
-    block-size: -webkit-fill-available;
     block-size: stretch;
     overflow: hidden;
   }

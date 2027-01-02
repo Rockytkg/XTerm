@@ -2,8 +2,6 @@
 import AppTooltip from "./AppTooltip.vue";
 import AuthPromptDialogShell from "./AuthPromptDialogShell.vue";
 import { computed, reactive, ref, watch } from "vue";
-// 本组件独立渲染，需单独引入该样式。
-import "../styles/settings-tab-switcher.scss";
 import { ToggleGroupItem, ToggleGroupRoot } from "reka-ui";
 import { Clock3, KeyRound, LockKeyhole, Save, X } from "@lucide/vue";
 import { useI18n } from "vue-i18n";

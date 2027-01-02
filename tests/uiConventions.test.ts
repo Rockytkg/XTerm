@@ -29,3 +29,12 @@ test("原生元素不使用 title 提示属性（提示统一走 AppTooltip）",
   }
   assert.deepEqual(violations, []);
 });
+
+test("index.html 首屏内联样式与 index.css 声明相同的 @layer 层序", () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const html = readFileSync(join(root, "index.html"), "utf8");
+  const indexCss = readFileSync(join(root, "src/styles/index.css"), "utf8");
+  const layerOrder = (text: string) => text.match(/@layer\s+([a-z,\s]+);/)?.[1].replace(/\s+/g, "");
+  assert.ok(layerOrder(html), "index.html 应声明层序");
+  assert.equal(layerOrder(html), layerOrder(indexCss));
+});

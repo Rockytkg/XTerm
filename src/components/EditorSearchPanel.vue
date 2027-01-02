@@ -216,7 +216,7 @@ function onKeydown(event: KeyboardEvent) {
   </div>
 </template>
 
-<style scoped lang="scss">
+<style scoped>
 /* 外层容器边框和背景由 CodeMirror 的 .cm-panels / .cm-panels-top 主题统一提供，避免叠出双边框。 */
 .editor-search {
   container-type: inline-size;

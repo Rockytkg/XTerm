@@ -42,7 +42,7 @@ defineEmits<{
   </header>
 </template>
 
-<style scoped lang="scss">
+<style scoped>
 .sftp-editor-actions :deep(.sftp-button) {
   flex: 0 0 auto;
   min-width: 0;

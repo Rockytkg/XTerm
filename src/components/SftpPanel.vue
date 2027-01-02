@@ -9,7 +9,6 @@ import ConfirmDialog from "./ConfirmDialog.vue";
 import SftpFileTable from "./sftp/SftpFileTable.vue";
 import SftpOpenFileView from "./sftp/SftpOpenFileView.vue";
 import SftpPathBar from "./sftp/SftpPathBar.vue";
-import "../styles/sftp.scss";
 import SftpToolbar from "./sftp/SftpToolbar.vue";
 import SftpTransferSplit from "./sftp/SftpTransferSplit.vue";
 import SftpTransferQueue from "./sftp/SftpTransferQueue.vue";

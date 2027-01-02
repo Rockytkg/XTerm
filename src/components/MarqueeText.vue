@@ -2,7 +2,6 @@
 import AppTooltip from "./AppTooltip.vue";
 import { shallowRef } from "vue";
 import { motionEnabled } from "../utils/motion/index.ts";
-import "../styles/marquee-text.scss";
 
 const props = withDefaults(
   defineProps<{

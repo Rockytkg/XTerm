@@ -54,7 +54,7 @@ function openLink(event: MouseEvent) {
   <!-- eslint-enable vue/no-v-html -->
 </template>
 
-<style lang="scss">
+<style>
 .release-notes {
   overflow-wrap: anywhere;
   color: var(--text-primary);

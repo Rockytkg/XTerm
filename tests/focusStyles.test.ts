@@ -3,9 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import scss from "postcss-scss";
-import { createGenerator } from "unocss";
-import unoConfig from "../uno.config.ts";
+import postcss from "postcss";
 
 const rootDir = fileURLToPath(new URL("..", import.meta.url));
 
@@ -55,22 +53,22 @@ function checkSingleFocusRing(root: any, sourceLabel: string) {
   assert.deepEqual(violations, [], `${sourceLabel} 存在多重焦点外框`);
 }
 
-test("SCSS focus rules never stack outline, accent border and glow ring", () => {
+test("CSS focus rules never stack outline, accent border and glow ring", () => {
   const src = join(rootDir, "src");
   for (const file of readdirSync(src, { recursive: true }) as string[]) {
-    if (!/\.(scss|vue)$/.test(file)) continue;
+    if (!/\.(css|vue)$/.test(file)) continue;
     const content = readFileSync(join(src, file), "utf8");
     const blocks = file.endsWith(".vue")
       ? Array.from(content.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/g), (match) => match[1])
       : [content];
     for (const css of blocks) {
-      if (css.includes(":focus")) checkSingleFocusRing(scss.parse(css, { from: file }), file);
+      if (css.includes(":focus")) checkSingleFocusRing(postcss.parse(css, { from: file }), file);
     }
   }
 });
 
 test("dialog focus fallback does not override utility outline-none", () => {
-  const stylesRoot = scss.parse(readFileSync(join(rootDir, "src/styles.scss"), "utf8"));
+  const stylesRoot = postcss.parse(readFileSync(join(rootDir, "src/styles/global.css"), "utf8"));
   stylesRoot.walkRules((rule) => {
     const selector = rule.selectors.join(",");
     assert.ok(
@@ -79,7 +77,7 @@ test("dialog focus fallback does not override utility outline-none", () => {
     );
   });
 
-  const baseRoot = scss.parse(readFileSync(join(rootDir, "src/styles/base.scss"), "utf8"));
+  const baseRoot = postcss.parse(readFileSync(join(rootDir, "src/styles/base.css"), "utf8"));
   let baseFocusFound = false;
   baseRoot.walkRules((rule) => {
     if (!rule.selectors.join(",").includes(":focus-visible")) return;
@@ -93,18 +91,18 @@ test("dialog focus fallback does not override utility outline-none", () => {
   assert.ok(baseFocusFound, "base 层应提供统一键盘焦点兜底 outline");
 });
 
-test("ui-input and related shortcuts emit only one focus border/ring", async () => {
-  const uno = await createGenerator(unoConfig);
-  const { css } = await uno.generate(
-    "ui-input ui-input-inline conn-protocol-card sftp-inline-name-input ui-button ui-icon-button",
-    { preflights: false },
-  );
-  const root = scss.parse(css);
+test("ui-input and related component classes use only one focus border/ring", () => {
+  const stylesDir = join(rootDir, "src/styles");
+  const cssText = readdirSync(stylesDir)
+    .filter((f) => f.endsWith(".css"))
+    .map((f) => readFileSync(join(stylesDir, f), "utf8"))
+    .join("\n");
+  const root = postcss.parse(cssText);
 
   function rulesFor(selector: string) {
     const matches: any[] = [];
-    root.walkRules(selector, (rule) => {
-      matches.push(rule);
+    root.walkRules((rule) => {
+      if (rule.selectors.includes(selector)) matches.push(rule);
     });
     assert.ok(matches.length, `缺少 ${selector} 规则`);
     return matches;
@@ -124,15 +122,16 @@ test("ui-input and related shortcuts emit only one focus border/ring", async () 
     }
   }
 
-  const inlineRule = rulesFor(".ui-input-inline")[0];
+  const inlineRule = rulesFor(".ui-input-inline").find((r) => lastDecl(r, "height") !== undefined);
+  assert.ok(inlineRule);
   assert.equal(lastDecl(inlineRule, "height"), "32px");
   assert.equal(lastDecl(inlineRule, "padding-left"), "10px");
   assert.equal(lastDecl(inlineRule, "border-radius"), "7px");
 
   for (const selector of [".ui-button:focus-visible", ".ui-icon-button:focus-visible"]) {
-    const rule = rulesFor(selector)[0];
-    assert.equal(lastDecl(rule, "--un-shadow"), "var(--focus-ring)");
-    assert.ok(lastDecl(rule, "box-shadow")?.includes("var(--un-shadow)"));
+    const rule = rulesFor(selector).find((r) => lastDecl(r, "box-shadow") !== undefined);
+    assert.ok(rule);
+    assert.equal(lastDecl(rule, "box-shadow"), "var(--focus-ring)");
     assert.ok(lastDecl(rule, "outline")!.includes("transparent"));
   }
 });

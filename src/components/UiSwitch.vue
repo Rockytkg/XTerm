@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { SwitchRoot, SwitchThumb } from "reka-ui";
-import "../styles/toggle.scss";
 
 withDefaults(
   defineProps<{

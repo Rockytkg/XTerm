@@ -2,7 +2,6 @@
 import type { Component } from "vue";
 import { AlertDialogContent } from "./ModalContent.ts";
 import ModalPortal from "./ModalPortal.vue";
-import "../styles/confirm-dialog.scss";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import {

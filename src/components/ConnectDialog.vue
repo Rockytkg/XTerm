@@ -17,7 +17,6 @@ import { createLogger } from "../utils/logger.ts";
 import SessionProtocolBadge from "./SessionProtocolBadge.vue";
 import { connectionEndpointLabel } from "../utils/connectionProtocols.ts";
 import type { ConnectionListItem } from "../stores/connectionTypes.ts";
-import "../styles/dialogs-connect.scss";
 
 const props = withDefaults(
   defineProps<{

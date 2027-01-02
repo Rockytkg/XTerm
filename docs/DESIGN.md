@@ -43,7 +43,7 @@ deep-link 支持 `ssh://` 与 `telnet://`（scheme 大小写不敏感）。
 - **TypeScript 基线**：`src/` 全部为 `.ts` 或 `<script setup lang="ts">`，`pnpm typecheck` 在 `strict` 下检查源码与全部 SFC 模板。纯类型导入必须 `import type`，相对导入显式带 `.ts`（或 `.vue`）后缀；仅用可擦除 TS 语法（无 `enum`/`namespace`/参数属性），使 Node 24 无需构建步骤即可直接运行 `.test.ts`。组件 props/emits 用类型化声明，模板里不写未收窄的 `$event.target.*`（用具名 script handler 收窄 `currentTarget`）。
 - **会话与 profile 一致性**：会话成员与标签顺序唯一数据源是 `sessionInstances` Map（Map 迭代顺序即标签顺序，标签重排直接重排 Map）；`sessionRegistry` 只负责运行期字段与后端 id/openRequest 路由索引，组件通过 store action 而非裸 registry 写运行期状态。连接 profile 的读改写全部走 `connectionProfileWriter` 按连接 id 串行队列（含目录乐观补丁与失败回滚重放），侧边栏与凭证流共用一条写通道。
 - **IPC / 事件底座**：泛型 `invokeIpc` + `createServiceRunner` 统一日志 scope、脱敏摘要与级别；读请求单飞/缓存只用 `singleFlight.ts` 的显式策略（写操作从不自动去重）。Tauri 原生事件订阅走 `services/nativeEvents.ts` 的同步 disposer / disposer group，统一处理“退订发生在 `listen` Promise 完成之前”的竞态；终端事件只有一条 `terminal-event` 原生监听，内部按 topic Map 分发。
-- **壳层与复合 UI 复用**：`AppShell` 将 `useWorkspaceShellController` 结果 provide 到 `workspaceShellContext`，路由帧 inject 消费，消除跨层纯转发 props。远程桌面面板（VNC/RDP）共享工具栏与状态浮层组件及 `remote-desktop.scss`，连接/前台守卫、滚轮累计、剪贴板写入与异常断开标记统一在 `useRemoteDesktopPane` 实现；三个认证质询弹窗共享 `AuthPromptDialogShell` 骨架与禁止外部关闭、模态栈回焦规则。
+- **壳层与复合 UI 复用**：`AppShell` 将 `useWorkspaceShellController` 结果 provide 到 `workspaceShellContext`，路由帧 inject 消费，消除跨层纯转发 props。远程桌面面板（VNC/RDP）共享工具栏与状态浮层组件及 `remote-desktop.css`，连接/前台守卫、滚轮累计、剪贴板写入与异常断开标记统一在 `useRemoteDesktopPane` 实现；三个认证质询弹窗共享 `AuthPromptDialogShell` 骨架与禁止外部关闭、模态栈回焦规则。
 
 ## 核心子系统设计
 
@@ -88,11 +88,11 @@ deep-link 支持 `ssh://` 与 `telnet://`（scheme 大小写不敏感）。
 
 - 风格：高密度桌面工具界面，浅色/深色主题信息层级一致，高风险操作反馈明确；不做 landing page。
 - 样式入口与分层：
-  - `src/styles.scss`：全局样式入口（`@use` 引入 `src/styles/tokens.scss`、`base.scss`、`_mixins.scss`，并引入 `styles/` 下各功能 SCSS）。
-  - Token 只在 `src/styles/tokens.scss` 维护：`--bg-*`、`--text-*`、`--border`/`--border-light`、`--accent*`、`--success`/`--warning`/`--danger`/`--info`（含 `*-bg` 变体）、`--radius-*`、`--shadow-*`、`--ease-default` 等。
-  - `uno.config.ts`：token 映射与 `ui-*` 原语 shortcut（如 `ui-button`、`ui-button-primary`、`ui-button-secondary`、`ui-input`、`ui-fill-inline`），以及同功能内复用的 feature shortcut。
+  - `src/styles/index.css`：全局样式清单入口（首行声明 `@layer` 层序，再用原生 CSS `@import` 集中内联 `tokens.css`、`base.css`、`global.css` 与各功能 CSS partial），仅由 `main.ts` 导入一次。组件不得再副作用 import 全局 partial（避免异步 chunk 改变同层规则先后顺序），只维护自身 `<style scoped>`；共享 `ui-*` 原语（`ui-button*`、`ui-input*`、`ui-nav-item*` 等）定义在 `src/styles/ui-primitives.css` 的 `@layer components` 中，基础类在前、修饰类在后并用选择器组共享基础属性；`src/components/sftp/markdownPreview.css` 因覆盖未分层 scoped 样式而刻意保持未分层，经 `<style src>` 引入。构建使用 Vite 默认 PostCSS 管线解析 `@import` 与资源 URL，并由 Lightning CSS 负责压缩与嵌套降级。
+  - Token 只在 `src/styles/tokens.css` 维护：`--bg-*`、`--text-*`、`--border`/`--border-light`、`--accent*`、`--success`/`--warning`/`--danger`/`--info`（含 `*-bg` 变体）、`--radius-*`、`--shadow-*`、`--ease-default` 等。
+  - `uno.config.ts`：只维护指向 `var(--*)` 的 `theme` 映射（`colors`/`fontFamily`/`borderRadius`/`boxShadow`）与纯原子工具 shortcut（`text-xs`–`text-xl` 语义字号、`ui-fill-inline`/`ui-fill-block`）。不在 `uno.config.ts` 中编写组件类 shortcut（避免字符串 CSS、伪类复制和 UnoCSS 规则排序陷阱）。
   - 全局基础层：`@unocss/reset/tailwind.css` 与 `@xterm/xterm/css/xterm.css`。
-- 样式决策顺序：现有 token → 现有 `ui-*` 原语 → 多处重复时提升为 shortcut → 仅伪元素、第三方覆盖或原子类无法表达时才写局部 `<style>` / SCSS。单页一次性结构不新增全局 class。
+- 样式决策顺序：现有 token → 现有 `ui-*` 原语 → 现有功能组件类 → 模板局部用 UnoCSS 原子类微调 → 多处复用时沉淀为功能 CSS partial 中的语义类 → 局部结构/伪元素/第三方覆盖写 `<style scoped>`。单页一次性结构不新增全局 class，也不为原子工具类叠加多余的 `!`。
 
 字号体系（全局唯一标尺，根字号 `--ui-font-size` 默认 14px）：
 
@@ -108,8 +108,8 @@ deep-link 支持 `ssh://` 与 `telnet://`（scheme 大小写不敏感）。
   | `lg` | `1rem` | 14px | 区块标题、强调正文 |
   | `xl` | `1.0714rem` | 15px | 对话框标题、页面大标题 |
 
-- UI 层禁止裸 `em`（如 `0.8214em`）和 `text-[...em]` 任意值。仅允许例外：富文本/Markdown 文档流内部相对正文的比例（`markdownPreview.scss` 的标题/表格/正文 `code`、`ReleaseNotes.vue` 与富文本弹窗内 `code`）、CodeMirror 编辑器专属字号、启动兜底 `fatalErrorOverlay.ts` 固定 px、受行高变量约束的 `PreviewGrid` 单元格。
-- 级联顺序：严格使用声明的层序 `@layer reset, tokens, base, utilities, components, overlays`（声明见 `src/styles.scss`）。
+- UI 层禁止裸 `em`（如 `0.8214em`）和 `text-[...em]` 任意值。仅允许例外：富文本/Markdown 文档流内部相对正文的比例（`markdownPreview.css` 的标题/表格/正文 `code`、`ReleaseNotes.vue` 与富文本弹窗内 `code`）、CodeMirror 编辑器专属字号、启动兜底 `fatalErrorOverlay.ts` 固定 px、受行高变量约束的 `PreviewGrid` 单元格。
+- 级联顺序：严格使用标准层序 `@layer reset, tokens, base, components, utilities`（声明于 `src/styles/index.css` 首行；`index.html` 首屏内联关键样式也声明同一层序以防 FOUC，两处必须一致，由 `tests/uiConventions.test.ts` 校验）。`components` 承载语义组件类，`utilities` 在最后承载 UnoCSS 原子类与 `text-*` 字号类，模板上的工具类可直接覆盖组件默认值。
 - 主题：`:root[data-theme="dark"]` / `:root[data-theme="light"]` 属性选择器切换 token，色值用 `oklch()`；主题与外观不依赖 `@media (prefers-color-scheme)` 分支。所有换肤入口（标题栏、设置切换、`auto` 跟随系统）统一经 `useAppPreferences` 调用 `services/themeTransition.ts` 串行过渡执行器应用：换肤期间用 `theme-switching` 类同步禁用元素颜色过渡并在换肤后移除；View Transition 动画在 Linux WebKitGTK 用纯 `opacity` 淡入（`--theme-fade-duration`），其他引擎用径向 `clip-path`（`--theme-transition-duration`）。
 - 最小窗口基准：`tauri.conf.json` 窗口 `minWidth: 960`、`minHeight: 600`（初始 1180×720）；全局最小画布用 `--viewport-min-inline` / `--viewport-min-block`。填充容器宽度用 logical size shortcut（如 `ui-fill-inline`），不用百分比宽度工具类或内联百分比宽度。
 - 适配手段：优先 Flex/Grid、`clamp()`、Container Queries、Anchor Positioning（带回退）与 View Transitions；布局分支用 Container Queries，不新增 `@media` 布局断点。
@@ -119,7 +119,7 @@ deep-link 支持 `ssh://` 与 `telnet://`（scheme 大小写不敏感）。
 ## 动效与国际化
 
 - 应用动效统一经 `src/utils/motion/index.ts`：DOM 补间用 WAAPI（`element.animate()`），循环与状态切换用 CSS keyframes/transition，路由/主题/侧栏切换用 View Transition API；不引入 GSAP 等动画库。
-- 时长与缓动只读 token（`tokens.scss`）：`--motion-duration-quick`（70ms）、`--motion-duration-base`（110ms）、`--motion-duration-slow`（180ms）、`--motion-duration-spin`（800ms）、`--motion-ease`、`--motion-ease-exit`；旋转共享 `motion-spin` keyframes。sortablejs 拖拽参数经 `getSortableMotion()` 读同一来源。
+- 时长与缓动只读 token（`tokens.css`）：`--motion-duration-quick`（70ms）、`--motion-duration-base`（110ms）、`--motion-duration-slow`（180ms）、`--motion-duration-spin`（800ms）、`--motion-ease`、`--motion-ease-exit`；旋转共享 `motion-spin` keyframes。sortablejs 拖拽参数经 `getSortableMotion()` 读同一来源。
 - 终端输入、输出、滚动、尺寸同步与 xterm 渲染链路禁止接入应用级动效。动效须跟随 `prefers-reduced-motion`（CSS 媒体查询 + JS `motionEnabled()`）。
 - i18n 文案在 `src/i18n/locales/zh-CN.ts` 与 `en-US.ts`：新增用户可见文案必须双语同步（语义以中文为准），模板不写死中文字符串。
 

@@ -455,12 +455,12 @@ onBeforeUnmount(() => {
   </article>
 </template>
 
-<style lang="scss" scoped>
+<style scoped>
 .remote-desktop-mount {
   position: absolute;
   inset: 0;
 
-  // 全屏下 noVNC 内联隐藏光标可能导致光标不绘制，恢复系统箭头。
+  /* 全屏下 noVNC 内联隐藏光标可能导致光标不绘制，恢复系统箭头。 */
   &:fullscreen :deep(canvas) {
     cursor: default !important;
   }

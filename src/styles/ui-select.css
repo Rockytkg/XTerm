@@ -1,7 +1,6 @@
 @layer components {
   .ui-select-custom {
     position: relative;
-    inline-size: -webkit-fill-available;
     inline-size: stretch;
   }
 
@@ -9,7 +8,6 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    inline-size: -webkit-fill-available;
     inline-size: stretch;
     height: 42px;
     padding: 0 12px;
@@ -78,7 +76,6 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    inline-size: -webkit-fill-available;
     inline-size: stretch;
     min-height: 34px;
     padding: 5px 9px;
@@ -238,7 +235,7 @@
   }
 }
 
-// Reka UI 在未分层的样式中隐藏原生滚动条，覆盖规则也需放在层外。
+/* Reka UI 在未分层的样式中隐藏原生滚动条，覆盖规则也需放在层外。 */
 .ui-select-menu .ui-select-viewport {
   scrollbar-width: auto;
 

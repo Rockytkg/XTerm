@@ -94,7 +94,7 @@
     display: grid;
     grid-auto-columns: 28px;
     grid-auto-flow: column;
-    align-items: center;
+    place-items: center end;
     gap: 2px;
     flex-shrink: 0;
     inline-size: max-content;

@@ -29,8 +29,6 @@ import TransferSettingsView from "../views/settings/TransferSettingsView.vue";
 import KeywordHighlightSettingsView from "../views/settings/KeywordHighlightSettingsView.vue";
 import ShortcutsSettingsView from "../views/settings/ShortcutsSettingsView.vue";
 import AboutSettingsView from "../views/settings/AboutSettingsView.vue";
-import "../styles/settings-layout.scss";
-import "../styles/settings-fields.scss";
 
 const { t } = useI18n();
 const workspace = useWorkspaceStore();

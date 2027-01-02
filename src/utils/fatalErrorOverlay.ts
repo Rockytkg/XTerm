@@ -20,7 +20,7 @@ const STYLES = `
   padding: 0;
   border: 0;
   inset: 0;
-  /* 仅比右键菜单（2147483647，见 context-menu.scss）低一档：崩溃反馈仍压过
+  /* 仅比右键菜单（2147483647，见 context-menu.css）低一档：崩溃反馈仍压过
      包括拖拽幽灵在内的全部界面层，但用户明确要求右键菜单保持最顶。 */
   z-index: 2147483646;
   display: flex;

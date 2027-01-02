@@ -7,7 +7,6 @@ import ConnectDialog from "./ConnectDialog.vue";
 import AppTooltip from "./AppTooltip.vue";
 import MarqueeText from "./MarqueeText.vue";
 import { useWorkspaceTabDragSort } from "../composables/useWorkspaceTabDragSort.ts";
-import "../styles/tabbar.scss";
 
 interface TabbarTab {
   id: string;

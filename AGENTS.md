@@ -6,13 +6,13 @@
 
 XTerm 是 Tauri 2 桌面终端工作区：集成 SSH / Telnet / 串口 / VNC / RDP 连接、XTerm.js 终端、noVNC 桌面、SFTP 管理、内置 TFTP/FTP/SFTP 服务端、凭证库、会话录制与设置。
 
-- 前端：Vue 3（TypeScript、`<script setup lang="ts">`）+ Vite + Pinia + vue-router + vue-i18n（中/英）+ UnoCSS + SCSS + XTerm.js 6 + CodeMirror 6。包管理用 `pnpm`。
+- 前端：Vue 3（TypeScript、`<script setup lang="ts">`）+ Vite + Pinia + vue-router + vue-i18n（中/英）+ UnoCSS + 原生 CSS（无 Sass）+ XTerm.js 6 + CodeMirror 6。包管理用 `pnpm`。
 - 后端：Rust + Tauri 2（tokio）。SSH/SFTP 用 `russh` / `russh-sftp`，FTP 服务端用 `libunftp`，本地 KV 存储用 `redb`，敏感凭证存 OS keyring。SFTP 预览内容嗅探用 `infer`（魔数）+ `content_inspector`（文本/二进制），结果随 `sftp_stat_file` 下发：魔数命中的具体类型覆盖扩展名映射（`text/plain` 弱信号除外），无扩展名文件用嗅探 mime。
 - 应用标识：`com.liushicong.xterm`。
 
 ## 目录与分层
 
-- `index.html` / `src/main.ts` / `src/App.vue`：Vite 入口、Vue 初始化（注册 i18n、router、UnoCSS、全局 SCSS）、应用壳层。
+- `index.html` / `src/main.ts` / `src/App.vue`：Vite 入口、Vue 初始化（注册 i18n、router、UnoCSS、全局原生 CSS）、应用壳层。
 - `src/views/`、`src/layouts/`、`src/router/`：页面、布局、路由。`src/components/`：终端、SFTP、连接弹窗（`connection-dialog/`）、工作区侧边栏（`workspace-sidebar/`）、通知等组件。
 - `src/composables/`：`use*` 复用逻辑；`src/stores/`：Pinia store；`src/utils/`：通用工具（`logger.ts`、`editorDiagnostics.ts` 等）。
 - `src/services/`：前端到 Rust 命令的封装。组件里不直接散落 `invoke`，一律在 service 封装（底层调用在 `ipc/` 子目录）。`scripting/` 子目录为脚本引擎（桥接、运行器、弹窗交互）。
@@ -34,7 +34,7 @@ XTerm 是 Tauri 2 桌面终端工作区：集成 SSH / Telnet / 串口 / VNC / R
 - 环境要求 Node.js >= 24（`engines.node` 已声明；CI `setup-frontend` 固定 Node 24），本地 `pnpm test` 依赖 Node 原生类型剥离直接跑 `.test.ts`。
 - `pnpm typecheck`：TS 7 原生编译器 `tsc --noEmit --runExternalCode -p tsconfig.json`（通过 `@vue/content-mapper` 的 `contentMappers` 直接检查 `.vue`）+ `tsc --noEmit` 分别检查 `tsconfig.node.json` 与 `tsconfig.test.json`。`pnpm test`：`node --test` 运行前端测试。`cd src-tauri && cargo check`：快速检查后端。
 - `pnpm lint`：Oxlint（`oxlint . --max-warnings=0`）+ Stylelint + `cargo clippy --all-targets --all-features -- -D warnings`。
-- `pnpm format` / `pnpm format:check`：Prettier（`js/ts/scss`）+ `oxlint --fix` + Stylelint fix + `cargo fmt`（`format:check` 只做 Prettier 与 `cargo fmt --check`）。`pnpm check` = `format:check && lint && typecheck && test`（`format` 与 `format:check` 的 Prettier 覆盖 `js/ts/scss`，不对 `.vue` 跑 Prettier）。
+- `pnpm format` / `pnpm format:check`：Prettier（`js/ts/css`）+ `oxlint --fix` + Stylelint fix + `cargo fmt`（`format:check` 只做 Prettier 与 `cargo fmt --check`）。`pnpm check` = `format:check && lint && typecheck && test`（`format` 与 `format:check` 的 Prettier 覆盖 `js/ts/css`，不对 `.vue` 跑 Prettier）。
 - 改动后最低验证：Rust 改动跑 `cargo check`（理想加 clippy），前端改动跑 `pnpm typecheck`、`pnpm build` 与 `pnpm test`；`rdp` 默认开启，同时保持 `cargo check --no-default-features` 可编译。涉及界面、窗口、主题、SFTP、终端或权限的改动用 `pnpm tauri` 手动验证。
 
 ## 编码与格式化约定
@@ -45,7 +45,7 @@ XTerm 是 Tauri 2 桌面终端工作区：集成 SSH / Telnet / 串口 / VNC / R
 - 命名：JS 变量/函数 `camelCase`，Rust `snake_case`，CSS 类名与资源文件 kebab-case，Vue 统一 `<script setup>`。
 - TypeScript 工具链：`typescript` 直接锁定 `7.1.2`（原生编译器 `tsc` 与 `./ast`、`./sync` API），不设 TS6 别名桥接，也不使用 `vue-tsc`/`typescript-eslint`；`.vue` 类型检查由 `tsconfig.json` 顶层官方 `contentMappers`（`@vue/content-mapper`，仅映射 `src/**/*.vue`）配合 `tsc --runExternalCode` 完成，IDE 侧使用 TS7 原生语言服务读取同一 `contentMappers` 配置。
 - TypeScript：开 `strict` 与 `verbatimModuleSyntax`、`erasableSyntaxOnly`；仅类型导入必须 `import type`（Node 类型剥离不在运行期保留普通 import），相对导入写显式 `.ts` 后缀（`.vue` 保留 `.vue`）；禁用 `enum`/`namespace`/构造函数参数属性（用 `as const` 对象+联合类型）；组件 props/emits 优先类型化 `defineProps<T>()`（默认值用 `withDefaults`）与 `defineEmits`，不随意滥用 `any` 或 `@ts-ignore`。
-- 优先复用现有组件、composable、service、UI token、UnoCSS shortcut 与 SCSS 变量；最小可用变更，不把功能、重构、视觉重做、配置改动混进同一提交；不为局部改动引入新依赖或额外抽象层。
+- 优先复用现有组件、composable、service、设计 token（`src/styles/tokens.css` 的 CSS 变量）、CSS 原语类（`ui-primitives.css`）与 UnoCSS 原子类；组件语义类写在 `@layer components` 原生 CSS 中，不塞进 `uno.config.ts` shortcut，也不靠多余 `!important` 对抗层序（层序固定 `reset, tokens, base, components, utilities`，`index.html` 与 `index.css` 同步声明）。最小可用变更，不把功能、重构、视觉重做、配置改动混进同一提交；不为局部改动引入新依赖或额外抽象层。
 
 ## 打包、平台与集成要点
 
@@ -86,7 +86,7 @@ XTerm 是 Tauri 2 桌面终端工作区：集成 SSH / Telnet / 串口 / VNC / R
 - **profile 写库单通道**：侧边栏开关更新与凭证流（保存连接密码为凭证、写 `passwordPromptDismissed`、绑定凭证选择）统一经 `src/services/connectionProfileWriter.ts` 的按连接 id 串行队列执行“读取 → 修改 → PUT”，禁止在业务流里另开并发的读改写通道互相覆盖。
 - **IPC 与单飞/缓存**：前端调后端命令统一走 `services/ipc/core.ts` 泛型 `invokeIpc` 或 `serviceRunner.ts` 的 `createServiceRunner`（模块级默认日志级别放 `defaults`，不在每个请求里重复写 `{ level: "info" }`）；读请求在途单飞/持久缓存/按键缓存统一用 `services/ipc/singleFlight.ts`（写操作禁止去重）。连接错误解析与本地化统一用 `services/ipc/errors.ts` 的 `formatConnectionError` / `localizeConnectionError`。
 - **原生事件订阅**：Tauri `listen` 及多订阅生命周期统一用 `src/services/nativeEvents.ts`（`subscribeNative` 同步返回幂等退订函数；`createDisposerGroup` 的 `track`/`dispose` 兼容异步返回退订函数并在组释放后自动释放迟到的句柄），业务代码不再各写 `disposed` 标志和迟到 unlisten 补丁。终端 envelope 事件经 `src/events/terminalEventBus.ts` 单桥 + topic Map 按事件名分发，不为每个订阅者注册一次原生 `listen`。
-- **Shell 与组件复用**：工作区壳控制器 `useWorkspaceShellController` 的结果通过 `src/composables/workspaceShellContext.ts` provide/inject 共享给 `WorkspaceRouteFrame`，不在 `AppShell` 逐个透传纯转发 prop；Host-key/凭证输入/密码保存三个阻塞认证弹窗共用 `AuthPromptDialogShell.vue`（`HostKeyDialog` 内部用 `useI18n` 提供默认文案，调用方只传覆盖值）；远程桌面的工具栏、状态浮层与共享 SCSS 分别复用 `RemoteDesktopToolbar.vue`、`RemoteDesktopOverlay.vue`、`src/styles/remote-desktop.scss`，协议专属控件经 slot/props 扩展。外层 `v-if` 直接卸载弹窗实例的退场保活才用 `useDialogExitTeardown`（内层内容稳定由 `ModalContent` 的 `ModalBody` 缓存负责）。
+- **Shell 与组件复用**：工作区壳控制器 `useWorkspaceShellController` 的结果通过 `src/composables/workspaceShellContext.ts` provide/inject 共享给 `WorkspaceRouteFrame`，不在 `AppShell` 逐个透传纯转发 prop；Host-key/凭证输入/密码保存三个阻塞认证弹窗共用 `AuthPromptDialogShell.vue`（`HostKeyDialog` 内部用 `useI18n` 提供默认文案，调用方只传覆盖值）；远程桌面的工具栏、状态浮层与共享样式分别复用 `RemoteDesktopToolbar.vue`、`RemoteDesktopOverlay.vue`、`src/styles/remote-desktop.css`，协议专属控件经 slot/props 扩展。外层 `v-if` 直接卸载弹窗实例的退场保活才用 `useDialogExitTeardown`（内层内容稳定由 `ModalContent` 的 `ModalBody` 缓存负责）。
 
 ## 安全、凭证与数据保护
 

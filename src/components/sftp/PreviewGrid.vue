@@ -308,7 +308,7 @@ defineExpose({ find, pane });
   </div>
 </template>
 
-<style scoped lang="scss">
+<style scoped>
 .preview-grid {
   --cw: v-bind("x.size + 'px'");
   --rh: v-bind("y.size + 'px'");

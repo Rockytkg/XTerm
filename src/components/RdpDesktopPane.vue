@@ -531,7 +531,7 @@ onBeforeUnmount(() => {
       <div
         ref="desktopViewport"
         class="rdp-viewport"
-        :class="`rdp-viewport--${effectiveScaleMode}`"
+        :class="`rdp-viewport-${effectiveScaleMode}`"
         @wheel="handleDesktopWheel"
       >
         <!-- 只转发物理扫描码，IME 组合输入需由远端输入法处理；
@@ -567,25 +567,25 @@ onBeforeUnmount(() => {
   </article>
 </template>
 
-<style lang="scss" scoped>
+<style scoped>
 .rdp-viewport {
   position: absolute;
   inset: 0;
+}
 
-  &--fit {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    overflow: hidden;
-  }
+.rdp-viewport-fit {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
 
-  &--none {
-    overflow: auto;
-  }
+.rdp-viewport-none {
+  overflow: auto;
+}
 
-  &--clip {
-    overflow: hidden;
-  }
+.rdp-viewport-clip {
+  overflow: hidden;
 }
 
 .rdp-canvas {

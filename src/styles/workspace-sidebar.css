@@ -1,22 +1,5 @@
-@use "mixins" as *;
-
 @layer components {
-  // 窄/矮容器下共享的紧凑间距
-  @mixin performance-sidebar-compact {
-    .workspace-sidebar-pane-performance {
-      gap: 8px;
-      padding: 10px;
-    }
-
-    .perf-dashboard {
-      gap: 7px;
-    }
-
-    .perf-stat-card,
-    .perf-detail-card {
-      padding: 8px;
-    }
-  }
+  /* 窄/矮容器下共享的紧凑间距 */
 
   .workspace-sidebar-panel {
     flex: 1;
@@ -27,7 +10,7 @@
     font-size: var(--font-size-base);
   }
 
-  // 字号层级：正文 12px 由根容器继承；仅显式声明 11px 辅助、13px 强调、14px 标题三档
+  /* 字号层级：正文 12px 由根容器继承；仅显式声明 11px 辅助、13px 强调、14px 标题三档 */
   .perf-live-pill,
   .perf-stat-head,
   .perf-stat-hint,
@@ -52,16 +35,19 @@
     font-size: var(--font-size-lg);
   }
 
-  // container 必须放在 wrapper（panel）上而非 pane 自身：WebKit（Linux WebKitGTK /
-  // macOS WKWebView）在 grid 容器自身带 size containment 时会把 auto 行的内容高度
-  // 算成 0（WebKit bug 256047），导致摘要和控制区整段塌缩不可见。
+  /* container 必须放在 wrapper（panel）上而非 pane 自身：WebKit（Linux WebKitGTK / */
+
+  /* macOS WKWebView）在 grid 容器自身带 size containment 时会把 auto 行的内容高度 */
+
+  /* 算成 0（WebKit bug 256047），导致摘要和控制区整段塌缩不可见。 */
   .workspace-sidebar-panel-performance {
     container: performance-sidebar / size;
     overflow: hidden;
   }
 
-  // 通用 .workspace-sidebar-pane（flex 布局）在同一 @layer 内声明靠后，特异性相同时
-  // 会覆盖这里的 grid 声明导致行模板失效，因此用双类选择器提高特异性压住它。
+  /* 通用 .workspace-sidebar-pane（flex 布局）在同一 @layer 内声明靠后，特异性相同时 */
+
+  /* 会覆盖这里的 grid 声明导致行模板失效，因此用双类选择器提高特异性压住它。 */
   .workspace-sidebar-pane.workspace-sidebar-pane-performance {
     display: grid;
     grid-template-rows: auto minmax(0, 1fr);
@@ -114,11 +100,11 @@
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
 
-    // 窗口过矮时允许纵向滚动兜底，而不是把明细卡整体裁掉
+    /* 窗口过矮时允许纵向滚动兜底，而不是把明细卡整体裁掉 */
     overflow-y: auto;
   }
 
-  // 指标卡片的强调色通过 --perf-tone 传递给图标、计量条等子元素
+  /* 指标卡片的强调色通过 --perf-tone 传递给图标、计量条等子元素 */
   .perf-tone-accent {
     --perf-tone: var(--accent);
   }
@@ -296,11 +282,35 @@
   }
 
   @container performance-sidebar (max-width: 336px) {
-    @include performance-sidebar-compact;
+    .workspace-sidebar-pane-performance {
+      gap: 8px;
+      padding: 10px;
+    }
+
+    .perf-dashboard {
+      gap: 7px;
+    }
+
+    .perf-stat-card,
+    .perf-detail-card {
+      padding: 8px;
+    }
   }
 
   @container performance-sidebar (max-height: 640px) {
-    @include performance-sidebar-compact;
+    .workspace-sidebar-pane-performance {
+      gap: 8px;
+      padding: 10px;
+    }
+
+    .perf-dashboard {
+      gap: 7px;
+    }
+
+    .perf-stat-card,
+    .perf-detail-card {
+      padding: 8px;
+    }
   }
 
   @container performance-sidebar (min-width: 420px) {
@@ -321,7 +331,6 @@
     display: flex;
     flex-direction: column;
     gap: 14px;
-    block-size: -webkit-fill-available;
     block-size: stretch;
     padding: 14px;
   }
@@ -344,8 +353,9 @@
   }
 
   .workspace-sidebar-section-icon {
-    @include flex-center(inline-flex);
-
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     width: 36px;
     height: 36px;
     border: 1px solid color-mix(in oklch, var(--accent) 16%, transparent);
@@ -399,7 +409,7 @@
     color: var(--warning);
   }
 
-  // 连接端点统一渲染为等宽字体 chip，单行省略
+  /* 连接端点统一渲染为等宽字体 chip，单行省略 */
   .workspace-sidebar-endpoint {
     display: block;
     min-width: 0;
@@ -414,7 +424,7 @@
     white-space: nowrap;
   }
 
-  // 指标小卡：会话摘要与代理统计共用，按列数自动均分一行
+  /* 指标小卡：会话摘要与代理统计共用，按列数自动均分一行 */
   .workspace-sidebar-metric-grid {
     display: grid;
     grid-auto-columns: minmax(0, 1fr);
@@ -457,7 +467,7 @@
     color: var(--text-secondary);
   }
 
-  // 偏好行收进分组卡片（iOS grouped list 模式），行间用发丝线分隔
+  /* 偏好行收进分组卡片（iOS grouped list 模式），行间用发丝线分隔 */
   .workspace-sidebar-pref-list {
     display: grid;
     min-width: 0;
@@ -516,7 +526,6 @@
     display: grid;
     place-items: center;
     gap: 8px;
-    min-block-size: -webkit-fill-available;
     min-block-size: stretch;
     padding: 24px;
     text-align: center;

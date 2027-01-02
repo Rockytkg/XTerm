@@ -597,7 +597,7 @@ function onPreviewKey(event: KeyboardEvent) {
   </div>
 </template>
 
-<style scoped lang="scss">
+<style scoped>
 .sftp-preview-viewer {
   place-self: stretch;
   display: flex;
@@ -753,7 +753,7 @@ function onPreviewKey(event: KeyboardEvent) {
   }
 }
 
-/* 文字预览默认继承 UI 字体、UI 字号与主题色（tokens.scss 根默认值）。 */
+/* 文字预览默认继承 UI 字体、UI 字号与主题色（tokens.css 根默认值）。 */
 .preview-content {
   padding: clamp(12px, 3cqi, 24px);
   overflow-wrap: anywhere;
@@ -794,4 +794,4 @@ function onPreviewKey(event: KeyboardEvent) {
 }
 </style>
 
-<style lang="scss" src="./markdownPreview.scss"></style>
+<style src="./markdownPreview.css"></style>

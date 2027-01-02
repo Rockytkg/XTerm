@@ -1,13 +1,9 @@
-@use "mixins" as *;
-
 @layer components {
   .shell-root {
     display: grid;
     grid-template-rows: var(--shell-titlebar-height) 1fr var(--shell-statusbar-height);
     grid-template-columns: minmax(0, 1fr);
-    inline-size: -webkit-fill-available;
     inline-size: stretch;
-    block-size: -webkit-fill-available;
     block-size: stretch;
     overflow: hidden;
     background: var(--bg-primary);
@@ -98,8 +94,9 @@
 
   .titlebar-tool-button,
   .titlebar-window-control {
-    @include flex-center;
-
+    display: flex;
+    align-items: center;
+    justify-content: center;
     inline-size: 32px;
     block-size: 32px;
     border: none;
@@ -120,7 +117,6 @@
     display: flex;
     align-items: center;
     gap: 2px;
-    block-size: -webkit-fill-available;
     block-size: stretch;
     padding: 0;
   }
@@ -154,11 +150,9 @@
   .app-right-sidebar-shell {
     display: flex;
     flex: 1 1 auto;
-    inline-size: -webkit-fill-available;
     inline-size: stretch;
     min-width: 0;
     min-height: 0;
-    block-size: -webkit-fill-available;
     block-size: stretch;
     overflow: hidden;
     background: var(--bg-secondary);

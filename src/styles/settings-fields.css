@@ -1,5 +1,3 @@
-@use "mixins" as *;
-
 @layer components {
   .settings-section {
     border-bottom: 1px solid var(--border-light);
@@ -118,9 +116,7 @@
 
   .settings-path-row {
     display: grid;
-
-    @include grid-label-action;
-
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: var(--space-3);
     align-items: center;
   }
@@ -136,7 +132,6 @@
   .highlight-settings-section {
     display: flex;
     flex-direction: column;
-    block-size: -webkit-fill-available;
     block-size: stretch;
     overflow: hidden;
     border-bottom: none;

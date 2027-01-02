@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useSystemFonts } from "../composables/useSystemFonts.ts";
-import "../styles/font-picker.scss";
 import {
   ComboboxAnchor,
   ComboboxContent,

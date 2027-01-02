@@ -42,7 +42,7 @@ const normalizedProtocol = computed(() => normalizeConnectionProtocol(props.prot
   </span>
 </template>
 
-<style lang="scss">
+<style>
 @layer components {
   .session-card-status {
     position: relative;

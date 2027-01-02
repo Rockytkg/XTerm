@@ -1,6 +1,5 @@
 @layer components {
   .terminal-workspace {
-    min-block-size: -webkit-fill-available;
     min-block-size: stretch;
   }
 
@@ -13,24 +12,29 @@
   }
 
   .terminal-mount {
-    // 内容内缩量的唯一数据源，TerminalResizeAddon 计算行列几何时按此扣除。
+    /* 内容内缩量的唯一数据源，TerminalResizeAddon 计算行列几何时按此扣除。 */
     --terminal-mount-inset-inline: 4px;
     --terminal-mount-inset-block: 4px;
 
     overflow: hidden;
 
-    // xterm 6 的滚动条渲染在 .xterm-scrollable-element 内部并随其高度走，
-    // 若沿用旧版 xterm 的做法给 mount 设 padding，滚动条会随内容一起内缩
-    // （上下留白）。mount 保持撑满让滚动条贴边，文字内缩改为偏移
-    // .xterm-screen：它是 position: relative，且 xterm 的鼠标命中基于该元素
-    // 的 getBoundingClientRect，偏移后命中仍然精确。
+    /* xterm 6 的滚动条渲染在 .xterm-scrollable-element 内部并随其高度走， */
+
+    /* 若沿用旧版 xterm 的做法给 mount 设 padding，滚动条会随内容一起内缩 */
+
+    /* （上下留白）。mount 保持撑满让滚动条贴边，文字内缩改为偏移 */
+
+    /* .xterm-screen：它是 position: relative，且 xterm 的鼠标命中基于该元素 */
+
+    /* 的 getBoundingClientRect，偏移后命中仍然精确。 */
     .xterm-screen {
       left: var(--terminal-mount-inset-inline);
       top: var(--terminal-mount-inset-block);
     }
 
-    // xterm 6 单独渲染交互式滚动条；隐藏原生视口滚动条，避免全局 WebKit 滚动条样式
-    // 在插件控制的滚动条后方留下第二条常驻滚动条
+    /* xterm 6 单独渲染交互式滚动条；隐藏原生视口滚动条，避免全局 WebKit 滚动条样式 */
+
+    /* 在插件控制的滚动条后方留下第二条常驻滚动条 */
     .xterm .xterm-viewport {
       scrollbar-width: none;
       -ms-overflow-style: none;
@@ -82,7 +86,6 @@
   }
 
   .terminal-search-input {
-    inline-size: -webkit-fill-available;
     inline-size: stretch;
     block-size: 30px;
     min-width: 0;
@@ -176,9 +179,11 @@
   }
 }
 
-// xterm.css 有意作为无层样式导入，这里的覆盖也必须保持无层；否则即使选择器特异性更高，
-// opacity: 0 也会输给 xterm 无层的 .xterm-visible { opacity: 1 }。
-// xterm 会重写滚动条类名，而根类名保持稳定。
+/* xterm.css 有意作为无层样式导入，这里的覆盖也必须保持无层；否则即使选择器特异性更高， */
+
+/* opacity: 0 也会输给 xterm 无层的 .xterm-visible { opacity: 1 }。 */
+
+/* xterm 会重写滚动条类名，而根类名保持稳定。 */
 .terminal-mount
   .xterm.xterm-addon-scrollbar-idle-hidden
   .xterm-scrollable-element

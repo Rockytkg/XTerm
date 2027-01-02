@@ -39,7 +39,7 @@ const isKeys = computed(() => route.name === "keys");
 const isScripts = computed(() => route.name === "scripts");
 const navGroupPaddingClass = computed(() => (navExpanded.value ? "px-[6px]" : "pl-[6px] pr-[5px]"));
 const collapsedNavItemClass = computed(() =>
-  navExpanded.value ? "" : "w-[36px] justify-center px-0!",
+  navExpanded.value ? "" : "w-[36px] justify-center px-0",
 );
 
 function navigate(name: string) {
@@ -67,7 +67,7 @@ function openWorkspaceTab(tabId: string) {
       >
         <button
           type="button"
-          class="ui-nav-item h-[34px]!"
+          class="ui-nav-item h-[34px]"
           :class="collapsedNavItemClass"
           @click="workspaceUi.toggleNavExpanded"
         >

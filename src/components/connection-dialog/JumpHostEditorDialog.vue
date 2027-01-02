@@ -3,7 +3,6 @@ import AppTooltip from "../AppTooltip.vue";
 import { usePrivateKeyPicker } from "../../composables/usePrivateKeyPicker.ts";
 import { DialogContent } from "../ModalContent.ts";
 import ModalPortal from "../ModalPortal.vue";
-import "../../styles/connection-dialog.scss";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {

@@ -9,7 +9,6 @@ import {
   typeaheadMenuIndex,
 } from "../utils/contextMenu.ts";
 import type { ContextMenuEntry } from "../utils/contextMenu.ts";
-import "../styles/context-menu.scss";
 
 /**
  * 右键菜单面板：条目渲染、悬停高亮与键盘导航（方向键/Home/End 移动、

@@ -5,7 +5,6 @@ import { FolderTree } from "@lucide/vue";
 import WorkspaceSidebarProxyView from "./workspace-sidebar/WorkspaceSidebarProxyView.vue";
 import WorkspaceSidebarSessionView from "./workspace-sidebar/WorkspaceSidebarSessionView.vue";
 import WorkspaceSidebarFileServiceView from "./workspace-sidebar/WorkspaceSidebarFileServiceView.vue";
-import "../styles/workspace-sidebar.scss";
 
 const WorkspaceSidebarPerformanceView = defineAsyncComponent(
   () => import("./workspace-sidebar/WorkspaceSidebarPerformanceView.vue"),

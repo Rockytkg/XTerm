@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import "../styles/ui-select.scss";
 import { selectTriggerAttrs } from "../utils/selectTriggerAttrs.ts";
 import { computed, ref, useAttrs } from "vue";
 import { Check, ChevronDown, Search } from "@lucide/vue";

@@ -26,10 +26,6 @@ import {
   Trash2,
   X,
 } from "@lucide/vue";
-import "../styles/connection-dialog.scss";
-// 本组件独立渲染，需单独引入该样式。
-import "../styles/settings-tab-switcher.scss";
-import "../styles/views-relationship.scss";
 import AppTooltip from "../components/AppTooltip.vue";
 import ConfirmDialog from "../components/ConfirmDialog.vue";
 import { appFieldNames, NO_NATIVE_AUTOCOMPLETE } from "../utils/autocomplete.ts";

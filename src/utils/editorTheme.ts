@@ -2,7 +2,7 @@ import { Prec } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { githubDarkInit, githubLightInit } from "@uiw/codemirror-theme-github";
 
-// 颜色全部走 data-editor-theme 作用域下的 token（见 tokens.scss）：
+// 颜色全部走 data-editor-theme 作用域下的 token（见 tokens.css）：
 // 正文用 --bg-primary，行号/折叠/诊断栏与顶部工具栏、底部状态栏一致使用 --bg-secondary。
 const surfaceSettings = {
   background: "var(--bg-primary)",

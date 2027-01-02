@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { TooltipContent, TooltipPortal, TooltipRoot, TooltipTrigger } from "reka-ui";
-import "../styles/tooltip.scss";
 
 type TooltipSide = "top" | "right" | "bottom" | "left";
 

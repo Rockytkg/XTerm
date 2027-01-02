@@ -30,7 +30,7 @@ export function readMotionDurationMs(name: string, fallbackMs: number): number {
   return match[2] === "s" ? amount * 1000 : amount;
 }
 
-// sortablejs 的拖拽位移时长/缓动以 CSS motion token（styles/tokens.scss）为
+// sortablejs 的拖拽位移时长/缓动以 CSS motion token（styles/tokens.css）为
 // 单一来源，运行时读取；token 调整后无需同步 JS 常量。
 export function getSortableMotion() {
   return {

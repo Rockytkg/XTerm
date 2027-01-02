@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import "@xterm/xterm/css/xterm.css";
-import "../styles/terminal.scss";
 
 import { ImageAddon } from "@xterm/addon-image";
 import { ProgressAddon } from "@xterm/addon-progress";

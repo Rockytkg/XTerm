@@ -3,7 +3,6 @@ import { nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { storeToRefs } from "pinia";
 import { Network, Pencil, Plus, Trash2 } from "@lucide/vue";
-import "../styles/sessions.scss";
 import { useWorkspaceStore } from "../stores/workspaceStore.ts";
 import type { CatalogConnection } from "../stores/connectionTypes.ts";
 import AddConnectionDialog from "../components/AddConnectionDialog.vue";

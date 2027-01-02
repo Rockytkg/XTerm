@@ -1,10 +1,3 @@
-@use "./styles/layers";
-@use "./styles/tokens";
-@use "./styles/base";
-@use "./styles/remote-desktop";
-@use "./styles/mixins" as *;
-@import "@unocss/reset/tailwind.css" layer(reset);
-
 @layer base {
   *::-webkit-scrollbar {
     width: 4px;
@@ -17,8 +10,9 @@
     background: transparent;
   }
 
-  // 自定义样式下经典滚动条的箭头按钮与交汇角块没有意义，统一隐藏；
-  // 基伪类的 display: none 已覆盖所有方向/状态变体，无需逐一列举。
+  /* 自定义样式下经典滚动条的箭头按钮与交汇角块没有意义，统一隐藏； */
+
+  /* 基伪类的 display: none 已覆盖所有方向/状态变体，无需逐一列举。 */
   *::-webkit-scrollbar-button,
   *::-webkit-scrollbar-corner {
     display: none;
@@ -36,6 +30,34 @@
 }
 
 @layer components {
+  .cred-file-btn {
+    height: 24px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border-width: 1px;
+    border-color: var(--border-light);
+    border-radius: 6px;
+    background-color: var(--bg-primary);
+    padding-left: 9px;
+    padding-right: 9px;
+    font-size: var(--font-size-sm);
+    color: var(--text-secondary);
+    transition-property: background-color, color, border-color;
+    transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+    transition-duration: var(--motion-duration-base);
+  }
+
+  .cred-file-btn:hover {
+    border-color: var(--border);
+    background-color: var(--bg-tertiary);
+    color: var(--text-primary);
+  }
+
+  .cred-card-icon > svg {
+    display: block;
+  }
+
   .ui-status-dot {
     display: inline-block;
     flex-shrink: 0;
@@ -99,9 +121,7 @@
 
   .auth-dialog-header {
     display: grid;
-
-    @include grid-icon-label;
-
+    grid-template-columns: auto minmax(0, 1fr);
     gap: var(--space-3);
     padding: 16px 20px;
     overflow-wrap: anywhere;
@@ -109,8 +129,9 @@
   }
 
   .auth-dialog-icon {
-    @include flex-center(inline-flex);
-
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     width: 40px;
     height: 40px;
     border: 1px solid color-mix(in oklch, var(--warning) 24%, transparent);
@@ -562,13 +583,17 @@
 
   .cred-root {
     container: credentials-view / inline-size;
+    block-size: stretch;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background-color: var(--bg-primary);
   }
 
   .relationship-root {
     position: relative;
     display: grid;
     grid-template-rows: minmax(0, 1fr);
-    block-size: -webkit-fill-available;
     block-size: stretch;
     min-block-size: 0;
     overflow: hidden;
@@ -624,7 +649,7 @@
   }
 
   /* 删除确认弹窗的关联项列表同时用于 SshCredentialPromptDialog、KeysView 与关系图视图，
-     放在全局避免依赖 KeysView 才加载 views-relationship.scss。 */
+     放在全局避免依赖 KeysView 才加载 views-relationship.css。 */
   .relationship-delete-usage-list {
     display: grid;
     position: relative;
@@ -768,6 +793,8 @@
     block-size: calc(100vb - 72px);
     block-size: calc(100dvb - 72px);
     overflow: hidden;
+    grid-template-columns: minmax(0, 1fr);
+    flex: 1 1 0%;
   }
 
   .cred-list-pane {
@@ -775,6 +802,7 @@
     flex: 1;
     flex-direction: column;
     overflow: hidden;
+    min-width: 0;
   }
 
   .cred-list {
@@ -785,6 +813,7 @@
     gap: 10px;
     overflow-y: auto;
     padding: 16px;
+    min-height: 0;
   }
 
   .cred-list-error {
@@ -795,6 +824,8 @@
     color: var(--danger);
     font-size: var(--font-size-base);
     padding: 10px 12px;
+    flex-shrink: 0;
+    line-height: 1.4;
   }
 
   .cred-list-dragging {
@@ -817,6 +848,9 @@
       border-color var(--motion-duration-quick) var(--ease-default),
       box-shadow var(--motion-duration-quick) var(--ease-default),
       background-color var(--motion-duration-quick) var(--ease-default);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
   }
 
   .cred-card:hover {
@@ -826,9 +860,7 @@
 
   .cred-card-header {
     display: grid;
-
-    @include grid-label-action;
-
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: start;
     gap: 10px;
   }
@@ -848,6 +880,7 @@
     align-items: center;
     justify-content: center;
     border-radius: var(--radius-lg);
+    margin-top: 1px;
   }
 
   .cred-icon-key {
@@ -895,6 +928,7 @@
     line-height: 1;
     padding: 4px 7px;
     white-space: nowrap;
+    flex-shrink: 0;
   }
 
   .badge-key {
@@ -960,7 +994,6 @@
 
     .conn-browse-btn {
       justify-content: center;
-      inline-size: -webkit-fill-available;
       inline-size: stretch;
     }
   }
@@ -983,7 +1016,7 @@
     }
   }
 
-  // 主题原子切换期间禁用逐元素颜色过渡（!important 不受层顺序影响，直接压过 utilities）。
+  /* 主题原子切换期间禁用逐元素颜色过渡（!important 不受层顺序影响，直接压过 utilities）。 */
   :root.theme-switching,
   :root.theme-switching *,
   :root.theme-switching *::before,

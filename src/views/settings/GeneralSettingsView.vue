@@ -14,8 +14,6 @@ import { languageOptions } from "../../i18n/index.ts";
 import { getLogLevel, setLogLevel } from "../../services/logging.ts";
 import { openDevTools } from "../../services/system.ts";
 import { useToasts } from "../../composables/useToasts.ts";
-// 本组件独立渲染，需单独引入该样式。
-import "../../styles/settings-tab-switcher.scss";
 import UiSelect from "../../components/UiSelect.vue";
 import UiSwitch from "../../components/UiSwitch.vue";
 import LogViewerDialog from "../../components/LogViewerDialog.vue";

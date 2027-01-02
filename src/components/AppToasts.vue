@@ -5,7 +5,6 @@ import { ToastClose, ToastDescription, ToastRoot, ToastTitle, ToastViewport } fr
 import { AlertTriangle, CheckCircle2, CircleX, Info, LoaderCircle, X } from "@lucide/vue";
 import { useToasts } from "../composables/useToasts.ts";
 import ScriptRunControls from "./ScriptRunControls.vue";
-import "../styles/toast.scss";
 
 type ToastType = "error" | "info" | "loading" | "success" | "warning";
 

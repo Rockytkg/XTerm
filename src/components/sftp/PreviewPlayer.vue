@@ -225,7 +225,7 @@ function onVolumeInput(event: Event) {
   </div>
 </template>
 
-<style scoped lang="scss">
+<style scoped>
 .player {
   display: flex;
   flex-direction: column;

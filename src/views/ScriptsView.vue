@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import ImportDropOverlay from "../components/ImportDropOverlay.vue";
 import { useImportDrop } from "../composables/useImportDrop.ts";
-import "../styles/scripts-view.scss";
 
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";

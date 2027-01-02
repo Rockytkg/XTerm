@@ -1,5 +1,3 @@
-@use "mixins" as *;
-
 @layer components {
   .confirm-dialog-content {
     --dialog-content-z: 71;
@@ -40,9 +38,7 @@
 
   .confirm-dialog-header {
     display: grid;
-
-    @include grid-icon-label;
-
+    grid-template-columns: auto minmax(0, 1fr);
     align-items: start;
     gap: 14px;
     padding: var(--dialog-gutter);
@@ -51,8 +47,9 @@
   }
 
   .confirm-dialog-tone-icon {
-    @include flex-center(inline-flex);
-
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     inline-size: 42px;
     block-size: 42px;
     border: 1px solid transparent;
@@ -93,8 +90,9 @@
   }
 
   .confirm-dialog-action {
-    @include flex-center(inline-flex);
-
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     min-inline-size: 84px;
     block-size: 34px;
     border-radius: 7px;
@@ -202,9 +200,7 @@
 
   .sftp-delete-item {
     display: grid;
-
-    @include grid-icon-label;
-
+    grid-template-columns: auto minmax(0, 1fr);
     align-items: center;
     gap: 9px;
     min-inline-size: 0;
@@ -256,7 +252,6 @@
     }
 
     .confirm-dialog-action {
-      inline-size: -webkit-fill-available;
       inline-size: stretch;
     }
 

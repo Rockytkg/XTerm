@@ -1,43 +1,16 @@
-// 全局 *::-webkit-scrollbar 在 @layer base 内且为 4px，这里在未分层样式中用内缩滑块
-// 让视觉滑块更细但抓取区域保持 10px；不设置 scrollbar-width，避免 Chromium 优先
-// 采用标准属性而忽略 ::-webkit-scrollbar。
-@mixin preview-scrollbar {
-  &::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
-    background: transparent;
-  }
+/* 全局 *::-webkit-scrollbar 在 @layer base 内且为 4px，这里在未分层样式中用内缩滑块 */
 
-  &::-webkit-scrollbar-track,
-  &::-webkit-scrollbar-track-piece {
-    background: transparent;
-  }
+/* 让视觉滑块更细但抓取区域保持 10px；不设置 scrollbar-width，避免 Chromium 优先 */
 
-  &::-webkit-scrollbar-thumb {
-    border: 3px solid transparent;
-    border-radius: var(--radius-pill);
-    background-color: color-mix(in oklch, var(--text-tertiary) 48%, transparent);
-    background-clip: padding-box;
-  }
+/* 采用标准属性而忽略 ::-webkit-scrollbar。 */
 
-  &::-webkit-scrollbar-thumb:hover {
-    background-color: color-mix(in oklch, var(--text-secondary) 72%, transparent);
-    background-clip: padding-box;
-  }
+/* 仅作用于经过清洗的 Markdown 文档，避免修改工作表、Word 或应用主题。 */
 
-  &::-webkit-scrollbar-corner {
-    background: transparent;
-  }
-}
-
-// 仅作用于经过清洗的 Markdown 文档，避免修改工作表、Word 或应用主题。
-// 根选择器带上 .sftp-preview-viewer 以提高特异性，稳定覆盖组件 scoped 的 .preview-content 基础样式。
+/* 根选择器带上 .sftp-preview-viewer 以提高特异性，稳定覆盖组件 scoped 的 .preview-content 基础样式。 */
 .sftp-preview-viewer .preview-content.markdown {
   line-height: 1.75;
   overflow-wrap: break-word;
   background: var(--bg-secondary);
-
-  @include preview-scrollbar;
 
   :is(p, ul, ol, blockquote) {
     margin: 0 0 1em;
@@ -313,7 +286,7 @@
     }
   }
 
-  // 外部图片与加载失败的本地图片回退为徽章占位；位于链接内时可点击打开目标。
+  /* 外部图片与加载失败的本地图片回退为徽章占位；位于链接内时可点击打开目标。 */
   .image-note {
     display: inline-flex;
     align-items: center;
@@ -346,8 +319,6 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     background: var(--bg-secondary);
-
-    @include preview-scrollbar;
 
     table {
       width: 100%;
@@ -513,7 +484,7 @@
       }
     }
 
-    // 限高只作用于滚动视口，网格行按完整内容撑开，避免行号背景在首屏后截断。
+    /* 限高只作用于滚动视口，网格行按完整内容撑开，避免行号背景在首屏后截断。 */
     .code-scroll {
       display: grid;
       grid-template: max-content / max-content minmax(max-content, 1fr);
@@ -526,8 +497,6 @@
       font-variant-ligatures: none;
       line-height: 1.65;
       tab-size: 4;
-
-      @include preview-scrollbar;
     }
 
     .code-gutter {
@@ -558,7 +527,7 @@
     }
   }
 
-  // 仅保留 Lezer classHighlighter 实际输出的 tok-* 类名，剔除不存在的死选择器。
+  /* 仅保留 Lezer classHighlighter 实际输出的 tok-* 类名，剔除不存在的死选择器。 */
   .tok-comment {
     color: color-mix(in oklch, var(--text-tertiary) 88%, var(--text-primary));
     font-style: italic;
@@ -628,7 +597,37 @@
     margin: 0.75em 0;
     padding: 0.6em 0;
     overflow: auto hidden;
+  }
+}
 
-    @include preview-scrollbar;
+.sftp-preview-viewer .preview-content.markdown,
+.sftp-preview-viewer .preview-content.markdown .markdown-table-wrap,
+.sftp-preview-viewer .preview-content.markdown .markdown-code-block .code-scroll,
+.sftp-preview-viewer .preview-content.markdown .katex-display {
+  &::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+    background: transparent;
+  }
+
+  &::-webkit-scrollbar-track,
+  &::-webkit-scrollbar-track-piece {
+    background: transparent;
+  }
+
+  &::-webkit-scrollbar-thumb {
+    border: 3px solid transparent;
+    border-radius: var(--radius-pill);
+    background-color: color-mix(in oklch, var(--text-tertiary) 48%, transparent);
+    background-clip: padding-box;
+  }
+
+  &::-webkit-scrollbar-thumb:hover {
+    background-color: color-mix(in oklch, var(--text-secondary) 72%, transparent);
+    background-clip: padding-box;
+  }
+
+  &::-webkit-scrollbar-corner {
+    background: transparent;
   }
 }

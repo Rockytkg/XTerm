@@ -21,8 +21,6 @@ import {
 } from "../utils/editorLanguages.ts";
 import { scriptCompletionsExtension } from "../services/scripting/scriptCompletions.ts";
 import { isPrimaryModifier } from "../utils/platform.ts";
-// 编辑器外框（sftp-editor*/sftp-button 类）的样式定义在 sftp.scss，组件自行引入以保证脱离 SFTP 面板时可用。
-import "../styles/sftp.scss";
 
 const props = withDefaults(
   defineProps<{

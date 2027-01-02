@@ -3,7 +3,7 @@ import test from "node:test";
 import { cssColorToRgb, oklchToHex } from "../src/utils/color.ts";
 
 test("oklchToHex converts theme token values to sRGB hex", () => {
-  // tokens.scss 的 light/dark --bg-primary
+  // tokens.css 的 light/dark --bg-primary
   assert.equal(oklchToHex("oklch(98.2% 0.005 255deg)"), "#f7f9fc");
   assert.equal(oklchToHex("oklch(16% 0.012 260deg)"), "#0a0d12");
 });
