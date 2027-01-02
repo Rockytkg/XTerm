@@ -129,4 +129,4 @@ deep-link 支持 `ssh://` 与 `telnet://`（scheme 大小写不敏感）。
 2. 同时验证浅色与深色主题、960×600 最小窗口布局？
 3. 新文案同步了 `zh-CN.ts` 与 `en-US.ts`？
 4. 涉及 Tauri 命令、capability、文件系统、凭证或网络权限时同步了注册与最小权限配置？
-5. 跑过对应的 `pnpm build`、`pnpm test`、`cargo check`？界面/窗口/SFTP/终端/权限改动用 `pnpm tauri` 手动验证？
+5. 跑过对应的 `pnpm build`、`pnpm test`、`cargo check`？界面/窗口/SFTP/终端/权限改动用 `pnpm tauri dev` 手动验证？

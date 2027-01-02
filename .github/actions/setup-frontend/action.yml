@@ -10,13 +10,11 @@ inputs:
 runs:
   using: composite
   steps:
-    # pnpm 版本由 package.json 的 packageManager 字段固定(与本地开发一致,
-    # 避免大版本间 lockfile 格式差异导致 frozen install 失败),不在此处另行指定。
-    # standalone: 直接下载 pnpm 原生可执行文件,不经过 npm,安装更快且无环境依赖
+    # pnpm 始终自更新到最新 12.x 原生版本;依赖版本由 pnpm-lock.yaml 与 --frozen-lockfile 固定。
     - name: Setup pnpm
       uses: pnpm/action-setup@v6
       with:
-        standalone: true
+        version: latest-12
 
     # setup-node 的 pnpm 缓存依赖 pnpm 已就绪,顺序不可调换
     - name: Setup Node.js

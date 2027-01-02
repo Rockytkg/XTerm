@@ -123,7 +123,7 @@ end
 
 ## 从源码运行
 
-安装 Git、Node.js 24+、Rust 稳定版及 [Tauri 2 平台依赖](https://v2.tauri.app/start/prerequisites/)。使用 [package.json](package.json) 中 `packageManager` 指定的 pnpm 版本，保证补丁和锁文件格式一致。
+安装 Git、Node.js 24+、Rust 稳定版及 [Tauri 2 平台依赖](https://v2.tauri.app/start/prerequisites/)。仅使用 pnpm（`preinstall` 会拒绝 npm/yarn 安装），建议使用最新版 pnpm（`engines.pnpm` 只声明最低主版本范围，不锁定精确版本；依赖版本由 `pnpm-lock.yaml` 锁定）。
 
 ```sh
 git clone https://github.com/Rockytkg/XTerm.git

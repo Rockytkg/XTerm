@@ -4,11 +4,12 @@
   "version": "1.0.7",
   "license": "MIT",
   "type": "module",
-  "packageManager": "pnpm@12.31.0",
   "engines": {
-    "node": ">=24"
+    "node": ">=24",
+    "pnpm": ">=12"
   },
   "scripts": {
+    "preinstall": "node -e \"if(!(process.env.npm_config_user_agent||'').startsWith('pnpm/')){console.error('本项目仅使用 pnpm 安装依赖，请运行 pnpm install');process.exit(1)}\"",
     "dev": "vite",
     "build": "vite build",
     "typecheck": "tsc --noEmit --runExternalCode -p tsconfig.json && tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.test.json",
@@ -19,7 +20,7 @@
     "lint:fix": "oxlint . --fix && stylelint \"**/*.{css,vue}\" --fix",
     "test": "node --test",
     "preview": "vite preview",
-    "tauri": "tauri dev",
+    "tauri": "tauri",
     "release": "tauri build"
   },
   "dependencies": {

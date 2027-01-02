@@ -27,15 +27,15 @@ XTerm 是 Tauri 2 桌面终端工作区：集成 SSH / Telnet / 串口 / VNC / R
 
 ## 常用命令与验证
 
-- `pnpm install`：安装依赖与 Tauri CLI。`packageManager` 字段固定 pnpm 版本，CI 直接读取该字段；升级 pnpm 大版本只改 `packageManager` 并重跑 `pnpm install` 更新锁文件（`patchedDependencies` 锁文件格式跨大版本不兼容）。
+- `pnpm install`：安装依赖与 Tauri CLI。仅使用 pnpm：不锁定 pnpm 精确版本，`engines.pnpm` 声明最低主版本范围，CI 经 `pnpm/action-setup` 的 `version: latest-12` 安装最新 12.x 原生 pnpm，依赖版本由 `pnpm-lock.yaml` + `--frozen-lockfile` 固定；`preinstall` 校验 `npm_config_user_agent` 拒绝 npm/yarn 安装，其他包管理器锁文件已在 `.gitignore` 屏蔽。若 pnpm 未来大版本改变 `patchedDependencies` 锁文件格式，需同步升级 `engines.pnpm` 下界并重跑 `pnpm install`。
 - `pnpm dev` / `pnpm build` / `pnpm preview`：Vite 开发服务（`127.0.0.1:1420`）、生产前端构建到 `dist/`、预览产物。
-- `pnpm tauri`：启动桌面开发环境（脚本即 `tauri dev`；追加 runner/cargo 参数时显式用 `--` 分隔）。
+- `pnpm tauri`：直通 Tauri CLI（脚本即 `"tauri": "tauri"`，与官方脚手架一致），开发用 `pnpm tauri dev`，本机打包用 `pnpm tauri build` 或 `pnpm release`；追加 runner/cargo 参数时显式用 `--` 分隔。
 - `pnpm release`：执行 `tauri build` 构建本机生产包。非 dev 构建会把 `dist/` 嵌入二进制（`build.rs` 校验 `dist/index.html` 与 `dist/assets/`），**不要在 release 编译期间并行跑 `pnpm build`**（Vite 先清空 `dist/` 会把残缺产物嵌进二进制）。
 - 环境要求 Node.js >= 24（`engines.node` 已声明；CI `setup-frontend` 固定 Node 24），本地 `pnpm test` 依赖 Node 原生类型剥离直接跑 `.test.ts`。
 - `pnpm typecheck`：TS 7 原生编译器 `tsc --noEmit --runExternalCode -p tsconfig.json`（通过 `@vue/content-mapper` 的 `contentMappers` 直接检查 `.vue`）+ `tsc --noEmit` 分别检查 `tsconfig.node.json` 与 `tsconfig.test.json`。`pnpm test`：`node --test` 运行前端测试。`cd src-tauri && cargo check`：快速检查后端。
 - `pnpm lint`：Oxlint（`oxlint . --max-warnings=0`）+ Stylelint + `cargo clippy --all-targets --all-features -- -D warnings`。
 - `pnpm format` / `pnpm format:check`：Prettier（`js/ts/css`）+ `oxlint --fix` + Stylelint fix + `cargo fmt`（`format:check` 只做 Prettier 与 `cargo fmt --check`）。`pnpm check` = `format:check && lint && typecheck && test`（`format` 与 `format:check` 的 Prettier 覆盖 `js/ts/css`，不对 `.vue` 跑 Prettier）。
-- 改动后最低验证：Rust 改动跑 `cargo check`（理想加 clippy），前端改动跑 `pnpm typecheck`、`pnpm build` 与 `pnpm test`；`rdp` 默认开启，同时保持 `cargo check --no-default-features` 可编译。涉及界面、窗口、主题、SFTP、终端或权限的改动用 `pnpm tauri` 手动验证。
+- 改动后最低验证：Rust 改动跑 `cargo check`（理想加 clippy），前端改动跑 `pnpm typecheck`、`pnpm build` 与 `pnpm test`；`rdp` 默认开启，同时保持 `cargo check --no-default-features` 可编译。涉及界面、窗口、主题、SFTP、终端或权限的改动用 `pnpm tauri dev` 手动验证。
 
 ## 编码与格式化约定
 

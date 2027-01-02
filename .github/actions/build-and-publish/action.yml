@@ -94,9 +94,7 @@ runs:
       env:
         VERSION: ${{ inputs.version }}
       run: |
-        # 用 pnpm exec 直接调 tauri CLI:package.json 里 "tauri" 脚本是 "tauri dev",
-        # 若写 `pnpm tauri build` 会被解析成 `tauri dev build`,跑到 dev profile 且参数报错
-        pnpm exec tauri build ${{ inputs.target && format('--target {0}', inputs.target) || '' }} \
+        pnpm tauri build ${{ inputs.target && format('--target {0}', inputs.target) || '' }} \
           --bundles "${{ inputs.bundles }}" \
           --config "{\"version\":\"${VERSION}\",\"build\":{\"beforeBuildCommand\":\"\"}}"
 

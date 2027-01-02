@@ -1,14 +1,14 @@
-# 依赖
+# 依赖（仅允许 pnpm）
 node_modules/
 .pnpm-store/
+package-lock.json
+yarn.lock
+bun.lock
+bun.lockb
 
 # 构建产物
 dist/
-dist-ssr/
-*.local
 target/
-# 旧版构建遗留的 PDF.js 静态资源
-public/pdfjs/
 
 # 运行时数据与日志
 data/
@@ -21,15 +21,12 @@ __pycache__/
 .env.*
 !.env.example
 
-# AI / Agent 工具目录（AGENTS.md、docs/AGENTS.md 属于项目文档，需要提交）
+# AI / Agent 工具缓存（AGENTS.md 为项目文档需提交）
 .agents/
 .claude/
 .cursor/
 .kimi/
-.ace-tool/
-.codegraph/
 .playwright-mcp/
-.aider*
 
 # 编辑器与操作系统
 .vscode/*
@@ -37,8 +34,3 @@ __pycache__/
 .idea/
 .DS_Store
 Thumbs.db
-*.suo
-*.ntvs*
-*.njsproj
-*.sln
-*.sw?

@@ -10,8 +10,7 @@ export default defineConfig({
     __VUE_I18N_FULL_INSTALL__: false,
   },
   plugins: [pdfjsAssets, UnoCSS({ inspector: false }), vue()],
-  // 样式统一为原生 CSS（嵌套、Cascade Layers、color-mix），不再使用 Sass。
-  // 静态文件由模块导入或插件输出，不再打包旧版生成的 public/pdfjs。
+  // 静态资源由模块导入或构建插件输出，不使用 public 目录。
   publicDir: false,
   clearScreen: false,
   // 文档 Worker 按格式动态导入解析库，需要 ES 模块分包。
