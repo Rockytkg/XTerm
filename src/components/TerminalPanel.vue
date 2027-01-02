@@ -283,11 +283,9 @@ const {
 
 const focusTerminal = useSessionInputFocus({
   getElement: () => terminal?.textarea,
-  focusElement: () => terminal?.focus(),
-  // xterm 隐藏 textarea 默认 0x0/负偏移且宽度随光标格宽变化，可见性以终端根容器为准。
+  // xterm 隐藏 textarea 默认 0x0/负偏移且宽度随光标格宽变化，可见性与可见性观察均以终端根容器为准。
+  getVisibilityTarget: () => terminal?.element || terminalMount.value,
   isVisible: () => isVisibleFocusTarget(terminal?.element || terminalMount.value),
-  // 以 xterm 自身 focus/blur 事件维护的 .focus 类为最终聚焦状态，而非只看 activeElement。
-  isFocused: () => Boolean(terminal?.element?.classList.contains("focus")),
   isForeground: isForegroundRuntime,
   isBlocked: () => !!searchOpen.value,
   isConnected: () => props.connectionState?.status === "connected",

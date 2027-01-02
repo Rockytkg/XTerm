@@ -60,13 +60,27 @@ function makeHarness(t: TestContext) {
   const doc = makeDoc();
   const win = new EventTarget();
   let nativeHandler: ((focused: boolean) => void) | null = null;
-  const stats = { nativeDisposed: 0 };
+  let intersectCallback:
+    ((records: { target: Element; isIntersecting: boolean }[]) => void) | null = null;
+  const observed = new Set<Element>();
+  const stats = { nativeDisposed: 0, observerDisconnected: 0 };
   const coordinator = createSessionFocusCoordinator({
     win: win as unknown as Window,
     doc: doc as unknown as Document,
     subscribeNativeFocus(onChange) {
       nativeHandler = onChange;
       return () => void (stats.nativeDisposed += 1);
+    },
+    createVisibilityObserver(onIntersect) {
+      intersectCallback = onIntersect;
+      return {
+        observe: (target) => void observed.add(target),
+        unobserve: (target) => void observed.delete(target),
+        disconnect: () => {
+          observed.clear();
+          stats.observerDisconnected += 1;
+        },
+      };
     },
   });
   t.after(() => coordinator.dispose());
@@ -95,6 +109,8 @@ function makeHarness(t: TestContext) {
     addSurface,
     stats,
     nativeFocus: (focused: boolean) => nativeHandler!(focused),
+    observed,
+    emitIntersect: (target: Element) => intersectCallback?.([{ target, isIntersecting: true }]),
     emitWin: (type: "blur" | "focus") => win.dispatchEvent(new Event(type)),
     refocus: async () => {
       win.dispatchEvent(new Event("blur"));
@@ -217,4 +233,65 @@ test("元素晚就绪保留强聚焦意图待交付；自定义 isFocused 未确
   h.doc.emit("focusin", secondInput);
   handle.sync();
   assert.equal(secondInput.focusCalls, 1);
+});
+
+test("进前台时 v-show 尚未移除 display:none，保持强意图并由可见性观察器在显示后交付", (t) => {
+  const h = makeHarness(t);
+  const surface = h.addSurface({ foreground: false });
+  surface.handle.sync();
+
+  // v-show 的 updated 钩子在 post watch 之后才把元素设为可见，模拟首次交付时不可见。
+  (surface.input as unknown as { visible: boolean }).visible = false;
+  surface.state.foreground = true;
+  surface.handle.sync();
+  assert.equal(surface.input.focusCalls, 0);
+  assert.equal(h.observed.size, 1);
+
+  // 元素变为可见后不再有任何响应式 sync 或 focusin 触发，只能由可见性观察器送达。
+  (surface.input as unknown as { visible: boolean }).visible = true;
+  h.emitIntersect(surface.input as unknown as Element);
+  assert.equal(h.doc.activeElement, surface.input);
+  assert.equal(h.observed.size, 0);
+
+  // 弱聚焦不降级未交付的强意图；元素转可见时仍可覆盖导航按钮。
+  const next = h.addSurface({ foreground: false });
+  next.handle.sync();
+  (next.input as unknown as { visible: boolean }).visible = false;
+  next.state.foreground = true;
+  next.handle.sync();
+  next.handle.focus({ force: false });
+  const button = makeTarget(h.doc);
+  h.doc.activeElement = button;
+  (next.input as unknown as { visible: boolean }).visible = true;
+  h.emitIntersect(next.input as unknown as Element);
+  assert.equal(h.doc.activeElement, next.input);
+});
+
+test("显式会话意图可在 isForeground 提交前同步发起并由微任务交付；单意图槽新会话覆盖旧会话", async (t) => {
+  const h = makeHarness(t);
+  const first = h.addSurface({ foreground: true }, { sessionId: () => "s1" });
+  const second = h.addSurface({ foreground: false }, { sessionId: () => "s2" });
+  first.handle.sync();
+  second.handle.sync();
+
+  // 模拟调用方先 selectConnection("s2") 再同步 focusSessionInputSurface("s2")：此刻 props.foreground 尚未翻转。
+  assert.equal(h.coordinator.focusSessionInputSurface("s2"), false);
+  second.state.foreground = true;
+  second.handle.sync();
+  await Promise.resolve();
+  assert.equal(h.doc.activeElement, second.input);
+
+  // 对 s1、s2 连续发出两次意图（元素均暂不可见），单意图槽只保留最后的 s2，s1 即便随后变可见也不交付。
+  (first.input as unknown as { visible: boolean }).visible = false;
+  (second.input as unknown as { visible: boolean }).visible = false;
+  first.state.foreground = false;
+  first.handle.sync();
+  h.coordinator.focusSessionInputSurface("s1");
+  h.coordinator.focusSessionInputSurface("s2");
+  second.state.foreground = true;
+  (first.input as unknown as { visible: boolean }).visible = true;
+  (second.input as unknown as { visible: boolean }).visible = true;
+  second.handle.sync();
+  assert.equal(h.doc.activeElement, second.input);
+  assert.equal(first.input.focusCalls, 1);
 });

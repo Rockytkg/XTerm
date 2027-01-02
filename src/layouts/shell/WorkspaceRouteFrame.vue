@@ -7,6 +7,7 @@ import { useI18n } from "vue-i18n";
 import WorkspaceSidebar from "../../components/WorkspaceSidebar.vue";
 import WorkspaceTabbar from "../../components/WorkspaceTabbar.vue";
 import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
+import { focusSessionInputSurface } from "../../services/sessionFocusCoordinator.ts";
 import { useWorkspaceShellContext } from "../../composables/workspaceShellContext.ts";
 import {
   WORKSPACE_SIDEBAR_MAX_WIDTH,
@@ -47,8 +48,9 @@ const sidebarRuntimeMetrics = computed(() =>
 );
 
 function selectSession(id: string) {
-  // 焦点由协调器监听 isForeground 变化统一交付，标签保持阻止 mousedown 默认聚焦即可。
   workspace.selectConnection(id);
+  // 点击标签（含重选当前标签）表达一次显式聚焦意图，由协调器在状态与可见性就绪后交付。
+  if (isShellWorkspace.value) focusSessionInputSurface(id);
 }
 </script>
 

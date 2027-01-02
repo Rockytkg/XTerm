@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick } from "vue";
+import { computed } from "vue";
 import type { Component } from "vue";
 import { storeToRefs } from "pinia";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 import { FileCode, KeyRound, Network, Settings2 } from "@lucide/vue";
 import AppTooltip from "../../components/AppTooltip.vue";
-import { focusForegroundSessionInput } from "../../services/sessionFocusCoordinator.ts";
+import { focusSessionInputSurface } from "../../services/sessionFocusCoordinator.ts";
 import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
 import { useWorkspaceUiStore } from "../../stores/workspaceUiStore.ts";
 
@@ -47,13 +47,13 @@ function navigate(name: string) {
   router.push({ name });
 }
 
-async function openWorkspaceTab(tabId: string) {
+function openWorkspaceTab(tabId: string) {
   if (activeTab.value !== tabId) workspace.selectTab(tabId);
-  if (!isWorkspace.value) await router.push({ name: "workspace" });
-  if (tabId !== "shell") return;
-  // 已处于工作区路由时不会触发 KeepAlive 重新激活，显式把焦点交给当前会话输入面。
-  await nextTick();
-  focusForegroundSessionInput();
+  if (!isWorkspace.value) void router.push({ name: "workspace" });
+  // 协调器按 sessionId 寻址并在进入前台/显示后交付，无需等待路由与 nextTick。
+  if (tabId === "shell" && workspace.activeConnection) {
+    focusSessionInputSurface(workspace.activeConnection);
+  }
 }
 </script>
 
