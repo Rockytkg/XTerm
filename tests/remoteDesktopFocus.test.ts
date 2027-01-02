@@ -82,10 +82,13 @@ function mountRemotePane(overrides: OptionsOverrides = {}) {
     },
   };
   const previousDoc = globalThis.document;
+  const docEvents = new EventTarget();
   globalThis.document = {
     body: {},
     activeElement: null,
     fullscreenElement: null,
+    addEventListener: docEvents.addEventListener.bind(docEvents),
+    removeEventListener: docEvents.removeEventListener.bind(docEvents),
   } as unknown as Document;
   input.ownerDocument = globalThis.document;
   (globalThis.document as unknown as { activeElement: unknown }).activeElement =

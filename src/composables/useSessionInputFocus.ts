@@ -11,7 +11,7 @@ interface UseSessionInputFocusOptions {
   isBlocked?: () => boolean;
   isConnected?: () => boolean;
   onWindowBlur?: () => void;
-  sessionId?: string | (() => string | null | undefined);
+  sessionId?: () => string | null | undefined;
 }
 
 // 会话键盘输入面的焦点生命周期绑定：状态与判定在 sessionFocusController 内，这里只接 Vue/DOM 事件。
@@ -39,11 +39,14 @@ export function useSessionInputFocus({
   const windowEvents = new AbortController();
   let focusFrame: number | null = null;
   const cancelFocusFrame = () => {
-    if (focusFrame === null || typeof view?.cancelAnimationFrame !== "function") return;
-    view.cancelAnimationFrame(focusFrame);
-    focusFrame = null;
+    if (focusFrame !== null) {
+      view?.cancelAnimationFrame?.(focusFrame);
+      focusFrame = null;
+    }
   };
-  const scheduleFocusRecheck = () => {
+  const onWindowFocus = () => {
+    controller.windowFocus();
+    // WebKit 内核 window focus 派发早于 document.hasFocus() 就绪，下一帧复核未落地的焦点意图。
     if (typeof view?.requestAnimationFrame !== "function") return;
     cancelFocusFrame();
     focusFrame = view.requestAnimationFrame(() => {
@@ -52,33 +55,20 @@ export function useSessionInputFocus({
     });
   };
 
-  if (view?.addEventListener) {
-    view.addEventListener("blur", () => controller.windowBlur(), { signal: windowEvents.signal });
-    view.addEventListener(
-      "focus",
-      () => {
-        controller.windowFocus();
-        // WebKit 内核 window focus 派发早于 document.hasFocus() 就绪，下一帧复核未落地的焦点意图。
-        scheduleFocusRecheck();
-      },
-      { signal: windowEvents.signal },
-    );
-  }
-  doc?.addEventListener?.(
+  view?.addEventListener("blur", () => controller.windowBlur(), { signal: windowEvents.signal });
+  view?.addEventListener("focus", onWindowFocus, { signal: windowEvents.signal });
+  doc?.addEventListener(
     "visibilitychange",
     () => {
       if (doc.hidden) controller.windowBlur();
-      else {
-        controller.windowFocus();
-        scheduleFocusRecheck();
-      }
+      else onWindowFocus();
     },
     { signal: windowEvents.signal },
   );
 
   const unregisterSurface = sessionId
     ? registerSessionInputSurface({
-        sessionId: typeof sessionId === "function" ? sessionId : () => sessionId,
+        sessionId,
         focus: controller.focus,
         isForeground,
       })
@@ -87,14 +77,10 @@ export function useSessionInputFocus({
   watch(
     [isForeground, isConnected, isBlocked, () => modalStack.active.value],
     () => controller.sync(),
-    {
-      immediate: true,
-      flush: "post",
-    },
+    { immediate: true, flush: "post" },
   );
   onMounted(() => {
-    // terminal 实例在组件 onMounted 内同步创建，晚于 composable 的 immediate watch；
-    // 输入面元素非响应式，须在全部挂载钩子结束后补一次核对。
+    // 输入面实例在组件 onMounted 内创建且非响应式，须在全部挂载钩子结束后补一次核对。
     void nextTick(() => controller.sync());
   });
   onActivated(() => controller.activate());

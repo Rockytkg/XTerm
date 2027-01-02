@@ -68,7 +68,6 @@ import type { ProjectedSession, SessionChannelLease } from "../stores/connection
 import type { ITerminalAddon } from "@xterm/xterm";
 import type { ActiveSessionChannel } from "../utils/terminal/TerminalSessionRuntimeController.ts";
 import type { TerminalOutputRawPayload } from "../utils/terminalOutputPayload.ts";
-import type { SessionFocusElement } from "../services/sessionFocusController.ts";
 import type { TerminalPanelOptionValues } from "../views/workspace/useWorkspaceDecks.ts";
 
 interface TerminalPanelProps extends Partial<TerminalPanelOptionValues> {
@@ -282,7 +281,7 @@ const {
 });
 
 const focusTerminal = useSessionInputFocus({
-  getElement: () => terminal?.textarea as SessionFocusElement | undefined,
+  getElement: () => terminal?.textarea,
   focusElement: () => terminal?.focus(),
   isForeground: isForegroundRuntime,
   isBlocked: () => !!searchOpen.value,

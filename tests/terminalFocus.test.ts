@@ -16,16 +16,21 @@ function createFocusHarness(t: TestContext, active = false) {
   const body = { isBody: true };
   const events: string[] = [];
   let windowFocused = true;
+  const docEvents = new EventTarget();
   const doc: {
     body: { isBody: boolean };
     activeElement: Record<string, unknown>;
     defaultView: EventTarget;
     hasFocus: () => boolean;
+    addEventListener: EventTarget["addEventListener"];
+    removeEventListener: EventTarget["removeEventListener"];
   } = {
     body,
     activeElement: body,
     defaultView: new EventTarget(),
     hasFocus: () => windowFocused,
+    addEventListener: docEvents.addEventListener.bind(docEvents),
+    removeEventListener: docEvents.removeEventListener.bind(docEvents),
   };
   const input = {
     isConnected: false,

@@ -1,6 +1,6 @@
 import { shallowRef, watch } from "vue";
 import { focusForegroundSessionInput } from "../services/sessionFocusRegistry.ts";
-import { focusFirstTarget, isVisibleFocusTarget } from "../utils/focusTarget.ts";
+import { focusFirstTarget } from "../utils/focusTarget.ts";
 
 export const modalStack = createModalStack();
 
@@ -91,11 +91,10 @@ export function createModalStack({
       if (!parent) return;
       const container = parent.getContainer?.() || null;
       const inner = parent.innerFocus;
-      const restoredInner =
-        isVisibleFocusTarget(inner) &&
-        (!container?.contains || container.contains(inner)) &&
-        focusFirstTarget([inner]);
-      if (!restoredInner) dialogElementOf(container)?.focus?.({ preventScroll: true });
+      const inParent = !container || container.contains(inner as Node);
+      if (!inParent || !focusFirstTarget([inner])) {
+        dialogElementOf(container)?.focus({ preventScroll: true });
+      }
       return;
     }
 

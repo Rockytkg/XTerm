@@ -7,8 +7,14 @@ function makeHarness({
   foreground = true,
   modalOpen = false,
 }: { foreground?: boolean; modalOpen?: boolean } = {}) {
-  const doc: { body: object; activeElement: unknown; hasFocus: () => boolean } = {
+  const doc: {
+    body: object;
+    documentElement: object;
+    activeElement: unknown;
+    hasFocus: () => boolean;
+  } = {
     body: {},
+    documentElement: { isConnected: true, getClientRects: () => [1] },
     activeElement: null,
     hasFocus: () => true,
   };
@@ -142,12 +148,7 @@ test("窗口 focus 事件早于 hasFocus 就绪时不丢失弱恢复意图，后
 
 test("窗口回焦弱恢复在 html 持焦时可恢复，遇到其它可见控件时不抢焦且不重试", () => {
   const h = makeHarness({ foreground: true });
-  const doc = h.input.ownerDocument as unknown as {
-    activeElement: unknown;
-    body: unknown;
-    documentElement: unknown;
-  };
-  doc.documentElement = { isConnected: true, getClientRects: () => [1] };
+  const doc = h.input.ownerDocument;
   h.ctrl.sync();
 
   h.ctrl.windowBlur();
@@ -191,19 +192,13 @@ test("DOM 暂时拒绝 focus() 时不误记为已聚焦，解除后核对继续�
 });
 
 test("模态接管焦点时取消待交付意图，模态关闭不越过弹窗栈抢焦点", () => {
-  let modal = true;
   const h = makeHarness({ foreground: true, modalOpen: true });
-  const ctrl = createSessionFocusController({
-    getElement: () => h.input as unknown as SessionFocusElement,
-    isForeground: () => true,
-    isModalOpen: () => modal,
-  });
-  ctrl.sync();
+  h.ctrl.sync();
   assert.equal(h.input.focused, 0);
 
-  modal = false;
+  h.setModal(false);
   h.input.ownerDocument.activeElement = h.input.ownerDocument.body;
-  ctrl.sync();
+  h.ctrl.sync();
   assert.equal(h.input.focused, 0);
 });
 

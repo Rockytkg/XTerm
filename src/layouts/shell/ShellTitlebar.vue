@@ -20,10 +20,10 @@ const titlebarThemeIcon = computed(() => {
 });
 
 const toggleTitlebarTheme = () => workspace.toggleTheme();
-// 鼠标按下即阻止按钮抢焦，终端输入面全程不经历 blur；键盘 Tab/Enter 导航保持原生行为。
 </script>
 
 <template>
+  <!-- 鼠标按下不聚焦按钮，避免终端无谓 blur；键盘 Tab/Enter 导航保持原生行为。 -->
   <header
     class="shell-titlebar"
     data-tauri-drag-region

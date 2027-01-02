@@ -49,13 +49,11 @@ function navigate(name: string) {
 
 async function openWorkspaceTab(tabId: string) {
   if (activeTab.value !== tabId) workspace.selectTab(tabId);
-  if (tabId !== "shell" && isWorkspace.value) return;
-  await router.push({ name: "workspace" });
-  if (tabId === "shell") {
-    // 已处于工作区路由时不会触发 KeepAlive 重新激活，显式把焦点交给当前会话输入面。
-    await nextTick();
-    focusForegroundSessionInput();
-  }
+  if (!isWorkspace.value) await router.push({ name: "workspace" });
+  if (tabId !== "shell") return;
+  // 已处于工作区路由时不会触发 KeepAlive 重新激活，显式把焦点交给当前会话输入面。
+  await nextTick();
+  focusForegroundSessionInput();
 }
 </script>
 
